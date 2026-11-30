@@ -100,6 +100,7 @@ class Link : public QObject
     static constexpr qint64 WriteFailureReported = -2;
     virtual qint64 writeBytes(const QByteArray &bytes) = 0;
     virtual qint64 writeTo(const QByteArray &bytes, const QString &endpoint);
+    virtual QString defaultEndpoint() const { return {}; }
     void registerStream(Parser *parser, const QString &endpoint, const QString &device = {});
     quint64 streamIdForEndpoint(const QString &endpoint) const;
     // A fresh parser for one incoming stream (a TCP server keeps one per client).

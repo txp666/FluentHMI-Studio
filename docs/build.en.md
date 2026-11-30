@@ -1,4 +1,4 @@
-# Install, export, and build v0.9
+# Install, export, and deploy
 
 [简体中文](build.zh.md) · [User guide](guide.en.md) · [Architecture](architecture.md)
 
@@ -14,11 +14,13 @@ Find the package for your operating system and CPU in [GitHub Releases](https://
 
 macOS packages use ad hoc signing. See the release notes for the published package and platform details.
 
-The package includes `docs` and `examples`. Start with `examples/tutorials/README.md` for the offline guide and labs. On macOS, both folders are in the app bundle under `Contents/Resources`. On Linux, look under `/opt/FluentHMIStudio`.
+Open **Help** in the Studio sidebar or press F1 for the built-in guide. The package includes `docs` and `examples`. Open `examples/tutorials/README.md` for the labs. On macOS, both folders are in the app bundle under `Contents/Resources`. On Linux, look under `/opt/FluentHMIStudio`.
 
 ## Exported apps
 
-In Studio, save the project, verify it in Preview, then use Export. The export bundles the runner, project, images, DBC files, theme, accent, and language. Run or distribute the complete export for the target platform and architecture.
+1. Save the project. In Preview, check the connection, command target, and actual readings.
+2. Click **Export app** and choose an output folder. The export includes the runtime, project, referenced images and DBC files, theme, and language.
+3. Copy the complete export to the matching operating system and architecture. Start it there and check the device connection again.
 
 - Windows exports a folder with the executable and its dependencies.
 - macOS exports an app bundle. Universal Studio includes a universal runtime.
@@ -31,7 +33,7 @@ FluentHMIStudio --export out monitor.uidp
 FluentHMIRuntime monitor.uidp --check
 ```
 
-The exported runtime scales the whole canvas to fit the window, with centered margins when the aspect ratio differs. Re-export an existing app to bring its runtime up to v0.9.
+The runtime scales the canvas to fit. To update the runtime in an existing export, export the project again with the newer Studio. A multi-device TCP card starts with the project’s addresses, which can be edited for one run in **Manage connections**.
 
 ## Linux deployment
 
@@ -168,4 +170,4 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 
 The packager shares Qt between Studio and the standalone runner and checks that an exported demo starts. The packaged macOS runner is at `Contents/Helpers/FluentHMIRuntime.app`. Windows and Linux place it beside Studio. Linux packaging uses patchelf and checks dynamic dependencies from the finished DEB and exported archive. Run the packager on a desktop session or under `xvfb-run -a` on Linux.
 
-`CMakeLists.txt` is the application version source. The build writes `FluentHMIStudio-version.txt` for packaging. Match the release notes file and release tag to that version, such as `docs/release-notes/v0.9.0.md` and `v0.9.0`. The release workflow validates Windows, universal macOS, and x64/arm64 Linux packages. A tagged run publishes only after all packaging checks pass. Manual and pull request runs produce checks and artifacts.
+`CMakeLists.txt` is the application version source. The build writes `FluentHMIStudio-version.txt` for packaging. Match the release notes and tag to that version, as with the [0.10.1 notes](release-notes/v0.10.1.md#english) and `v0.10.1`. The release workflow builds, tests, and checks the packages for Windows x64, universal macOS, and x64 and arm64 Linux. A tagged run publishes after all platforms pass. Manual and pull request runs produce checks and artifacts.

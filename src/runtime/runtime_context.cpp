@@ -266,6 +266,7 @@ bool RuntimeContext::resolveBindingSource(BindingEntry &binding, QString *error)
     if (!route)
         return false;
     binding.sourceCardId = route->connectionId;
+    binding.sourceEndpoint = route->endpoint;
     return true;
 }
 
@@ -296,13 +297,15 @@ std::optional<QJsonObject> RuntimeContext::pointWriteProperties(const QJsonObjec
     const DataRoute route{resolved->value(QStringLiteral("commandTargetId")).toString(),
                           resolved->value(QStringLiteral("commandEndpoint")).toString()};
     const auto links = m_hub->connectedLinks(route);
-    const auto link = std::find_if(links.cbegin(), links.cend(), [](const Link *candidate) {
-        return candidate->parsesModbus();
+    const auto sample = m_data->sample(point);
+    const auto link = std::find_if(links.cbegin(), links.cend(), [&](const Link *candidate) {
+        return candidate->parsesModbus() &&
+               (route.endpoint.isEmpty() || candidate->canSendTo(route.endpoint) ||
+                candidate->ownsStream(sample.source.stream, sample.source.endpoint));
     });
     if (link == links.cend())
         return resolved;
     const Link *active = *link;
-    const auto sample = m_data->sample(point);
     if (!active->hasPeerStreams()) {
         const auto device = active->deviceIdentity();
         if (!device.isEmpty() && !sample.source.device.isEmpty() && device != sample.source.device) {

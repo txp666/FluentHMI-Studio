@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QtCore/QStringView>
+#include <functional>
 #include <optional>
 
+class QDialog;
 class QToolButton;
 class QWidget;
 
@@ -34,11 +36,17 @@ enum class FieldHelpTopic
     SelectionStyles,
     NumberInput,
     AlarmFilters,
+    TcpTargets,
+    CommandInputs,
+    RangeColors,
+    TimingChart,
+    DataRecording,
 };
 
 // Opens a read-only help card with selectable explanations and independently copyable examples.
 // Shared by the designer and runtime; it never edits a project or calls a communication link.
 QToolButton *createFieldHelpButton(FieldHelpTopic topic, QWidget *parent);
 std::optional<FieldHelpTopic> fieldHelpTopic(QStringView key);
+QDialog *showUserGuide(QWidget *parent, std::function<void(const QString &)> openExample = {});
 
 } // namespace fhmi

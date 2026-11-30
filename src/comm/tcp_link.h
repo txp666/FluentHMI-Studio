@@ -17,7 +17,7 @@ class TcpClientLink : public Link
     Q_OBJECT
 
   public:
-    explicit TcpClientLink(QObject *parent = nullptr);
+    explicit TcpClientLink(QObject *parent = nullptr, const QString &endpoint = {});
     ~TcpClientLink() override;
 
     void setConnectTimeoutMs(int timeoutMs);
@@ -27,15 +27,19 @@ class TcpClientLink : public Link
     QString description() const override;
     bool isConnected() const override;
     bool isConnecting() const;
+    QStringList sendEndpoints() const override { return {m_endpoint}; }
+    bool hasPeerStreams() const override { return !m_endpoint.isEmpty(); }
     bool hasPendingWrite(const QString &) const override { return m_socket.bytesToWrite() > 0; }
 
   protected:
     qint64 writeBytes(const QByteArray &bytes) override;
     QString deviceIdentity() const override;
+    QString defaultEndpoint() const override { return m_endpoint; }
 
   private:
     QTcpSocket m_socket;
     QTimer m_connectTimer;
+    const QString m_endpoint;
     int m_connectTimeoutMs = 10000;
     QString m_host;
     quint16 m_port = 0;

@@ -5,7 +5,9 @@
 #include "comm/serial_link.h"
 #include "comm/tcp_link.h"
 #include "comm/udp_link.h"
+#include "runtime/app_dialog.h"
 #include "runtime/runtime_context.h"
+#include "runtime/tcp_connections_view.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/display_widgets.h"
 
@@ -19,13 +21,16 @@
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 
+#include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtGui/QPainter>
+#include <QtNetwork/QHostAddress>
 #include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 
 namespace fhmi {
 
@@ -161,7 +166,7 @@ void LinkCardBase::updatePolling()
     }
 }
 
-bool LinkCardBase::configureParser(Link *link)
+bool LinkCardBase::configureParser(Link *link, QString *problem)
 {
     CommHub *hub = context()->hub();
     const QString selection = selectedValue(m_parser);
@@ -175,7 +180,10 @@ bool LinkCardBase::configureParser(Link *link)
     }
     QString error;
     if (!link->setParser(format.type, format.settings, &error)) {
-        notifyError(tr("解析模式无效"), error);
+        if (problem)
+            *problem = error;
+        else
+            notifyError(tr("解析模式无效"), error);
         return false;
     }
     return true;
@@ -508,13 +516,17 @@ void SerialConfigCardWidget::toggleConnection()
 
 TcpConfigCardWidget::TcpConfigCardWidget(const WidgetMeta &meta, QWidget *parent) : LinkCardBase(meta, parent)
 {
+    m_singleButtonWidth = m_connect->width();
     m_mode = comboOf(this, enumOptions(meta, "defaultMode"));
     m_host = new FluentQt::LineEdit(this);
     m_port = new FluentQt::SpinBox(this);
     m_port->setRange(1, 65535);
     connect(m_mode, &FluentQt::ComboBox::currentIndexChanged, this, [this]() {
-        m_host->setPlaceholderText(m_mode->currentIndex() == 1 ? QStringLiteral("0.0.0.0") : QString());
+        m_host->setPlaceholderText(isServer() ? QStringLiteral("0.0.0.0") : QString());
+        endpointChanged();
     });
+    connect(m_host, &QLineEdit::textChanged, this, &TcpConfigCardWidget::endpointChanged);
+    connect(m_port, qOverload<int>(&QSpinBox::valueChanged), this, &TcpConfigCardWidget::endpointChanged);
 }
 
 TcpConfigCardWidget::~TcpConfigCardWidget()
@@ -524,40 +536,148 @@ TcpConfigCardWidget::~TcpConfigCardWidget()
 
 void TcpConfigCardWidget::apply()
 {
+    const auto targets = clientTcpTargets(properties());
+    if (targets != m_configuredTargets) {
+        closeManager();
+        for (int row = 0; row < m_sessions.size(); ++row)
+            dropLink(row);
+        m_configuredTargets = targets;
+        m_targets = m_configuredTargets;
+        m_sessions.fill(Session{}, std::max<qsizetype>(1, m_targets.size()));
+    }
     m_title->setText(text("title"));
     selectValue(m_mode, text("defaultMode"));
     m_host->setText(text("defaultHost"));
     m_port->setValue(integer("defaultPort"));
     resetParserSelection();
     updatePolling();
+    if (isGroup() && isLive()) {
+        for (const auto &session : std::as_const(m_sessions)) {
+            if (session.link)
+                context()->modbusPoller()->setLinkCard(session.link, session.link, pollingSettings());
+        }
+    }
     clearFields();
     m_parser->hide();
-    m_mode->hide();
-    addField(tr("模式"), m_mode);
-    addField(tr("地址"), m_host);
-    addField(tr("端口"), m_port);
-    if (text("displayMode") != QStringLiteral("简洁")) { // i18n: value
-        addField(tr("解析模式"), m_parser);
+    if (!isGroup()) {
+        addField(tr("模式"), m_mode);
+        addField(tr("地址"), m_host);
+        addField(tr("端口"), m_port);
     }
-    finishFields();
+    const bool full = text("displayMode") != QStringLiteral("简洁"); // i18n: value
+    if (full)
+        addField(tr("解析模式"), m_parser);
+    refreshConnectionUi(0);
+    m_connect->setFixedWidth(isGroup() ? m_connect->sizeHint().width() : m_singleButtonWidth);
+    if (isGroup() && !full) {
+        finishStrip(1);
+        m_grid->setAlignment(m_connect, Qt::AlignRight | Qt::AlignVCenter);
+    } else {
+        finishFields();
+    }
 }
 
 void TcpConfigCardWidget::onAttached()
 {
     live(connect(m_connect, &QPushButton::clicked, this, &TcpConfigCardWidget::toggleConnection));
     LinkCardBase::onAttached();
+    refreshConnectionUi(0);
 }
 
 Link *TcpConfigCardWidget::currentLink() const
 {
-    return m_link;
+    return isGroup() ? nullptr : m_sessions.first().link;
 }
 
 void TcpConfigCardWidget::onDetached()
 {
-    dropLink();
+    closeManager();
+    for (int row = 0; row < m_sessions.size(); ++row) {
+        dropLink(row);
+        m_sessions[row].error.clear();
+    }
+    m_targets = m_configuredTargets;
     LinkCardBase::onDetached();
-    setFieldsEnabled(true);
+    refreshConnectionUi(0);
+}
+
+void TcpConfigCardWidget::hideEvent(QHideEvent *event)
+{
+    LinkCardBase::hideEvent(event);
+    closeManager();
+}
+
+void TcpConfigCardWidget::closeManager()
+{
+    if (m_manager)
+        m_manager->reject();
+}
+
+TcpConfigCardWidget::State TcpConfigCardWidget::connectionState(int row) const
+{
+    const auto &session = m_sessions.at(row);
+    if (session.link)
+        return session.link->isConnected() ? State::Connected : State::Connecting;
+    return session.error.isEmpty() ? State::Disconnected : State::Failed;
+}
+
+QString TcpConfigCardWidget::setTargetAddresses(const QMap<int, TcpTarget> &edits)
+{
+    auto targets = m_targets;
+    for (auto edit = edits.cbegin(); edit != edits.cend(); ++edit) {
+        const int row = edit.key();
+        if (m_sessions.at(row).link)
+            return tr("请先断开要修改的连接。");
+        targets[row].host = edit->host;
+        targets[row].port = edit->port;
+    }
+    if (const auto problem = normalizeTcpTargets(targets); !problem.isEmpty())
+        return problem;
+
+    const auto previous = std::exchange(m_targets, std::move(targets));
+    for (auto edit = edits.cbegin(); edit != edits.cend(); ++edit) {
+        const int row = edit.key();
+        if (!(previous.at(row) == m_targets.at(row))) {
+            m_sessions[row].error.clear();
+            refreshConnectionUi(row);
+        }
+    }
+    return {};
+}
+
+bool TcpConfigCardWidget::isServer() const { return !isGroup() && m_mode->currentIndex() == 1; }
+
+void TcpConfigCardWidget::refreshConnectionUi(int row)
+{
+    if (isGroup()) {
+        const auto connected = std::count_if(m_sessions.cbegin(), m_sessions.cend(),
+                                             [](const Session &session) { return session.link && session.link->isConnected(); });
+        setConnectedUi(connected > 0, tr("已连接 %1/%2").arg(connected).arg(m_targets.size()));
+        m_connect->setText(tr("连接管理…"));
+        m_parser->setEnabled(std::none_of(m_sessions.cbegin(), m_sessions.cend(),
+                                          [](const Session &session) { return session.link; }));
+    } else {
+        const auto &session = m_sessions.first();
+        const auto state = connectionState(0);
+        if (state == State::Connected) {
+            setConnectedUi(true, session.link->description());
+        } else if (state == State::Connecting) {
+            setConnectedUi(false, tr("连接中..."));
+            m_connect->setText(tr("取消"));
+        } else {
+            setConnectedUi(false, state == State::Failed ? tr("连接失败") : tr("未连接"), session.error);
+        }
+        setFieldsEnabled(!session.link);
+    }
+    emit connectionChanged(row);
+}
+
+void TcpConfigCardWidget::endpointChanged()
+{
+    if (!isGroup() && !currentLink() && !m_sessions.first().error.isEmpty()) {
+        m_sessions.first().error.clear();
+        refreshConnectionUi(0);
+    }
 }
 
 void TcpConfigCardWidget::setFieldsEnabled(bool enabled)
@@ -568,70 +688,123 @@ void TcpConfigCardWidget::setFieldsEnabled(bool enabled)
     }
 }
 
-void TcpConfigCardWidget::dropLink()
+void TcpConfigCardWidget::dropLink(int row)
 {
-    if (!m_link) {
+    Link *link = std::exchange(m_sessions[row].link, nullptr);
+    if (!link) {
         return;
     }
-    m_link->close();
+    link->close();
     if (context()) {
-        context()->hub()->removeLink(m_link);
+        context()->hub()->removeLink(link);
+        if (isGroup())
+            context()->modbusPoller()->removeLinkCard(link);
     }
-    delete m_link;
-    m_link = nullptr;
-    updatePolling();
+    delete link;
+    if (!isGroup())
+        updatePolling();
 }
 
 void TcpConfigCardWidget::toggleConnection()
 {
-    if (m_link) {
-        // Disconnect, or cancel a pending connection attempt.
-        dropLink();
-        setConnectedUi(false, tr("未连接"));
-        setFieldsEnabled(true);
+    if (isGroup()) {
+        if (!m_manager)
+            m_manager = openTcpConnectionsDialog(this);
+    } else if (currentLink())
+        disconnectEndpoint(0);
+    else
+        connectEndpoint(0);
+}
+
+void TcpConfigCardWidget::disconnectEndpoint(int row)
+{
+    if (m_sessions.at(row).link)
+        finishDisconnect(row, {});
+}
+
+void TcpConfigCardWidget::finishDisconnect(int row, const QString &error)
+{
+    dropLink(row);
+    m_sessions[row].error = error;
+    refreshConnectionUi(row);
+}
+
+void TcpConfigCardWidget::connectEndpoint(int row)
+{
+    if (!isLive() || m_sessions.at(row).link)
+        return;
+
+    const bool reportError = !isGroup();
+    const bool server = isServer();
+    const auto target = isGroup() ? m_targets.at(row) : TcpTarget{{}, m_host->text().trimmed(), m_port->value()};
+    if (!server && target.host.isEmpty()) {
+        const auto problem = tr("TCP 参数无效: 请填写服务器地址");
+        notifyError(tr("TCP 错误"), problem);
+        finishDisconnect(row, problem);
         return;
     }
-    const bool server = m_mode->currentIndex() == 1;
-    Link *link = server ? static_cast<Link *>(new TcpServerLink(this)) : new TcpClientLink(this);
-    if (!configureParser(link)) {
+    // Bindings and commands keep using the project's endpoint after an operator edits the address.
+    auto *link = server ? static_cast<Link *>(new TcpServerLink(this))
+                        : new TcpClientLink(this, isGroup() ? configuredEndpoint(row) : QString());
+    QString problem;
+    if (!configureParser(link, &problem)) {
         delete link;
+        if (reportError)
+            notifyError(tr("解析模式无效"), problem);
+        finishDisconnect(row, problem);
         return;
     }
-    m_link = link;
+
+    m_sessions[row] = Session{link, {}};
     context()->hub()->addLink(link, property("fhmiWidgetId").toString());
-    updatePolling();
-    connect(link, &Link::connectedChanged, this, [this, link](bool connected) {
-        setConnectedUi(connected, connected ? link->description() : tr("未连接"));
-        if (!connected && m_link == link && qobject_cast<TcpClientLink *>(link)) {
-            // A client that lost its device is done; the next click connects afresh.
-            QTimer::singleShot(0, this, [this, link]() {
-                if (m_link == link) {
-                    dropLink();
-                    setFieldsEnabled(true);
-                }
-            });
+    if (isGroup())
+        context()->modbusPoller()->setLinkCard(link, link, pollingSettings());
+    else
+        updatePolling();
+    const auto finishClient = [this, row, client = QPointer(qobject_cast<TcpClientLink *>(link))] {
+        if (!client)
+            return;
+        // QTcpSocket may still be handling the error or about to emit disconnected().
+        QTimer::singleShot(0, this, [this, row, client] {
+            if (client && m_sessions.at(row).link == client && !client->isConnecting() && !client->isConnected()) {
+                const auto error = connectionError(row);
+                finishDisconnect(row, error.isEmpty() ? tr("远端已断开") : error);
+            }
+        });
+    };
+    connect(link, &Link::connectedChanged, this, [this, row, link, finishClient](bool connected) {
+        if (m_sessions.at(row).link != link)
+            return;
+        if (!connected) {
+            finishClient();
+            return;
+        }
+        m_sessions[row].error.clear();
+        refreshConnectionUi(row);
+    });
+    connect(link, &Link::errorOccurred, this, [this, row, link, reportError, finishClient](const QString &message) {
+        if (m_sessions.at(row).link != link)
+            return;
+        if (reportError || link->isConnected())
+            notifyError(tr("TCP 错误"), message);
+        if (!link->isConnected()) {
+            m_sessions[row].error = message;
+            finishClient();
         }
     });
-    connect(link, &Link::errorOccurred, this, [this](const QString &message) {
-        notifyError(tr("TCP 错误"), message);
-    });
-    setFieldsEnabled(false);
-    const quint16 port = quint16(m_port->value());
+    refreshConnectionUi(row);
     if (server) {
         auto *serverLink = static_cast<TcpServerLink *>(link);
         connect(serverLink, &TcpServerLink::clientCountChanged, this, [this, serverLink](int count) {
-            setConnectedUi(true, tr("%1 · %2 台设备").arg(serverLink->description()).arg(count));
+            if (currentLink() == serverLink)
+                setConnectedUi(true, tr("%1 · %2 台设备").arg(serverLink->description()).arg(count));
         });
-        QString error;
-        if (!serverLink->listen(m_host->text(), port, &error)) {
-            notifyError(tr("监听失败"), error);
-            dropLink();
-            setFieldsEnabled(true);
+        if (!serverLink->listen(target.host, quint16(target.port), &problem)) {
+            notifyError(tr("监听失败"), problem);
+            finishDisconnect(row, problem);
         }
     } else {
-        setConnectedUi(false, tr("连接中..."));
-        m_connect->setText(tr("取消"));
-        static_cast<TcpClientLink *>(link)->connectTo(m_host->text().trimmed(), port);
+        static_cast<TcpClientLink *>(link)->connectTo(target.host, quint16(target.port));
     }
 }
 

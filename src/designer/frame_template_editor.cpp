@@ -14,6 +14,7 @@
 #include "designer/transmit_frame_editor.h"
 #include "runtime/frame_bytes_view.h"
 #include "runtime/app_dialog.h"
+#include "runtime/field_help.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -441,6 +442,7 @@ class FrameTemplateEditor : public AppDialog
         auto *previewLabel = new FluentQt::BodyLabel(fhmi::tr("发送示例"), this);
         previewHeading->addWidget(previewLabel);
         previewHeading->addStretch();
+        previewHeading->addWidget(createFieldHelpButton(FieldHelpTopic::CommandInputs, this));
         previewLayout->addLayout(previewHeading);
         m_target = new FluentQt::CaptionLabel(this);
         m_target->setWordWrap(true);

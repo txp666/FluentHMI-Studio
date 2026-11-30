@@ -1,38 +1,34 @@
-# Studio v0.9 教程工程 / Tutorial projects
+# FluentHMI Studio 教程工程 / Tutorial projects
 
 [中文使用手册](../../docs/guide.zh.md) · [English user guide](../../docs/guide.en.md) · [UIDP 工程格式](../../docs/uidp-format.md)
 
-从 **17** 学完整收发过程。用 **17.10** 练同一连接混收和周期停止，用 **14–16** 练报警、分页和控件风格。打开工程后进入「预览运行」。TCP 例程先连接服务端，再连接客户端。示例文档每课给出预期读数和报文。
+第一次请打开 [17 数据收发与帧模板](17-数据收发与帧模板.uidp)。进入「预览运行」，点「运行预览」，先连右侧设备再连左侧上位机。点「发送转速」并确认，右侧应显示 `1500 rpm`。点「回送设备反馈」并确认，左侧也应显示 `1500 rpm`，曲线增加一个点。
 
-Start with **17** for a command and feedback round trip. Use **17.10** for mixed frames and periodic stopping, or **14–16** for alarms, pages, and styles. Start Preview after opening a project. Connect the TCP server before the client. Each lab lists its expected readings or bytes.
+Start with [Lesson 17](17-数据收发与帧模板.uidp). Choose **Preview → Run preview**, then connect the device on the right and the HMI on the left. Click **发送转速** (Send speed) and confirm to see `1500 rpm` on the right. Click **回送设备反馈** (Return device feedback) and confirm to see the same speed and a new chart point on the left. The supplied Series 17 projects have Chinese canvas labels. Lesson 13 also has a separate [English S7 project](13-S7-PLC-Monitor-en.uidp).
 
 ## 17 系列 / Series 17
 
 [中文分步实训](../../docs/tutorials/17-frame-io.zh.md) · [English lab instructions](../../docs/tutorials/17-frame-io.en.md)
 
-打开任意 17 系列工程，按画布顶部的两步操作连接和发送。修改输入后查看对端读数，点运行预览工具栏的「工程数据监视」可核对工程数据点的来源和当前值。坏帧、拆包和主题对照样例会标明使用固定值。
+17–17.11 可在一台电脑练习，使用本机回环、虚拟串口或虚拟 CAN。17.12 需要 MQTT Broker，两张卡应使用同一个 Broker。每个工程的画布顶部有连接与发送步骤。
 
-Open a Series 17 project and follow the two steps on its canvas. After changing an input and sending, use **Project data monitor** in the preview toolbar to inspect current values and sources. Fixed samples are labelled for fault, frame reassembly, or topic comparison exercises.
+Labs 17 through 17.11 run on one computer using loopback, virtual serial, or virtual CAN. Lesson 17.12 needs an MQTT broker, which you can run locally or reach over the network. Set both cards to the same broker.
 
-| 工程 / Project | 练习 / What to verify |
+| 工程 / Project | 可以观察到什么 / What to look for |
 | --- | --- |
-| [17 数据收发与帧模板](17-数据收发与帧模板.uidp) | TCP、同一模板收发、必填字段、回车和按钮、设备反馈与记录 / Shared HEX template, Enter and button sends, feedback and history |
-| [17.1 文本键值与 CSV](17.1-文本键值与CSV.uidp) | CRLF、键值、CSV、双周期 / Text, CSV, two independent intervals |
-| [17.2 UDP 嵌套 JSON](17.2-UDP嵌套JSON.uidp) | UDP、嵌套对象、数组、布尔 / UDP, objects, arrays, Boolean values |
-| [17.3 固定长度与 CRC8](17.3-固定长度与CRC8.uidp) | 固定长度、混合端序、校验验证 / Fixed length, mixed byte order, CRC8 |
-| [17.4 帧尾分帧与异或](17.4-帧尾分帧与异或.uidp) | 帧尾、异或、ASCII 与 HEX 字段 / Footer, XOR, ASCII and HEX fields |
-| [17.5 双字节长度与 CCITT](17.5-双字节长度与CCITT.uidp) | 两字节整帧长度、混合类型、CRC16-CCITT / Two-byte total length, mixed types, CCITT |
-| [17.6 Modbus 混合寄存器](17.6-Modbus混合寄存器.uidp) | 四区轮询、FC05／06／16、寄存器范围 / Four areas, FC05, FC06, and FC16, register ranges |
-| [17.7 CAN 经典帧与 FD 信号](17.7-CAN经典帧与FD信号.uidp) | 改转速、压力并回环到工程数据点，练标准帧、FD+BRS 和 RTR / Editable speed and pressure, loopback, FD and RTR · [位图实训](../../docs/tutorials/can-bit-map.zh.md) / [Bit-map tutorial](../../docs/tutorials/can-bit-map.en.md) |
-| [17.8 空闲分帧与和校验](17.8-空闲分帧与和校验.uidp) | 空闲分帧、和校验、默认字段 / Idle gap, sum checksum, field defaults |
-| [17.9 同连接多种 HEX 帧](17.9-同连接多种HEX帧.uidp) | 修改数据后按命令字发送，核对独立读数与拆包 / Editable values per command, separate readings, frame reassembly |
-| [17.10 同连接多接收模板](17.10-同连接多接收模板.uidp) | 三模板混发、周期读取四项输入、全局取值、坏帧恢复 / Three layouts, four live inputs, shared data points, frame recovery |
-| [17.11 串口收发与数据发送卡](17.11-串口收发与数据发送卡.uidp) | 虚拟串口 A/B、按字段或载荷发送、周期内改值 / Virtual serial A/B, field or payload entry, live updates during a task |
-| [17.12 MQTT 发布订阅与主题取值](17.12-MQTT发布订阅与主题取值.uidp) | QoS 1、主题与相同键、当前工程值 / QoS 1, topic selection, current project values |
-
-17–17.11 可用本机回环、内置虚拟串口或虚拟 CAN。17.12 预设公共 MQTT Broker，可以换成已有的本地 Broker。两张卡需使用同一 Broker。
-
-Labs 17 to 17.11 use loopback or the built-in virtual links. Lab 17.12 uses a public MQTT broker. You can set both cards to the same local broker.
+| [17 数据收发与帧模板](17-数据收发与帧模板.uidp) | 转速从输入框发到设备，再从设备回到曲线 / Send one speed and plot the returned value |
+| [17.1 文本键值与 CSV](17.1-文本键值与CSV.uidp) | 从同一组输入发键值报文或 CSV，分别启动和停止周期 / Send text or CSV from the same inputs and stop the two cycles independently |
+| [17.2 UDP 嵌套 JSON](17.2-UDP嵌套JSON.uidp) | 从对象和数组读出转速、温度与就绪状态 / Read speed, temperature, and a Boolean from nested JSON |
+| [17.3 固定长度与 CRC8](17.3-固定长度与CRC8.uidp) | 读取混合端序字段，改一个校验字节观察错误 / Decode mixed byte orders and change a checksum byte to see the error |
+| [17.4 帧尾分帧与异或](17.4-帧尾分帧与异或.uidp) | 发短帧和长帧，观察额外字段何时更新 / Compare short and long frames and see when the extra field updates |
+| [17.5 双字节长度与 CCITT](17.5-双字节长度与CCITT.uidp) | 检查位置、比例和 20 字节整帧长度 / Read position and ratio and verify the 20-byte frame length |
+| [17.6 Modbus 混合寄存器](17.6-Modbus混合寄存器.uidp) | 写一项 Kp，再用 FC16 同时写三项，核对轮询回读 / Write Kp alone, then write three parameters with FC16 and check readback |
+| [17.7 CAN 经典帧与 FD 信号](17.7-CAN经典帧与FD信号.uidp) | 在虚拟 CAN 发送转速并看回环，也可试 FD 与远程帧 / Send a speed on Virtual CAN and inspect loopback, FD, and remote frames · [位图实训](../../docs/tutorials/can-bit-map.zh.md) / [Bit-map tutorial](../../docs/tutorials/can-bit-map.en.md) |
+| [17.8 空闲分帧与和校验](17.8-空闲分帧与和校验.uidp) | 发完采样，空闲约 150 ms 后检查读数 / Send a sample and see the reading after the 150 ms idle gap |
+| [17.9 同连接多种 HEX 帧](17.9-同连接多种HEX帧.uidp) | 选择命令字，观察对应读数更新 / Choose a command and watch the corresponding point update |
+| [17.10 同连接多接收模板](17.10-同连接多接收模板.uidp) | 同一连接上混发三种格式，观察三个独立读数 / Send three formats over one connection and check their separate readings |
+| [17.11 串口收发与数据发送卡](17.11-串口收发与数据发送卡.uidp) | A 端填序号 1 和采样 −100，B 端看到两项 / Send sequence 1 and sample −100 from virtual port A and read both on B |
+| [17.12 MQTT 发布订阅与主题取值](17.12-MQTT发布订阅与主题取值.uidp) | 两个主题含相同字段，按主题显示各自数据 / Read the same field independently from two topics |
 
 ## 设备与界面专题 / Device and interface labs
 
@@ -57,6 +53,7 @@ Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects t
 | [14 工程数据与报警](14-工程数据与报警.uidp) | 两路来源、表达式、低电量与历史 / Two sources, expressions, alarms, and history |
 | [15 分页与控件风格](15-分页与控件风格.uidp) | 四种分页导航、启动页、按钮和卡片 / Four navigation styles, the start page, buttons and cards |
 | [16 输入与状态筛选](16-输入与状态筛选.uidp) | 小数输入、选择器、枚举徽标、自定义时间 / Decimal inputs, selectors, badges, and time filters |
+| [冷却站温控联调 / Cooling station](../industrial/冷却站温控联调.uidp) | TCP 对端向客户端发送 `temp100=999,mode=42,fault=3` 加换行，核对黄色的 9.99 ℃ 和“自动” / Send this line with a newline from a TCP server on port 15463 to see 9.99 °C in yellow and 自动 (Auto) |
 
 ### 06–08 和 12 的本地输入 / Local inputs for 06–08 and 12
 

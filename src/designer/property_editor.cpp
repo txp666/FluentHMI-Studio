@@ -23,6 +23,7 @@
 #include "core/i18n.h"
 #include "core/protocol_parser.h"
 #include "core/project_logic.h"
+#include "core/tcp_targets.h"
 #include "core/value_text.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
@@ -3009,7 +3010,7 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
         } else if (name == QLatin1String("commandInputs")) {
             auto *edit = new FluentQt::PushButton(tr("编辑发送配置"), m_content);
             edit->setObjectName(QStringLiteral("editFrameTemplate"));
-            addRow(form, name, tr("发送配置"), edit);
+            addRow(form, name, tr("发送配置"), edit, QStringLiteral("command.inputs"));
             connect(edit, &QPushButton::clicked, this, &PropertyEditor::editFrameTemplate);
         } else if (!def->columns.isEmpty()) {
             const auto rows = itemValue(*def).toArray();
@@ -3238,13 +3239,15 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     const bool editingOptions = def.name == QLatin1String("options");
     const bool ranges = def.name == u"colorRanges";
     const bool recordColumns = def.name == QLatin1String("recordColumns");
+    const bool tcpTargets = def.name == u"tcpTargets";
+    const int defaultPort = tcpTargets ? item->propertyValue(QStringLiteral("defaultPort")).toInt(8080) : 0;
     const bool pointColumns = recordColumns &&
                               item->propertyValue(QStringLiteral("recordSource")).toString() == QLatin1String("points");
     const auto pointFields = pointColumns ? dataPointNames(m_project) + QStringList{QStringLiteral("@time")} : QStringList{};
     const int previousIndex = editingOptions ? item->propertyValue(QStringLiteral("currentIndex")).toInt() : -1;
     auto *dialog = new AppDialog(translated(def.label), window());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setPreferredSize(QSize(560, 430));
+    dialog->setPreferredSize(tcpTargets ? QSize(620, 650) : QSize(560, 430));
     auto *table = new FluentQt::TableWidget(dialog);
     table->setObjectName(def.name + QStringLiteral("Rows"));
     if (ranges) {
@@ -3252,7 +3255,12 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         hint->setWordWrap(true);
         dialog->viewLayout()->addWidget(hint);
     }
-    configureTablePanel(table);
+    if (tcpTargets) {
+        auto *hint = new FluentQt::BodyLabel(tr("留空时，卡片使用单连接模式。"), dialog);
+        hint->setWordWrap(true);
+        dialog->viewLayout()->addWidget(hint);
+    }
+    configureTablePanel(table, tcpTargets ? 32 : 38);
     table->setColumnCount(def.columns.size());
     QStringList labels;
     for (const auto &column : def.columns)
@@ -3308,18 +3316,106 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
             }
         });
     }
+    const auto readRows = [table, columns = def.columns, tcpTargets] {
+        QJsonArray rows;
+        for (int row = 0; row < table->rowCount(); ++row) {
+            QJsonObject values;
+            for (int column = 0; column < columns.size(); ++column) {
+                const auto &name = columns.at(column).first;
+                const auto value = table->item(row, column)->text().trimmed();
+                values.insert(name, tcpTargets && name == u"port" ? QJsonValue(value.toInt()) : QJsonValue(value));
+            }
+            rows.append(values);
+        }
+        return rows;
+    };
+    if (tcpTargets) {
+        auto *paste = new FluentQt::PushButton(tr("批量填地址…"), dialog);
+        paste->setObjectName(QStringLiteral("tcpBatchEndpoints"));
+        actions->addWidget(paste);
+        connect(paste, &QPushButton::clicked, dialog, [dialog, paste, table, add, readRows, defaultPort] {
+            auto *batch = new AppDialog(tr("批量填地址"), dialog);
+            batch->setObjectName(QStringLiteral("tcpBatchEndpointDialog"));
+            batch->setAttribute(Qt::WA_DeleteOnClose);
+            batch->setPreferredSize(QSize(488, 510));
+            // Fluent overlays may both be parented to the window.
+            paste->setEnabled(false);
+            connect(batch, &QDialog::finished, paste, [paste] { paste->setEnabled(true); });
+            connect(dialog, &QDialog::finished, batch, &QDialog::reject);
+            connect(dialog, &QObject::destroyed, batch, [batch] {
+                batch->hide();
+                batch->deleteLater();
+            });
+            auto *hint = new FluentQt::BodyLabel(tr("每行填写一个主机名或 IP 地址。"), batch);
+            hint->setWordWrap(true);
+            batch->viewLayout()->addWidget(hint);
+            auto *addresses = new FluentQt::PlainTextEdit(batch);
+            addresses->setObjectName(QStringLiteral("tcpBatchAddresses"));
+            addresses->setAccessibleName(tr("地址"));
+            batch->viewLayout()->addWidget(addresses, 1);
+
+            auto *port = new FluentQt::SpinBox(batch);
+            port->setObjectName(QStringLiteral("tcpBatchPort"));
+            port->setRange(1, 65535);
+            port->setValue(defaultPort);
+            auto *label = new FluentQt::BodyLabel(tr("统一端口"), batch);
+            label->setBuddy(port);
+            auto *portRow = new QHBoxLayout;
+            portRow->setSpacing(12);
+            portRow->addWidget(label, 0, Qt::AlignVCenter);
+            portRow->addWidget(port, 1, Qt::AlignVCenter);
+            batch->viewLayout()->addLayout(portRow);
+            auto *problem = newProblemLabel(batch);
+            problem->hide();
+            batch->viewLayout()->addWidget(problem);
+
+            batch->setValidator([addresses, port, add, readRows, table = QPointer(table), problem] {
+                if (!table)
+                    return false;
+                auto combined = readRows();
+                const int first = table->rowCount();
+                for (const auto &line : addresses->toPlainText().split(u'\n')) {
+                    const auto host = line.trimmed();
+                    if (!host.isEmpty())
+                        combined.append(QJsonObject{{"host", host}, {"port", port->value()}});
+                }
+                QString error;
+                if (combined.size() == first)
+                    error = tr("请先填写地址。");
+                else
+                    parseTcpTargets(combined, &error);
+                if (!error.isEmpty()) {
+                    problem->setProblem(error);
+                    problem->show();
+                    return false;
+                }
+                for (int row = first; row < combined.size(); ++row)
+                    add(combined.at(row).toObject(), -1);
+                table->setCurrentCell(first, 1);
+                table->scrollTo(table->currentIndex());
+                return true;
+            });
+            batch->open();
+            addresses->setFocus();
+        });
+    }
     dialog->viewLayout()->addLayout(actions);
     auto *problem = newProblemLabel(dialog);
     problem->hide();
     dialog->viewLayout()->addWidget(problem);
-    const QJsonObject defaults = ranges ? QJsonObject{{"color", "#008040"}} : QJsonObject{};
-    connect(append, &QPushButton::clicked, dialog, [table, add, defaults] {
+    QJsonObject defaults;
+    if (ranges)
+        defaults.insert(QStringLiteral("color"), QStringLiteral("#008040"));
+    if (tcpTargets)
+        defaults.insert(QStringLiteral("port"), defaultPort);
+    connect(append, &QPushButton::clicked, dialog, [table, add, defaults, tcpTargets] {
         add(defaults, -1);
         const int row = table->rowCount() - 1;
         table->doItemsLayout();
-        table->setCurrentCell(row, 0);
+        const int column = tcpTargets ? 1 : 0;
+        table->setCurrentCell(row, column);
         table->scrollTo(table->currentIndex());
-        table->editItem(table->item(row, 0));
+        table->editItem(table->item(row, column));
     });
     connect(remove, &QPushButton::clicked, dialog, [table] {
         if (table->currentRow() >= 0)
@@ -3338,20 +3434,13 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     };
     connect(up, &QPushButton::clicked, dialog, [move] { move(-1); });
     connect(down, &QPushButton::clicked, dialog, [move] { move(1); });
-    const auto readRows = [table, columns = def.columns] {
-        QJsonArray rows;
-        for (int row = 0; row < table->rowCount(); ++row) {
-            QJsonObject values;
-            for (int column = 0; column < columns.size(); ++column)
-                values.insert(columns.at(column).first, table->item(row, column)->text().trimmed());
-            rows.append(values);
-        }
-        return rows;
-    };
-    dialog->setValidator([table, problem, pointFields, ranges, readRows] {
-        if (ranges) {
+    dialog->setValidator([table, problem, pointFields, ranges, tcpTargets, readRows] {
+        if (ranges || tcpTargets) {
             QString error;
-            parseColorRanges(readRows(), &error);
+            if (tcpTargets)
+                parseTcpTargets(readRows(), &error);
+            else
+                parseColorRanges(readRows(), &error);
             problem->setProblem(error);
             problem->setVisible(!error.isEmpty());
             return error.isEmpty();
@@ -3378,7 +3467,10 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         }
         if (editingOptions)
             item->setPropertyValue(QStringLiteral("currentIndex"), std::max(0, selected));
-        commitProperty(def.name, readRows());
+        const auto rows = readRows();
+        if (auto *edit = qobject_cast<QPushButton *>(m_rows.value(def.name).second))
+            edit->setText(tr("编辑（%1 项）").arg(rows.size()));
+        commitProperty(def.name, rows);
     });
     dialog->open();
 }

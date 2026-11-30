@@ -33,6 +33,16 @@ constexpr int TestTimeoutMs = 15000;
 
 const QString ProviderKey = QStringLiteral("ai/provider");
 
+QString completionText(const QByteArray &body)
+{
+    const auto choices = QJsonDocument::fromJson(body).object().value(QStringLiteral("choices")).toArray();
+    if (choices.isEmpty())
+        return {};
+    const auto choice = choices.first().toObject();
+    const auto message = choice.value(QStringLiteral("message")).toObject().value(QStringLiteral("content")).toString();
+    return message.isEmpty() ? choice.value(QStringLiteral("text")).toString() : message;
+}
+
 QString providerKeyPath(const QString &provider, const QString &field)
 {
     return QStringLiteral("ai/%1/%2").arg(provider, field);
@@ -1216,24 +1226,9 @@ void AiService::sendChat(const AiConfig &config, const QList<AiChatMessage> &mes
         }
 
         if (!m_sawSseData && m_accumulatedText.isEmpty()) {
-            const QJsonDocument doc = QJsonDocument::fromJson(m_rawResponse);
-            if (doc.isObject()) {
-                const QJsonArray choices = doc.object().value(QStringLiteral("choices")).toArray();
-                if (!choices.isEmpty()) {
-                    const QJsonObject choice = choices.first().toObject();
-                    QString content = choice.value(QStringLiteral("message"))
-                                          .toObject()
-                                          .value(QStringLiteral("content"))
-                                          .toString();
-                    if (content.isEmpty()) {
-                        content = choice.value(QStringLiteral("text")).toString();
-                    }
-                    if (!content.isEmpty()) {
-                        m_accumulatedText = content;
-                        emit chunkReceived(content);
-                    }
-                }
-            }
+            m_accumulatedText = completionText(m_rawResponse);
+            if (!m_accumulatedText.isEmpty())
+                emit chunkReceived(m_accumulatedText);
         }
         emit finished(m_accumulatedText);
     });
@@ -1328,6 +1323,10 @@ void AiService::testConnection(const AiConfig &config)
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             emit testFinished(false, formatReplyError(reply, body));
+            return;
+        }
+        if (completionText(body).trimmed().isEmpty()) {
+            emit testFinished(false, tr("接口未返回有效的模型回复，请检查接口地址和模型。"));
             return;
         }
         emit testFinished(true, tr("连接成功（模型：%1）").arg(model));

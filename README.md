@@ -5,31 +5,33 @@
   <p align="center"><a href="README_zh.md">简体中文</a> · <a href="docs/guide.en.md">User guide</a> · <a href="https://hmi.modusignal.cn/">Website</a> · <a href="https://github.com/txp666/FluentHMI-Studio/releases">Downloads</a></p>
 </p>
 
-Build a device interface by dragging widgets onto a canvas. Connect serial, TCP, UDP, MQTT, CAN / CAN FD, Modbus, or classic S7 devices, bind readings to displays and charts, and configure commands. Preview and exported applications share the runtime. Export includes the project and its assets, so the target machine can run it without a compiler.
-
-**Studio v0.10.0** adds a built-in AI assistant for editing projects. Indicators, badges, and choice controls can share a visual enum table. Numeric cards, gauges, and progress bars can change color at the same thresholds. [Release notes](docs/release-notes/v0.10.0.md#english) · [Project format and compatibility](docs/uidp-format.md#从旧版升级)
+Drag a display onto the canvas, bind it to a device reading, and add a button to send a command. Studio supports serial, TCP, UDP, MQTT, CAN / CAN FD, Modbus, and classic S7. Run the project in Preview, then export a standalone desktop app with the same controls and connections.
 
 ## Get started
 
-1. Install Studio for Windows x64, macOS universal, or Linux x64/arm64. [Installation](docs/build.en.md#install)
-2. Open [17 Data I/O and frame templates](examples/tutorials/17-数据收发与帧模板.uidp). Start Preview, connect the simulated device on the right first, then connect the HMI on the left.
-3. Send a target speed and return feedback. Check the received value, chart, and record table. The [walkthrough](docs/tutorials/17-frame-io.en.md#17-share-one-frame-template) gives the exact bytes to expect and explains how to recreate the project.
+[v0.10.1 release notes](docs/release-notes/v0.10.1.md#english)
 
-To try several layouts on one link, open [17.10 Mixed receive templates](examples/tutorials/17.10-同连接多接收模板.uidp). Use the mixed-send button, change the input during periodic sending, and stop it from the task list.
+Install Studio for Windows x64, macOS universal, or Linux x64/arm64. The package includes the examples. [Installation](docs/build.en.md#install)
 
-![English preview of lesson 17.10 with both TCP cards connected and three decoded readings](docs/images/v0.9/17.10-preview-en.png)
+1. Open [Lesson 17](examples/tutorials/17-数据收发与帧模板.uidp). Choose **Preview → Run preview**, then connect the simulated device on the right and the HMI on the left.
+2. Use the speed input on the left and click **发送转速** (Send speed). Confirm. The simulated device should read `1500 rpm`.
+3. Click **回送设备反馈** (Return device feedback) and confirm. The HMI should show `1500 rpm` and plot it. These two button labels are part of the Chinese example project. [Step-by-step guide](docs/guide.en.md#first-run)
+
+![Lesson 17 after sending a target speed and reading it back. Both TCP cards are connected and both displays read 1500 rpm.](docs/images/v0.10.1/17-preview-en.png)
 
 ## Learn and configure
 
+Open **Help** in Studio's sidebar or press **F1**. [Help window](docs/images/v0.10.1/help-en.png)
+
 | I want to | Start here |
 | --- | --- |
-| Build a project from scratch and troubleshoot packets | [User guide](docs/guide.en.md) |
-| Practice sending, receiving, and frame formats | [Series 17 labs](docs/tutorials/17-frame-io.en.md) · [All example projects](examples/tutorials/README.md) |
-| Use CAN with a DBC or a physical adapter | [CAN bit-map tutorial](docs/tutorials/can-bit-map.en.md) · [CAN reference](docs/uidp/can.md) · [Adapter drivers](docs/build.en.md#can-adapters) |
-| Read a PLC or write consecutive registers | [Modbus](docs/uidp/connections.md#modbus-主站与从站) · [Classic S7](docs/s7.md) · [S7 tutorial](docs/tutorials/13-s7-plc.en.md) |
-| Configure points, alarms, and historical reports | [Project data and alarms](docs/guide.en.md#project-data-and-alarms) |
-| Check exact UIDP properties and types | [Project format](docs/uidp-format.md) · [Generated widget reference](docs/uidp-widgets.md) |
-| Install, export, update, or package Studio | [Deployment and build guide](docs/build.en.md) · [Architecture](docs/architecture.md) |
+| Design my first screen and connect a device | [Start a blank project](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Choose a connection](docs/guide.en.md#connections-and-routing) |
+| Connect several TCP devices or change an address on site | [Set up a multi-device TCP card](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) |
+| Display a reading, send from a combo box, or share state codes | [Bind a reading](docs/guide.en.md#bind-a-device-reading) · [Send from controls](docs/guide.en.md#commands-confirmation-and-periodic-tasks) · [Colors and indicators](docs/guide.en.md#pages-and-widget-appearance) |
+| Set alarms or find a missing reading | [Data and alarms](docs/guide.en.md#project-data-and-alarms) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
+| Practice on a simulator or use a real adapter | [All examples](examples/tutorials/README.md) · [Frames and Modbus labs](docs/tutorials/17-frame-io.en.md) · [S7 tutorial](docs/tutorials/13-s7-plc.en.md) · [CAN signals](docs/tutorials/can-bit-map.en.md) · [Adapter drivers](docs/build.en.md#can-adapters) |
+| Export for another computer or update Studio | [Deployment guide](docs/build.en.md) · [Release notes](https://github.com/txp666/FluentHMI-Studio/releases) |
+| Edit the project JSON or build Studio | [UIDP format](docs/uidp-format.md) · [Widget properties](docs/uidp-widgets.md) · [Architecture](docs/architecture.md) |
 
 ## Widget gallery
 
@@ -41,7 +43,9 @@ Inputs, readouts, charting, communication cards, and page containers support lig
 
 ## Build a UIDP project with an assistant
 
-A `.uidp` is a UTF-8 JSON file. Give an assistant the project template, the device protocol, and a real message sample. The project reference covers exact property names and enumerations.
+In **Settings → AI Assistant**, select and test your model. Then open the assistant in **Design**, give it a sample device message, review its proposed changes, and click **Apply to project**. [Built-in assistant guide](docs/guide.en.md#edit-a-project-with-the-ai-assistant)
+
+For an external assistant, provide the device protocol, a sample message, and the UIDP reference. A `.uidp` is an editable UTF-8 JSON file.
 
 ```text
 https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.md
@@ -53,7 +57,7 @@ Check a generated file with `FluentHMIRuntime monitor.uidp --check`, then open i
 
 ## Related tools and project compatibility
 
-FluentHMI Studio is built on [FluentQtWidgets](https://github.com/txp666/FluentQtWidgets). Studio copies a native runner when exporting. [PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer) can export editable Python source or build with Nuitka. The tools exchange projects for the features they share. V0.9 frame templates and periodic configuration require the matching Studio runtime even though the format remains 1.3.
+FluentHMI Studio uses FluentQtWidgets and exports a native runtime. PyQt UI Designer exports editable Python source or builds with Nuitka. Projects using features common to both tools can be exchanged. For Studio-specific features, distribute the app with the runtime produced by Studio's export. [FluentQtWidgets](https://github.com/txp666/FluentQtWidgets) · [PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer)
 
 [modusignal's Custom Device](https://modusignal.cn/#custom) runs supported projects in a browser. It uses Web Serial for serial devices and WebSocket endpoints for network connections. [FluentPLC Simulator](https://github.com/txp666/FluentPLC-Simulator) provides a separate classic S7 server for local testing.
 

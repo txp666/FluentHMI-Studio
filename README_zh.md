@@ -5,31 +5,33 @@
   <p align="center"><a href="README.md">English</a> · <a href="docs/guide.zh.md">使用手册</a> · <a href="https://hmi.modusignal.cn/">官网</a> · <a href="https://github.com/txp666/FluentHMI-Studio/releases">下载</a></p>
 </p>
 
-拖放控件搭建设备界面，连接串口、TCP、UDP、MQTT、CAN / CAN FD、Modbus 或经典 S7。把设备读数绑定到显示、实时曲线或报警，为按钮和输入控件配置协议下发。预览和独立应用共用运行逻辑，导出会打包运行器及工程资源，可在目标电脑直接运行。
-
-**Studio v0.10.0** 加入可协助编辑工程的 AI 助手。小灯、状态徽标和下拉框可共用一张可视化枚举表，数值卡、仪表和进度条可按相同的阈值变色。[更新说明](docs/release-notes/v0.10.0.md) · [工程格式与兼容性](docs/uidp-format.md#从旧版升级)
+把显示控件拖到画布，绑定设备读数，再加一个按钮发送命令。Studio 支持串口、TCP、UDP、MQTT、CAN / CAN FD、Modbus 和经典 S7。可以在本机预览，再把同一套界面和通信配置导出为独立桌面应用。
 
 ## 第一次运行
 
-1. 选择 Windows x64、macOS 通用版或 Linux x64/arm64 安装包。[安装与平台要求](docs/build.zh.md#安装)
-2. 打开 [17 数据收发与帧模板](examples/tutorials/17-数据收发与帧模板.uidp) 并运行预览，先连接右侧模拟设备，再连接左侧上位机。
-3. 发送目标转速并回送设备反馈，检查读数、曲线和记录表。[分步实训](docs/tutorials/17-frame-io.zh.md#17-入门共用一份帧模板) 提供预期报文和从空工程复做的步骤。
+[v0.10.1 更新说明](docs/release-notes/v0.10.1.md)
 
-想体验同一连接混收，可以打开 [17.10 同连接多接收模板](examples/tutorials/17.10-同连接多接收模板.uidp)。启动周期混发，运行中修改转速，再在「周期任务」中停止。
+选择 Windows x64、macOS 通用版或 Linux x64/arm64 安装包。示例工程随包提供。[安装与平台要求](docs/build.zh.md#安装)
 
-![v0.9 运行预览中连接两张 TCP 卡并显示 17.10 的三种帧解析结果](docs/images/v0.9/17.10-preview.png)
+1. 打开 [17 数据收发与帧模板](examples/tutorials/17-数据收发与帧模板.uidp)，进入「预览运行」并点「运行预览」。先连接右侧模拟设备，再连接左侧上位机。
+2. 左侧转速用 `1500`，点「发送转速」并确认。右侧「设备收到的目标」应显示 `1500 rpm`。
+3. 点「回送设备反馈」并确认。左侧应显示 `1500 rpm`，曲线增加一个点。[分步使用手册](docs/guide.zh.md#第一次运行)
+
+![第 17 课完成发送和回读，两张 TCP 卡已连接，左右读数均为 1500 rpm。](docs/images/v0.10.1/17-preview-zh.png)
 
 ## 按任务查文档
 
+在 Studio 侧栏点「使用帮助」或按 F1，可直接查入门步骤。[帮助窗口](docs/images/v0.10.1/help-zh.png)
+
 | 任务 | 文档 |
 | --- | --- |
-| 从空白工程搭建收发链路并排错 | [使用手册](docs/guide.zh.md) |
-| 练习回车单发、多输入、周期发送和混收 | [17 系列实训](docs/tutorials/17-frame-io.zh.md) · [全部教程工程](examples/tutorials/README.md) |
-| 配置 CAN 卡、DBC、采样点和日志 | [CAN 位图实训](docs/tutorials/can-bit-map.zh.md) · [CAN 工程参考](docs/uidp/can.md) · [适配器与驱动](docs/build.zh.md#can-适配器) |
-| PLC 自动轮询、写寄存器和经典 S7 | [Modbus](docs/uidp/connections.md#modbus-主站与从站) · [S7 配置](docs/s7.md) · [模拟器教程](docs/tutorials/13-s7-plc.zh.md) |
-| 共用数据、报警、枚举与历史筛选 | [工程数据与报警](docs/guide.zh.md#工程数据与报警) |
-| 查 UIDP 字段、控件属性与默认值 | [工程格式](docs/uidp-format.md) · [生成的控件参考](docs/uidp-widgets.md) |
-| 安装、导出独立应用、更新或构建 | [安装与部署](docs/build.zh.md) · [软件架构](docs/architecture.md) |
+| 搭建第一个界面，连接设备 | [从空工程搭建](docs/guide.zh.md#从空工程搭建一条收发链路) · [选择连接](docs/guide.zh.md#配置连接与收发方向) |
+| 一张卡连多台 TCP 设备，现场换 IP | [配置设备与连接管理](docs/guide.zh.md#一张-tcp-卡连接多台设备) |
+| 显示读数、下拉选择发送或按状态着色 | [绑定读数](docs/guide.zh.md#把设备读数显示出来) · [控件下发](docs/guide.zh.md#发送确认与周期任务) · [区间颜色和指示灯](docs/guide.zh.md#分页导航与控件外观) |
+| 设置报警或查读数不刷新 | [工程数据与报警](docs/guide.zh.md#工程数据与报警) · [核对报文](docs/guide.zh.md#核对报文与排错) |
+| 用模拟设备练习或连接实际适配器 | [全部示例](examples/tutorials/README.md) · [帧格式与 Modbus](docs/tutorials/17-frame-io.zh.md) · [S7 实训](docs/tutorials/13-s7-plc.zh.md) · [CAN 信号](docs/tutorials/can-bit-map.zh.md) · [适配器驱动](docs/build.zh.md#can-适配器) |
+| 导出独立应用或升级 Studio | [安装与部署](docs/build.zh.md) · [发行说明](https://github.com/txp666/FluentHMI-Studio/releases) |
+| 编辑工程 JSON 或构建 Studio | [UIDP 工程格式](docs/uidp-format.md) · [控件属性](docs/uidp-widgets.md) · [软件架构](docs/architecture.md) |
 
 ## 控件一览
 
@@ -41,7 +43,9 @@
 
 ## 让 AI 辅助写工程
 
-`.uidp` 是 UTF-8 JSON。把工程模板、设备协议和一条真实数据交给 AI，可以生成可编辑的工程文件。属性名、枚举和默认值以工程格式与控件参考为准。
+在「设置 → AI 助手」配置模型并测试连接。回到「界面设计」，打开助手、提供一条样例报文，核对变更后点「应用到工程」。[内置助手的操作步骤](docs/guide.zh.md#用-ai-助手修改工程)
+
+也可以用外部助手生成工程。提供设备协议、样例报文和下面的 UIDP 格式地址。`.uidp` 是可编辑的 UTF-8 JSON 文件。
 
 ```text
 https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.md
@@ -53,7 +57,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## 相关工具与工程兼容
 
-Studio 基于 [FluentQtWidgets](https://github.com/txp666/FluentQtWidgets)，导出时随工程打包原生运行器。[PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer) 可导出 Python 源码或用 Nuitka 打包。两款工具可交换共同支持的工程。使用 v0.9 帧模板和周期配置的工程需要相应的 Studio 运行器。
+Studio 基于 FluentQtWidgets，导出时随工程打包原生运行器。PyQt UI Designer 可导出 Python 源码或用 Nuitka 打包。两款工具可交换共同支持的工程。使用 Studio 专有功能时，请将 Studio 导出的运行器随工程一起交付。[FluentQtWidgets](https://github.com/txp666/FluentQtWidgets) · [PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer)
 
 [modusignal 自定义设备](https://modusignal.cn/#custom) 可在浏览器运行支持的工程，串口走 Web Serial，网络连接使用 WebSocket 端点。[FluentPLC Simulator](https://github.com/txp666/FluentPLC-Simulator) 提供经典 S7 服务端，可用于本机联调。
 

@@ -35,7 +35,7 @@ Link::~Link() = default;
 
 std::shared_ptr<ModbusRequests> Link::requestsFor(const QString &endpoint)
 {
-    if (endpoint.isEmpty() || !addressedModbusReplies()) return m_modbusRequests;
+    if (endpoint.isEmpty() || endpoint == defaultEndpoint() || !addressedModbusReplies()) return m_modbusRequests;
     auto &requests = m_endpointRequests[endpoint];
     if (!requests) requests = std::make_shared<ModbusRequests>();
     return requests;
@@ -43,7 +43,7 @@ std::shared_ptr<ModbusRequests> Link::requestsFor(const QString &endpoint)
 
 ModbusMaster *Link::modbusMaster(const QString &endpoint)
 {
-    if (endpoint.isEmpty() || !addressedModbusReplies()) return m_modbusMaster;
+    if (endpoint.isEmpty() || endpoint == defaultEndpoint() || !addressedModbusReplies()) return m_modbusMaster;
     auto &master = m_endpointMasters[endpoint];
     if (!master) master = new ModbusMaster(this, endpoint);
     return master;
@@ -54,7 +54,7 @@ DataSource Link::dataSource(Parser *parser)
     auto *key = parser ? parser : m_parser.get();
     auto stream = m_streams.constFind(key);
     if (stream == m_streams.cend())
-        return dataSource(*m_streams.insert(key, {nextDataStream(), {}, deviceIdentity()}));
+        return dataSource(*m_streams.insert(key, {nextDataStream(), defaultEndpoint(), deviceIdentity()}));
     return dataSource(*stream);
 }
 
@@ -63,8 +63,9 @@ DataSource Link::dataSource(const Stream &stream) const
     return {m_connectionId, stream.id, stream.endpoint, textEncoding(), isCan(), false, stream.device, parsesModbus()};
 }
 
-DataSource Link::eventSource(const QString &endpoint) const
+DataSource Link::eventSource(const QString &requestedEndpoint) const
 {
+    const QString endpoint = requestedEndpoint.isEmpty() ? defaultEndpoint() : requestedEndpoint;
     if (!endpoint.isEmpty()) {
         for (const auto &stream : m_streams) {
             if (stream.endpoint == endpoint)
@@ -128,7 +129,7 @@ void Link::registerStream(Parser *parser, const QString &endpoint, const QString
 
 qint64 Link::writeTo(const QByteArray &bytes, const QString &endpoint)
 {
-    if (!endpoint.isEmpty()) {
+    if (!endpoint.isEmpty() && endpoint != defaultEndpoint()) {
         emit errorOccurred(tr("此连接没有可指定的子通道"), endpoint);
         return WriteFailureReported;
     }

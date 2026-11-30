@@ -1,5 +1,6 @@
 #include "runtime/app_dialog.h"
 
+#include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 
 #include <QtCore/QCoreApplication>
@@ -21,8 +22,19 @@ AppDialog::AppDialog(const QString &title, QWidget *parent) : FluentQt::MessageB
     yesButton()->setText(QCoreApplication::translate("fhmi", "确定"));
     yesButton()->setDefault(true);
 
-    // Keep the library's cancelButton name: its dialog stylesheet uses that selector.
-    cancelButton()->setText(QCoreApplication::translate("fhmi", "取消"));
+    // MessageBoxBase gives its plain Qt cancel button a separate stylesheet.
+    delete m_cancelButton;
+    m_cancelButton = new FluentQt::PushButton(QCoreApplication::translate("fhmi", "取消"), buttonGroup());
+    m_cancelButton->setObjectName(QStringLiteral("appDialogCancel"));
+    m_cancelButton->setAttribute(Qt::WA_LayoutUsesWidgetRect);
+    m_cancelButton->setAttribute(Qt::WA_MacShowFocusRect, false);
+    buttonLayout()->addWidget(m_cancelButton, 1, Qt::AlignVCenter);
+    connect(m_cancelButton, &QPushButton::clicked, this, [this] {
+        if (!isFinishing()) {
+            reject();
+            emit cancelSignal();
+        }
+    });
 
     hBoxLayout()->setContentsMargins(24, 24, 24, 24);
     // A form's minimum-size hint must not force the overlay beyond its host window.

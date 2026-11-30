@@ -1,8 +1,8 @@
 # Series 17 data and frame labs
 
-[简体中文](17-frame-io.zh.md) · [v0.9 user guide](../guide.en.md) · [Project files](../../examples/tutorials/README.md)
+[简体中文](17-frame-io.zh.md) · [User guide](../guide.en.md) · [Project files](../../examples/tutorials/README.md)
 
-Use Studio v0.9.1 or later with these UIDP 1.3 projects. Start with 17 for a complete command and readback round trip. Use 17.1–17.2 for text and JSON, 17.3–17.5 and 17.8 for binary framing, and 17.9–17.10 for mixed frames. Several project labels are in Chinese. A label or button's name in the project does not change the configured protocol.
+Start with 17 for a command and readback round trip. Use 17.1–17.2 for text and JSON, 17.3–17.5 and 17.8 for binary framing, and 17.9–17.10 for mixed frames. Labels saved inside the supplied projects are in Chinese. These instructions give the project’s button text where needed.
 
 For TCP exercises, start Preview and connect the simulated server on the right before the HMI client on the left. If a port is occupied, change both cards to the same free port before connecting. UDP exercises pair each card's destination with the other card's local port. Confirm a send when prompted.
 
@@ -10,7 +10,11 @@ Open the Preview page from the left sidebar and click **Run Preview**. Each proj
 
 ## 17 Share one frame template
 
-Open [17 Data I/O and frame templates](../../examples/tutorials/17-数据收发与帧模板.uidp). The TCP cards use `127.0.0.1:39172`. Under **Data and alarms → Frame templates**, inspect the speed template and paste `AA 55 03 10 DC 05 99 66 0D`.
+Open [17 Data I/O and frame templates](../../examples/tutorials/17-数据收发与帧模板.uidp). Start Preview and connect the right card, then the left card. Click **发送转速** (Send speed) and confirm. Click **回送设备反馈** (Return device feedback) on the right and confirm. The left display should show `1500 rpm`.
+
+![The Lesson 17 preview after a round trip, with both sides reading 1500 rpm.](../images/v0.10.1/17-preview-en.png)
+
+The two cards use `127.0.0.1:39172`. To inspect the frame, open **Data and alarms → Frame templates** and paste `AA 55 03 10 DC 05 99 66 0D` into the speed template preview.
 
 | Whole-frame bytes | HEX | Meaning |
 | --- | --- | --- |
@@ -153,3 +157,10 @@ Switch to **Bit map** in Parse preview. Click a bit in byte `4` or `5` to select
 3. Start A's 1000 ms feedback task. Change and publish the target to `2300`. The next feedback uses that value. Inspect and stop the job in **Periodic tasks**.
 
 This exercise sends its sample values to the public broker. You can set both cards to a broker you control to practice on a local network. [EMQX public broker](https://www.emqx.com/en/mqtt/public-mqtt5-broker)
+
+## Rebuild the lab from a blank project
+
+1. Add two TCP cards and give them distinct IDs. Set one to Client and one to Server. Use the same loopback address and port for both.
+2. Add a text input and a receive card. Set the input to send to the client with template `rpm={value}` and newline `\n`. Set the receive card to read from the server. Connect both cards and send `1500` with Enter.
+3. Add a numeric display and bind it to the server’s `rpm` key. To share the reading with a chart, save it as a project data point and bind both widgets to it.
+4. For binary frames, create a template in **Data and alarms → Frame templates**, validate a sample, then assign it to the receiver. Select the same template and a send field on the input, or use a button when sending several inputs.
