@@ -33,16 +33,12 @@ class LedWidget : public HmiWidget
     void bindingStatusChanged(BindingStatus status) override;
     void resizeEvent(QResizeEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void keyPressEvent(QKeyEvent *event) override;
 
   private:
     qreal lampDiameter() const;
     void updateLayoutGeometry();
     void updateBlinkTimer();
     void showEnumValue(const QVariant &value);
-    void activate();
 
     FluentQt::BodyLabel *m_label = nullptr;
     QTimer m_blinkTimer;
@@ -56,7 +52,6 @@ class LedWidget : public HmiWidget
     bool m_blinkVisible = true;
     bool m_on = true;
     bool m_known = true;
-    bool m_pressed = false;
 };
 
 class NumericDisplayWidget : public HmiWidget

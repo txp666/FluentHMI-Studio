@@ -11,8 +11,6 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QLocale>
 #include <QtCore/QtMath>
-#include <QtGui/QKeyEvent>
-#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QHBoxLayout>
@@ -121,9 +119,6 @@ LedWidget::LedWidget(const WidgetMeta &meta, QWidget *parent) : HmiWidget(meta, 
 
 void LedWidget::apply()
 {
-    const bool interactive = !prop("actions").toArray().isEmpty();
-    setFocusPolicy(interactive ? Qt::StrongFocus : Qt::NoFocus);
-    setCursor(interactive ? Qt::PointingHandCursor : Qt::ArrowCursor);
     m_multiState = usesMultiStateLed(properties());
     if (m_multiState) {
         m_entries = parseValueText(enumMapping(properties(), enumTables()));
@@ -161,51 +156,6 @@ void LedWidget::applyBoundValue(const QVariant &value, const BindingEntry &bindi
         bindingStatusChanged(bindingStatus());
     } else {
         update();
-    }
-}
-
-void LedWidget::activate()
-{
-    if (!context() || prop("actions").toArray().isEmpty())
-        return;
-    QVariant value;
-    if (bindingStatus() == BindingStatus::Live)
-        value = m_reading;
-    else if (!isBound())
-        value = m_multiState ? prop("stateValue").toVariant() : QVariant(m_on);
-    context()->runWidgetActions(this, QStringLiteral("click"), value);
-}
-
-void LedWidget::mousePressEvent(QMouseEvent *event)
-{
-    if (event->button() == Qt::LeftButton && context() && !prop("actions").toArray().isEmpty()) {
-        m_pressed = true;
-        event->accept();
-    } else {
-        HmiWidget::mousePressEvent(event);
-    }
-}
-
-void LedWidget::mouseReleaseEvent(QMouseEvent *event)
-{
-    if (event->button() == Qt::LeftButton && m_pressed) {
-        m_pressed = false;
-        if (rect().contains(event->position().toPoint()))
-            activate();
-        event->accept();
-    } else {
-        HmiWidget::mouseReleaseEvent(event);
-    }
-}
-
-void LedWidget::keyPressEvent(QKeyEvent *event)
-{
-    if (event->key() == Qt::Key_Space || event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-        if (!event->isAutoRepeat())
-            activate();
-        event->accept();
-    } else {
-        HmiWidget::keyPressEvent(event);
     }
 }
 

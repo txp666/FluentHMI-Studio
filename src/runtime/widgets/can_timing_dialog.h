@@ -9,7 +9,10 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
-class QTableWidget;
+
+namespace FluentQt {
+class TableWidget;
+}
 
 namespace fhmi {
 
@@ -31,7 +34,7 @@ class CanTimingDialog : public AppDialog
     QSpinBox *m_sjw = nullptr;
     QDoubleSpinBox *m_error = nullptr;
     QCheckBox *m_triple = nullptr;
-    QTableWidget *m_table = nullptr;
+    FluentQt::TableWidget *m_table = nullptr;
     QLabel *m_status = nullptr;
     QPushButton *m_copy = nullptr;
     QPushButton *m_apply = nullptr;

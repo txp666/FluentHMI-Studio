@@ -250,8 +250,7 @@ bool usesV14Features(const QJsonArray &widgets)
 {
     return !visitWidgets(widgets, [](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
-        return props.value(QStringLiteral("actions")).toArray().isEmpty() &&
-               props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
+        return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
                props.value(QStringLiteral("enumTable")).toString().isEmpty() &&
                !(widget.value(QStringLiteral("type")).toString() == u"LEDIndicator" && usesMultiStateLed(props));
     });
@@ -423,15 +422,15 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                     QString *error, bool allowExternal, bool checkSendTargets)
 {
     QHash<QString, QJsonObject> cards;
-    QSet<QString> inputs;
+    QHash<QString, QString> inputs;
     const auto projectPoints = dataPointNames(logic);
     const auto parameters = dataPointNames(logic, true);
     visitWidgets(widgets, [&](const QJsonObject &widget) {
         const QString type = widget.value(QStringLiteral("type")).toString();
         if (isConnectionCard(type))
             cards.insert(widget.value(QStringLiteral("id")).toString(), widget);
-        if (type == QLatin1String("LineEdit"))
-            inputs.insert(widget.value(QStringLiteral("id")).toString());
+        if (type == u"LineEdit" || type == u"ComboBox")
+            inputs.insert(widget.value(QStringLiteral("id")).toString(), type);
         return true;
     });
     const auto check = [&](const QJsonObject &object, const QString &idKey, const QString &endpointKey,
@@ -530,7 +529,7 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
             for (qsizetype row = 0; row < entries.size(); ++row) {
                 const QString &id = entries.at(row);
                 const auto point = pointNameForInput(id);
-                if (checkSendTargets && isLegacyPointInput(id) && inputs.contains(id))
+                if (checkSendTargets && isLegacyPointInput(id) && inputs.value(id) == u"LineEdit")
                     return fail(error, QCoreApplication::translate("fhmi", "%1 的发送来源 %2 有歧义，请重新选择")
                                           .arg(widget.value(QStringLiteral("id")).toString(), id));
                 if (point.isEmpty() ? !inputs.contains(widgetIdForInput(id)) : !projectPoints.contains(point))
@@ -914,6 +913,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     const auto names = dataPointNames(logic.toObject());
     const QSet<QString> pointNames(names.cbegin(), names.cend());
     if (!allowExternalReferences) {
+        // Only text inputs could use a legacy @data: widget ID.
         QSet<QString> inputWidgets;
         visitWidgets(widgets, [&](const QJsonObject &widget) {
             if (widget.value(QStringLiteral("type")).toString() == QLatin1String("LineEdit"))
@@ -942,16 +942,15 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
             withPoints.append(pointItem);
         }
     }
-    const ActionTargets actionTargets(widgets, logic.toObject());
     if (!visitWidgets(widgets, [&](const QJsonObject &widget) {
             const auto props = widget.value(QStringLiteral("properties")).toObject();
             const auto type = widget.value(QStringLiteral("type")).toString();
-            QString ruleProblem = widgetActionProblem(props.value(QStringLiteral("actions")), type, actionTargets,
-                                                      allowExternalReferences);
-            if (ruleProblem.isEmpty() && (type == u"ProgressBar" || type == u"GaugeMeter" || type == u"NumericDisplay"))
-                parseColorRanges(props.value(QStringLiteral("colorRanges")), &ruleProblem);
-            if (!ruleProblem.isEmpty())
-                return fail(error, widget.value(QStringLiteral("id")).toString() + QStringLiteral(" · ") + ruleProblem);
+            if (type == u"ProgressBar" || type == u"GaugeMeter" || type == u"NumericDisplay") {
+                QString problem;
+                parseColorRanges(props.value(QStringLiteral("colorRanges")), &problem);
+                if (!problem.isEmpty())
+                    return fail(error, widget.value(QStringLiteral("id")).toString() + QStringLiteral(" · ") + problem);
+            }
             const auto table = props.value(QStringLiteral("enumTable"));
             if (!table.isUndefined() &&
                 (!table.isString() || (!table.toString().isEmpty() && !tables.contains(table.toString()))))

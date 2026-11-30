@@ -1,5 +1,6 @@
 #pragma once
 
+#include "designer/command_inputs_editor.h"
 #include "designer/command_preview.h"
 
 #include <functional>
@@ -14,6 +15,6 @@ QString defaultFrameTemplate(const QJsonObject &properties, const QList<CanPrevi
 void openFrameTemplateEditor(const CanvasItem &item, const Project &project, QList<CanPreviewSource> canSources,
                              QMap<QString, CommandEncoder::InputValue> inputs,
                              bool canCreate, QWidget *parent,
-                             std::function<void(const QJsonObject &, const QMap<QString, QString> &)> apply);
+                             std::function<void(const QJsonObject &, const PendingCommandInputs &)> apply);
 
 } // namespace fhmi

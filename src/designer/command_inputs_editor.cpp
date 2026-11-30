@@ -7,6 +7,7 @@
 
 #include "core/i18n.h"
 #include "core/project_logic.h"
+#include "core/widget_meta.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -39,7 +40,27 @@ QString label(const CommandInputsEditor::InputValues::const_iterator &input)
         : input->title + QStringLiteral(" · ") + widgetId;
 }
 
+PendingCommandInput textInput(const QString &title)
+{
+    return {QStringLiteral("LineEdit"), title, {{QStringLiteral("title"), title}, {QStringLiteral("inputOnly"), true}}};
+}
+
 } // namespace
+
+QVariant defaultDropdownValue(const QJsonObject &properties, const QJsonObject &enumTables)
+{
+    const QString key = QStringLiteral("options");
+    auto rows = properties.value(key);
+    if (rows.isUndefined())
+        rows = WidgetRegistry::instance().find(QStringLiteral("ComboBox"))->prop(key)->defaultValue;
+    const auto options = CommandEncoder::selectionOptions(rows.toArray(),
+        properties.value(QStringLiteral("enumTable")).toString(), enumTables);
+    if (options.isEmpty())
+        return {};
+    const auto configured = properties.value(QStringLiteral("currentIndex"));
+    const int index = configured.isString() ? configured.toString().toInt() : int(configured.toDouble());
+    return options.value(index, options.first()).commandValue();
+}
 
 CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputValues values, const QStringList &dataTypes,
                                          const QJsonArray &widgets, bool canCreate, QWidget *parent)
@@ -53,10 +74,11 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
         visitWidgets(widgets, [this](const QJsonObject &widget) {
             const auto props = widget.value(QStringLiteral("properties")).toObject();
             const QString type = props.value(QStringLiteral("dataType")).toString();
-            if (widget.value(QStringLiteral("type")).toString() == QLatin1String("LineEdit") &&
+            const auto widgetType = widget.value(QStringLiteral("type")).toString();
+            if ((widgetType == u"LineEdit" || widgetType == u"ComboBox") &&
                 props.value(QStringLiteral("commandMode")).toString() == QLatin1String("HEX") &&
                 m_dataTypes.contains(type))
-                m_sourceTypes.insert(widget.value(QStringLiteral("id")).toString(), type);
+                m_sourceTypes.insert(widgetInputId(widget.value(QStringLiteral("id")).toString()), type);
             return true;
         });
     }
@@ -68,17 +90,12 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
 
     auto *actions = new QHBoxLayout;
     actions->setSpacing(4);
-    m_create = new FluentQt::PushButton(tr("新建输入框"), this);
-    m_create->setObjectName(QStringLiteral("newCommandInput"));
-    m_create->setVisible(canCreate);
-    connect(m_create, &QPushButton::clicked, this, [this] {
-        QString id;
-        do {
-            id = QStringLiteral("@input%1").arg(++m_newInput);
-        } while (m_existing.contains(id));
-        m_pending.insert(id, tr("参数 %1").arg(m_rows.size() + 1));
-        append(id);
-    });
+    auto *createInput = new FluentQt::PushButton(tr("新建输入框"), this);
+    createInput->setObjectName(QStringLiteral("newCommandInput"));
+    auto *createDropdown = new FluentQt::PushButton(tr("新建下拉框"), this);
+    createDropdown->setObjectName(QStringLiteral("newCommandDropdown"));
+    connect(createInput, &QPushButton::clicked, this, [this] { appendNewInput(false); });
+    connect(createDropdown, &QPushButton::clicked, this, [this] { appendNewInput(true); });
     if (m_single) {
         m_singleSource = new FluentQt::ComboBox(this);
         m_singleSource->setObjectName(QStringLiteral("singleCommandSource"));
@@ -86,7 +103,12 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
         caption->setBuddy(m_singleSource);
         actions->addWidget(caption);
         actions->addWidget(m_singleSource, 1);
-        actions->addWidget(m_create);
+    }
+    for (auto *button : {createInput, createDropdown}) {
+        button->setVisible(canCreate);
+        actions->addWidget(button);
+    }
+    if (m_single) {
         layout->addLayout(actions);
         populate();
         connect(m_singleSource, &FluentQt::ComboBox::currentIndexChanged, this, [this] {
@@ -98,7 +120,6 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
         });
         return;
     }
-    actions->addWidget(m_create);
     m_choose = new FluentQt::DropDownPushButton(tr("选择已有"), this);
     auto *menu = new FluentQt::RoundMenu(m_choose);
     for (auto input = m_existing.cbegin(); input != m_existing.cend(); ++input) {
@@ -135,14 +156,7 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
     layout->addLayout(actions);
     m_table = new FluentQt::TableWidget(this);
     m_table->setObjectName(QStringLiteral("commandInputsTable"));
-    m_table->setBorderVisible(true);
-    m_table->setBorderRadius(6);
-    m_table->setShowGrid(false);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(38);
-    m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    configureTablePanel(m_table);
     QStringList columns{tr("输入来源")};
     if (m_hasVariables)
         columns.append(tr("变量"));
@@ -172,6 +186,24 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
     connect(m_table, &QTableWidget::currentCellChanged, this, [this] { updateButtons(); });
     layout->addWidget(m_table, 1);
     populate();
+}
+
+void CommandInputsEditor::appendNewInput(bool dropdown)
+{
+    QString id;
+    do {
+        id = QStringLiteral("@input%1").arg(++m_newInput);
+    } while (m_existing.contains(id));
+    const auto number = m_rows.size() + 1;
+    if (dropdown) {
+        const QJsonArray options{QJsonObject{{"label", tr("选项1")}, {"value", "0"}},
+                                 QJsonObject{{"label", tr("选项2")}, {"value", "1"}}};
+        m_pending.insert(id, {QStringLiteral("ComboBox"), tr("下拉框 %1").arg(number),
+                              {{QStringLiteral("options"), options}, {QStringLiteral("sendOnSelect"), false}}});
+    } else {
+        m_pending.insert(id, textInput(tr("参数 %1").arg(number)));
+    }
+    append(id);
 }
 
 void CommandInputsEditor::append(const QString &id)
@@ -228,7 +260,7 @@ void CommandInputsEditor::populate()
             m_table->setCellWidget(row, column, cell);
         };
         auto *source = new FluentQt::ComboBox(m_table);
-        source->setAccessibleName(tr("输入框"));
+        source->setAccessibleName(tr("输入来源"));
         fillSources(source, entry.inputId);
         add(0, source);
         connect(source, &FluentQt::ComboBox::currentIndexChanged, this, [this, row, source] {
@@ -285,7 +317,7 @@ void CommandInputsEditor::fillSources(FluentQt::ComboBox *source, const QString 
     for (auto input = m_existing.cbegin(); input != m_existing.cend(); ++input)
         source->addItem(label(input), {}, input.key());
     for (auto it = m_pending.cbegin(); it != m_pending.cend(); ++it)
-        source->addItem(tr("新建 · %1").arg(it.value()), {}, it.key());
+        source->addItem(tr("新建 · %1").arg(it->label), {}, it.key());
     if (!selectValue(source, current)) {
         source->addItem(current, {}, current);
         source->setCurrentIndex(source->count() - 1);
@@ -350,13 +382,14 @@ CommandInputsEditor::InputValues CommandInputsEditor::values() const
     auto result = m_existing;
     const auto pending = pendingInputs();
     for (auto it = pending.cbegin(); it != pending.cend(); ++it)
-        result.insert(it.key(), {{}, it.value()});
+        result.insert(it.key(), {it->widgetType == u"ComboBox" ? defaultDropdownValue(it->properties) : QVariant(),
+                                 it->label});
     return result;
 }
 
-QMap<QString, QString> CommandInputsEditor::pendingInputs() const
+PendingCommandInputs CommandInputsEditor::pendingInputs() const
 {
-    QMap<QString, QString> result;
+    PendingCommandInputs result;
     for (const auto &input : m_rows)
         if (m_pending.contains(input.inputId))
             result.insert(input.inputId, m_pending.value(input.inputId));
@@ -437,17 +470,11 @@ FrameFieldInputsEditor::FrameFieldInputsEditor(const QJsonArray &bindings, Input
     layout->addLayout(actions);
     m_table = new FluentQt::TableWidget(this);
     m_table->setObjectName(QStringLiteral("frameFieldInputs"));
+    configureTablePanel(m_table, 40);
     m_table->setColumnCount(5);
     m_table->setHorizontalHeaderLabels({tr("模板字段"), tr("整帧字节"), tr("数据类型"), tr("值来源"), tr("固定值 / 示例")});
-    m_table->setBorderVisible(true);
-    m_table->setShowGrid(false);
-    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(40);
     auto *header = m_table->horizontalHeader();
-    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     header->setSectionResizeMode(QHeaderView::ResizeToContents);
     header->setSectionResizeMode(3, QHeaderView::Stretch);
     header->setSectionResizeMode(4, QHeaderView::Fixed);
@@ -461,7 +488,7 @@ FrameFieldInputsEditor::FrameFieldInputsEditor(const QJsonArray &bindings, Input
     connect(m_create, &QPushButton::clicked, this, [this] {
         const QString name = m_fields.value(m_table->currentRow());
         const QString id = QStringLiteral("@frameInput-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-        m_pending.insert(id, name);
+        m_pending.insert(id, textInput(name));
         m_bindings.insert(name, {{QStringLiteral("field"), name}, {QStringLiteral("inputId"), id}});
         populate();
         selectField(name);
@@ -522,7 +549,7 @@ void FrameFieldInputsEditor::populate()
         for (auto input = m_existing.cbegin(); input != m_existing.cend(); ++input)
             source->addItem(label(input), {}, input.key());
         for (auto input = m_pending.cbegin(); input != m_pending.cend(); ++input)
-            source->addItem(tr("新建 · %1").arg(input.value()), {}, input.key());
+            source->addItem(tr("新建 · %1").arg(input->label), {}, input.key());
         const auto inputId = binding.value(QStringLiteral("inputId")).toString();
         if (!inputId.isEmpty() && source->findData(inputId) < 0)
             source->addItem(inputId, {}, inputId);
@@ -580,16 +607,16 @@ FrameFieldInputsEditor::InputValues FrameFieldInputsEditor::sampleValues() const
     for (auto it = m_bindings.cbegin(); it != m_bindings.cend(); ++it) {
         const auto id = it.value().value(QStringLiteral("inputId")).toString();
         if (m_pending.contains(id))
-            values.insert(id, {{}, m_pending.value(id)});
+            values.insert(id, {{}, m_pending.value(id).label});
         if (auto value = values.find(id); value != values.end() && value->text().isEmpty())
             value->value = fieldSample(m_definitions.value(it.key()));
     }
     return values;
 }
 
-QMap<QString, QString> FrameFieldInputsEditor::pendingInputs() const
+PendingCommandInputs FrameFieldInputsEditor::pendingInputs() const
 {
-    QMap<QString, QString> used;
+    PendingCommandInputs used;
     for (const auto &binding : m_bindings) {
         const auto id = binding.value(QStringLiteral("inputId")).toString();
         if (m_pending.contains(id))

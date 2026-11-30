@@ -46,18 +46,13 @@ void openPeriodicTasks(PeriodicSender *sender, QWidget *window)
 
     auto *table = new FluentQt::TableWidget(dialog);
     table->setObjectName(QStringLiteral("periodicTasksTable"));
+    configureTablePanel(table, 42);
     enableHorizontalWheelScroll(table);
     table->setColumnCount(6);
     table->setHorizontalHeaderLabels(
         {tr("任务"), tr("发送目标"), tr("间隔(ms)"), tr("状态"), tr("已提交"), tr("跳过")});
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
-    table->setShowGrid(false);
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(42);
     auto *header = table->horizontalHeader();
-    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     header->setStretchLastSection(false);
     header->setSectionResizeMode(QHeaderView::Interactive);
     header->setSectionResizeMode(0, QHeaderView::Stretch);

@@ -909,14 +909,11 @@ QWidget *createFrameTemplateLibrary(Project *draft, QWidget *parent, LinkParser:
     layout->setContentsMargins(0, 0, 0, 0);
     auto *table = new FluentQt::TableWidget(page);
     table->setObjectName(QStringLiteral("projectFrameTemplates"));
+    configureTablePanel(table, 36);
     table->setColumnCount(2);
     table->setHorizontalHeaderLabels({tr("模板名称"), tr("帧格式")});
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(36);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     layout->addWidget(table, 1);
     auto *bar = new QHBoxLayout;

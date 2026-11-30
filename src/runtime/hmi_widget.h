@@ -106,7 +106,6 @@ class HmiWidget : public QWidget
     bool isPeriodicSending() const;
     bool isPeriodicStarting() const;
     bool stopPeriodicSend();
-    virtual CommandResult configuredCommand(const QVariant &) const { return {}; }
     virtual void periodicSendChanged(bool) {}
 
   private:

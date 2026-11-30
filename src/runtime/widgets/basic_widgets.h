@@ -36,7 +36,6 @@ class PushButtonWidget : public HmiWidget
   private:
     void setButtonStyle(const QString &style);
     void sendCommand();
-    CommandResult configuredCommand(const QVariant &value = {}) const override;
 
     FluentQt::PushButton *m_button = nullptr;
     QString m_buttonStyle;
@@ -77,6 +76,7 @@ class ComboBoxWidget : public HmiWidget
   public:
     ComboBoxWidget(const WidgetMeta &meta, QWidget *parent);
     void applyBoundValue(const QVariant &value, const BindingEntry &binding) override;
+    std::optional<QVariant> inputValue() const override;
 
   protected:
     void apply() override;
@@ -113,7 +113,6 @@ class ToggleSwitchWidget : public HmiWidget
     void setSwitchStyle(const QString &style);
     void setChecked(bool checked);
     void checkedEdited(bool checked);
-    CommandResult configuredCommand(const QVariant &value) const override;
 
     QWidget *m_control = nullptr;
     FluentQt::BodyLabel *m_label = nullptr;

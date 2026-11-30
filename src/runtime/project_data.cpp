@@ -456,10 +456,11 @@ void ProjectData::clearValues()
     }
     evaluate();
 }
-QVariant ProjectData::calculate(const QString &expression, const QVariant &eventValue) const
+QVariant ProjectData::calculate(const QString &expression) const
 {
     // Unknown/disconnected inputs must not silently become a healthy/zero state.
-    const auto numeric = [](const QVariant &value) -> QVariant {
+    const auto resolve = [this](const QString &name) -> QVariant {
+        const auto value = m_values.value(name);
         const auto number = bindingFloat(value);
         if (!number)
             return {};
@@ -470,9 +471,7 @@ QVariant ProjectData::calculate(const QString &expression, const QVariant &event
         }
         return value;
     };
-    return Expression::evaluate(expression, numeric(eventValue), [this, &numeric](const QString &name) {
-        return numeric(m_values.value(name));
-    });
+    return Expression::evaluate(expression, {}, resolve);
 }
 void ProjectData::evaluate()
 {

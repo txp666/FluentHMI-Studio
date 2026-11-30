@@ -80,14 +80,6 @@ PropDef colorRanges()
                 {{QStringLiteral("min"), QT_TR_NOOP("下限（含）")}, {QStringLiteral("color"), QT_TR_NOOP("颜色")}});
 }
 
-PropDef widgetActions()
-{
-    return rows(QStringLiteral("actions"), QT_TR_NOOP("自定义操作"), {},
-                {{QStringLiteral("event"), QT_TR_NOOP("触发事件")}, {QStringLiteral("condition"), QT_TR_NOOP("条件表达式")},
-                 {QStringLiteral("type"), QT_TR_NOOP("操作")}, {QStringLiteral("target"), QT_TR_NOOP("目标")},
-                 {QStringLiteral("value"), QT_TR_NOOP("值或内容")}});
-}
-
 // A link card's own frame format: the keys of the project's serial.parserConfig.
 PropDef parserConfig()
 {
@@ -399,7 +391,7 @@ QList<WidgetMeta> basicWidgets()
     spinProps.insert(5, real(QStringLiteral("singleStep"), QT_TR_NOOP("步长"), 1, 0.000001, 99999));
 
     return {meta(QStringLiteral("PushButton"), QT_TR_NOOP("按钮"), WidgetCategory::Basic, QStringLiteral("button"), 120,
-                 36, button + QList<PropDef>{widgetActions()}),
+                 36, button),
             meta(QStringLiteral("Label"), QT_TR_NOOP("标签"), WidgetCategory::Basic, QStringLiteral("font"), 120, 30,
                  label),
             meta(QStringLiteral("LineEdit"), QT_TR_NOOP("输入框"), WidgetCategory::Basic, QStringLiteral("text_field"),
@@ -407,7 +399,7 @@ QList<WidgetMeta> basicWidgets()
             meta(QStringLiteral("ComboBox"), QT_TR_NOOP("下拉框"), WidgetCategory::Basic, QStringLiteral("dropdown"),
                  160, 36, combo),
             meta(QStringLiteral("ToggleSwitch"), QT_TR_NOOP("开关"), WidgetCategory::Basic, QStringLiteral("toggle"),
-                 140, 30, toggle + QList<PropDef>{widgetActions()}),
+                 140, 30, toggle),
             meta(QStringLiteral("Slider"), QT_TR_NOOP("滑块"), WidgetCategory::Basic, QStringLiteral("slider"), 200, 30,
                  sliderProps),
             meta(QStringLiteral("SpinBox"), QT_TR_NOOP("数值框"), WidgetCategory::Basic, QStringLiteral("spin_box"),
@@ -466,7 +458,7 @@ QList<WidgetMeta> displayWidgets()
     return {
         meta(QStringLiteral("LEDIndicator"), QT_TR_NOOP("LED指示灯"), WidgetCategory::Display, QStringLiteral("led"),
              140, 30,
-             {widgetActions(), str(QStringLiteral("label"), QT_TR_NOOP("标签"), QT_TR_NOOP("状态")),
+             {str(QStringLiteral("label"), QT_TR_NOOP("标签"), QT_TR_NOOP("状态")),
               choice(QStringLiteral("stateMode"), QT_TR_NOOP("状态显示"), QStringLiteral("开关量"), // i18n: value
                      {QStringLiteral("开关量"), QStringLiteral("多状态")}).withHelp("display.enum"), // i18n: value
               text(QStringLiteral("textList"), QT_TR_NOOP("枚举映射"), QString()).withHelp("display.enum"),

@@ -9,6 +9,7 @@
 #include "runtime/bit_map_view.h"
 #include "runtime/frame_bytes_view.h"
 #include "runtime/app_dialog.h"
+#include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -290,22 +291,17 @@ ReceivePreview::ReceivePreview(bool binary, QWidget *parent) : QWidget(parent), 
     layout->addWidget(m_bindingValue);
 
     m_table = new FluentQt::TableWidget(this);
+    configureTablePanel(m_table, 28);
     const QStringList headers = binary
         ? QStringList{fhmi::tr("字段"), fhmi::tr("类型"), fhmi::tr("整帧偏移"), QStringLiteral("HEX"), fhmi::tr("解析值")}
         : QStringList{fhmi::tr("字段或 JSON 路径"), fhmi::tr("解析值")};
     m_table->setObjectName(binary ? QStringLiteral("receiveFrameFields") : QStringLiteral("receiveTextFields"));
     m_table->setColumnCount(headers.size());
     m_table->setHorizontalHeaderLabels(headers);
-    m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     if (binary)
         m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_table->setShowGrid(false);
-    m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(28);
     m_table->setMinimumHeight(116);
     layout->addWidget(m_table, 1);
     layout->addStretch();
@@ -806,15 +802,11 @@ AppDialog *packetDialog(const QString &title, const QString &sample, const DataS
 FluentQt::TableWidget *packetTable(const QStringList &columns, QWidget *parent)
 {
     auto *table = new FluentQt::TableWidget(parent);
+    configureTablePanel(table, 29);
     table->setColumnCount(columns.size());
     table->setHorizontalHeaderLabels(columns);
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(29);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setShowGrid(false);
     return table;
 }
 

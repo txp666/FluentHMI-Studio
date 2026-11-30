@@ -247,9 +247,9 @@ class FrameSequenceEditor : public QWidget
         }
         return values;
     }
-    QMap<QString, QString> pendingInputs() const
+    PendingCommandInputs pendingInputs() const
     {
-        QMap<QString, QString> inputs;
+        PendingCommandInputs inputs;
         for (const auto &entry : m_entries)
             inputs.insert(entry.fields->pendingInputs());
         return inputs;
@@ -566,7 +566,7 @@ class FrameTemplateEditor : public AppDialog
         return changes;
     }
 
-    QMap<QString, QString> pendingInputs() const
+    PendingCommandInputs pendingInputs() const
     {
         if (m_sequenceEnabled)
             return m_sequence->pendingInputs();
@@ -1063,6 +1063,7 @@ class FrameTemplateEditor : public AppDialog
     {
         m_table = new FluentQt::TableWidget(m_editors);
         m_table->setObjectName(QStringLiteral("frameTemplateTable"));
+        configureTablePanel(m_table);
         QStringList columns;
         if (m_byteFrame)
             columns = {fhmi::tr("字段来源"), fhmi::tr("字节 / 类型")};
@@ -1070,15 +1071,7 @@ class FrameTemplateEditor : public AppDialog
             columns = {fhmi::tr("信号"), fhmi::tr("值来源"), fhmi::tr("固定值 / 示例")};
         m_table->setColumnCount(columns.size());
         m_table->setHorizontalHeaderLabels(columns);
-        m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-        m_table->setShowGrid(false);
-        m_table->setBorderVisible(true);
-        m_table->setBorderRadius(6);
-        m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        m_table->verticalHeader()->setDefaultSectionSize(38);
-        m_table->verticalHeader()->hide();
         m_editors->addWidget(m_table);
         m_editors->setCurrentWidget(m_table);
         connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *focused) {
@@ -1611,7 +1604,7 @@ QString defaultFrameTemplate(const QJsonObject &properties, const QList<CanPrevi
 
 void openFrameTemplateEditor(const CanvasItem &item, const Project &project, QList<CanPreviewSource> canSources, InputValues inputs,
                              bool canCreate, QWidget *parent,
-                             std::function<void(const QJsonObject &, const QMap<QString, QString> &)> apply)
+                             std::function<void(const QJsonObject &, const PendingCommandInputs &)> apply)
 {
     auto *dialog = new FrameTemplateEditor(item, project, std::move(canSources), std::move(inputs), canCreate, parent);
     QObject::connect(dialog, &QDialog::accepted, dialog, [dialog, apply = std::move(apply)] {

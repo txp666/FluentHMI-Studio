@@ -129,34 +129,26 @@ class TestProject : public QObject
         QCOMPARE(result.command->bytes, QByteArray("MODE=42\n"));
     }
 
-    void colorRangesAndActionsRequireCapableRuntime()
+    void colorRangesRequireCapableRuntime()
     {
         Project project;
         QJsonObject gauge{{"type", "GaugeMeter"}, {"id", "gauge"}};
-        QJsonObject lamp{{"type", "LEDIndicator"}, {"id", "lamp"}};
-        QJsonObject tab{{"type", "TabWidget"}, {"id", "pages"}, {"properties", QJsonObject{{"tabNames", "Status\nAlarm"}}}};
         const QJsonArray ranges{QJsonObject{{"color", "#008040"}}, QJsonObject{{"min", 8}, {"color", "#e0a000"}}};
-        const QJsonObject jump{{"event", "click"}, {"condition", "value == 3"}, {"type", "navigate"},
-                               {"target", "pages"}, {"value", "Alarm"}};
-        project.widgets = {gauge, lamp, tab};
+        project.widgets = {gauge};
         QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.0"));
         gauge.insert("properties", QJsonObject{{"colorRanges", ranges}});
         project.widgets[0] = gauge;
         QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.4"));
         QString error;
         QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+        auto older = project.toJson();
+        older.insert("version", "1.3");
+        QVERIFY(!Project::validate(older, &error));
         auto invalid = ranges;
         invalid.append(QJsonObject{{"min", 7.99}, {"color", "#ffffff"}});
         gauge.insert("properties", QJsonObject{{"colorRanges", invalid}});
         project.widgets[0] = gauge;
         QVERIFY(!Project::validate(project.toJson(), &error));
-        lamp.insert("properties", QJsonObject{{"actions", QJsonArray{jump}}});
-        project.widgets = {lamp, tab};
-        QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.4"));
-        QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
-        project.widgets.removeLast();
-        QVERIFY(!Project::validate(project.toJson(), &error));
-        QVERIFY2(Project::validate(project.toJson(), &error, true), qPrintable(error));
     }
 
     void explicitRoutesRoundTripAndRequireCapableRuntime()

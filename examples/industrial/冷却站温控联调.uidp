@@ -26,10 +26,6 @@
                     "sourceCardId": "coolLink"
                 },
                 "name": "故障码"
-            },
-            {
-                "initialValue": false,
-                "name": "检修许可"
             }
         ]
     },
@@ -238,15 +234,6 @@
             },
             "id": "pumpLamp",
             "properties": {
-                "actions": [
-                    {
-                        "condition": "value == 3",
-                        "event": "click",
-                        "target": "stationPages",
-                        "type": "navigate",
-                        "value": "报警"
-                    }
-                ],
                 "blink": false,
                 "color": "red",
                 "enumTable": "",
@@ -265,143 +252,6 @@
                 "textList": ""
             },
             "type": "LEDIndicator"
-        },
-        {
-            "binding": {
-                "key": "检修许可",
-                "parseMode": "工程数据点"
-            },
-            "geometry": {
-                "h": 30,
-                "w": 180,
-                "x": 660,
-                "y": 330
-            },
-            "id": "serviceSwitch",
-            "properties": {
-                "actions": [
-                    {
-                        "event": "on",
-                        "target": "检修许可",
-                        "type": "setParameter",
-                        "value": true
-                    },
-                    {
-                        "event": "off",
-                        "target": "检修许可",
-                        "type": "setParameter",
-                        "value": false
-                    }
-                ],
-                "byteOrder": "大端(BE)",
-                "canCycle": 0,
-                "canFd": false,
-                "canId": "",
-                "checked": false,
-                "commandEndpoint": "",
-                "commandJsonNewline": "无",
-                "commandMode": "文本",
-                "commandNewline": "\\r\\n",
-                "commandTargetId": "",
-                "commandTemplate": "{value}",
-                "confirmBeforeSend": false,
-                "dataType": "HEX字符串",
-                "frameHeader": "",
-                "frameTail": "",
-                "label": "检修许可",
-                "mbAddress": 0,
-                "mbArea": "线圈",
-                "mbBit": 0,
-                "mbSlave": 1,
-                "notify": false,
-                "notifyContent": "开关已切换",
-                "notifyDuration": 3000,
-                "notifyTitle": "提示",
-                "notifyType": "信息",
-                "offCommand": "",
-                "offFeedbackValue": "",
-                "onCommand": "",
-                "onCondition": "非零为开",
-                "onValue": "1",
-                "s7Command": {
-                    "address": "DB1.DBD4",
-                    "dataType": "REAL",
-                    "offValue": "0",
-                    "onValue": "1",
-                    "value": "1"
-                },
-                "showSendConfirmationDetails": false,
-                "switchStyle": "开关"
-            },
-            "type": "ToggleSwitch"
-        },
-        {
-            "geometry": {
-                "h": 40,
-                "w": 180,
-                "x": 660,
-                "y": 380
-            },
-            "id": "resetButton",
-            "properties": {
-                "actions": [
-                    {
-                        "condition": "T[\"检修许可\"] == 1",
-                        "event": "click",
-                        "target": "",
-                        "type": "send"
-                    },
-                    {
-                        "condition": "T[\"检修许可\"] == 1",
-                        "event": "click",
-                        "type": "notify",
-                        "value": "复位已下发"
-                    }
-                ],
-                "buttonStyle": "标准",
-                "byteOrder": "大端(BE)",
-                "canCycle": 0,
-                "canFd": false,
-                "canId": "",
-                "command": "RESET",
-                "commandEndpoint": "",
-                "commandInputs": [
-                ],
-                "commandJsonNewline": "无",
-                "commandMode": "文本",
-                "commandNewline": "\\n",
-                "commandTargetId": "coolLink",
-                "commandTemplate": "{value}",
-                "confirmBeforeSend": true,
-                "dataType": "HEX字符串",
-                "enabled": true,
-                "frameHeader": "",
-                "frameTail": "",
-                "mbAddress": 0,
-                "mbBit": -1,
-                "mbBitAction": "置位",
-                "mbDataType": "uint16",
-                "mbFunc": "03 读保持寄存器",
-                "mbRegOrder": "大端(AB CD)",
-                "mbSlave": 1,
-                "mbValue": "1",
-                "notify": false,
-                "notifyContent": "按钮已按下",
-                "notifyDuration": 3000,
-                "notifyTitle": "提示",
-                "notifyType": "成功",
-                "s7Command": {
-                    "address": "DB1.DBD4",
-                    "dataType": "REAL",
-                    "offValue": "0",
-                    "onValue": "1",
-                    "value": "1"
-                },
-                "sendIntervalMs": 0,
-                "showSendConfirmationDetails": false,
-                "text": "故障复位"
-            },
-            "type": "PushButton"
         },
         {
             "binding": {

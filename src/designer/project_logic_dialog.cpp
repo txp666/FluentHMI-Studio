@@ -7,6 +7,7 @@
 #include "designer/property_editor.h"
 #include "runtime/app_dialog.h"
 #include "runtime/field_help.h"
+#include "runtime/ui_helpers.h"
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -147,6 +148,7 @@ void testCondition(const QJsonObject &logic, const QString &expression, QWidget 
     formula->setWordWrap(true);
     dialog.viewLayout()->addWidget(formula);
     auto *table = new FluentQt::TableWidget(&dialog);
+    configureTablePanel(table);
     table->setColumnCount(2);
     table->setHorizontalHeaderLabels({tr("工程数据点"), tr("试算输入")});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -313,11 +315,8 @@ bool editProjectLogic(Project *project, QWidget *parent)
     alarms->setColumnCount(5);
     alarms->setHorizontalHeaderLabels({tr("名称"), tr("触发条件"), tr("级别"), tr("需要确认"), tr("报警文字")});
     for (auto *table : {points, alarms}) {
-        table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        configureTablePanel(table, 42);
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-        table->verticalHeader()->hide();
-        table->verticalHeader()->setDefaultSectionSize(38);
     }
     points->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     alarms->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -332,7 +331,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
             const auto unit = points->item(row, 3)->text().trimmed();
             if (!unit.isEmpty())
                 p.insert(QStringLiteral("unit"), unit);
-            const int mode = static_cast<FluentQt::ComboBox *>(points->cellWidget(row, 1))->currentIndex();
+            const int mode = static_cast<FluentQt::ComboBox *>(editorTableCell(points, row, 1))->currentIndex();
             if (mode == 1) {
                 p.insert(QStringLiteral("expression"), points->item(row, 2)->text().trimmed());
             } else if (mode == 2) {
@@ -349,8 +348,8 @@ bool editProjectLogic(Project *project, QWidget *parent)
             alarmDefs.append(QJsonObject{
                 {QStringLiteral("id"), alarms->item(row, 0)->text().trimmed()},
                 {QStringLiteral("condition"), alarms->item(row, 1)->text().trimmed()},
-                {QStringLiteral("level"), static_cast<QSpinBox *>(alarms->cellWidget(row, 2))->value()},
-                {QStringLiteral("ackRequired"), static_cast<QCheckBox *>(alarms->cellWidget(row, 3))->isChecked()},
+                {QStringLiteral("level"), static_cast<QSpinBox *>(editorTableCell(alarms, row, 2))->value()},
+                {QStringLiteral("ackRequired"), static_cast<QCheckBox *>(editorTableCell(alarms, row, 3))->isChecked()},
                 {QStringLiteral("text"), alarms->item(row, 4)->text().trimmed()}});
         return QJsonObject{
             {QStringLiteral("points"), pointDefs},
@@ -383,19 +382,16 @@ bool editProjectLogic(Project *project, QWidget *parent)
         points->setItem(row, 0, name);
         auto *mode = new FluentQt::ComboBox(points);
         mode->addItems({tr("设备数据"), tr("计算表达式"), tr("工程参数")});
+        mode->setAccessibleName(tr("取值方式"));
         const auto expression = point.value(QStringLiteral("expression")).toString();
         mode->setCurrentIndex(isProjectParameter(point) ? 2 : expression.isEmpty() ? 0 : 1);
-        points->setCellWidget(row, 1, mode);
+        setEditorTableCell(points, row, 1, mode);
         auto *definition = item(expression);
         definition->setData(Qt::UserRole, point);
         points->setItem(row, 2, definition);
         points->setItem(row, 3, item(point.value(QStringLiteral("unit")).toString()));
-        auto *actions = new QWidget(points);
-        auto *rowLayout = new QHBoxLayout(actions);
-        rowLayout->setContentsMargins(3, 1, 3, 1);
-        auto *configure = new FluentQt::PushButton(tr("设置绑定…"), actions);
-        rowLayout->addWidget(configure);
-        points->setCellWidget(row, 4, actions);
+        auto *configure = new FluentQt::PushButton(tr("设置绑定…"), points);
+        setEditorTableCell(points, row, 4, configure);
         const auto refresh = [mode, definition, configure] {
             const bool formula = mode->currentIndex() == 1;
             const bool parameter = mode->currentIndex() == 2;
@@ -443,12 +439,14 @@ bool editProjectLogic(Project *project, QWidget *parent)
         alarms->setItem(row, 0, item(alarm.value(QStringLiteral("id")).toString()));
         alarms->setItem(row, 1, item(alarm.value(QStringLiteral("condition")).toString()));
         auto *level = new FluentQt::SpinBox(alarms);
+        level->setAccessibleName(tr("级别"));
         level->setRange(1, 3);
         level->setValue(alarm.value(QStringLiteral("level")).toInt(2));
-        alarms->setCellWidget(row, 2, level);
+        setEditorTableCell(alarms, row, 2, level);
         auto *ack = new FluentQt::CheckBox(alarms);
+        ack->setAccessibleName(tr("需要确认"));
         ack->setChecked(alarm.value(QStringLiteral("ackRequired")).toBool(true));
-        alarms->setCellWidget(row, 3, ack);
+        setEditorTableCell(alarms, row, 3, ack, Qt::AlignCenter);
         alarms->setItem(row, 4, item(alarm.value(QStringLiteral("text")).toString()));
     };
     for (const auto &p : project->logic.value(QStringLiteral("points")).toArray())
@@ -457,6 +455,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
         addAlarm(a.toObject());
     const auto page = [&](QWidget *host, QTableWidget *table, const std::function<void()> &add) {
         auto *box = new QVBoxLayout(host);
+        box->setContentsMargins(0, 0, 0, 0);
         box->addWidget(table, 1);
         auto *bar = new QHBoxLayout;
         box->addLayout(bar);
@@ -545,7 +544,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
         renameDataPoint(&draft, previous, current);
         const auto renamedPoints = draft.logic.value(QStringLiteral("points")).toArray();
         for (int row = 0; row < points->rowCount(); ++row)
-            if (static_cast<FluentQt::ComboBox *>(points->cellWidget(row, 1))->currentIndex() == 1)
+            if (static_cast<FluentQt::ComboBox *>(editorTableCell(points, row, 1))->currentIndex() == 1)
                 points->item(row, 2)->setText(renamedPoints[row].toObject().value(QStringLiteral("expression")).toString());
         const auto renamedAlarms = draft.logic.value(QStringLiteral("alarms")).toArray();
         for (int row = 0; row < alarms->rowCount(); ++row)

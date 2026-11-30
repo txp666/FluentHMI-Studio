@@ -261,6 +261,7 @@ struct SelectionOption
     QString label;
     QString value;
 
+    QString commandValue() const { return value.isEmpty() ? label : value; }
     bool operator==(const SelectionOption &other) const { return label == other.label && value == other.value; }
 };
 

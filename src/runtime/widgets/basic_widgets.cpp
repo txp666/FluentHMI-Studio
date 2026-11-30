@@ -128,24 +128,18 @@ void PushButtonWidget::periodicSendChanged(bool running)
     m_button->setText(running ? (isPeriodicStarting() ? tr("取消启动") : tr("停止周期发送")) : m_caption);
 }
 
-CommandResult PushButtonWidget::configuredCommand(const QVariant &) const
-{
-    return encodeWidgetCommand(*this, [this](const QJsonObject &props) {
-        return CommandEncoder::buttonFromProperties(props,
-            [this](const QString &id) { return context()->inputValue(id); }, nullptr, frameTemplates());
-    });
-}
-
 void PushButtonWidget::sendCommand()
 {
     if (!context() || stopPeriodicSend()) {
         return;
     }
-    if (!prop("actions").toArray().isEmpty()) {
-        context()->runWidgetActions(this, QStringLiteral("click"), 1);
-        return;
-    }
-    const auto command = configuredCommand();
+    const auto encode = [this] {
+        return encodeWidgetCommand(*this, [this](const QJsonObject &props) {
+            return CommandEncoder::buttonFromProperties(props,
+                [this](const QString &id) { return context()->inputValue(id); }, nullptr, frameTemplates());
+        });
+    };
+    const auto command = encode();
     const auto notify = [this] {
         if (flag("notify"))
             context()->notify(text("notifyTitle"), text("notifyContent"), text("notifyType"), integer("notifyDuration"));
@@ -153,7 +147,7 @@ void PushButtonWidget::sendCommand()
     if (const int interval = CommandEncoder::periodicSendInterval(properties()); interval > 0) {
         CommandReader readInputs;
         if (CommandEncoder::supportsPeriodicInputs(properties()))
-            readInputs = [this] { return configuredCommand(); };
+            readInputs = encode;
         requestSend(command.command || !command.error.isEmpty() ? command : CommandResult::failure(tr("请配置发送内容")),
                     notify, {}, interval, std::move(readInputs));
         return;
@@ -427,6 +421,13 @@ void ComboBoxWidget::applyBoundValue(const QVariant &value, const BindingEntry &
         setCurrentIndex(*index >= 0 && *index < m_options.size() ? *index : -1);
 }
 
+std::optional<QVariant> ComboBoxWidget::inputValue() const
+{
+    if (m_currentIndex < 0 || m_currentIndex >= m_options.size())
+        return std::nullopt;
+    return m_options.at(m_currentIndex).commandValue();
+}
+
 void ComboBoxWidget::bindingStatusChanged(BindingStatus status)
 {
     if ((status == BindingStatus::Waiting || status == BindingStatus::Stale) && !text("enumTable").isEmpty())
@@ -582,30 +583,15 @@ void ToggleSwitchWidget::applyBoundValue(const QVariant &value, const BindingEnt
     setChecked(isOn);
 }
 
-CommandResult ToggleSwitchWidget::configuredCommand(const QVariant &value) const
-{
-    return encodeWidgetCommand(*this, [this, &value](const QJsonObject &props) {
-        return CommandEncoder::switchFromProperties(props, value.toBool(), frameTemplates());
-    });
-}
-
 void ToggleSwitchWidget::checkedEdited(bool checked)
 {
     if (!context()) {
         m_checked = checked;
         return;
     }
-    if (!prop("actions").toArray().isEmpty()) {
-        const bool previous = m_checked;
-        setChecked(previous);
-        context()->runWidgetActions(this, checked ? QStringLiteral("on") : QStringLiteral("off"), checked,
-                                    [this, previous, checked] {
-            if (m_checked == previous)
-                setChecked(checked);
-        });
-        return;
-    }
-    const auto command = configuredCommand(checked);
+    const auto command = encodeWidgetCommand(*this, [this, checked](const QJsonObject &props) {
+        return CommandEncoder::switchFromProperties(props, checked, frameTemplates());
+    });
     const bool sends = command.command || !command.error.isEmpty();
     const auto notify = [this] {
         if (flag("notify"))

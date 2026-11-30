@@ -4,6 +4,7 @@
 #include "core/protocol_parser.h"
 
 #include <FluentQtWidgets/Dialogs/ColorDialog.h>
+#include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 
 #include <FluentQtWidgets/StyleSheet.h>
@@ -20,6 +21,8 @@
 #include <QtWidgets/QGraphicsProxyWidget>
 #include <QtWidgets/QGraphicsScene>
 #include <QtWidgets/QGraphicsView>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QHeaderView>
 #include <QtWidgets/QScrollBar>
 
 #include <algorithm>
@@ -146,6 +149,33 @@ void enableHorizontalWheelScroll(QAbstractScrollArea *area)
     if (area && area->viewport()) {
         new HorizontalWheelFilter(area);
     }
+}
+
+void configureTablePanel(FluentQt::TableWidget *table, int rowHeight)
+{
+    table->setBorderVisible(true);
+    table->setBorderRadius(6);
+    table->setShowGrid(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    table->verticalHeader()->hide();
+    table->verticalHeader()->setDefaultSectionSize(rowHeight);
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+}
+
+void setEditorTableCell(FluentQt::TableWidget *table, int row, int column, QWidget *editor, Qt::Alignment alignment)
+{
+    auto *cell = new QWidget(table);
+    auto *layout = new QHBoxLayout(cell);
+    layout->setContentsMargins(column == 0 ? 12 : 4, 3, column + 1 == table->columnCount() ? 8 : 4, 3);
+    layout->addWidget(editor, 1, alignment);
+    table->setCellWidget(row, column, cell);
+}
+
+QWidget *editorTableCell(const FluentQt::TableWidget *table, int row, int column)
+{
+    return table->cellWidget(row, column)->layout()->itemAt(0)->widget();
 }
 
 QColor chooseColor(const QColor &initial, const QString &title, QWidget *parent)
