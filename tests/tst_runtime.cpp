@@ -27,6 +27,7 @@
 #include "runtime/appearance.h"
 #include "runtime/can_recorder.h"
 #include "runtime/date_time_input.h"
+#include "runtime/field_help.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
@@ -2196,6 +2197,46 @@ class TestRuntime : public QObject
         QVERIFY(help->isHidden());
         mode->setCurrentText(QStringLiteral("CAN"));
         QVERIFY(!help->isHidden());
+    }
+
+    void bundledHelpOpensAndNavigatesWithoutNetwork()
+    {
+        for (const auto &widget : WidgetRegistry::instance().all()) {
+            for (const auto &prop : widget.properties) {
+                if (!prop.helpKey.isEmpty())
+                    QVERIFY2(fieldHelpTopic(prop.helpKey).has_value(), qPrintable(prop.helpKey));
+            }
+        }
+
+        for (const auto locale : {"zh", "en"}) {
+            QFile file(QStringLiteral(":/fluenthmi/help/guide.%1.md").arg(QLatin1String(locale)));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(file.readAll().contains("39172"));
+        }
+
+        QWidget host;
+        host.resize(950, 800);
+        host.show();
+        QPointer<QDialog> help = showUserGuide(&host);
+        QVERIFY(help);
+        QCOMPARE(showUserGuide(&host), help.data());
+        auto *book = help->findChild<QTextBrowser *>(QStringLiteral("userGuideDocument"));
+        QVERIFY(book);
+        QVERIFY(book->toPlainText().contains(QStringLiteral("39172")));
+        QVERIFY(!book->openLinks());
+        const bool english = language() == kLanguageEnglish;
+        QUrl section;
+        section.setFragment(english ? QStringLiteral("connect-multiple-devices-with-one-tcp-card")
+                                    : QStringLiteral("一张-tcp-卡连接多台设备"));
+        QTRY_VERIFY(book->verticalScrollBar()->maximum() > 0);
+        QVERIFY(QMetaObject::invokeMethod(book, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, section)));
+        QTRY_VERIFY(book->verticalScrollBar()->value() > 0);
+        const QUrl otherLanguage(english ? QStringLiteral("guide.zh.md") : QStringLiteral("guide.en.md"));
+        QVERIFY(QMetaObject::invokeMethod(book, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, otherLanguage)));
+        QVERIFY(book->document()->baseUrl().path().endsWith(otherLanguage.path()));
+        QVERIFY(book->toPlainText().contains(QStringLiteral("39172")));
+        help->reject();
+        QTRY_VERIFY(help.isNull());
     }
 
     void canRuntimeHelpIsTranslatedAndKeepsTimingUnchanged()
@@ -6589,6 +6630,239 @@ class TestRuntime : public QObject
         QVERIFY(rxCount >= 5);
     }
 
+    void tcpGroupedCardConnectsAndRoutesEachDevice()
+    {
+        QTcpServer first, second, late, replacement;
+        for (auto *server : {&first, &second, &late, &replacement})
+            QVERIFY(server->listen(QHostAddress::LocalHost, 0));
+        const auto latePort = late.serverPort();
+        late.close();
+
+        const auto target = [](const char *name, quint16 port) {
+            return QJsonObject{{"name", name}, {"host", "127.0.0.1"}, {"port", port}};
+        };
+        const auto endpoint = [](quint16 port) { return networkEndpoint(QStringLiteral("127.0.0.1"), port); };
+        const auto point = [&endpoint](const char *name, quint16 port) {
+            return QJsonObject{{"name", name}, {"binding", QJsonObject{
+                {"parseMode", "Modbus"}, {"sourceCardId", "plcs"}, {"sourceEndpoint", endpoint(port)}, {"mbRegIndex", 100}}}};
+        };
+        const QJsonArray targets{target("A", first.serverPort()), target("B", second.serverPort()), target("C", latePort)};
+        Project draft;
+        draft.widgets = {tcpCard("plcs", 0, {{"tcpTargets", targets}, {"defaultParser", "modbus_tcp"},
+                                              {"modbusSlave", 7}, {"modbusPeriod", 20000}, {"modbusTimeout", 5000}})};
+        draft.logic = {{"points", QJsonArray{point("firstRead", first.serverPort()), point("secondRead", second.serverPort())}}};
+        Project project;
+        QString error;
+        QVERIFY2(Project::fromJson(draft.toJson(), &project, &error), qPrintable(error));
+
+        PlayerWindow player(project);
+        player.resize(1140, 820);
+        player.show();
+        auto *surface = player.surface();
+        auto *context = surface->context();
+        QCOMPARE(surface->widgets().size(), 1);
+        auto *card = surface->widgets().first();
+        QVERIFY(labelShown(card, QStringLiteral("已连接 0/3")));
+        auto *entry = buttonFor(card, QStringLiteral("连接管理…"));
+        QVERIFY(entry && entry->isVisible());
+
+        const auto open = [&] {
+            entry->click();
+            return QPointer(player.findChild<AppDialog *>(QStringLiteral("tcpConnectionsDialog")));
+        };
+        auto dialog = open();
+        QVERIFY(dialog);
+        const auto button = [&dialog](const char *name) { return dialog->findChild<QPushButton *>(QLatin1String(name)); };
+        auto *connectSelected = button("tcpConnectSelected");
+        QVERIFY(connectSelected && connectSelected->isEnabled());
+        dialog->yesButton()->click();
+        QVERIFY(!connectSelected->isEnabled());
+        connectSelected->click();
+        QTRY_VERIFY(!dialog);
+        QVERIFY(!first.hasPendingConnections());
+
+        dialog = open();
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableWidget *>(QStringLiteral("tcpConnectionRows"));
+        QVERIFY(table && table->rowCount() == 3);
+        QCOMPARE(table->item(1, 1)->text(), endpoint(second.serverPort()));
+        auto *edit = button("tcpEditAddresses");
+        QVERIFY(edit && edit->isEnabled());
+        const auto openEditor = [&] {
+            edit->click();
+            return QPointer(player.findChild<AppDialog *>(QStringLiteral("tcpEditAddressesDialog")));
+        };
+        table->selectionModel()->select(table->model()->index(1, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        auto editor = openEditor();
+        QVERIFY(editor);
+        auto *lines = editor->findChild<QPlainTextEdit *>(QStringLiteral("tcpEditAddressLines"));
+        QVERIFY(lines);
+        lines->setPlainText(QStringLiteral("localhost\ninvalid address"));
+        editor->yesButton()->click();
+        QVERIFY(editor->isVisible());
+        QCOMPARE(table->item(0, 1)->text(), endpoint(first.serverPort()));
+        lines->setPlainText(QStringLiteral("localhost\n127.0.0.1\n"));
+        editor->yesButton()->click();
+        QTRY_VERIFY(!editor);
+        QCOMPARE(table->item(0, 1)->text(), networkEndpoint(QStringLiteral("localhost"), first.serverPort()));
+        QCOMPARE(table->item(1, 1)->text(), endpoint(second.serverPort()));
+        table->setCurrentCell(0, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        button("tcpConnectSelected")->click();
+        QTRY_VERIFY(first.hasPendingConnections());
+        TcpDevice a(first.nextPendingConnection());
+        QVERIFY(a.socket && !second.hasPendingConnections());
+        QTRY_VERIFY(labelShown(card, QStringLiteral("已连接 1/3")));
+        QVERIFY(!edit->isEnabled());
+
+        const auto send = [context](const QString &destination) {
+            return context->send(CommandEncoder::encode({{"commandTargetId", "plcs"}, {"commandEndpoint", destination},
+                                                         {"commandNewline", "\\n"}}, QStringLiteral("mock")));
+        };
+        // A failed or not-yet-connected target must never redirect a send to the sole online device.
+        QVERIFY(!send(endpoint(second.serverPort())));
+        QVERIFY(!send({}));
+
+        button("tcpConnectAll")->click();
+        QTRY_VERIFY(second.hasPendingConnections());
+        TcpDevice b(second.nextPendingConnection());
+        QTRY_COMPARE(table->item(2, 2)->text(), QStringLiteral("连接失败"));
+        QVERIFY(!table->item(2, 3)->text().isEmpty());
+        QVERIFY(labelShown(card, QStringLiteral("已连接 2/3")));
+        QTRY_COMPARE(a.requests().size(), 1);
+        QTRY_COMPARE(b.requests().size(), 1);
+        QCOMPARE(a.requests().first().mid(6), QByteArray::fromHex("070300640001"));
+        QCOMPARE(b.requests().first().mid(6), QByteArray::fromHex("070300640001"));
+        a.socket->write(plcReply(a.requests().first(), {{100, 17}}));
+        b.socket->write(plcReply(b.requests().first(), {{100, 38}}));
+        QTRY_COMPARE(context->projectData()->values().value("firstRead").toInt(), 17);
+        QTRY_COMPARE(context->projectData()->values().value("secondRead").toInt(), 38);
+        QCOMPARE(context->projectData()->sample("secondRead").source.endpoint, endpoint(second.serverPort()));
+
+        QVERIFY(late.listen(QHostAddress::LocalHost, latePort));
+        button("tcpConnectAll")->click();
+        QTRY_VERIFY(late.hasPendingConnections());
+        QTRY_VERIFY(labelShown(card, QStringLiteral("已连接 3/3")));
+        QVERIFY(!first.hasPendingConnections() && !second.hasPendingConnections());
+
+        table->setCurrentCell(0, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        button("tcpDisconnectSelected")->click();
+        QVERIFY(labelShown(card, QStringLiteral("已连接 2/3")));
+        QVERIFY(!send(endpoint(first.serverPort())));
+        QVERIFY(send(endpoint(second.serverPort())));
+        QTRY_COMPARE(b.socket->bytesAvailable(), qint64(5));
+        QCOMPARE(b.socket->readAll(), QByteArray("mock\n"));
+
+        editor = openEditor();
+        QVERIFY(editor);
+        auto *host = editor->findChild<QLineEdit *>(QStringLiteral("tcpEditAddress"));
+        auto *port = editor->findChild<QSpinBox *>(QStringLiteral("tcpEditPort"));
+        QVERIFY(host && port);
+        QCOMPARE(host->text(), QStringLiteral("localhost"));
+        host->setText(QStringLiteral("127.0.0.1"));
+        port->setValue(second.serverPort());
+        editor->yesButton()->click();
+        QVERIFY(editor->isVisible());
+        port->setValue(replacement.serverPort());
+        editor->yesButton()->click();
+        QTRY_VERIFY(!editor);
+        QCOMPARE(table->item(0, 1)->text(), endpoint(replacement.serverPort()));
+        button("tcpConnectSelected")->click();
+        QTRY_VERIFY(replacement.hasPendingConnections());
+        TcpDevice moved(replacement.nextPendingConnection());
+        QTRY_COMPARE(moved.requests().size(), 1);
+        moved.socket->write(plcReply(moved.requests().first(), {{100, 59}}));
+        QTRY_COMPARE(context->projectData()->values().value("firstRead").toInt(), 59);
+        QCOMPARE(context->projectData()->sample("firstRead").source.endpoint, endpoint(first.serverPort()));
+        QVERIFY(send(endpoint(first.serverPort())));
+        QTRY_COMPARE(moved.socket->bytesAvailable(), qint64(5));
+        QCOMPARE(moved.socket->readAll(), QByteArray("mock\n"));
+        QCOMPARE(b.socket->bytesAvailable(), qint64(0));
+
+        button("tcpDisconnectSelected")->click();
+        editor = openEditor();
+        QVERIFY(editor);
+        card->hide();
+        QTRY_VERIFY(!dialog && !editor);
+        QCOMPARE(context->hub()->connectedLinks().size(), 2);
+        surface->build(project);
+        QVERIFY(context->hub()->connectedLinks().isEmpty());
+        entry = buttonFor(surface->widgets().first(), QStringLiteral("连接管理…"));
+        QVERIFY(entry);
+        dialog = open();
+        QVERIFY(dialog);
+        table = dialog->findChild<QTableWidget *>(QStringLiteral("tcpConnectionRows"));
+        QCOMPARE(table->item(0, 1)->text(), endpoint(first.serverPort()));
+    }
+
+    void tcpBatchTargetsSaveWithFluentDialogButtons()
+    {
+        Project draft;
+        draft.widgets = {tcpCard("plcs", 0, {{"defaultPort", 502}})};
+        DesignScene scene;
+        QString error;
+        QVERIFY2(scene.loadWidgets(draft.widgets, &error), qPrintable(error));
+        auto *item = scene.findItem(QStringLiteral("plcs"));
+        QVERIFY(item);
+        PropertyEditor editor;
+        editor.setProject(&draft);
+        editor.setScene(&scene);
+        editor.showItem(item);
+        editor.resize(840, 730);
+        editor.show();
+
+        auto *edit = qobject_cast<QPushButton *>(fieldFor(&editor, QStringLiteral("目标设备")));
+        QVERIFY(edit && !edit->isHidden());
+        edit->click();
+        QPointer list = editor.findChild<AppDialog *>();
+        QVERIFY(list);
+        auto *table = list->findChild<QTableWidget *>(QStringLiteral("tcpTargetsRows"));
+        auto *paste = list->findChild<QPushButton *>(QStringLiteral("tcpBatchEndpoints"));
+        QVERIFY(table && paste);
+        paste->click();
+        QPointer batch = editor.findChild<AppDialog *>(QStringLiteral("tcpBatchEndpointDialog"));
+        QVERIFY(batch);
+        QVERIFY(dynamic_cast<FluentQt::PrimaryPushButton *>(batch->yesButton()));
+        QVERIFY(qobject_cast<FluentQt::PushButton *>(batch->cancelButton()));
+        QVERIFY(QTest::qWaitFor([&] { return batch->yesButton()->geometry().height() > 0; }));
+        QCOMPARE(batch->yesButton()->geometry().top(), batch->cancelButton()->geometry().top());
+        QCOMPARE(batch->yesButton()->height(), batch->cancelButton()->height());
+        QVERIFY(qAbs(batch->yesButton()->width() - batch->cancelButton()->width()) <= 1);
+
+        auto *addresses = batch->findChild<QPlainTextEdit *>(QStringLiteral("tcpBatchAddresses"));
+        auto *port = batch->findChild<QSpinBox *>(QStringLiteral("tcpBatchPort"));
+        QVERIFY(addresses && port);
+        QCOMPARE(port->value(), 502);
+        addresses->setPlainText(QStringLiteral("localhost\nLOCALHOST"));
+        batch->yesButton()->click();
+        QVERIFY(batch && batch->isVisible());
+        QCOMPARE(table->rowCount(), 0); // Duplicate addresses leave the table intact.
+        addresses->setPlainText(QStringLiteral("localhost\ninvalid address"));
+        batch->yesButton()->click();
+        QCOMPARE(table->rowCount(), 0);
+        addresses->setPlainText(QStringLiteral("localhost\n::1\n"));
+        batch->yesButton()->click();
+        QTRY_VERIFY(!batch);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(1, 2)->text(), QStringLiteral("502"));
+        QVERIFY(item->propertyValue(QStringLiteral("tcpTargets")).toArray().isEmpty());
+        list->yesButton()->click();
+        QTRY_VERIFY(!list);
+
+        draft.widgets = scene.widgetsJson();
+        Project opened;
+        QVERIFY2(Project::fromJson(draft.toJson(), &opened, &error), qPrintable(error));
+        const auto stored = opened.widgets.first().toObject().value(QStringLiteral("properties")).toObject();
+        const auto targets = stored.value(QStringLiteral("tcpTargets")).toArray();
+        QCOMPARE(targets.size(), 2);
+        QCOMPARE(targets.at(0).toObject().value(QStringLiteral("host")).toString(), QStringLiteral("localhost"));
+        QCOMPARE(targets.at(1).toObject().value(QStringLiteral("port")).toInt(), 502);
+
+        auto *mode = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("默认模式")));
+        QVERIFY(mode);
+        selectValue(mode, QStringLiteral("服务端"));
+        QVERIFY(edit->isHidden());
+    }
+
     void projectDataMonitorStandaloneAndThrottled()
     {
         Project proj;
@@ -6808,6 +7082,42 @@ class TestRuntime : public QObject
         QCOMPARE(alarm["text"].toString(), QStringLiteral("Updated"));
         const auto conflict = jsonObject(R"({"alarms":[{"id":"过流报警","message":"Another change"}]})");
         QVERIFY(!AiService::applyPatchObject(updated, conflict, nullptr, nullptr, nullptr, &error, &base));
+    }
+
+    void aiConnectionRequiresModelReply_data()
+    {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<bool>("ok");
+        QTest::newRow("chat completion") << QByteArray(R"({"choices":[{"message":{"content":"OK"}}]})") << true;
+        QTest::newRow("plain completion") << QByteArray(R"({"choices":[{"text":"OK"}]})") << true;
+        QTest::newRow("proxy health response") << QByteArray(R"({"status":"ok"})") << false;
+        QTest::newRow("empty completion") << QByteArray(R"({"choices":[{"message":{"content":" "}}]})") << false;
+    }
+
+    void aiConnectionRequiresModelReply()
+    {
+        QFETCH(QByteArray, body);
+        QFETCH(bool, ok);
+        QTcpServer endpoint;
+        QVERIFY(endpoint.listen(QHostAddress::LocalHost, 0));
+        connect(&endpoint, &QTcpServer::newConnection, &endpoint, [&endpoint, body] {
+            auto *socket = endpoint.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, body] {
+                const auto request = socket->peek(socket->bytesAvailable());
+                if (!request.contains("\r\n\r\n"))
+                    return;
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                              QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        AiService service;
+        QSignalSpy result(&service, &AiService::testFinished);
+        service.testConnection({"ollama", QStringLiteral("http://127.0.0.1:%1/v1").arg(endpoint.serverPort()),
+                                {}, "local-model"});
+        QTRY_COMPARE(result.size(), 1);
+        QCOMPARE(result.first().first().toBool(), ok);
     }
 
     void aiCredentialsStayScoped()

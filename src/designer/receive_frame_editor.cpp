@@ -6,6 +6,7 @@
 #include "designer/receive_frame_fields.h"
 #include "runtime/app_dialog.h"
 #include "runtime/ui_helpers.h"
+#include "runtime/field_help.h"
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -408,7 +409,10 @@ std::optional<ReceiveFrameEdit> editReceiveFrameFormat(LinkParser::Format format
     auto *scopeLabel = new FluentQt::CaptionLabel(scope, &dialog);
     scopeLabel->setTextFormat(Qt::PlainText);
     scopeLabel->setWordWrap(true);
-    dialog.viewLayout()->addWidget(scopeLabel);
+    auto *scopeRow = new QHBoxLayout;
+    scopeRow->addWidget(scopeLabel, 1);
+    scopeRow->addWidget(createFieldHelpButton(FieldHelpTopic::ReceiveFraming, &dialog));
+    dialog.viewLayout()->addLayout(scopeRow);
     auto *name = new FluentQt::LineEdit(&dialog);
     name->setObjectName(QStringLiteral("frameTemplateName"));
     name->setText(options.templateName);

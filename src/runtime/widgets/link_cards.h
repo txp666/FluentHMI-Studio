@@ -1,8 +1,11 @@
 #pragma once
 
+#include "core/tcp_targets.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/ui_helpers.h"
+
+#include <QtCore/QMap>
 
 class QGridLayout;
 
@@ -20,6 +23,7 @@ class ToolButton;
 
 namespace fhmi {
 
+class AppDialog;
 class Link;
 class ModbusSlave;
 class MqttLink;
@@ -54,13 +58,14 @@ class LinkCardBase : public HmiWidget
     // The link the card owns now; a TCP card has none while it is not connected.
     virtual Link *currentLink() const = 0;
     // The parser a connecting link uses: the card's own choice, or the project's.
-    bool configureParser(Link *link);
+    bool configureParser(Link *link, QString *problem = nullptr);
     void resetParserSelection();
     // The button and the status line: `status` describes the connection; `toolTip` shows it whole when it is
     // longer than the line (a CAN card's reason for refusing to connect).
     void setConnectedUi(bool connected, const QString &status, const QString &toolTip = QString());
     // Tells the poller the card's link and settings again: after apply() and whenever the link changes.
     void updatePolling();
+    ModbusPoller::Settings pollingSettings() const;
     // A labelled row; `small` labels it in the caption size, as a row of several fields is.
     void addField(const QString &label, QWidget *field, bool small = false);
     // Empties the field grid; the fields themselves stay owned by the card.
@@ -82,7 +87,6 @@ class LinkCardBase : public HmiWidget
     QList<QWidget *> m_fieldLabels;
 
   private:
-    ModbusPoller::Settings pollingSettings() const;
     // The connection text, followed by the poller's status while the link is connected and parses Modbus.
     void showStatus();
 
@@ -128,26 +132,58 @@ class SerialConfigCardWidget : public LinkCardBase
 
 class TcpConfigCardWidget : public LinkCardBase
 {
+    Q_OBJECT
+
   public:
+    enum class State { Disconnected, Connecting, Connected, Failed };
+
     TcpConfigCardWidget(const WidgetMeta &meta, QWidget *parent);
     ~TcpConfigCardWidget() override;
+
+    const QList<TcpTarget> &targets() const { return m_targets; }
+    QString configuredEndpoint(int row) const { return m_configuredTargets.at(row).endpoint(); }
+    State connectionState(int row) const;
+    QString connectionError(int row) const { return m_sessions.at(row).error; }
+    QString setTargetAddresses(const QMap<int, TcpTarget> &edits);
+    void connectEndpoint(int row);
+    void disconnectEndpoint(int row);
+
+  signals:
+    void connectionChanged(int row);
 
   protected:
     void apply() override;
     void onAttached() override;
     void onDetached() override;
     Link *currentLink() const override;
+    void hideEvent(QHideEvent *event) override;
 
   private:
+    struct Session
+    {
+        Link *link = nullptr;
+        QString error;
+    };
+
+    bool isGroup() const { return !m_targets.isEmpty(); }
+    bool isServer() const;
     void toggleConnection();
-    void dropLink();
+    void closeManager();
+    void dropLink(int row);
+    void endpointChanged();
+    void finishDisconnect(int row, const QString &error);
+    void refreshConnectionUi(int row);
     // The settings can be changed only while there is no link (connecting, connected or listening).
     void setFieldsEnabled(bool enabled);
 
     FluentQt::ComboBox *m_mode = nullptr;
     FluentQt::LineEdit *m_host = nullptr;
     FluentQt::SpinBox *m_port = nullptr;
-    Link *m_link = nullptr;
+    QList<TcpTarget> m_configuredTargets;
+    QList<TcpTarget> m_targets;
+    QList<Session> m_sessions{Session{}};
+    QPointer<AppDialog> m_manager;
+    int m_singleButtonWidth = 0;
 };
 
 class MqttConfigCardWidget : public LinkCardBase

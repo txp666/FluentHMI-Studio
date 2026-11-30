@@ -77,7 +77,8 @@ PropDef rows(const QString &name, const QString &label, const QJsonArray &defaul
 PropDef colorRanges()
 {
     return rows(QStringLiteral("colorRanges"), QT_TR_NOOP("区间颜色"), {},
-                {{QStringLiteral("min"), QT_TR_NOOP("下限（含）")}, {QStringLiteral("color"), QT_TR_NOOP("颜色")}});
+                {{QStringLiteral("min"), QT_TR_NOOP("下限（含）")}, {QStringLiteral("color"), QT_TR_NOOP("颜色")}})
+        .withHelp("display.ranges");
 }
 
 // A link card's own frame format: the keys of the project's serial.parserConfig.
@@ -625,7 +626,7 @@ QList<WidgetMeta> chartWidgets()
                     {QStringLiteral("label"), QT_TR_NOOP("列标题")}})
                   .visibleWhen("recordMode", {QStringLiteral("逐行记录")}), // i18n: value
               choice(QStringLiteral("recordMode"), QT_TR_NOOP("记录方式"), QStringLiteral("最新一帧"), // i18n: value
-                     {QStringLiteral("最新一帧"), QStringLiteral("逐行记录")}),                         // i18n: value
+                     {QStringLiteral("最新一帧"), QStringLiteral("逐行记录")}).withHelp("data.recording"), // i18n: value
               choice(QStringLiteral("recordSource"), QT_TR_NOOP("记录来源"), QStringLiteral("messages"),
                      {QStringLiteral("messages"), QStringLiteral("points")}),
               integer(QStringLiteral("recordIntervalMs"), QT_TR_NOOP("记录间隔(ms)"), 0, 0, 86400000),
@@ -689,7 +690,13 @@ QList<WidgetMeta> commWidgets()
                  choice(QStringLiteral("defaultMode"), QT_TR_NOOP("默认模式"), QStringLiteral("客户端"), // i18n: value
                         {QStringLiteral("客户端"), QStringLiteral("服务端")}),                           // i18n: value
                  str(QStringLiteral("defaultHost"), QT_TR_NOOP("默认地址"), QStringLiteral("127.0.0.1")),
-                 integer(QStringLiteral("defaultPort"), QT_TR_NOOP("默认端口"), 8080, 1, 65535)} +
+                 integer(QStringLiteral("defaultPort"), QT_TR_NOOP("默认端口"), 8080, 1, 65535),
+                 rows(QStringLiteral("tcpTargets"), QT_TR_NOOP("目标设备"), {},
+                      {{QStringLiteral("name"), QT_TR_NOOP("设备名称")},
+                       {QStringLiteral("host"), QT_TR_NOOP("地址")},
+                       {QStringLiteral("port"), QT_TR_NOOP("端口")}})
+                     .withHelp("tcp.targets")
+                     .visibleWhen("defaultMode", {QStringLiteral("服务端")}, true)} + // i18n: value
                  linkParsing(true),
              240, 50),
         meta(QStringLiteral("UdpConfigCard"), QT_TR_NOOP("UDP 配置卡片"), WidgetCategory::Comm, QStringLiteral("wifi"),
@@ -865,7 +872,7 @@ QList<WidgetMeta> builtinWidgets()
     for (auto &widget : all) {
         if (isTimingChart(widget.typeName)) {
             widget.properties.append(choice(TimingSource::Property, QT_TR_NOOP("绑定方式"), TimingSource::StateWord,
-                                            {TimingSource::StateWord, TimingSource::Channels}));
+                                            {TimingSource::StateWord, TimingSource::Channels}).withHelp("chart.timing"));
             widget.properties += chartSeriesProperties(true);
         }
         if (widget.prop(QStringLiteral("commandMode")) || widget.typeName == QLatin1String("DataSendCard")) {

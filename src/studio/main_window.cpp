@@ -1,5 +1,6 @@
 #include "studio/main_window.h"
 
+#include "runtime/field_help.h"
 #include "runtime/runtime_context.h"
 #include "studio/designer_page.h"
 #include "studio/export_service.h"
@@ -130,6 +131,20 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
         exportNav->setToolTip(QStringLiteral("%1 (%2)").arg(
             tr("导出应用"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E).toString(QKeySequence::NativeText)));
         connect(exportNav, &FluentQt::NavigationWidget::clicked, this, &MainWindow::exportApplication);
+    }
+    auto *helpAction = new QAction(tr("使用帮助"), this);
+    helpAction->setShortcut(QKeySequence(Qt::Key_F1));
+    addAction(helpAction);
+    connect(helpAction, &QAction::triggered, this, [this] {
+        showUserGuide(this, [this](const QString &sample) { openProject(sample); });
+    });
+    if (auto *helpNav = navigationInterface()->addItem(QStringLiteral("help"),
+                                                       FluentQt::icon(FluentQt::FluentIcon::Question),
+                                                       helpAction->text(), FluentQt::NavigationItemPosition::Bottom,
+                                                       QString(), false)) {
+        helpNav->setToolTip(QStringLiteral("%1 (F1)").arg(helpAction->text()));
+        helpNav->setAccessibleName(helpAction->text());
+        connect(helpNav, &FluentQt::NavigationWidget::clicked, helpAction, &QAction::trigger);
     }
     addSubInterface(m_settings, FluentQt::icon(FluentQt::FluentIcon::Setting), tr("设置"), QStringLiteral("settings"),
                     FluentQt::NavigationItemPosition::Bottom);

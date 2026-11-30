@@ -3,6 +3,7 @@
 #include "core/bit_profile.h"
 #include "core/project_logic.h"
 #include "core/s7.h"
+#include "core/tcp_targets.h"
 #include "core/value_text.h"
 
 #include "core/binding.h"
@@ -250,9 +251,11 @@ bool usesV14Features(const QJsonArray &widgets)
 {
     return !visitWidgets(widgets, [](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
+        const auto type = widget.value(QStringLiteral("type")).toString();
         return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
                props.value(QStringLiteral("enumTable")).toString().isEmpty() &&
-               !(widget.value(QStringLiteral("type")).toString() == u"LEDIndicator" && usesMultiStateLed(props));
+               !(type == u"LEDIndicator" && usesMultiStateLed(props)) &&
+               !(type == u"TcpConfigCard" && !props.value(QStringLiteral("tcpTargets")).toArray().isEmpty());
     });
 }
 
@@ -650,6 +653,33 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
             return reject(tr("连接 %1 未启用 Modbus 解析").arg(route.connectionId));
         return reject(tr("连接 %1 与收发模式不匹配").arg(route.connectionId));
     }
+
+    QString targetProblem;
+    if (!route.connectionId.isEmpty() && transport != RouteTransport::ModbusSlave) {
+        visitWidgets(widgets, [&](const QJsonObject &widget) {
+            if (widget.value(QStringLiteral("id")).toString() != route.connectionId ||
+                widget.value(QStringLiteral("type")).toString() != u"TcpConfigCard")
+                return true;
+            const auto targets = clientTcpTargets(widget.value(QStringLiteral("properties")).toObject());
+            if (targets.isEmpty() ||
+                (transport == RouteTransport::Modbus && route.endpoint.isEmpty() &&
+                 routeCardSupports(widget, RouteTransport::ModbusSlave, false, projectParser)))
+                return false;
+            if (route.endpoint.isEmpty()) {
+                if (targets.size() == 1)
+                    route.endpoint = targets.first().endpoint();
+                else
+                    targetProblem = tr("TCP 连接 %1 配置了多台设备，请选择子通道").arg(route.connectionId);
+            } else if (std::none_of(targets.cbegin(), targets.cend(), [&](const TcpTarget &target) {
+                           return target.endpoint() == route.endpoint;
+                       })) {
+                targetProblem = tr("TCP 连接 %1 中没有子通道 %2").arg(route.connectionId, route.endpoint);
+            }
+            return false;
+        });
+    }
+    if (!targetProblem.isEmpty())
+        return reject(targetProblem);
     return route;
 }
 
@@ -945,6 +975,12 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     if (!visitWidgets(widgets, [&](const QJsonObject &widget) {
             const auto props = widget.value(QStringLiteral("properties")).toObject();
             const auto type = widget.value(QStringLiteral("type")).toString();
+            if (type == u"TcpConfigCard") {
+                QString problem;
+                parseTcpTargets(props.value(QStringLiteral("tcpTargets")), &problem);
+                if (!problem.isEmpty())
+                    return fail(error, widget.value(QStringLiteral("id")).toString() + QStringLiteral(" · ") + problem);
+            }
             if (type == u"ProgressBar" || type == u"GaugeMeter" || type == u"NumericDisplay") {
                 QString problem;
                 parseColorRanges(props.value(QStringLiteral("colorRanges")), &problem);

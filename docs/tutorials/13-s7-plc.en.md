@@ -1,6 +1,6 @@
 # Your first S7 PLC connection: read, trend and write
 
-Studio v0.9 can run this project. The version snapshot and screenshots record the software used for the original video. [Current user guide](../guide.en.md#connections-and-routing)
+[简体中文](13-s7-plc.zh.md) · [User guide](../guide.en.md#connections-and-routing)
 
 A practical companion to the S7 video tutorial. Start with the supplied layout, connect a local PLC simulator, read REAL/INT values, plot live pressure, and write a BOOL enable bit and INT speed.
 
@@ -43,7 +43,7 @@ The simulator provides S7 communication and changing values. It does not execute
 
 ## 2. Open and connect the HMI
 
-Open the example in Studio v0.9. To match the video interface, use [FluentHMI Studio 0.7.0](https://github.com/txp666/FluentHMI-Studio/releases/tag/v0.7.0) or [PyQt UI Designer 0.7.0](https://github.com/txp666/PyQt-UI-Designer/releases/tag/v0.7.0). Packaged applications include the native S7 library.
+Open the example in the current Studio. Packaged applications include the native S7 library. The video shows [Studio 0.7.0](https://github.com/txp666/FluentHMI-Studio/releases/tag/v0.7.0) or [PyQt UI Designer 0.7.0](https://github.com/txp666/PyQt-UI-Designer/releases/tag/v0.7.0).
 
 Open the `.uidp` project. Its card ID is `lesson-plc`; the visible title can be renamed without changing the source ID. Check the connection properties:
 

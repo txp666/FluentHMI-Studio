@@ -5,6 +5,7 @@
 #include "core/project.h"
 #include "core/project_logic.h"
 #include "core/mqtt_codec.h"
+#include "core/tcp_targets.h"
 #include "core/widget_meta.h"
 #include "designer/design_scene.h"
 #include "runtime/ui_helpers.h"
@@ -125,6 +126,14 @@ QStringList ConnectionSourceEdit::endpointSuggestions() const
             return true;
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
+        if (type == u"TcpConfigCard") {
+            const auto targets = clientTcpTargets(props);
+            if (!targets.isEmpty()) {
+                for (const auto &target : targets)
+                    options.append(target.endpoint());
+                return true;
+            }
+        }
         if (kind == Endpoint::Topic) {
             const auto key = m_purpose == Purpose::Send ? QStringLiteral("defaultPublish")
                                                         : QStringLiteral("defaultSubscribe");
@@ -226,9 +235,10 @@ void ConnectionSourceEdit::setSources(const Project *project, const DesignScene 
             const auto id = widget.value(QStringLiteral("id")).toString();
             if (transport == RouteTransport::Modbus)
                 modbusCards.insert(id, widget);
-            if (widget.value(QStringLiteral("type")).toString() == QLatin1String("TcpConfigCard") &&
-                widget.value(QStringLiteral("properties")).toObject().value(QStringLiteral("defaultMode")).toString() !=
-                    QStringLiteral("服务端")) // i18n: value
+            const auto props = widget.value(QStringLiteral("properties")).toObject();
+            if (widget.value(QStringLiteral("type")).toString() == u"TcpConfigCard" &&
+                props.value(QStringLiteral("defaultMode")).toString() != QStringLiteral("服务端") && // i18n: value
+                clientTcpTargets(props).isEmpty())
                 tcpClients.insert(id);
             return true;
         });

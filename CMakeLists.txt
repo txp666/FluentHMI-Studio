@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.10.0
+    VERSION 0.10.1
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES CXX
@@ -89,6 +89,8 @@ add_library(fhmi_core STATIC
     src/core/frame_templates.cpp
     src/core/frame_templates.h
     src/core/manual_command.h
+    src/core/tcp_targets.cpp
+    src/core/tcp_targets.h
     src/core/dbc.cpp
     src/core/dbc.h
     src/core/value_text.cpp
@@ -225,6 +227,8 @@ add_library(fhmi_runtime STATIC
     src/runtime/periodic_task_view.h
     src/runtime/runtime_surface.cpp
     src/runtime/runtime_surface.h
+    src/runtime/tcp_connections_view.cpp
+    src/runtime/tcp_connections_view.h
     src/runtime/ui_helpers.cpp
     src/runtime/ui_helpers.h
     src/runtime/widgets/basic_widgets.cpp
@@ -511,5 +515,6 @@ if(FHMI_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME i18n COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_i18n.py)
+        add_test(NAME help_links COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_help_links.py)
     endif()
 endif()

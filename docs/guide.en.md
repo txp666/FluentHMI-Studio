@@ -1,103 +1,119 @@
-# FluentHMI Studio v0.9 user guide
+# FluentHMI Studio user guide
 
-[简体中文](guide.zh.md) · [Project home](https://github.com/txp666/FluentHMI-Studio) · [Install and deploy](build.en.md) · [v0.9.0 release notes](release-notes/v0.9.0.md#english)
+[简体中文](guide.zh.md) · [Install Studio](build.en.md#install) · [Example projects](../examples/tutorials/README.md)
 
-Build a device interface on the canvas, set a receive source and a send destination for each control, then exercise the project in Preview. Export packages the same project and runtime for use as a standalone desktop application.
+[First run](#first-run) · [Multiple TCP devices](#connect-multiple-devices-with-one-tcp-card) · [Bind a reading](#bind-a-device-reading) · [Send](#commands-confirmation-and-periodic-tasks) · [Troubleshoot](#inspect-traffic-and-troubleshoot) · [Export](#save-export-and-upgrade)
 
 ## First run
 
-1. Install Studio for your operating system and architecture. Use **Settings → Language** and restart to change the interface language. [Installation and platform requirements](build.en.md#install)
-2. Open [17 Data I/O and frame templates](../examples/tutorials/17-数据收发与帧模板.uidp) and start Preview. Connect the simulated device on the right first, then the HMI client on the left. Both use `127.0.0.1:39172`.
-3. Enter `1500` in the target speed input. Click the send-speed button, check the destination and value in the dialog, and confirm. The device's received target updates.
-4. Click the feedback button on the right and confirm. The HMI shows `1500 rpm` and adds a chart sample. Change the target to `2300`, press Enter, and send feedback again. The record table shows both target values.
-5. Open **Project data monitor** to check each point's source, quality, and timestamp. Use the receive cards to inspect the actual bytes. [Full frame examples and troubleshooting](tutorials/17-frame-io.en.md#17-share-one-frame-template)
+Send a target speed to a simulated device and read its reply. Both ends run on your computer. Use [Lesson 17](../examples/tutorials/17-数据收发与帧模板.uidp) from the installation's `examples/tutorials` folder. The project supplies its own Chinese canvas labels, including the two buttons named below.
+
+1. In **Design**, click **Open** and select the project. Choose **Preview** in the sidebar, then click **Run preview**. Click **Connect** on the simulated device on the right, then on the HMI on the left. Both cards use `127.0.0.1:39172`.
+2. Enter `1500` in the speed input on the left. Click **发送转速** (Send speed), then **Send command** in the confirmation dialog. The device readout on the right should show `1500 rpm`.
+3. Click **回送设备反馈** (Return device feedback) on the right and confirm. The HMI on the left should show `1500 rpm`, and the chart gains a point. Enter `2300`, press Enter, confirm, then return feedback again to see the chart change.
+
+If the server reports that the port is in use, choose the same free port on both cards before connecting. To check the bytes and the record table, follow the [Lesson 17 walkthrough](tutorials/17-frame-io.en.md#17-share-one-frame-template).
 
 ## Build a round trip from a blank project
 
-Use two TCP cards in one project to send a line such as `rpm=1500\n`. The hardware can remain disconnected while you practice.
+Click **New** in **Design**. Drag the following widgets from the palette, then select each one to edit its properties. Keep the project's default text parser.
 
 | Canvas item | Settings |
 | --- | --- |
-| TCP card `hmi` | Client, address `127.0.0.1`, port `39190` |
-| TCP card `device` | Server, same address and port |
-| Line edit | Under **Actions and sending**, choose Text and target `hmi`. Enter `rpm={value}` and select `\n` as the newline. Disable **Input only** |
-| Data receive card | Select `device` as the source connection |
-| Numeric display | Under **Receiving and binding**, select `device` and key-value matching, enter the key `rpm`, and set the displayed unit to `rpm` |
+| TCP config card for the HMI | Set **Widget ID** to `hmi`. Select **Client** and set the address to `127.0.0.1`, port `39190` |
+| TCP config card for the simulated device | Set its ID to `device`. Select **Server** and use the same address and port |
+| Line edit | Under **Actions and sending**, turn off **Input only**. Choose **Text**, destination connection `hmi`, command template `rpm={value}`, and line ending `\n` |
+| Receive card | Select `device` as the source connection |
+| Numeric display | Under **Receiving and binding**, choose source `device` and **Key-value matching**, then enter `rpm` as the **Binding key**. Set the display unit to `rpm` |
 
-Keep the project text parser and let both connections follow the project. Start Preview, connect the server first, and connect the client. Type `1500` and press Enter. The log contains `rpm=1500` and the numeric display reads `1500 rpm`. If port 39190 is in use, set both connection cards to the same free port before connecting.
-
-Save the received speed as a project data point to use it in both the display and a curve. To return simulated feedback, give a button the destination `device` and use the point as the value in an outgoing `rpm` message. Bind a separate display to `hmi` to read that reply. [Data points and parameters](uidp/alarms.md#数据点)
+Run Preview, connect `device`, then connect `hmi`. Type `1500` in the line edit and press Enter. The receive card should log `rpm=1500` and the numeric display should read `1500 rpm`.
 
 ## Connections and routing
 
-Create one connection card per device connection. Use the card ID when setting a source or destination. Give a control separate receive and send settings when it both displays feedback and issues commands.
+**Source connection** selects the card that supplies a reading. **Destination connection** selects the card that sends a command. A control can read from one card and send on another. If a card handles several devices or topics, choose the **Source endpoint** or **Destination endpoint** as well. Automatic matching works when there is one compatible target.
 
-| Transport | Start with | Practice |
+| Device | What to set first | Try it |
 | --- | --- | --- |
-| Serial | Port, baud, data bits, parity, stop bits, and flow control. Virtual serial A/B run inside one project | [17.11 Virtual serial](tutorials/17-frame-io.en.md#1711-virtual-serial) |
-| TCP | Server listen address and port or a client's destination. Select a peer on servers with multiple clients | [17.10 Mixed receive templates](tutorials/17-frame-io.en.md#1710-mixed-receive-templates) |
-| UDP | Pair each local port with the other end's destination port. Match the source by address and port | [17.2 Nested JSON](tutorials/17-frame-io.en.md#172-udp-and-nested-json) |
-| MQTT | Broker, port, subscription, and publish topic. Match a received topic with the source endpoint | [17.12 MQTT topics](tutorials/17-frame-io.en.md#1712-mqtt-topics) |
-| CAN / CAN FD | Adapter, device and channel, nominal bit rate, and FD data bit rate. Load a DBC for named signals | [CAN configuration](uidp/can.md) |
-| Classic S7 | PLC IPv4 address, port, rack, slot, and connection type. The binding then selects an absolute address and type | [13 S7 with a simulator](tutorials/13-s7-plc.en.md) |
+| Serial | Port, baud rate, data bits, parity, and stop bits. For a local exercise, use virtual ports A and B in the same project | [17.11 Virtual serial](tutorials/17-frame-io.en.md#1711-virtual-serial) |
+| TCP | A client needs the device address and port. A server needs a local listening address and port. Select a peer when a server has several clients | [17.1 Text I/O](tutorials/17-frame-io.en.md#171-text-and-csv) |
+| UDP | Match each local port to the other end's destination port. Identify incoming data by the sender's address and port | [17.2 Nested JSON](tutorials/17-frame-io.en.md#172-udp-and-nested-json) |
+| MQTT | Connect both ends to the same broker. Use a subscription topic to receive and a publish topic to send | [17.12 MQTT topics](tutorials/17-frame-io.en.md#1712-mqtt-topics) |
+| Modbus | Choose `modbus` for serial RTU or `modbus_tcp` for Modbus TCP. On the master, set the default slave address and poll interval. In the readout, select the register area and zero-based address | [17.6 Read and write registers](tutorials/17-frame-io.en.md#176-mixed-modbus-registers) |
+| CAN / CAN FD | Set the adapter, channel, and nominal bit rate. Check the data bit rate for FD. Import a DBC to select signals by name | [CAN signal bit map](tutorials/can-bit-map.en.md) |
+| Classic S7 PLC | Set the PLC address, port, rack, and slot. For a reading, select its absolute address and data type | [13 S7 simulator](tutorials/13-s7-plc.en.md) |
 
-When exactly one compatible send destination exists, Studio can select it automatically. Choose a connection and endpoint explicitly when there are several candidates. Use Broadcast for deliberate fan-out. Logs can aggregate traffic. A device data point used by expressions, alarms, or sending needs a unique source. [Routing and endpoints](uidp/data.md#连接与子通道)
+## Connect multiple devices with one TCP card
 
-## Shared frame templates
+1. **Save the project defaults.** Select the TCP config card in Design. Set **Default mode** to **Client**, then open **Target devices**. Add an address and port for each device, with an optional name. For devices sharing a port, choose **Set addresses** and paste one address per line. Save the project.
+2. **Route each reading and command.** On a display, select the card under **Source connection** and the device address and port under **Source endpoint**. On a button, use **Destination connection** and **Destination endpoint**. All devices on the card use its parser and Modbus settings.
+3. **Check each connection.** In Preview or an exported app, click **Manage connections…** on the card. Connect all devices, or connect or disconnect the selected rows. The card shows how many devices are connected. A failed row shows the reason.
+4. **Use a different address on site.** Disconnect the device, select its row, click **Edit address…**, change its address or port, and reconnect. When editing several rows, paste one address per line in table order. Each row keeps its port. Existing bindings follow the row. Starting a new run restores the project defaults.
 
-1. In **Data and alarms → Frame templates**, create a HEX or text/JSON template. For HEX, set the framing and checksum, then define the command discriminator and fields. Text templates specify encoding, separators, and record boundaries.
-2. Paste a complete example in the visual editor. Select bytes or a field row to find its counterpart. Switch to **Bits** to inspect each byte from `B7` through `B0` and highlight the selected field. In the byte strip, the dashed blue line marks the bytes counted by the length field and the solid orange line marks the checksum input. Field offsets start after the header. The preview byte indices, length offset, and checksum start use the whole frame.
-3. Select the saved template under **Receive frame template** on the connection card. To receive several HEX layouts on the same stream, select several compatible templates. Give them distinguishable headers or command bytes. Each matched template supplies its own frame boundaries and checksum.
-4. In a display, curve, or project data point, select the source connection and bind a template field. With the three templates in 17.10, use `speed.value`, `temperature.value`, and `status.value` to distinguish fields with the same name.
-5. Select the same template in a control's send settings. A button can assign inputs, project points, and constants to several fields. A line edit can send one specified field on Enter. Set a shared default such as `cmd` on the template. Mark values such as `rpm` required, then use Send preview to verify the assembled message.
+[Set addresses](images/v0.10.1/tcp-targets-en.png) · [Connection manager](images/v0.10.1/tcp-connections-en.png) · [Edit a device address](images/v0.10.1/tcp-edit-en.png)
 
-For the frame `AA 55 03 10 DC 05 C5`, `03` counts `10 DC 05`, including command byte `10`. The little-endian `uint16` in `DC 05` is `1500`. In lesson 17.9 the CRC8 covers `03 10 DC 05` and equals `C5`. Confirm the impact list before changing a shared field. A confirmed rename updates references when the editor can identify the field unambiguously. [Frame configuration reference](uidp/connections.md#hex-二进制帧)
+## Bind a device reading
+
+Suppose the device sends `temp=253` for 25.3 °C. Select a numeric display and open **Receiving and binding**. Choose the device's source connection, **Key-value matching**, and binding key `temp`. Set the expression to `value * 0.1` and the display unit to `°C`. On the next message you should see `25.3 °C`.
+
+For nested JSON, enter a path such as `data.sensors.0.temp`. If the device uses a frame template, choose **Read a template field**. For Modbus, select the area and enter the offset within it. If the device manual calls the first holding register 40001, choose **Holding register** and enter `0`. For a 32-bit reading, also check the type and register order.
+
+To reuse the reading, select **Save as project data point** and name it, for example `OutletTemp`. A display and a chart can both use **Project data point** and this name. On a chart with several series, select **Curve being edited** first. In Preview, open **Project data monitor** to check the last valid value, quality, source, and sample time. [Binding and chart reference in Chinese](uidp/data.md)
 
 ## Commands, confirmation, and periodic tasks
 
-| Task | Where to set it |
+| Task | Settings |
 | --- | --- |
-| Send one input on Enter | In the line edit's send settings, choose the mode and destination. Disable **Input only** |
-| Send several inputs with a button | Open **Edit send configuration**. Create inputs or select existing ones, then assemble text, JSON, HEX, or raw CAN data |
-| Confirm a write | Enable confirmation. Enable its details option to review the destination, values, and command. Both options default to off |
-| Write several consecutive Modbus registers | Set the button to FC16. Check the starting address and the register ranges shown for each input. S7 exposes a single-value write form |
-| Repeat a send | Set an interval in milliseconds on a supported button or data send card. The runtime control starts and stops the task |
+| Send a typed value on Enter | Turn off **Input only** on the line edit and set the mode, destination, and template. Use **Send preview** to inspect a sample |
+| Send immediately from a combo box | Edit **Options and send values**, for example Manual sends `10` and Auto sends `42`. Enable **Send on select**, choose Text, and enter `mode={value}` as the template. Selecting Auto now sends `mode=42` |
+| Send several inputs together | On a button, open **Edit send configuration**. Create or select line edits and combo boxes, then use their listed variables to build the command. For controls that only supply the button, enable **Input only** on line edits and turn off **Send on select** on combo boxes |
+| Check a write before sending | Enable **Confirm before sending** and **Show details in confirmation**. Check the destination, values, and command in the runtime dialog, then click **Send command** |
+| Repeat a send | Set a button or send card's **Interval** in milliseconds. Click once to start and again to stop. **Periodic tasks** shows running tasks across pages and why a cycle was skipped |
 
-Use Send preview before connecting to equipment to check target and encoding. Periodic sends read current inputs each cycle. A line edit linked to a project parameter commits on Enter or focus loss. Invalid input skips the cycle and appears in the task list. The task continues once the input becomes valid. **Periodic tasks** in Preview or in the exported app lets you inspect and stop running tasks across pages. Disconnecting the target or leaving runtime stops the jobs. [Commands and periodic sending](uidp/commands.md)
+With local options, incoming values select a combo-box item by its zero-based position. If the device reports codes such as `10` and `42`, choose a **Project enum table** to send and match those codes on readback. A button using the combo box as an input reads the selected send value. [Dropdown input example](images/v0.10.1/send-dropdown-en.png) · [Command reference in Chinese](uidp/commands.md#一个按钮合并多个输入)
+
+## Shared frame templates
+
+1. In **Data and alarms → Frame templates**, create a template and paste a complete example message from the device. Verify a known reading, such as a speed of `1500`, in the field preview.
+2. Select it as the connection card's **Receive frame template**. On a display or chart, choose that connection and the template field to read.
+3. To send the same format, choose the template in a button's **Edit send configuration**. Assign an input or fixed value to each field you want to send. Check the completed frame in **Send preview**.
+
+For several HEX layouts on one connection, select multiple receive templates with distinguishable headers or command bytes. If several templates define `value`, select a qualified field such as `speed.value` or `temperature.value`. The worked example shows how to check field offsets, the bytes counted by the length field, and the checksum. [17.10 Mixed receive templates](tutorials/17-frame-io.en.md#1710-mixed-receive-templates)
 
 ## Project data and alarms
 
-Open **Data and alarms** to define device readings, operator parameters, and calculated points once. For example, name two points `AFault` and `BFault` and set a calculated point to `T["AFault"] or T["BFault"]`. Use a source connection and endpoint for each device point. Set a validity period where late data should go stale. The monitor reports the point's last value, quality, source, and time.
+Use **Data and alarms → Data points** for device readings, operator parameters, and calculated points. A line edit bound to a parameter commits on Enter or when focus leaves the field. A calculation can refer to an existing point as `T["OutletTemp"]`.
 
-1. Add an alarm rule and choose a point and threshold. The threshold editor can generate a condition for you.
-2. Add an alarm banner or list to the canvas. In Preview, acknowledge or mute an event and open its history. An acknowledgement and a return to normal are recorded as separate events.
-3. Expand the history filter to combine severity, event type, and time. The custom range supports a calendar, separate hour/minute/second input, and direct typing. Choose filtered CSV or all history.
-
-In [14 Project data and alarms](../examples/tutorials/14-工程数据与报警.uidp), connect clients to the local TCP servers at `9201` and `9202`. Send `fault=0,soc=65` to A and `fault=0` to B, with one newline per record. Set either `fault` to `1` to trigger the combined alarm or send `soc=20` to A to trigger a low battery alarm. [Project data and alarm reference](uidp/alarms.md)
+1. Under **Data and alarms → Alarms**, add a row and click **Build threshold condition**. Choose `OutletTemp`, greater than, and `30`, then enter an alarm name and message.
+2. Place an alarm list on the canvas. In Preview, raise the reading to `31` to trigger the alarm, acknowledge it, then lower it to `25` to record recovery. With the tenths-of-a-degree conversion above, send raw values `310` and `250`.
+3. Open **History**, filter by severity, event, or time, and export either the filtered results or the full history. [Two-device alarm exercise](../examples/tutorials/14-工程数据与报警.uidp) · [v0.8 illustrated walkthrough](tutorials/v0.8-guide.en.md#project-data-and-alarms)
 
 ## Pages and widget appearance
 
-Page containers offer classic tabs, underlined navigation, segmented navigation, and document tabs. **Current edit page** sets the design canvas page. **Runtime start page** is the first page shown in Preview and the standalone application. Add, rename, and reorder pages from the container's properties.
+- **Pages.** Add a page container, then add, rename, or reorder its pages in Properties. **Page being edited** chooses the page shown in Design. **Runtime start page** chooses the first page in Preview and in the exported application. [Page example](../examples/tutorials/15-分页与控件风格.uidp)
+- **State text and lamps.** Select **Multi-state** on an LED indicator. Use **Edit enum…** to give each device code a label, color, and lamp effect. Use **Save as project enum** to share the mapping with other indicators, numeric status badges, and combo boxes. [Enum editor](images/v0.10.1/enum-editor-en.png) · [Input and state example](../examples/tutorials/16-输入与状态筛选.uidp) · [Enum reference in Chinese](uidp/alarms.md#枚举显示)
+- **Change color at a threshold.** Set **Range colors** on a numeric display, gauge, or progress bar. Each lower bound applies to the converted reading, including the boundary itself. The cooling station uses green for the first row with a blank lower bound, yellow from `8`, and red from `10`. Try `7.99 °C`, `8 °C`, and `10 °C` to see each color. [Cooling station example](../examples/industrial/冷却站温控联调.uidp)
+- **Digital timing.** Choose per-channel binding on the timing chart, then select a CAN signal or project data point for each channel. Import a recording to inspect its waveforms and use **Resume live** to return to the running signals. [Dynamic widget gallery](../examples/industrial/动态控件全景.uidp) · [Timing chart reference in Chinese](uidp/electronics.md#共享位定义与复合反馈)
 
-Numeric displays can use an enum badge with mappings such as `0=Stopped` and `1=Running|#107c10`. Traction battery colors can follow low and warning thresholds. Use [15 Pages and styles](../examples/tutorials/15-分页与控件风格.uidp) and [16 Inputs and status filters](../examples/tutorials/16-输入与状态筛选.uidp) to try selectors, switches, badges, and filtering without hardware.
+## Edit a project with the AI assistant
 
-Set a digital timing chart to **Per-channel binding**, then select a CAN signal or project data point for each of up to 32 channels. In Preview, scroll down the lanes to view more channels. Use the time-window menu to set a custom duration, the folder button to import a recording, or the save menu to export or start logging. Select **Back to live** to return to live data after importing. The Signals and diagnostics page of the dynamic gallery provides a waveform to explore. [Dynamic widget gallery](../examples/industrial/动态控件全景.uidp) · [Timing chart settings and file formats](uidp/electronics.md#共享位定义与复合反馈)
+1. Open **Settings → AI Assistant** and choose the provider, API address, and model. Enter the API key for a cloud service. Local Ollama can use an empty key. Click **Test connection** to check for a model reply.
+2. In **Design**, select the widget to change and describe the desired result in the **AI Assistant** tab. For example, ask it to read `temp` and display raw value `253` as `25.3 °C`. You can attach a sample message or protocol document.
+3. Review the proposed changes, click **Apply to project**, then check the result in Preview. **Undo** reverses the edit. [Proposal preview](images/v0.10.1/ai-assistant-en.png)
 
 ## Inspect traffic and troubleshoot
 
-| What you see | Where to look |
+| Symptom | First check |
 | --- | --- |
-| Connected, with no display updates | Check the receive card, then verify the source connection, peer or topic, template field, and byte order |
-| Wire bytes with no delivered frames | Enable **Wire bytes** to see framing progress or rejection. Select a row and inspect its sample to check length and checksum |
-| Values from different devices appear in one display | Select an explicit source and endpoint. Qualify fields as `templateId.field` in a multi-template stream |
-| A control does not send | Check Send preview, required fields, Input only, the destination, and any confirmation dialog |
-| A periodic task uses an old parameter | Commit an edited project parameter. Check the current input and rejection reason in the periodic task list |
-| A CAN command should edit one bit | Check the device's feedback and command layouts, then use a signal assignment. For matching layouts, an initial feedback mapping such as `HMI=IO` supplies the first payload. [CAN signal writes](uidp/can.md#发送与监视) |
-
-Receive cards refresh in batches about every 40 ms and retain the latest rows up to their configured limit. Parsing and data bindings process incoming frames as they arrive. Auto-scroll pauses as you scroll up and resumes at the bottom. Saved projects remember format, wire display, and scroll preferences independently for Preview and an exported app. Use CAN Monitor automatic CSV recording for a persistent bus log. [Recording and retention](uidp/can.md#多通道与自动保存)
+| TCP cannot connect | Start the server first and check the client address and port. For multiple devices, open **Manage connections…** and read the reason in the affected row |
+| Connected but a readout is blank | Look for a message from the device on its receive card. Check the display's source, endpoint, and field. For a project point, check quality and last sample in **Project data monitor** |
+| Bytes arrive but the reading stays still | Enable **Wire bytes** on the receive card. Select a row and click **Inspect selected**. Check the line ending for text, or the frame length and checksum for HEX |
+| Values from two devices mix | Select a source connection and device endpoint for each point. Use qualified fields when one connection has multiple frame templates |
+| A control sends the wrong value or nothing | Check the destination, inputs, and encoding in **Send preview**. Look for **Input only**, **Send on select**, a required value, or a confirmation waiting for input |
+| A periodic send uses an old value or skips | Commit an edited project parameter with Enter. Check the cycle's value and skip reason in **Periodic tasks**. Restart the task after disconnecting and reconnecting |
+| A continuous CAN log is needed | Turn on automatic saving in the CAN monitor and choose a folder. The rows-per-file setting splits the CSV files. Table export uses the filtered rows still retained on screen. [CAN recording reference in Chinese](uidp/can.md#多通道与自动保存) |
 
 ## Save, export, and upgrade
 
-Save the `.uidp` and export an application for the current platform and architecture. The export bundles the runtime and project assets such as DBCs and images, along with the chosen theme, accent, and language. [Export and deployment](build.en.md#exported-apps)
+Save the `.uidp` in **Design** and verify the readings and commands in Preview. Click **Export app** and choose a folder. Move the complete export to a computer with a compatible platform and architecture. Windows uses the whole folder, macOS uses the app bundle, and Linux uses `start.sh` in the extracted archive. The package includes the runtime, project, images, and DBCs. [Install and export](build.en.md#exported-apps)
 
-Studio v0.9.0 reads UIDP 1.0–1.3. Project frame templates, periodic settings, and the new send options use UIDP 1.3. Check input-only and read-only settings, send routes, option tables, and record columns when opening an older project. Use the v0.9 runtime for projects that use v0.9 features and re-export standalone apps to update their bundled runtime. [Project format and migration](uidp-format.md#从旧版升级)
+Studio reads UIDP 1.0 through 1.4 and chooses the format according to the features used. Projects with multi-target TCP, shared enums, or range colors require a runtime that supports 1.4. Re-export after updating Studio to include the new runtime in the deployed app. [Project format and migration in Chinese](uidp-format.md#从旧版升级)

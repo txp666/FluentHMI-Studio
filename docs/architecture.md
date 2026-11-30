@@ -1,4 +1,4 @@
-# FluentHMI Studio v0.9 架构 / Architecture
+# FluentHMI Studio 架构 / Architecture
 
 [使用手册](guide.zh.md) · [User guide](guide.en.md) · [Build from source](build.en.md#build-from-source)
 

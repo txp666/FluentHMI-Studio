@@ -8,7 +8,7 @@ namespace fhmi {
 // TcpClientLink
 // ---------------------------------------------------------------------------
 
-TcpClientLink::TcpClientLink(QObject *parent) : Link(parent)
+TcpClientLink::TcpClientLink(QObject *parent, const QString &endpoint) : Link(parent), m_endpoint(endpoint)
 {
     m_connectTimer.setSingleShot(true);
     connect(&m_connectTimer, &QTimer::timeout, this, [this]() {
@@ -85,7 +85,7 @@ QString TcpClientLink::description() const
 
 QString TcpClientLink::deviceIdentity() const
 {
-    return networkEndpoint(m_socket.peerAddress().toString(), m_socket.peerPort());
+    return m_endpoint.isEmpty() ? networkEndpoint(m_socket.peerAddress().toString(), m_socket.peerPort()) : m_endpoint;
 }
 
 bool TcpClientLink::isConnected() const

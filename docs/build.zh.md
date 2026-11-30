@@ -1,4 +1,4 @@
-# v0.9 安装、部署与构建
+# 安装、导出与部署
 
 [English](build.en.md) · [使用手册](guide.zh.md) · [架构](architecture.md)
 
@@ -14,11 +14,13 @@
 
 macOS 包采用 ad hoc 签名。各版本的实际安装包与平台信息以发布页为准。
 
-安装包随附 `docs` 和 `examples`。从 `examples/tutorials/README.md` 可打开本地使用手册与分步实训。macOS 上这两个目录位于应用包的 `Contents/Resources`，Linux 上位于 `/opt/FluentHMIStudio`。
+打开 Studio 后，从侧栏「使用帮助」或按 F1 读入门手册。安装包随附 `docs` 和 `examples`，可从 `examples/tutorials/README.md` 打开配套实训。macOS 上这两个目录位于应用包的 `Contents/Resources`，Linux 上位于 `/opt/FluentHMIStudio`。
 
 ## 导出独立应用
 
-保存工程，先在运行预览确认收发和显示，再用 Studio 的导出功能生成独立应用。导出包带运行器、工程、图片、DBC、主题、强调色和语言设置。部署时复制完整产物，在对应系统与架构运行。
+1. 保存工程，在「预览运行」核对连接、发送目标和实际读数。
+2. 点「导出应用」并选择输出位置。导出包带运行器、工程、引用的图片和 DBC、主题及语言。
+3. 把完整产物复制到对应系统和架构，启动并再次核对设备连接。
 
 - Windows 生成含程序和依赖的目录。
 - macOS 生成 `.app`。通用 Studio 包含通用运行器。
@@ -31,7 +33,7 @@ FluentHMIStudio --export out monitor.uidp
 FluentHMIRuntime monitor.uidp --check
 ```
 
-独立应用按比例缩放整个画布，宽高比不同时居中留边。已有独立应用可重新导出以随包更新到 v0.9 运行器。
+独立应用按比例缩放整个画布。需要更新独立运行器时，用新版 Studio 重新导出。TCP 多设备的默认地址来自工程，导出应用中可在「连接管理」临时改址。
 
 ## Linux 部署
 
@@ -168,4 +170,4 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 
 Studio 与运行器共用 Qt。脚本会用打包后的 Studio 导出示例并检查导出的应用能否启动。macOS 的运行器在 `Contents/Helpers/FluentHMIRuntime.app`，Windows 和 Linux 的运行器在 Studio 同目录。Linux 打包用 patchelf 配置库路径，还会检查最终 DEB 和导出包的实际动态库依赖。可在桌面会话中运行，或在 Linux 使用 `xvfb-run -a`。
 
-软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 `docs/release-notes/v0.9.0.md` 对应 `v0.9.0`。工作流会校验 Windows 包、macOS 通用包和 Linux x64/arm64 DEB。标签运行会在打包检查全部通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
+软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [0.10.1 发布说明](release-notes/v0.10.1.md) 对应 `v0.10.1`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
