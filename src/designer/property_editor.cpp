@@ -59,13 +59,11 @@
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCompleter>
-#include <QtWidgets/QComboBox>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QScrollBar>
-#include <QtWidgets/QStyledItemDelegate>
 #include <QtWidgets/QVBoxLayout>
 
 #include <algorithm>
@@ -136,11 +134,17 @@ class BindingKeyEdit : public FluentQt::EditableComboBox
     QStringListModel m_names;
 };
 
-class RecordFieldDelegate : public QStyledItemDelegate
+class RecordFieldDelegate : public FluentQt::TableItemDelegate
 {
   public:
-    RecordFieldDelegate(QStringList names, QObject *parent)
-        : QStyledItemDelegate(parent), m_names(std::move(names)) {}
+    RecordFieldDelegate(QStringList names, FluentQt::TableWidget *table)
+        : FluentQt::TableItemDelegate(table), m_names(std::move(names)), m_rowDelegate(table->fluentItemDelegate()) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        // The table tracks row hover and press state in its default delegate.
+        m_rowDelegate->paint(painter, option, index);
+    }
 
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &) const override
     {
@@ -161,92 +165,7 @@ class RecordFieldDelegate : public QStyledItemDelegate
 
   private:
     QStringList m_names;
-};
-
-class ActionDelegate : public QStyledItemDelegate
-{
-  public:
-    ActionDelegate(const QString &widgetType, ActionTargets targets, QObject *parent)
-        : QStyledItemDelegate(parent), m_type(widgetType), m_targets(std::move(targets)) {}
-
-    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &style, const QModelIndex &index) const override
-    {
-        const auto kind = index.siblingAtColumn(2).data().toString();
-        if (index.column() == 1 || (index.column() == 3 && kind == u"notify") ||
-            (index.column() == 4 && kind != u"navigate" && kind != u"send"))
-            return QStyledItemDelegate::createEditor(parent, style, index);
-        if (index.column() == 4 && kind == u"send")
-            return nullptr;
-        auto *combo = new QComboBox(parent);
-        for (const auto &key : choices(index)) {
-            const auto label = index.column() == 0 || index.column() == 2 ? actionLabel(key) : key;
-            combo->addItem(key.isEmpty() ? tr("本控件") : label, key);
-        }
-        return combo;
-    }
-
-    void setEditorData(QWidget *editor, const QModelIndex &index) const override
-    {
-        if (auto *combo = qobject_cast<QComboBox *>(editor))
-            combo->setCurrentIndex(std::max(0, combo->findData(index.data().toString())));
-        else
-            QStyledItemDelegate::setEditorData(editor, index);
-    }
-
-    void setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override
-    {
-        if (auto *combo = qobject_cast<QComboBox *>(editor)) {
-            if (combo->currentIndex() >= 0)
-                model->setData(index, combo->currentData(), Qt::EditRole);
-        } else {
-            QStyledItemDelegate::setModelData(editor, model, index);
-        }
-    }
-
-  protected:
-    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
-    {
-        QStyledItemDelegate::initStyleOption(option, index);
-        if (index.column() == 0 || index.column() == 2)
-            option->text = actionLabel(option->text);
-        if (index.column() == 3 && option->text.isEmpty() && index.siblingAtColumn(2).data().toString() == u"send" &&
-            m_type != u"LEDIndicator")
-            option->text = tr("本控件");
-    }
-
-  private:
-    QString actionLabel(const QString &key) const
-    {
-        static const QHash<QString, const char *> labels{{"click", QT_TR_NOOP("点击")}, {"on", QT_TR_NOOP("开启")},
-            {"off", QT_TR_NOOP("关闭")}, {"send", QT_TR_NOOP("发送已配置命令")}, {"navigate", QT_TR_NOOP("切换页面")},
-            {"setParameter", QT_TR_NOOP("写工程参数")}, {"notify", QT_TR_NOOP("显示通知")}};
-        return labels.contains(key) ? tr(labels.value(key)) : key;
-    }
-
-    QStringList choices(const QModelIndex &index) const
-    {
-        if (index.column() == 0)
-            return m_type == u"ToggleSwitch" ? QStringList{"on", "off"} : QStringList{"click"};
-        if (index.column() == 2)
-            return {"navigate", "send", "setParameter", "notify"};
-        const auto kind = index.siblingAtColumn(2).data().toString();
-        if (index.column() == 4)
-            return m_targets.pages.value(index.siblingAtColumn(3).data().toString());
-        QStringList names;
-        if (kind == u"navigate")
-            names = m_targets.pages.keys();
-        else if (kind == u"setParameter")
-            names = m_targets.parameters.keys();
-        else if (kind == u"send")
-            names = m_targets.buttons.values();
-        names.sort();
-        if (kind == u"send" && m_type != u"LEDIndicator")
-            names.prepend(QString());
-        return names;
-    }
-
-    QString m_type;
-    ActionTargets m_targets;
+    FluentQt::TableItemDelegate *m_rowDelegate;
 };
 
 QStringList dataPointNames(const Project *project)
@@ -383,14 +302,19 @@ QMap<QString, CommandEncoder::InputValue> inputDefaults(const QJsonArray &widget
     QMap<QString, CommandEncoder::InputValue> inputs;
     visitWidgets(widgets, [&inputs, project](const QJsonObject &widget) {
         const QString id = widget.value(QStringLiteral("id")).toString();
-        if (!id.isEmpty() && widget.value(QStringLiteral("type")).toString() == QLatin1String("LineEdit")) {
-            const auto props = widget.value(QStringLiteral("properties")).toObject();
+        if (id.isEmpty())
+            return true;
+        const auto type = widget.value(QStringLiteral("type")).toString();
+        const auto props = widget.value(QStringLiteral("properties")).toObject();
+        if (type == u"LineEdit") {
             const QString parameter = props.value(QStringLiteral("parameterName")).toString();
             const auto initial = project && !parameter.isEmpty()
                 ? findDataPoint(project->logic, parameter).value(QStringLiteral("initialValue")) : QJsonValue();
             const QVariant value = initial.isUndefined() || initial.isNull()
                 ? QVariant(props.value(QStringLiteral("text")).toString()) : initial.toVariant();
             inputs.insert(widgetInputId(id), {value, props.value(QStringLiteral("title")).toString().trimmed()});
+        } else if (type == u"ComboBox") {
+            inputs.insert(widgetInputId(id), {defaultDropdownValue(props, project ? project->enumTables : QJsonObject{}), {}});
         }
         return true;
     });
@@ -1636,8 +1560,17 @@ void PropertyEditor::buildProjectForm()
     const QString logicLabel = (pointCount > 0 || alarmCount > 0)
                                    ? tr("工程数据与报警（%1 点 · %2 报警）…").arg(pointCount).arg(alarmCount)
                                    : tr("工程数据与报警…");
-    auto *logic = new FluentQt::PushButton(logicLabel, m_content);
-    addRow(general, QStringLiteral("logic"), tr("数据与报警"), logic, QStringLiteral("project.logic"));
+    auto *logicRow = new QWidget(m_content);
+    auto *logicLayout = new QHBoxLayout(logicRow);
+    logicLayout->setContentsMargins(0, 0, 0, 0);
+    auto *logic = new FluentQt::PushButton(logicLabel, logicRow);
+    logic->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    fluentToolTip(logic, logicLabel);
+    logicLayout->addWidget(logic, 1);
+    auto *logicHelp = createFieldHelpButton(FieldHelpTopic::ProjectLogic, logicRow);
+    logicHelp->setObjectName(QStringLiteral("propertyHelp_logic"));
+    logicLayout->addWidget(logicHelp);
+    general->addRow(logicRow);
     connect(logic, &QPushButton::clicked, this, &PropertyEditor::editProjectLogic);
     buildBitProfilesForm();
     QFormLayout *frame = addSection(tr("默认帧格式"));
@@ -2362,7 +2295,7 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
                                              QStringLiteral("tabNames"),
                                              QStringLiteral("defaultParser"), QStringLiteral("options"),
                                              QStringLiteral("recordColumns"), QStringLiteral("commandInputs"), QStringLiteral("enumTable"),
-                                             QStringLiteral("actions"), QStringLiteral("colorRanges"),
+                                             QStringLiteral("colorRanges"),
                                              QStringLiteral("feedbackMode"), QStringLiteral("parameterName")};
     const bool modbusEditorChanged = (name == QLatin1String("mbFunc") || name == QLatin1String("mbDataType")) &&
                                      m_item->meta().prop(QStringLiteral("mbValue"));
@@ -2477,21 +2410,8 @@ void PropertyEditor::addPageRows(QFormLayout *form)
     auto *name = new FluentQt::LineEdit(m_content);
     name->setObjectName(QStringLiteral("tabPageName"));
     name->setText(names.at(current));
-    connect(name, &QLineEdit::editingFinished, this, [this, name, current, names, finish]() {
+    connect(name, &QLineEdit::editingFinished, this, [this, name, current, finish]() {
         if (m_item && m_item->renamePage(current, name->text())) {
-            if (m_scene && names.count(names.at(current)) == 1) {
-                for (auto *source : m_scene->allItems()) {
-                    auto props = source->properties();
-                    editWidgetActions(props, [&](QJsonObject &row) {
-                        if (row.value(QStringLiteral("type")).toString() == u"navigate" &&
-                            row.value(QStringLiteral("target")) == m_item->widgetId() &&
-                            row.value(QStringLiteral("value")) == names.at(current))
-                            row.insert(QStringLiteral("value"), name->text().trimmed());
-                    });
-                    if (props != source->properties())
-                        source->setPropertyValue(QStringLiteral("actions"), props.value(QStringLiteral("actions")));
-                }
-            }
             finish();
         } else if (m_item) {
             name->setText(tabNames(m_item->propertyValue(QStringLiteral("tabNames")).toString()).value(current));
@@ -2626,7 +2546,7 @@ void PropertyEditor::buildItemProperties()
     const bool timing = isTimingChart(meta.typeName);
     const bool timingChannels = timing && TimingSource::usesChannels(m_item->properties());
     const bool hasCommands = meta.prop(QStringLiteral("commandMode"));
-    const QStringList firstSendFields{QStringLiteral("actions"), commandActivationProperty(meta.typeName), QStringLiteral("commandMode"),
+    const QStringList firstSendFields{commandActivationProperty(meta.typeName), QStringLiteral("commandMode"),
                                      QStringLiteral("commandTargetId"), QStringLiteral("commandEndpoint"),
                                      CommandEncoder::SendInterval,
                                      QStringLiteral("confirmBeforeSend"), QStringLiteral("showSendConfirmationDetails")};
@@ -2882,7 +2802,7 @@ void PropertyEditor::editFrameTemplate()
     project.widgets = widgets;
     openFrameTemplateEditor(*item, project, commandCanSources(m_project, widgets, item->properties()), inputDefaults(widgets, m_project),
                             canCreate, window(), [self = QPointer<PropertyEditor>(this), item, scene](
-                                const QJsonObject &draft, const QMap<QString, QString> &pending) {
+                                const QJsonObject &draft, const PendingCommandInputs &pending) {
         if (!self || !item || self->m_item != item)
             return;
         if (!pending.isEmpty() && (!scene || item->scene() != scene))
@@ -2890,11 +2810,11 @@ void PropertyEditor::editFrameTemplate()
         QJsonObject changes = draft;
         QHash<QString, QString> created;
         const auto applyInput = [item, scene, &created, &pending](const QString &id) {
-            if (!pending.contains(id))
+            const auto source = pending.constFind(id);
+            if (source == pending.cend())
                 return id;
             if (!created.contains(id)) {
-                const auto *input = scene->insertSibling(*item, QStringLiteral("LineEdit"),
-                    {{QStringLiteral("title"), pending.value(id)}, {QStringLiteral("inputOnly"), true}});
+                const auto *input = scene->insertSibling(*item, source->widgetType, source->properties);
                 created.insert(id, input->widgetId());
             }
             return created.value(id);
@@ -3317,7 +3237,6 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     const auto existing = itemValue(def).toArray();
     const bool editingOptions = def.name == QLatin1String("options");
     const bool ranges = def.name == u"colorRanges";
-    const bool custom = def.name == u"actions";
     const bool recordColumns = def.name == QLatin1String("recordColumns");
     const bool pointColumns = recordColumns &&
                               item->propertyValue(QStringLiteral("recordSource")).toString() == QLatin1String("points");
@@ -3325,22 +3244,15 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     const int previousIndex = editingOptions ? item->propertyValue(QStringLiteral("currentIndex")).toInt() : -1;
     auto *dialog = new AppDialog(translated(def.label), window());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setPreferredSize(QSize(custom ? 820 : 560, 430));
+    dialog->setPreferredSize(QSize(560, 430));
     auto *table = new FluentQt::TableWidget(dialog);
     table->setObjectName(def.name + QStringLiteral("Rows"));
-    const ActionTargets targets(custom ? currentWidgets(m_project, m_scene) : QJsonArray{},
-                                custom && m_project ? m_project->logic : QJsonObject{});
-    if (custom || ranges) {
-        auto *hint = new FluentQt::BodyLabel(custom
-            ? tr("按行执行。条件可用 value 或 T[\"点名\"]。发送成功后才继续下一行。配置操作后，仅执行表中操作。")
-            : tr("下限包含本值，按升序填写。首行下限留空可覆盖更低的数值。"), dialog);
+    if (ranges) {
+        auto *hint = new FluentQt::BodyLabel(tr("下限包含本值，按升序填写。首行下限留空可覆盖更低的数值。"), dialog);
         hint->setWordWrap(true);
         dialog->viewLayout()->addWidget(hint);
     }
-    if (custom)
-        table->setItemDelegate(new ActionDelegate(item->typeName(), targets, table));
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    configureTablePanel(table);
     table->setColumnCount(def.columns.size());
     QStringList labels;
     for (const auto &column : def.columns)
@@ -3400,13 +3312,13 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     auto *problem = newProblemLabel(dialog);
     problem->hide();
     dialog->viewLayout()->addWidget(problem);
-    const QJsonObject defaults = custom
-        ? QJsonObject{{"event", item->typeName() == u"ToggleSwitch" ? "on" : "click"}, {"type", "notify"}}
-        : ranges ? QJsonObject{{"color", "#008040"}} : QJsonObject{};
+    const QJsonObject defaults = ranges ? QJsonObject{{"color", "#008040"}} : QJsonObject{};
     connect(append, &QPushButton::clicked, dialog, [table, add, defaults] {
         add(defaults, -1);
         const int row = table->rowCount() - 1;
+        table->doItemsLayout();
         table->setCurrentCell(row, 0);
+        table->scrollTo(table->currentIndex());
         table->editItem(table->item(row, 0));
     });
     connect(remove, &QPushButton::clicked, dialog, [table] {
@@ -3436,13 +3348,10 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         }
         return rows;
     };
-    dialog->setValidator([table, problem, pointFields, ranges, custom, type = item->typeName(), readRows, targets] {
-        if (custom || ranges) {
+    dialog->setValidator([table, problem, pointFields, ranges, readRows] {
+        if (ranges) {
             QString error;
-            if (custom)
-                error = widgetActionProblem(readRows(), type, targets);
-            else
-                parseColorRanges(readRows(), &error);
+            parseColorRanges(readRows(), &error);
             problem->setProblem(error);
             problem->setVisible(!error.isEmpty());
             return error.isEmpty();

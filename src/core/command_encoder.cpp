@@ -1171,7 +1171,7 @@ CommandResult missingInput(qsizetype row, const CommandInput &input)
     if (const auto name = pointNameForInput(input.inputId); !name.isEmpty())
         return CommandResult::failure(QCoreApplication::translate("fhmi", "第 %1 行的工程数据点 %2 没有有效值")
                                           .arg(row + 1).arg(name));
-    return CommandResult::failure(QCoreApplication::translate("fhmi", "输入列表第 %1 行没有可用的输入框（%2）")
+    return CommandResult::failure(QCoreApplication::translate("fhmi", "输入列表第 %1 行没有可用的输入值（%2）")
                                       .arg(row + 1).arg(widgetIdForInput(input.inputId)));
 }
 
@@ -1250,7 +1250,7 @@ QList<SelectionOption> selectionOptions(const QJsonArray &local, const QString &
 CommandResult selectionFromProperties(const QJsonObject &props, const SelectionOption &option,
                                       const QJsonObject &frameTemplates)
 {
-    return encode(props, option.value.isEmpty() ? option.label : option.value, nullptr, frameTemplates);
+    return encode(props, option.commandValue(), nullptr, frameTemplates);
 }
 
 namespace {

@@ -7,6 +7,7 @@
 #include "runtime/app_dialog.h"
 #include "runtime/bit_map_view.h"
 #include "runtime/frame_bytes_view.h"
+#include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Theme.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
@@ -455,19 +456,14 @@ class CanSignalDialog : public AppDialog
         m_table = new FluentQt::TableWidget(widget());
         m_table->setObjectName(QStringLiteral("canSignalRows"));
         m_table->setAccessibleName(tr("信号列表"));
-        m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-        m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        configureTablePanel(m_table, 30);
         m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        m_table->setBorderVisible(true);
         m_table->setAlternatingRowColors(true);
-        m_table->setShowGrid(false);
         m_table->setColumnCount(6);
         m_table->setHorizontalHeaderLabels({tr("信号"), tr("定义来源"), tr("起始位"), tr("位长度"), tr("字节序"), tr("解析值")});
         m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         m_table->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-        m_table->verticalHeader()->hide();
-        m_table->verticalHeader()->setDefaultSectionSize(30);
         signalSection->addWidget(m_table, 1);
         m_details = new FluentQt::CaptionLabel(widget());
         m_details->setObjectName(QStringLiteral("canSignalDetails"));
@@ -1049,12 +1045,10 @@ namespace {
 FluentQt::TableWidget *pairTable(AppDialog &dialog, const QStringList &columns)
 {
     auto *table = new FluentQt::TableWidget(dialog.widget());
+    configureTablePanel(table);
     table->setColumnCount(columns.size());
     table->setHorizontalHeaderLabels(columns);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    table->verticalHeader()->hide();
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
     dialog.viewLayout()->addWidget(table, 1);
     return table;
 }

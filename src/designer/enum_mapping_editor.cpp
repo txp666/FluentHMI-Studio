@@ -6,6 +6,7 @@
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Color.h>
+#include <FluentQtWidgets/StyleSheet.h>
 #include <FluentQtWidgets/Theme.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -16,12 +17,22 @@
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QAction>
 #include <QtGui/QPainter>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QVBoxLayout>
 
 namespace fhmi {
 namespace {
+
+using FluentQt::FluentSystemColor;
+
+QString duplicateValueStyle(FluentQt::Theme theme)
+{
+    return QStringLiteral("QLineEdit[fqw=\"LineEdit\"][isError=\"true\"] { border-color: %1; background-color: %2; }")
+        .arg(FluentQt::color(FluentSystemColor::CriticalForeground, theme).name(),
+             FluentQt::color(FluentSystemColor::CriticalBackground, theme).name());
+}
 
 class MappingDialog final : public AppDialog
 {
@@ -33,7 +44,7 @@ class MappingDialog final : public AppDialog
                  props.value("ledEffects").toObject()}
     {
         setObjectName(QStringLiteral("enumMappingEditor"));
-        setPreferredSize({720, 510});
+        setPreferredSize({720, 540});
         auto *source = new QHBoxLayout;
         m_source = new FluentQt::ComboBox(this);
         m_source->addItem(m_combo ? tr("新枚举表") : tr("仅此控件"), {}, QString());
@@ -53,14 +64,18 @@ class MappingDialog final : public AppDialog
 
         m_rows = new FluentQt::TableWidget(this);
         m_rows->setObjectName(QStringLiteral("enumMappingRows"));
+        configureTablePanel(m_rows, 42);
+        m_rows->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        m_rows->setTabKeyNavigation(false);
         QStringList headers{tr("数值"), tr("文字"), tr("颜色")};
         if (m_led)
             headers.append(tr("灯效"));
         m_rows->setColumnCount(headers.size());
         m_rows->setHorizontalHeaderLabels(headers);
-        m_rows->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        m_rows->verticalHeader()->setDefaultSectionSize(38);
-        m_rows->setSelectionBehavior(QAbstractItemView::SelectRows);
+        auto *header = m_rows->horizontalHeader();
+        header->setSectionResizeMode(QHeaderView::Stretch);
+        header->setSectionResizeMode(0, QHeaderView::Interactive);
+        header->resizeSection(0, 132);
         viewLayout()->addWidget(m_rows, 1);
         auto *actions = new QHBoxLayout;
         auto *add = new FluentQt::PushButton(tr("添加"), this);
@@ -81,17 +96,32 @@ class MappingDialog final : public AppDialog
         sample->addWidget(m_sample);
         m_preview = createHmiWidget(type, props, this);
         m_preview->setMinimumSize(180, m_led ? 45 : 70);
+        auto previewPolicy = m_preview->sizePolicy();
+        previewPolicy.setRetainSizeWhenHidden(true);
+        m_preview->setSizePolicy(previewPolicy);
         sample->addWidget(m_preview, 1);
         viewLayout()->addLayout(sample);
         m_problem = new FluentQt::BodyLabel(this);
         m_problem->setWordWrap(true);
+        m_problem->setTextColor(FluentQt::color(FluentSystemColor::CriticalForeground, FluentQt::Theme::Light),
+                                FluentQt::color(FluentSystemColor::CriticalForeground, FluentQt::Theme::Dark));
         viewLayout()->addWidget(m_problem);
 
+        connect(qApp, &QApplication::focusChanged, m_rows, [table = m_rows](QWidget *, QWidget *focused) {
+            if (!focused || !table->viewport()->isAncestorOf(focused))
+                return;
+            const auto index = table->indexAt(focused->mapTo(table->viewport(), focused->rect().center()));
+            if (index.isValid())
+                table->setCurrentIndex(index);
+        });
         connect(add, &QPushButton::clicked, this, [this] {
             addRow({}, {}, {}, {});
-            m_rows->setCurrentCell(m_rows->rowCount() - 1, 0);
-            m_rows->editItem(m_rows->currentItem());
             preview();
+            const int row = m_rows->rowCount() - 1;
+            m_rows->doItemsLayout();
+            m_rows->setCurrentCell(row, 0);
+            m_rows->scrollTo(m_rows->currentIndex());
+            cellEditor<FluentQt::LineEdit>(row, 0)->setFocus();
         });
         connect(remove, &QPushButton::clicked, this, [this] {
             if (m_rows->currentRow() >= 0)
@@ -99,7 +129,6 @@ class MappingDialog final : public AppDialog
             preview();
         });
         connect(m_sample, &QLineEdit::textChanged, this, [this] { preview(); });
-        connect(m_rows, &QTableWidget::itemChanged, this, [this] { preview(); });
         connect(FluentQt::ThemeManager::instance(), &FluentQt::ThemeManager::effectiveThemeChanged, this,
                 [this] { preview(); });
         connect(m_source, &FluentQt::ComboBox::currentIndexChanged, this, [this] {
@@ -153,13 +182,35 @@ class MappingDialog final : public AppDialog
         return m_edit.tableName.isEmpty() ? m_edit.localMapping : m_edit.tables.value(m_edit.tableName).toString();
     }
 
+    void setCellEditor(int row, int column, QWidget *editor)
+    {
+        editor->setAccessibleName(m_rows->horizontalHeaderItem(column)->text());
+        editor->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        setEditorTableCell(m_rows, row, column, editor);
+    }
+
+    template<typename T>
+    T *cellEditor(int row, int column) const
+    {
+        return static_cast<T *>(editorTableCell(m_rows, row, column));
+    }
+
     void addRow(const QString &value, const QString &label, const QString &color, const QString &effect)
     {
         const QSignalBlocker blocker(m_rows);
         const int row = m_rows->rowCount();
         m_rows->insertRow(row);
-        m_rows->setItem(row, 0, new QTableWidgetItem(value));
-        m_rows->setItem(row, 1, new QTableWidgetItem(label));
+        for (int column = 0; column < 2; ++column) {
+            auto *edit = new FluentQt::LineEdit(m_rows);
+            edit->setText(column == 0 ? value : label);
+            setCellEditor(row, column, edit);
+            connect(edit, &QLineEdit::textChanged, this, [this] { preview(); });
+        }
+        auto *code = cellEditor<FluentQt::LineEdit>(row, 0);
+        static const QString lightError = duplicateValueStyle(FluentQt::Theme::Light);
+        static const QString darkError = duplicateValueStyle(FluentQt::Theme::Dark);
+        FluentQt::FluentStyleSheet::setCustomStyleSheet(code, lightError, darkError);
+        fluentToolTip(code);
         auto *tint = new FluentQt::LineEdit(m_rows);
         tint->setPlaceholderText(tr("自动"));
         tint->setText(color);
@@ -178,6 +229,7 @@ class MappingDialog final : public AppDialog
         };
         swatch(color);
         connect(pick, &QAction::triggered, this, [this, tint] {
+            tint->setFocus(Qt::MouseFocusReason);
             const auto chosen = chooseColor(QColor(tint->text()), tr("选择颜色"), this);
             if (chosen.isValid())
                 tint->setText(chosen.name());
@@ -186,7 +238,7 @@ class MappingDialog final : public AppDialog
             swatch(text);
             preview();
         });
-        m_rows->setCellWidget(row, 2, tint);
+        setCellEditor(row, 2, tint);
         if (m_led) {
             auto *choice = new FluentQt::ComboBox(m_rows);
             choice->addItem(tr("常亮"), {}, QStringLiteral("steady"));
@@ -194,7 +246,7 @@ class MappingDialog final : public AppDialog
             choice->addItem(tr("慢闪（1 秒）"), {}, QStringLiteral("slow"));
             choice->addItem(tr("快闪（0.5 秒）"), {}, QStringLiteral("fast"));
             selectValue(choice, effect.isEmpty() ? QStringLiteral("steady") : effect);
-            m_rows->setCellWidget(row, 3, choice);
+            setCellEditor(row, 3, choice);
             connect(choice, &FluentQt::ComboBox::currentIndexChanged, this, [this] { preview(); });
         }
     }
@@ -224,22 +276,23 @@ class MappingDialog final : public AppDialog
         QStringList keys;
         QHash<QString, int> counts;
         for (int row = 0; row < m_rows->rowCount(); ++row) {
-            keys.append(valueTextKey(m_rows->item(row, 0)->text().trimmed()));
+            keys.append(valueTextKey(cellEditor<FluentQt::LineEdit>(row, 0)->text().trimmed()));
             ++counts[keys.last()];
         }
 
-        const QSignalBlocker blocker(m_rows);
-        const QBrush background(FluentQt::color(FluentQt::FluentSystemColor::CriticalBackground));
-        const QBrush foreground(FluentQt::color(FluentQt::FluentSystemColor::CriticalForeground));
         QStringList conflicts;
         for (int row = 0; row < keys.size(); ++row) {
-            auto *cell = m_rows->item(row, 0);
+            auto *edit = cellEditor<FluentQt::LineEdit>(row, 0);
             const bool duplicate = !keys[row].isEmpty() && counts.value(keys[row]) > 1;
             const QString hint = duplicate ? tr("第 %1 行的数值重复").arg(row + 1) : QString();
-            cell->setData(Qt::BackgroundRole, duplicate ? QVariant(background) : QVariant());
-            cell->setData(Qt::ForegroundRole, duplicate ? QVariant(foreground) : QVariant());
-            cell->setToolTip(hint);
-            cell->setData(Qt::AccessibleDescriptionRole, hint);
+            if (edit->isError() != duplicate) {
+                edit->setError(duplicate);
+                FluentQt::FluentStyleSheet::polish(edit);
+            }
+            if (edit->toolTip() != hint) {
+                edit->setToolTip(hint);
+                edit->setAccessibleDescription(hint);
+            }
             if (duplicate)
                 conflicts.append(QString::number(row + 1));
         }
@@ -253,15 +306,15 @@ class MappingDialog final : public AppDialog
             return duplicates;
         QStringList lines;
         for (int row = 0; row < m_rows->rowCount(); ++row) {
-            const auto value = m_rows->item(row, 0)->text().trimmed();
+            const auto value = cellEditor<FluentQt::LineEdit>(row, 0)->text().trimmed();
             const auto key = valueTextKey(value);
-            const auto label = m_rows->item(row, 1)->text().trimmed();
-            const auto color = static_cast<QLineEdit *>(m_rows->cellWidget(row, 2))->text().trimmed();
+            const auto label = cellEditor<FluentQt::LineEdit>(row, 1)->text().trimmed();
+            const auto color = cellEditor<FluentQt::LineEdit>(row, 2)->text().trimmed();
             if (key.isEmpty() || label.isEmpty() || label.contains(u'|') || label.contains(u'\n'))
                 return tr("请检查第 %1 行的数值和文字").arg(row + 1);
             lines.append(value + u'=' + label + (color.isEmpty() ? QString() : u'|' + color));
             if (m_led) {
-                const auto effect = selectedValue(static_cast<FluentQt::ComboBox *>(m_rows->cellWidget(row, 3)));
+                const auto effect = selectedValue(cellEditor<FluentQt::ComboBox>(row, 3));
                 if (effect != u"steady")
                     effects.insert(key, effect);
             }

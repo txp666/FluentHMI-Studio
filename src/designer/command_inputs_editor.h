@@ -16,6 +16,17 @@ class QToolButton;
 
 namespace fhmi {
 
+struct PendingCommandInput
+{
+    QString widgetType;
+    QString label;
+    QJsonObject properties;
+};
+
+using PendingCommandInputs = QMap<QString, PendingCommandInput>;
+
+QVariant defaultDropdownValue(const QJsonObject &properties, const QJsonObject &enumTables = {});
+
 class CommandInputsEditor : public QWidget
 {
     Q_OBJECT
@@ -28,7 +39,7 @@ class CommandInputsEditor : public QWidget
     const QList<CommandEncoder::CommandInput> &rows() const { return m_rows; }
     QJsonArray toJson() const;
     InputValues values() const;
-    QMap<QString, QString> pendingInputs() const;
+    PendingCommandInputs pendingInputs() const;
     QString validate() const;
     void useRows(const QList<CommandEncoder::CommandInput> &rows);
     void setRegisterAddress(int address);
@@ -37,6 +48,7 @@ class CommandInputsEditor : public QWidget
     void changed(const QString &previousVariable, const QString &variable);
 
   private:
+    void appendNewInput(bool dropdown);
     void append(const QString &id);
     void move(int step);
     void populate();
@@ -46,7 +58,7 @@ class CommandInputsEditor : public QWidget
 
     InputValues m_existing;
     QMap<QString, QString> m_sourceTypes;
-    QMap<QString, QString> m_pending;
+    PendingCommandInputs m_pending;
     QList<CommandEncoder::CommandInput> m_rows;
     QStringList m_dataTypes;
     bool m_hasVariables;
@@ -56,7 +68,6 @@ class CommandInputsEditor : public QWidget
     int m_newInput = 0;
     FluentQt::TableWidget *m_table = nullptr;
     FluentQt::ComboBox *m_singleSource = nullptr;
-    FluentQt::PushButton *m_create;
     FluentQt::DropDownPushButton *m_choose;
     QToolButton *m_up;
     QToolButton *m_down;
@@ -73,7 +84,7 @@ class FrameFieldInputsEditor : public QWidget
     void setFormat(const std::optional<HexFrameConfig> &format, const QJsonObject &settings);
     QJsonArray bindings() const;
     InputValues sampleValues() const;
-    QMap<QString, QString> pendingInputs() const;
+    PendingCommandInputs pendingInputs() const;
     QString validate() const;
     int fieldRow(const QString &name) const { return m_fields.indexOf(name); }
     void selectField(const QString &name);
@@ -86,7 +97,7 @@ class FrameFieldInputsEditor : public QWidget
     void populate();
 
     InputValues m_existing;
-    QMap<QString, QString> m_pending;
+    PendingCommandInputs m_pending;
     QMap<QString, QJsonObject> m_bindings;
     QMap<QString, HexField> m_definitions;
     QJsonObject m_defaults;

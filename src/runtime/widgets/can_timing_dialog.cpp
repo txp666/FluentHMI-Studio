@@ -1,5 +1,7 @@
 #include "runtime/widgets/can_timing_dialog.h"
 
+#include "runtime/ui_helpers.h"
+
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/Label.h>
@@ -89,14 +91,12 @@ CanTimingDialog::CanTimingDialog(const CanSettings &settings, QWidget *parent)
 
     m_table = new FluentQt::TableWidget(this);
     m_table->setObjectName(QStringLiteral("timingCalculatorResults"));
+    configureTablePanel(m_table);
     m_table->setColumnCount(8);
     m_table->setHorizontalHeaderLabels({tr("实际速率(kbps)"), tr("采样点"), tr("速率误差"), QStringLiteral("BRP"),
                                         QStringLiteral("TSEG1"), QStringLiteral("TSEG2"), QStringLiteral("SJW"),
                                         QStringLiteral("BTR0,BTR1")});
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_table->verticalHeader()->hide();
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setStretchLastSection(true);
     layout->addWidget(m_table, 1);

@@ -11,6 +11,7 @@ class QWidget;
 
 namespace FluentQt {
 class ComboBox;
+class TableWidget;
 }
 
 namespace fhmi {
@@ -34,6 +35,11 @@ QWidget *visibleWindow(QWidget *widget);
 // Converts Shift+wheel or Ctrl+wheel over a scroll area's viewport into horizontal scrolling,
 // so wide tables (such as the CAN monitor and data tables) can be scrolled sideways with the wheel.
 void enableHorizontalWheelScroll(QAbstractScrollArea *area);
+
+// Shared appearance for single-selection tables in panels and dialogs.
+void configureTablePanel(FluentQt::TableWidget *table, int rowHeight = 38);
+void setEditorTableCell(FluentQt::TableWidget *table, int row, int column, QWidget *editor, Qt::Alignment alignment = {});
+QWidget *editorTableCell(const FluentQt::TableWidget *table, int row, int column);
 
 // An image file as an icon, every size an .ico holds included, or a null icon when it cannot be read.
 // QIcon(path) decodes a JPEG at the size asked for, squashing a photo that is not square.

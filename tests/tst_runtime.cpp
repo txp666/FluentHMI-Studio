@@ -58,6 +58,7 @@
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/InfoBadge.h>
 #include <FluentQtWidgets/Widgets/Label.h>
+#include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/RealtimePlotWidget.h>
 #include <FluentQtWidgets/Widgets/ScrollArea.h>
@@ -1061,13 +1062,15 @@ class TestRuntime : public QObject
             QSignalSpy accepted(dialog, &AppDialog::yesSignal);
             auto *rows = dialog->findChild<QTableWidget *>("enumMappingRows");
             QVERIFY(rows && rows->rowCount() == 3);
-            const auto marked = [rows](int row) { return rows->item(row, 0)->data(Qt::BackgroundRole).isValid(); };
-            rows->item(2, 0)->setText("42.0");
-            QVERIFY(!marked(0) && marked(1) && marked(2));
+            const auto valueEdit = [rows](int row) { return rows->cellWidget(row, 0)->findChild<FluentQt::LineEdit *>(); };
+            auto *conflict = valueEdit(2);
+            QVERIFY(valueEdit(0) && valueEdit(1) && conflict);
+            conflict->setText("42.0");
+            QVERIFY(!valueEdit(0)->isError() && valueEdit(1)->isError() && conflict->isError());
             dialog->yesButton()->click();
             QCOMPARE(accepted.size(), 0);
-            rows->item(2, 0)->setText("91");
-            QVERIFY(!marked(1) && !marked(2));
+            conflict->setText("91");
+            QVERIFY(!valueEdit(1)->isError() && !conflict->isError());
             dialog->yesButton()->click();
             QCOMPARE(accepted.size(), 1);
             close.dismiss();
@@ -3161,6 +3164,99 @@ class TestRuntime : public QObject
         QTRY_VERIFY(confirmation.isNull());
         const auto payload = QByteArray::fromHex("0110006400060c3fc000003e8000003d800000");
         QCOMPARE(link.sent, QList<QByteArray>{payload + modbusCrc(payload)});
+    }
+
+    void buttonSendsValuesFromExistingAndNewDropdowns()
+    {
+        Project project;
+        project.enumTables = {{"modes", "10=Manual\n42=Automatic"}};
+        project.widgets = {
+            QJsonObject{{"id", "send"}, {"type", "PushButton"},
+                        {"geometry", QJsonObject{{"x", 20}, {"y", 75}, {"w", 160}, {"h", 36}}},
+                        {"properties", QJsonObject{{"commandMode", "文本"}, {"commandTargetId", "serial"},
+                                                   {"commandNewline", "\\n"}}}},
+            QJsonObject{{"id", "mode"}, {"type", "ComboBox"},
+                        {"geometry", QJsonObject{{"x", 20}, {"y", 25}, {"w", 180}, {"h", 36}}},
+                        {"properties", QJsonObject{{"enumTable", "modes"}, {"currentIndex", 1}}}},
+            QJsonObject{{"id", "serial"}, {"type", "SerialConfigCard"},
+                        {"geometry", QJsonObject{{"x", 215}, {"y", 20}, {"w", 360}, {"h", 230}}}}};
+        QTemporaryDir directory;
+        const QString path = directory.filePath(QStringLiteral("dropdown-inputs.uidp"));
+        QString error;
+        QVERIFY2(project.save(path, &error), qPrintable(error));
+        DesignerPage page;
+        QVERIFY(page.openProject(path));
+        auto *scene = page.findChild<DesignScene *>();
+        auto *editor = page.findChild<PropertyEditor *>();
+        QVERIFY(scene && editor);
+        page.resize(1150, 780);
+        page.show();
+        scene->selectIds({QStringLiteral("send")});
+        QApplication::processEvents();
+        const auto before = page.snapshot().toJson();
+        const auto editSend = [&] {
+            auto *open = qobject_cast<QPushButton *>(fieldFor(editor, QStringLiteral("发送配置")));
+            if (open)
+                open->click();
+            return QPointer(page.findChild<AppDialog *>(QStringLiteral("frameTemplateEditor")));
+        };
+        auto dialog = editSend();
+        QVERIFY(dialog && addExistingCommandInput(dialog, QStringLiteral("mode")));
+        auto *newDropdown = dialog->findChild<QPushButton *>(QStringLiteral("newCommandDropdown"));
+        QVERIFY(newDropdown && newDropdown->isVisible());
+        newDropdown->click();
+        auto *preview = dialog->findChild<QPlainTextEdit *>(QStringLiteral("frameTemplatePreview"));
+        QVERIFY(preview);
+        QCOMPARE(preview->toPlainText(), QStringLiteral("p1=42,p2=0\\n"));
+        QCOMPARE(page.snapshot().toJson(), before);
+        dialog->cancelButton()->click();
+        QTRY_VERIFY(dialog.isNull());
+        QCOMPARE(page.snapshot().toJson(), before);
+
+        dialog = editSend();
+        QVERIFY(dialog && addExistingCommandInput(dialog, QStringLiteral("mode")));
+        dialog->findChild<QPushButton *>(QStringLiteral("newCommandDropdown"))->click();
+        dialog->yesButton()->click();
+        QTRY_VERIFY(dialog.isNull());
+        const auto rows = CommandEncoder::commandInputs(scene->findItem(QStringLiteral("send"))->properties());
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.first().inputId, QStringLiteral("mode"));
+        const auto *created = scene->findItem(rows.last().inputId);
+        QVERIFY(created);
+        QCOMPARE(created->typeName(), QStringLiteral("ComboBox"));
+        QVERIFY(!created->propertyValue(QStringLiteral("sendOnSelect")).toBool());
+        const auto after = page.snapshot().toJson();
+        page.undo();
+        QCOMPARE(page.snapshot().toJson(), before);
+        page.redo();
+        QCOMPARE(page.snapshot().toJson(), after);
+        QVERIFY(page.save());
+        Project reopened;
+        QVERIFY2(Project::load(path, &reopened, &error), qPrintable(error));
+        page.close();
+
+        FakeLink link;
+        link.setConnectionId(QStringLiteral("serial"));
+        QVERIFY(link.setParser(QStringLiteral("line"), {}));
+        RuntimeSurface runtime;
+        runtime.build(reopened);
+        runtime.context()->hub()->addLink(&link);
+        QMap<QString, HmiWidget *> widgets;
+        for (auto *widget : runtime.widgets())
+            widgets.insert(widget->property("fhmiWidgetId").toString(), widget);
+        auto *button = widgets.value(QStringLiteral("send"))->findChild<QPushButton *>();
+        auto *mode = widgets.value(QStringLiteral("mode"))->findChild<FluentQt::ComboBox *>();
+        auto *option = widgets.value(rows.last().inputId)->findChild<FluentQt::ComboBox *>();
+        QVERIFY(button && mode && option);
+        mode->setCurrentIndex(0);
+        option->setCurrentIndex(1);
+        QVERIFY(link.sent.isEmpty());
+        button->click();
+        QCOMPARE(link.sent, QList<QByteArray>{QByteArray("p1=10,p2=1\n")});
+        link.sent.clear();
+        widgets.value(QStringLiteral("mode"))->applyBoundValue(99, {});
+        button->click();
+        QVERIFY(link.sent.isEmpty());
     }
 
     void commandInputListCreatesInputsOnlyWhenApplied()

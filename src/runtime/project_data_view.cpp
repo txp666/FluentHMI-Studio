@@ -139,14 +139,11 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
 
     auto *table = new FluentQt::TableWidget(window);
     table->setObjectName(QStringLiteral("projectDataReadings"));
+    configureTablePanel(table, 36);
     enableHorizontalWheelScroll(table);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setColumnCount(6);
     table->setHorizontalHeaderLabels({tr("数据点"), tr("最近有效值"), tr("单位"), tr("数据质量"), tr("来源"), tr("最近采样")});
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(36);
 
     const auto points = logic.value(QStringLiteral("points")).toArray();
     auto rows = std::make_shared<QList<RowMeta>>();
