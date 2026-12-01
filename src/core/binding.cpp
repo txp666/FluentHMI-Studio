@@ -129,8 +129,27 @@ QString padded(const QString &digits, int width)
 
 } // namespace
 
+std::optional<QByteArray> canBindingPrefix(const QJsonObject &binding, QString *error)
+{
+    const auto value = binding.value(QStringLiteral("canPrefix"));
+    if (value.isUndefined())
+        return QByteArray();
+    if (value.isString()) {
+        const QString text = value.toString();
+        const auto digits = std::count_if(text.cbegin(), text.cend(), [](QChar c) { return !c.isSpace(); });
+        if (digits <= 32 && digits % 2 == 0)
+            if (const auto prefix = parseHex(text))
+                return prefix;
+    }
+    if (error)
+        *error = QCoreApplication::translate("fhmi", "报文前缀须为有效的 HEX 字节（最多 16 字节），如 62 F1 90");
+    return std::nullopt;
+}
+
 std::optional<CanSignalDef> canBitField(const QJsonObject &binding, QString *error)
 {
+    if (!canBindingPrefix(binding, error))
+        return std::nullopt;
     CanSignalDef signal;
     signal.start = binding.value(QStringLiteral("canStartBit")).toInt(0);
     signal.length = binding.value(QStringLiteral("canBitLength")).toInt(0);
@@ -242,6 +261,7 @@ QJsonObject chartCurveBinding(const QJsonObject &props, int curve)
         {QStringLiteral("mbPeriod"), field("mbPeriod", 0)},
         {QStringLiteral("mbArea"), field("mbArea", ModbusArea::HoldingRegisters)},
         {QStringLiteral("canId"), field("canId", QString())},
+        {QStringLiteral("canPrefix"), field("canPrefix", QString())},
         {QStringLiteral("canStartBit"), field("canStartBit", 0)},
         {QStringLiteral("canBitLength"), field("canBitLength", 8)},
         {QStringLiteral("canByteOrder"), field("canByteOrder", CanByteOrder::Intel)},
@@ -412,6 +432,7 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     if (can) {
         entry.canId = can->first;
         entry.canSignal = can->second;
+        entry.canPrefix = *canBindingPrefix(binding);
     }
     entry.displayFormat = props.value(QStringLiteral("displayFormat")).toString(QStringLiteral("自动")); // i18n: value
     entry.decimals = props.value(QStringLiteral("decimals")).toVariant().toString();
@@ -642,13 +663,14 @@ bool BindingEntry::matchesCanId(const CanFrame &frame) const
 {
     if (frame.extended != canId.extended)
         return false;
-    return frame.id == canId.id || (frame.extended && frame.tpPackets > 0 &&
+    return frame.id == canId.id || (frame.extended && !frame.isoTp && frame.tpPackets > 0 &&
                                    J1939::nonPriorityKey(frame.id) == J1939::nonPriorityKey(canId.id));
 }
 
 QVariant BindingEntry::extractFromCan(const CanFrame &frame) const
 {
-    if (parseMode != ParseMode::CanSignal || frame.rtr || frame.error || !matchesCanId(frame)) {
+    if (parseMode != ParseMode::CanSignal || frame.rtr || frame.error || (frame.isoTp && !frame.tpPackets) ||
+        !matchesCanId(frame) || !matchesCanPrefix(frame)) {
         return {};
     }
     return canSignal.decode(frame.data);

@@ -43,7 +43,9 @@ QString previewCan(const CanCommand &command, const QList<CanPreviewSource> &con
     bool onlyRaw = true;
     for (const auto &source : sources) {
         QString error = source.error;
-        const auto payload = source.signalSet ? source.signalSet->preparePayload(command, &error) : std::nullopt;
+        const bool j1939Tp = source.transport == CanTransportMode::J1939 || source.transport == CanTransportMode::Gb27930;
+        const auto payload = source.signalSet ? source.signalSet->preparePayload(
+            command, &error, j1939Tp, source.isoTpRules ? &*source.isoTpRules : nullptr) : std::nullopt;
         if (!payload) {
             return source.connectionId.isEmpty() ? error : source.connectionId + QStringLiteral(" · ") + error;
         }
@@ -210,8 +212,20 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
     QString replyError;
     if (CommandEncoder::waitsForReply(properties)) {
         const auto expectation = CommandEncoder::replyExpectation(properties, &replyError);
-        if (expectation && destination.error.isEmpty())
-            target->setText(target->text() + QStringLiteral(" · ") + tr("等待回复 %1 ms").arg(expectation->timeoutMs));
+        if (expectation && destination.error.isEmpty()) {
+            QString summary = tr("等待回复 %1 ms").arg(expectation->timeoutMs);
+            if (expectation->replyCanId) {
+                summary += QStringLiteral(" · ") + tr("回复报文 ID %1").arg(Can::idText(*expectation->replyCanId));
+            } else if (expectation->canMode) {
+                const auto canTarget = properties.value(QStringLiteral("canId")).toString();
+                const bool paired = std::any_of(canSources.cbegin(), canSources.cend(), [&](const auto &source) {
+                    const auto id = source.signalSet ? source.signalSet->target(canTarget) : std::nullopt;
+                    return id && source.isoTpRules && source.isoTpRules->matchesExpectedReplyId(id->id, id->id).has_value();
+                });
+                summary += QStringLiteral(" · ") + (paired ? tr("自动匹配 ISO-TP 响应 ID") : tr("匹配任意 CAN ID"));
+            }
+            target->setText(target->text() + QStringLiteral(" · ") + summary);
+        }
     }
     if (!destination.error.isEmpty())
         target->setTextColor(QColor(0xC42B1C), QColor(0xFF99A4));
@@ -252,10 +266,13 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
         }
         auto *sample = new FluentQt::LineEdit(dialog);
         addSampleField(sampleForm, tr("示例值"), sample);
-        const auto update = [output, properties, resultText, mode, frameTemplates](const QString &input) {
+        const bool isoTp = std::any_of(canSources.cbegin(), canSources.cend(), [](const auto &source) {
+            return source.isoTpRules.has_value();
+        });
+        const auto update = [output, properties, resultText, mode, frameTemplates, isoTp](const QString &input) {
             output->setPlainText(input.trimmed().isEmpty()
                 ? (mode == QLatin1String("CAN") ? tr("CAN 链路请按 ID#数据 格式输入") : tr("请输入示例值"))
-                : resultText(ManualCommand::encode(properties, input, frameTemplates)));
+                : resultText(ManualCommand::encode(properties, input, frameTemplates, isoTp)));
         };
         QObject::connect(sample, &QLineEdit::textChanged, dialog, update);
         update({});

@@ -69,9 +69,9 @@ J1939Transport::J1939Transport(WireSender send, IdResolver resolveId, Clock now,
 void J1939Transport::configure(const CanSettings &settings)
 {
     reset();
-    m_enabled = settings.transportEnabled();
+    m_enabled = settings.isJ1939Tp();
     m_listenOnly = settings.listenOnly;
-    m_intervalMs = std::clamp(settings.tpIntervalMs, 0, 200);
+    m_intervalMs = std::clamp(settings.effectiveTpIntervalMs(), 0, 200);
     m_localAddress = J1939::parseNodeAddress(settings.localAddress);
 }
 

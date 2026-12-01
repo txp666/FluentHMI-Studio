@@ -59,6 +59,7 @@
 | `curveName`、`curveParseMode`、`curveKey` | 通道名称、来源方式和选择的信号或数据点。 |
 | `curveSourceCardId`、`curveSourceEndpoint` | 来源连接和共用的子通道属性。CAN 只需设置来源连接。 |
 | `curveCanId`、`curveCanStartBit`、`curveCanBitLength`、`curveCanByteOrder` | 手动按位取值的报文 ID、起始位、长度和位序。 |
+| `curveCanPrefix` | 可选的 HEX 载荷前缀，用于区分同一 ID 的多种报文。例如 `62 F1 90`。 |
 | `curveCanValueType` | 留空按整数取值。CAN 按位绑定也支持 `float`、`double`、`ASCII`，时序图将取值转换为通道电平。 |
 | `curveCanSigned`、`curveCanFactor`、`curveCanOffset`、`curveExpression` | 手动 CAN 位域的符号和缩放，以及各路可选的转换表达式。 |
 

@@ -1,6 +1,7 @@
 #include "comm/can/can_link.h"
 #include "comm/can/can_diagnostics.h"
 #include "comm/can/can_session.h"
+#include "comm/can/isotp_transport.h"
 #include "comm/can/j1939_transport.h"
 #include "comm/can/zlg_timing.h"
 #include "core/can_timing.h"
@@ -46,18 +47,23 @@ QString canBusStateText(CanBusState state)
 }
 
 CanLink::CanLink(QObject *parent) : Link(parent),
-    m_transport(new J1939Transport([this](const CanFrame &frame, QString *error) {
+    m_j1939Transport(new J1939Transport([this](const CanFrame &frame, QString *error) {
         return checkSendAvailable(error) && m_backend->send(frame, error);
     }, [this](quint8 priority, quint32 pgn, quint8 da, quint8 sa) {
         return m_signals ? m_signals->resolveJ1939Id(priority, pgn, da, sa)
                          : J1939::makeId(priority, pgn, da, sa);
+    }, Can::monotonicMs, this)),
+    m_isoTpTransport(new IsoTpTransport([this](const CanFrame &frame, QString *error) {
+        return checkSendAvailable(error) && m_backend->send(frame, error);
     }, Can::monotonicMs, this))
 {
     qRegisterMetaType<fhmi::CanFrame>();
     qRegisterMetaType<QList<fhmi::CanFrame>>();
     qRegisterMetaType<fhmi::CanBusState>();
-    connect(m_transport, &J1939Transport::transmitFinished, this, &CanLink::onTransportFinished);
-    connect(m_transport, &J1939Transport::responseFailed, this, &CanLink::onSendFailed);
+    connect(m_j1939Transport, &J1939Transport::transmitFinished, this, &CanLink::onTransportFinished);
+    connect(m_j1939Transport, &J1939Transport::responseFailed, this, &CanLink::onSendFailed);
+    connect(m_isoTpTransport, &IsoTpTransport::transmitFinished, this, &CanLink::onTransportFinished);
+    connect(m_isoTpTransport, &IsoTpTransport::responseFailed, this, &CanLink::onSendFailed);
 }
 
 CanLink::~CanLink()
@@ -111,13 +117,17 @@ bool CanLink::openChannel(const CanSettings &settings, const QString &dbcPath, c
         if (error) *error = tr("请等待 CAN 通道断开后再连接");
         return false;
     }
-    if (!settings.localAddress.trimmed().isEmpty() && !J1939::parseNodeAddress(settings.localAddress, error))
+    if (!settings.isIsoTp() && !settings.localAddress.trimmed().isEmpty() &&
+        !J1939::parseNodeAddress(settings.localAddress, error))
         return false;
-    if (settings.tpIntervalMs < 0 || settings.tpIntervalMs > 200) {
+    const int interval = settings.effectiveTpIntervalMs();
+    if (interval < 0 || interval > 200) {
         if (error)
             *error = tr("多帧包间隔须为 0–200 ms");
         return false;
     }
+    if (!m_isoTpTransport->configure(settings, error))
+        return false;
     std::shared_ptr<const CanDatabase> dbc;
     if (!dbcPath.isEmpty()) {
         auto loaded = Dbc::load(dbcPath, error);
@@ -186,7 +196,7 @@ bool CanLink::openChannel(const CanSettings &settings, const QString &dbcPath, c
     m_signals = std::make_shared<const CanSignalSet>(std::move(*signalSet));
     m_filter = *parsedFilter;
     m_settings = settings;
-    m_transport->configure(settings);
+    m_j1939Transport->configure(settings);
     m_loadRate = CanAdapter::caps(settings.adapter, settings.zlgModel).bitrate ? settings.bitrate : 0;
     m_loadDataRate = settings.dataBitrate;
     if (!settings.customTiming.trimmed().isEmpty()) {
@@ -268,7 +278,8 @@ void CanLink::close()
 void CanLink::dropTable()
 {
     ++m_generation;
-    m_transport->reset();
+    m_j1939Transport->reset();
+    m_isoTpTransport->reset();
     for (const Entry &entry : std::as_const(m_table)) {
         if (entry.timer) {
             entry.timer->stop();
@@ -306,7 +317,8 @@ std::optional<CanLink::Prepared> CanLink::prepare(const CanCommand &command, QSt
     if (!m_signals) {
         return fail(tr("CAN 未连接"));
     }
-    const auto payload = m_signals->preparePayload(command, error, m_settings.transportEnabled());
+    const auto *isoTpRules = m_settings.isIsoTp() ? &m_isoTpTransport->rules() : nullptr;
+    const auto payload = m_signals->preparePayload(command, error, m_settings.isJ1939Tp(), isoTpRules);
     if (!payload) {
         return std::nullopt;
     }
@@ -315,8 +327,12 @@ std::optional<CanLink::Prepared> CanLink::prepare(const CanCommand &command, QSt
     if (frame.fd && !m_settings.fd) {
         return fail(tr("报文 %1 是 CAN FD 报文，请在 CAN 卡片上勾选 CAN FD 后重新连接").arg(payload->targetName));
     }
-    if (!frame.fd && frame.data.size() > 8 && !m_transport->canTransmit(frame, error))
+    if (m_isoTpTransport->managesTransmit(frame)) {
+        if (!m_isoTpTransport->canTransmit(frame, error))
+            return std::nullopt;
+    } else if (!frame.fd && frame.data.size() > 8 && !m_j1939Transport->canTransmit(frame, error)) {
         return std::nullopt;
+    }
     frame.brs = frame.fd && m_settings.brs;
     frame.requireAdapterReply = !prepared.signalMask.isEmpty() && m_initialState.hasRule({frame.id, frame.extended});
     const auto composed = composeFrame(prepared, error);
@@ -429,14 +445,20 @@ std::optional<CanLink::Prepared> CanLink::prepareRawFrame(const CanFrame &frame,
             *error = tr("通道是经典 CAN，不能发送 CAN FD 报文（勾选 CAN FD 后重新连接）");
         return std::nullopt;
     }
-    if (frame.fd && frame.data.size() > 64) {
-        if (error)
-            *error = tr("CAN FD 数据最多 64 字节");
+    CanFrame prepared = frame;
+    if (m_isoTpTransport->managesTransmit(frame)) {
+        if (!m_isoTpTransport->canTransmit(frame, error))
+            return std::nullopt;
+    } else if (frame.fd) {
+        if (!Can::padFdPayload(prepared.data)) {
+            if (error)
+                *error = tr("CAN FD 数据最多 64 字节");
+            return std::nullopt;
+        }
+    } else if (frame.data.size() > 8 && !m_j1939Transport->canTransmit(frame, error)) {
         return std::nullopt;
     }
-    if (!frame.fd && frame.data.size() > 8 && !m_transport->canTransmit(frame, error))
-        return std::nullopt;
-    return Prepared{frame, 0, {}, {}, m_generation, false};
+    return Prepared{std::move(prepared), 0, {}, {}, m_generation, false};
 }
 
 bool CanLink::startPeriodic(const Prepared &prepared, quint64 task, const QString &owner, int intervalMs,
@@ -530,11 +552,17 @@ bool CanLink::submitFrame(CanFrame frame, std::optional<int> periodMs, QString *
 {
     frame.tpPackets = 0;
     frame.tpWireToken = 0;
+    frame.isoTp = false;
     frame.submissionId = ++m_nextSubmission;
     m_table[frameKey(frame)].submission = {frame.submissionId, periodMs, task};
     const QPointer<CanLink> alive(this);
-    const bool accepted = !frame.fd && frame.data.size() > 8
-        ? m_transport->startTransmit(frame, error) : m_backend->send(frame, error);
+    bool accepted;
+    if (m_isoTpTransport->managesTransmit(frame))
+        accepted = m_isoTpTransport->startTransmit(frame, error);
+    else if (!frame.fd && frame.data.size() > 8)
+        accepted = m_j1939Transport->startTransmit(frame, error);
+    else
+        accepted = m_backend->send(frame, error);
     if (!accepted && alive)
         finishSubmission(frame, false, error ? *error : QString());
     return accepted;
@@ -702,6 +730,28 @@ void CanLink::recordLoad(const QList<CanFrame> &frames)
     for (const auto &frame : frames)
         m_busySeconds += Can::estimatedFrameSeconds(frame, m_loadRate, m_loadDataRate);
 }
+bool CanLink::isTransportWireFrame(const CanFrame &frame) const
+{
+    if (frame.tpPackets)
+        return false;
+    if (frame.isoTp || m_isoTpTransport->managesFrame(frame))
+        return true;
+    if (!frame.extended)
+        return false;
+    const auto pgn = J1939::unpack(frame.id).pgn;
+    return pgn == J1939::TpCmPgn || pgn == J1939::TpDtPgn;
+}
+
+QList<CanId> CanLink::expectedIsoTpReplyIds(const CanId &txId) const
+{
+    return m_settings.isIsoTp() ? m_isoTpTransport->rules().expectedReplyIds(txId) : QList<CanId>();
+}
+
+std::optional<bool> CanLink::matchesIsoTpReplyId(const CanId &txId, const CanId &replyId) const
+{
+    return m_settings.isIsoTp() ? m_isoTpTransport->rules().matchesExpectedReplyId(txId, replyId) : std::nullopt;
+}
+
 void CanLink::onReceived(const QList<CanFrame> &frames)
 {
     if (!isConnected()) return;
@@ -724,12 +774,16 @@ void CanLink::onReceived(const QList<CanFrame> &frames)
     for (const CanFrame &frame : frames) {
         if (frame.error)
             continue;
-        const auto reassembled = m_transport->receive(frame);
+        const bool isoTpWire = m_isoTpTransport->managesFrame(frame);
+        const auto reassembled = isoTpWire ? m_isoTpTransport->receive(frame) : m_j1939Transport->receive(frame);
         if (!alive || m_generation != generation)
             return;
         if (m_filter.accepts(frame.id, frame.extended)) {
-            m_initialState.observe(frame, frame.receivedAtMs);
             accepted.append(frame);
+            if (isoTpWire)
+                accepted.last().isoTp = true;
+            else
+                m_initialState.observe(frame, frame.receivedAtMs);
             if (frame.tpPackets == 0)
                 ++m_received;
         }
@@ -746,6 +800,8 @@ void CanLink::onReceived(const QList<CanFrame> &frames)
         if (!alive || m_generation != generation) {
             return;
         }
+        if (frame.isoTp && !frame.tpPackets)
+            continue;
         const Message message = signalSet ? signalSet->decode(frame) : Message{};
         emit frameDecoded(frame, message);
         if (!alive || m_generation != generation)
@@ -780,8 +836,12 @@ void CanLink::onSent(const QList<CanFrame> &frames)
     for (const auto &frame : frames) {
         if (!alive || m_generation != generation)
             return;
-        if (frame.tpWireToken)
-            m_transport->wireSent(frame);
+        if (frame.tpWireToken) {
+            if (m_settings.isIsoTp())
+                m_isoTpTransport->wireSent(frame);
+            else
+                m_j1939Transport->wireSent(frame);
+        }
     }
 }
 
@@ -797,7 +857,8 @@ void CanLink::onTransportFinished(CanFrame frame, const QString &error)
     }
     frame.timestampMs = QDateTime::currentMSecsSinceEpoch();
     CanFrame displayed = frame;
-    displayed.id = (frame.id & ~0xFFu) | m_transport->transmitSource(frame.id);
+    if (m_settings.isJ1939Tp())
+        displayed.id = (frame.id & ~0xFFu) | m_j1939Transport->transmitSource(frame.id);
     emit canFrames({displayed}, true);
     if (!alive || m_generation != generation)
         return;
@@ -816,7 +877,10 @@ void CanLink::onBusState(CanBusState state)
     const QPointer<CanLink> alive(this);
     const quint64 generation = m_generation;
     if (state == CanBusState::BusOff) {
-        m_transport->cancel(CanBackend::busOffSendError());
+        if (m_settings.isIsoTp())
+            m_isoTpTransport->cancel(CanBackend::busOffSendError());
+        else
+            m_j1939Transport->cancel(CanBackend::busOffSendError());
         if (!alive || m_generation != generation)
             return;
         if (m_settings.autoRecover)
@@ -836,7 +900,8 @@ void CanLink::onFrameSendFailed(const CanFrame &frame, const QString &message)
 {
     if (!isConnected())
         return;
-    if (frame.tpWireToken && m_transport->wireFailed(frame, message))
+    if (frame.tpWireToken && (m_settings.isIsoTp() ? m_isoTpTransport->wireFailed(frame, message)
+                                                  : m_j1939Transport->wireFailed(frame, message)))
         return;
     const QPointer<CanLink> alive(this);
     const auto generation = m_generation;

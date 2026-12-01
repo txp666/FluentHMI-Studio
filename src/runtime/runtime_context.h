@@ -128,6 +128,8 @@ class RuntimeContext : public QObject
         QByteArray buffer;
         CommandEncoder::ReplyMatch match = CommandEncoder::ReplyMatch::Pending;
         QTimer *timer = nullptr;
+        std::optional<CanId> sentCanId;
+        bool udsExtended = false;
     };
     using ReplyWaits = QHash<ReplyChannel, ReplyWait>;
     static ReplyChannel replyChannel(const SendTarget &target);
@@ -135,6 +137,7 @@ class RuntimeContext : public QObject
     bool sendAwaitingReply(const EncodedCommand &command, const CommandTargets &targets,
                            const CommandEncoder::ReplyExpectation &expectation);
     void onReplyBytes(const QByteArray &bytes, const DataSource &source);
+    void onReplyCanFrame(const CanFrame &frame, const DataSource &source);
     void finishReplyWait(ReplyWaits::iterator wait);
     ReplyWaits::iterator removeReplyWait(ReplyWaits::iterator wait);
     void pruneReplyWaits(Link *closedLink = nullptr, const QString &endpoint = {});

@@ -140,6 +140,8 @@ struct ReplyExpectation
 {
     int timeoutMs = 1000;
     bool hexMode = false;
+    bool canMode = false;
+    std::optional<CanId> replyCanId;
     QString successPattern;
     QString failurePattern;
     QByteArray successBytes;
@@ -148,6 +150,7 @@ struct ReplyExpectation
     QString failureText;
 
     ReplyMatch match(const QByteArray &buffer, const QString &encoding) const;
+    ReplyMatch matchCanPayload(const QByteArray &payload, bool *udsResponsePending = nullptr) const;
 };
 
 std::optional<ReplyExpectation> replyExpectation(const QJsonObject &props, QString *error = nullptr);

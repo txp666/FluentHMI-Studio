@@ -87,6 +87,7 @@ class CanConfigCardWidget : public LinkCardBase
     QWidget *m_tpRow = nullptr;
     QPointer<QWidget> m_tpCaption;
     FluentQt::ComboBox *m_transport = nullptr;
+    FluentQt::ComboBox *m_isoTpRole = nullptr;
     FluentQt::EditableComboBox *m_localAddress = nullptr;
     FluentQt::LineEdit *m_customTiming = nullptr;
     QWidget *m_customRow = nullptr;

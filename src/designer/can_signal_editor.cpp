@@ -131,6 +131,10 @@ class CanSignalForm final : public QWidget
             m_name = line(basics, tr("信号名称"), definition->name);
             m_name->setObjectName(QStringLiteral("canInlineName"));
             m_name->setPlaceholderText(QStringLiteral("ready"));
+        } else {
+            m_prefix = line(basics, tr("匹配前缀(HEX)"), binding.value(QStringLiteral("canPrefix")).toString());
+            m_prefix->setObjectName(QStringLiteral("canSignalPrefix"));
+            m_prefix->setPlaceholderText(tr("可选，如 62 F1 90（同 ID 多 DID 区分）"));
         }
         m_start = spin(tr("起始位"), 0, J1939::MaxSignalBit, binding.value(QStringLiteral("canStartBit")).toInt());
         m_start->setObjectName(QStringLiteral("canSignalStartBit"));
@@ -164,7 +168,8 @@ class CanSignalForm final : public QWidget
         m_viewSize = new FluentQt::ComboBox(this);
         m_viewSize->setObjectName(QStringLiteral("canBitMapLength"));
         m_viewSize->addItem(tr("自动"), {}, 0);
-        for (const int size : {8, 12, 16, 20, 24, 32, 48, 64, 128, 256, 512, 1024, J1939::MaxTpBytes})
+        for (const int size : {8, 12, 16, 20, 24, 32, 48, 64, 128, 256, 512, 1024, J1939::MaxTpBytes, 2048,
+                               Can::MaxSignalBytes})
             m_viewSize->addItem(QString::number(size), {}, size);
         m_viewSizeLabel = new FluentQt::BodyLabel(tr("位图字节数"), this);
         m_viewSizeLabel->setBuddy(m_viewSize);
@@ -193,6 +198,8 @@ class CanSignalForm final : public QWidget
         const auto refresh = [this] { refreshBits(); };
         for (auto *field : {m_id, m_factor, m_offset, m_sample})
             connect(field, &QLineEdit::textChanged, this, refresh);
+        if (m_prefix)
+            connect(m_prefix, &QLineEdit::textChanged, this, refresh);
         for (auto *field : {m_start, m_length})
             connect(field, &QSpinBox::valueChanged, this, refresh);
         for (auto *field : {m_order, m_viewSize})
@@ -270,14 +277,17 @@ class CanSignalForm final : public QWidget
             *error = tr("比例和偏移须为有效数字");
             return std::nullopt;
         }
-        return QJsonObject{{QStringLiteral("canId"), m_id->text().trimmed()},
-                           {QStringLiteral("canStartBit"), m_start->value()},
-                           {QStringLiteral("canBitLength"), m_length->value()},
-                           {QStringLiteral("canByteOrder"), m_order->currentData().toString()},
-                           {QStringLiteral("canSigned"), m_sign->currentIndex() == 1},
-                           {QStringLiteral("canValueType"), type},
-                           {QStringLiteral("canFactor"), factor},
-                           {QStringLiteral("canOffset"), offset}};
+        QJsonObject binding{{QStringLiteral("canId"), m_id->text().trimmed()},
+                            {QStringLiteral("canStartBit"), m_start->value()},
+                            {QStringLiteral("canBitLength"), m_length->value()},
+                            {QStringLiteral("canByteOrder"), m_order->currentData().toString()},
+                            {QStringLiteral("canSigned"), m_sign->currentIndex() == 1},
+                            {QStringLiteral("canValueType"), type},
+                            {QStringLiteral("canFactor"), factor},
+                            {QStringLiteral("canOffset"), offset}};
+        if (m_prefix)
+            binding.insert(QStringLiteral("canPrefix"), m_prefix->text().trimmed());
+        return binding;
     }
 
     void refreshBits()
@@ -299,8 +309,13 @@ class CanSignalForm final : public QWidget
             status = tr("样例 ID %1 与当前报文不匹配").arg(Can::idText(*sample.id));
         const bool hasSample = !text.isEmpty() && status.isEmpty();
         if (hasSample && signal) {
-            const auto decoded = signal->decode(sample.bytes);
-            status = decoded.isValid() ? tr("解析值 %1").arg(displayString(decoded)) : tr("样例过短");
+            const auto prefix = *canBindingPrefix(*binding);
+            if (!prefix.isEmpty() && !sample.bytes.startsWith(prefix)) {
+                status = tr("样例报文与匹配前缀不符");
+            } else {
+                const auto decoded = signal->decode(sample.bytes);
+                status = decoded.isValid() ? tr("解析值 %1").arg(displayString(decoded)) : tr("样例过短");
+            }
         }
         m_sampleStatus->setText(status);
         m_sampleStatus->setVisible(!status.isEmpty());
@@ -319,6 +334,7 @@ class CanSignalForm final : public QWidget
     const CanSignalSet *m_signalSet;
     bool m_fdAvailable;
     FluentQt::LineEdit *m_id;
+    FluentQt::LineEdit *m_prefix = nullptr;
     FluentQt::SpinBox *m_start;
     FluentQt::SpinBox *m_length;
     FluentQt::ComboBox *m_order;

@@ -10,7 +10,7 @@
 
 桌面版「虚拟 CAN」在本卡回环已发送的帧，可验证标准帧、扩展帧、RTR、CAN FD 和信号解析。实际总线位时序、仲裁、负载及物理适配器需要实机验证。[17.7 CAN 教程](../tutorials/17-frame-io.zh.md#177-can-经典帧与-fd-信号)
 
-经典 CAN 单帧最多 8 字节，CAN FD 单帧最多 64 字节。启用[多帧传输](#can-multiframe)后，监视器和 CSV 同时记录经典 CAN 传输帧与完整的 J1939 或 GB/T 27930 报文。
+经典 CAN 单帧最多 8 字节，CAN FD 单帧最多 64 字节。启用多帧传输后，监视器和 CSV 同时记录总线帧与完整的 J1939、GB/T 27930 或 ISO-TP 报文。[CAN 多帧配置](#can-multiframe)
 
 新建连接卡片按可见配置行确定高度，切换完整或简洁模式时按内容整理。工程中保存的手动高度继续保留。连接状态显示在卡片顶部，连接后在底部显示收发计数。连接失败的原因通过应用内通知显示，也可在匹配连接的通信日志中查看。
 
@@ -22,7 +22,11 @@
 
 <a id="can-multiframe"></a>
 
-## J1939 与 GB/T 27930 多帧传输
+## CAN 多帧传输
+
+可直接打开双页签实训工程 [18 CAN 多帧传输与 UDS 诊断](../../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp)（配套 [DBC](../../examples/tutorials/18-CAN多帧传输与UDS诊断.dbc)），通过虚拟 CAN 在本机体验 J1939 / GB/T 27930 多帧重组、电芯矩阵聚合及 ISO-TP / UDS 诊断交互。
+
+### J1939 与 GB/T 27930
 
 在 CAN 配置卡将「多帧协议」设为 `J1939` 或 `GB/T 27930`，重新连接后生效。两种模式使用 29 位扩展 ID 的经典 CAN TP.CM 和 TP.DT，支持 9–1785 字节的 BAM 广播和 RTS/CTS 定向报文。GB/T 27930 模式可用于 BRM、BCP、BCS、BMV、BMT 等使用该传输机制的充电机与 BMS 报文。[SAE J1939/21](https://saemobilus.sae.org/standards/j193921_202205-data-link-layer)
 
@@ -37,6 +41,22 @@
 接收过滤可直接填完整报文的 ID，例如 `1C0256F4`。TP 重组先处理底层帧，随后分别对底层帧和重组结果应用过滤。启用 DBC 时按定义优先级生成逻辑 ID，BAM 的 PDU1 目的地址保留为 `FF`。报文名和信号可按忽略优先级的 ID 匹配，BAM 和通配目的地址可按唯一的 PGN 与源地址匹配。
 
 监视器和 CSV 以 `TP (包数)` 显示重组接收和分包发送的逻辑报文，例如 `TP (7)`、长度 49。选择「TP」只看这些报文，选择「Data」可查看 TP.CM 和 TP.DT。双击可查看完整位图和信号。导出含完整载荷。连接卡的计数和总线负载按物理帧统计。
+
+### ISO-TP 与 UDS
+
+选用 `canTransport: "ISO-TP"` 后重新连接。ISO-TP 支持经典 CAN 和 CAN FD 的 11 位或 29 位 ID，应用载荷为 1–16384 字节。单帧载荷上限分别为 7 和 62 字节。
+
+| 属性 | 填写方法 |
+| --- | --- |
+| `canIsoTpPairs` | 默认每行一条，依次为 `7E0:7E8`、`7DF:7E8-7EF`、`18DA`。物理配对也接受 `->` 或 `=`。多条规则可用空白、逗号或分号分隔，支持 `#` 和 `//` 行尾注释 |
+| `canIsoTpRole` | `"诊断仪 (Tester)"`（默认）对响应 ID 的首帧回流控，`"模拟节点 (ECU)"` 对请求 ID 回流控，`"仅监听"` 双向重组且不发送流控。适配器的「只听」模式也禁止流控 |
+| `canIsoTpPadding` | 默认 `"0xCC"`，可选 `"0xFF"`、`"0x00"`、`"0xAA"`、`"不填充"`。FD 超过 8 字节时按合法 DLC 补齐，无自定义填充值时使用 `0xCC` |
+| `canLocalAddress` | `18DA` 物理寻址按源和目标地址互换配对，诊断仪本地地址默认为 `F1`。模拟节点配置如 `F4`，以便回应发给该节点的首帧 |
+| `canTpIntervalMs` | 本机在流控中声明的最小连续帧间隔 STmin，默认 0 ms，上限 127 ms。发送多帧时遵循对端的块大小和 STmin |
+
+功能寻址只发单帧，例如 `7DF` 或 `18DB33F1`。`7DF:7E8-7EF` 匹配范围内的回复。未显式配对的标准 OBD 响应 ID 使用「响应 ID 减 8」作为物理请求 ID。
+
+向配对 ID 发送应用数据即可。例如按钮用 CAN 发送 `22 F1 90`，数据发送卡可输入 `7E0#22F190`，CAN FD 可输入 `7E0##122F190`（标志 `1` 开启 BRS）。数据发送卡的手工输入和位图样例支持最多 4096 字节。监视器可同时查看传输帧和应用数据，逻辑单帧显示为 `TP (1)`。绑定与回复等待读取解封后的应用载荷。[等待设备回复](commands.md#等待设备回复)
 
 ## ZLG 采样点与自定义位时序
 
@@ -86,7 +106,9 @@ ASCII 信号可在 DBC 中以 `SigType=ASCII`、单位 `ASCII` / `STRING` 或字
 
 设计器中选「CAN 按位取值」后打开「可视化编辑…」。可在位图点选起始位、编辑长度和字节序，再粘贴一条样例核对解析值。工程数据点、显示控件、实时曲线和逐路绑定的时序图使用同一个编辑器。[分步操作](../tutorials/can-bit-map.zh.md#在工程数据点上按位取值)
 
-`parseMode` 选 `"CAN信号"` 时，`canId` 为十六进制报文 ID，`canStartBit` 范围为 0–14279。整数 `canBitLength` 为 1–64。使用 `canValueType` 可选 32 位 `"float"`、64 位 `"double"` 或 8–2040 位的字节对齐 `"ASCII"`。`canByteOrder` 可选 `"Intel"`（默认）、`"Motorola MSB"`（DBC 的 `@0`）或 `"Motorola LSB"`（起始位是最低位）。`canSigned`、`canFactor`、`canOffset` 默认分别为 `false`、1、0。
+`parseMode` 选 `"CAN信号"` 时，`canId` 为十六进制报文 ID，`canStartBit` 范围为 0–32767。整数 `canBitLength` 为 1–64。使用 `canValueType` 可选 32 位 `"float"`、64 位 `"double"` 或 8–2040 位的字节对齐 `"ASCII"`。`canByteOrder` 可选 `"Intel"`（默认）、`"Motorola MSB"`（DBC 的 `@0`）或 `"Motorola LSB"`（起始位是最低位）。`canSigned`、`canFactor`、`canOffset` 默认分别为 `false`、1、0。
+
+同一个 ID 返回多个 DID 时，可用 `canPrefix`（「匹配前缀(HEX)」）指定 1–16 个起始字节，留空匹配任意载荷。前缀计入起始位。例如 `7E8` 上的 VIN 用 `62 F1 90` 匹配，从第 24 位读取 136 位 ASCII。另一绑定可用 `62 01 00` 从同一 ID 读取第 24 位开始的电压字段。曲线和时序图的第 1 路保存为 `_curve_0_canPrefix`。启用 ISO-TP 或填写前缀使用 UIDP 1.4。
 
 上述取值字段在绑定和曲线里的写法，以及取值后的换算，见[取值与曲线](data.md)。
 

@@ -121,6 +121,7 @@
 
 #include <algorithm>
 #include <tuple>
+#include <utility>
 
 using namespace fhmi;
 
@@ -184,11 +185,14 @@ class ReceiveCanBackend final : public CanBackend
     {
         writes.append(frame);
         emit framesSent({frame});
+        if (!replyOnSend.isEmpty())
+            inject(std::exchange(replyOnSend, {}));
         return true;
     }
     void inject(const QList<CanFrame> &frames) { emit framesReceived(frames); }
 
     QList<CanFrame> writes;
+    QList<CanFrame> replyOnSend;
 
   private:
     bool m_open = false;
@@ -3474,6 +3478,8 @@ class TestRuntime : public QObject
             QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", props}},
             QJsonObject{{"id", "manual"}, {"type", "DataSendCard"}},
             QJsonObject{{"id", "choice"}, {"type", "ComboBox"}, {"properties", QJsonObject{{"waitForReply", true}}}},
+            QJsonObject{{"id", "can"}, {"type", "CanConfigCard"},
+                        {"properties", QJsonObject{{"canTransport", CanTransportMode::IsoTp}}}},
         };
         DesignScene scene;
         QString error;
@@ -3490,13 +3496,15 @@ class TestRuntime : public QObject
         auto *timeout = qobject_cast<QSpinBox *>(fieldFor(&editor, QStringLiteral("回复超时(ms)")));
         auto *success = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("成功条件")));
         auto *failure = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("失败条件")));
+        auto *replyCanId = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("回复报文 ID")));
+        auto *canCycle = qobject_cast<QSpinBox *>(fieldFor(&editor, QStringLiteral("循环周期(ms)")));
         auto *successText = fieldFor(&editor, QStringLiteral("成功提示"));
         auto *failureText = fieldFor(&editor, QStringLiteral("失败提示"));
         auto *notify = fieldFor(&editor, QStringLiteral("按下通知"));
         auto *command = fieldFor(&editor, QStringLiteral("发送内容"));
         auto *preview = editor.findChild<QPushButton *>(QStringLiteral("sendPreview"));
         QVERIFY(mode && interval && wait && timeout && success && failure && successText && failureText);
-        QVERIFY(notify && command && preview);
+        QVERIFY(notify && command && preview && replyCanId && canCycle);
         auto *form = qobject_cast<QFormLayout *>(wait->parentWidget()->layout());
         QVERIFY(form && labelShown(wait->parentWidget(), QStringLiteral("操作与发送")));
         QVERIFY(editor.findChild<QToolButton *>(QStringLiteral("propertyHelp_waitForReply")));
@@ -3525,12 +3533,21 @@ class TestRuntime : public QObject
         timeout->setValue(350);
         QCOMPARE(success->placeholderText(), QStringLiteral("如 OK，留空则收到任意回复即成功"));
         QCOMPARE(failure->placeholderText(), QStringLiteral("如 ERR，留空则不判定失败"));
-        for (const auto &unsupported : {QStringLiteral("Modbus"), QStringLiteral("CAN"), QStringLiteral("S7")}) {
+        QVERIFY(replyCanId->isHidden());
+        mode->setCurrentText(QStringLiteral("CAN"));
+        QVERIFY(!wait->isHidden() && detailsHidden(false) && !replyCanId->isHidden());
+        QCOMPARE(success->placeholderText(), QStringLiteral("如 62 F1 90"));
+        QCOMPARE(failure->placeholderText(), QStringLiteral("如 7F 22"));
+        canCycle->setValue(25);
+        QVERIFY(wait->isHidden() && detailsHidden(true) && replyCanId->isHidden());
+        canCycle->setValue(0);
+        QVERIFY(!wait->isHidden() && detailsHidden(false) && !replyCanId->isHidden());
+        for (const auto &unsupported : {QStringLiteral("Modbus"), QStringLiteral("S7")}) {
             mode->setCurrentText(unsupported);
             QVERIFY(wait->isHidden() && detailsHidden(true));
         }
         mode->setCurrentText(QStringLiteral("JSON"));
-        QVERIFY(!wait->isHidden() && detailsHidden(false));
+        QVERIFY(!wait->isHidden() && detailsHidden(false) && replyCanId->isHidden());
         QCOMPARE(success->placeholderText(), QStringLiteral("如 OK，留空则收到任意回复即成功"));
         mode->setCurrentText(QStringLiteral("文本"));
         interval->setValue(25);
@@ -3573,6 +3590,22 @@ class TestRuntime : public QObject
             QTRY_VERIFY(dialog.isNull());
             success->setText(QStringLiteral("AA 55 00"));
         }
+
+        mode->setCurrentText(QStringLiteral("CAN"));
+        item->setPropertyValue(QStringLiteral("commandTargetId"), QStringLiteral("can"));
+        item->setPropertyValue(QStringLiteral("canId"), QStringLiteral("7E0"));
+        item->setPropertyValue(QStringLiteral("command"), QStringLiteral("22 F1 90"));
+        success->setText(QStringLiteral("62 F1 90"));
+        failure->setText(QStringLiteral("7F 22"));
+        dialog = openPreview();
+        QVERIFY(dialog && labelShown(dialog, QStringLiteral("目标连接 can · 等待回复 350 ms · 自动匹配 ISO-TP 响应 ID")));
+        dialog->reject();
+        QTRY_VERIFY(dialog.isNull());
+        replyCanId->setText(QStringLiteral("7EA"));
+        dialog = openPreview();
+        QVERIFY(dialog && labelShown(dialog, QStringLiteral("目标连接 can · 等待回复 350 ms · 回复报文 ID 0x7EA")));
+        dialog->reject();
+        QTRY_VERIFY(dialog.isNull());
 
         editor.showItem(scene.findItem(QStringLiteral("manual")));
         QVERIFY(!fieldFor(&editor, QStringLiteral("等待设备回复")));
@@ -6919,6 +6952,280 @@ class TestRuntime : public QObject
         QCOMPARE(btnManual->propertyValue(QStringLiteral("mbBit")).toInt(), 3);
     }
 
+    void isoTpUdsDiagnosticsReachBindingsMonitorAndReplyWait()
+    {
+        const auto widget = [](const char *id, const char *type, const QJsonObject &props,
+                               const QJsonObject &binding = {}) {
+            return QJsonObject{{"id", id}, {"type", type}, {"properties", props}, {"binding", binding}};
+        };
+        const QJsonObject vinBinding{{"parseMode", ParseMode::CanSignal}, {"sourceCardId", "can"}, {"canId", "7E8"},
+                                     {"canStartBit", 24}, {"canBitLength", 136}, {"canValueType", "ASCII"},
+                                     {"canPrefix", "62 F1 90"}};
+        const QJsonObject voltageBinding{{"parseMode", ParseMode::CanSignal}, {"sourceCardId", "can"}, {"canId", "7E8"},
+                                         {"canStartBit", 24}, {"canBitLength", 16}, {"canPrefix", "62 01 00"}};
+        const QJsonObject read{{"text", "读取 VIN"}, {"commandMode", "CAN"}, {"commandTargetId", "can"},
+                               {"canId", "7E0"}, {"command", "22 F1 90"}, {"waitForReply", true},
+                               {"replyTimeoutMs", 300}, {"replySuccess", "62 F1 90"}, {"replyFailure", "7F 22"},
+                               {"replySuccessText", "读取成功"}};
+        QJsonObject write = read;
+        write.insert("text", "写入参数");
+        write.insert("command", "2E 01 00 22");
+        write.insert("replySuccess", "6E 01 00");
+        write.insert("replyFailure", "7F 2E");
+        write.insert("replyFailureText", "安全访问被拒绝");
+
+        Project project;
+        project.widgets = {
+            widget("can", "CanConfigCard", {{"defaultAdapter", CanAdapter::Virtual},
+                   {"canTransport", CanTransportMode::IsoTp}, {"canIsoTpPairs", "7E0:7E8"}}),
+            widget("monitor", "CanMonitor", {{"displayMode", "滚动日志"}, {"showFilter", true}}),
+            widget("vin", "Label", {{"text", "VIN"}}, vinBinding),
+            widget("voltage", "NumericDisplay", {{"unit", "V"}}, voltageBinding),
+            widget("read", "PushButton", read), widget("write", "PushButton", write),
+        };
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "voltage"}, {"binding", voltageBinding}}}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        auto *context = surface.context();
+        const auto widgets = surface.widgets();
+        QCOMPARE(widgets.size(), 6);
+        auto *builtinLink = widgets.at(0)->findChild<CanLink *>();
+        auto *role = widgets.at(0)->findChild<FluentQt::ComboBox *>("canIsoTpRole");
+        const auto *address = widgets.at(0)->findChild<FluentQt::EditableComboBox *>("canLocalAddress");
+        QVERIFY(builtinLink && role && address && role->isVisible() && address->isHidden());
+        QCOMPARE(role->currentData().toString(), IsoTpRole::Tester);
+        auto *connectButton = buttonFor(widgets.at(0), QStringLiteral("连接"));
+        QVERIFY(connectButton);
+        connectButton->click();
+        QTRY_VERIFY(builtinLink->isConnected());
+        QVERIFY(!role->isEnabled());
+        QCOMPARE(builtinLink->settings().isoTpRole, IsoTpRole::Tester);
+        QCOMPARE(builtinLink->settings().isoTpPairs, QStringLiteral("7E0:7E8"));
+        builtinLink->close();
+        QTRY_VERIFY(role->isEnabled());
+        auto *view = widgets.at(1)->findChild<QTableView *>("canMessages");
+        auto *typeFilter = widgets.at(1)->findChild<FluentQt::ComboBox *>("canTypeFilter");
+        auto *vin = widgets.at(2)->findChild<QLabel *>();
+        auto *voltage = widgets.at(3)->findChild<QLabel *>("numericDisplayValue");
+        auto *readButton = widgets.at(4)->findChild<QPushButton *>();
+        auto *writeButton = widgets.at(5)->findChild<QPushButton *>();
+        QVERIFY(view && typeFilter && vin && voltage && readButton && writeButton);
+        context->hub()->removeLink(builtinLink);
+        ReceiveCanLink link;
+        context->hub()->addLink(&link, "can");
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.transport = CanTransportMode::IsoTp;
+        settings.isoTpPairs.clear();
+        QString error;
+        QVERIFY(!link.open(settings, {}, {}, {}, &error));
+        QVERIFY(error.contains(QStringLiteral("请配置至少一条通道配对规则")));
+        settings.isoTpPairs = QStringLiteral("7E0:7E8");
+        QVERIFY2(link.open(settings, {}, "7E8 sid : 0|8@1+ (1,0)", "7E8", &error), qPrintable(error));
+        QVERIFY(link.expectedIsoTpReplyIds({0x7E0, false}) == QList<CanId>{(CanId{0x7E8, false})});
+        QSignalSpy notices(context, &RuntimeContext::notificationRequested);
+        QSignalSpy decoded(&link, &CanLink::frameDecoded);
+        QSignalSpy raw(&link, &Link::rawReceived);
+        const auto frame = [](quint32 id, const char *bytes) {
+            return CanFrame{id, id > Can::MaxStandardId, false, false, false, false, QByteArray::fromHex(bytes),
+                            QDateTime::currentMSecsSinceEpoch(), Can::monotonicMs()};
+        };
+        link.bus->inject({frame(0x7E8, "05620100EE02CCCC")});
+        QCOMPARE(voltage->text().toDouble(), 750.0);
+        QCOMPARE(context->projectData()->sample("voltage").quality, DataQuality::Current);
+        const QString initialVin = vin->text();
+        QCOMPARE(decoded.size(), 1);
+        QCOMPARE(raw.size(), 1);
+
+        readButton->click();
+        QCOMPARE(link.bus->writes.size(), 1);
+        QCOMPARE(link.bus->writes.first().id, 0x7E0u);
+        QCOMPARE(link.bus->writes.first().data, QByteArray::fromHex("0322F190CCCCCCCC"));
+        QTest::qWait(150);
+        QVERIFY(notices.isEmpty());
+        link.bus->inject({frame(0x7E8, "037F2278CCCCCCCC")});
+        QCOMPARE(decoded.size(), 2);
+        QVERIFY(notices.isEmpty());
+        QTest::qWait(300);
+        QVERIFY(notices.isEmpty()); // The original 300 ms deadline passed after NRC 0x78.
+        QCOMPARE(vin->text(), initialVin);
+
+        link.bus->inject({frame(0x7E8, "62F190CCCCCCCCCC"), frame(0x7E8, "101462F1904C5356")});
+        QCOMPARE(link.bus->writes.size(), 2);
+        QCOMPARE(link.bus->writes.last().id, 0x7E0u);
+        QCOMPARE(link.bus->writes.last().data, QByteArray::fromHex("300000CCCCCCCCCC"));
+        link.bus->inject({frame(0x7E8, "214141343138374E")});
+        QCOMPARE(vin->text(), initialVin);
+        QVERIFY(notices.isEmpty());
+        QCOMPARE(decoded.size(), 2);
+        QCOMPARE(raw.size(), 2);
+
+        QString vinAtToast;
+        connect(context, &RuntimeContext::notificationRequested, &surface,
+                [&](const QString &, const QString &, const QString &, int) { vinAtToast = vin->text(); });
+        const auto last = frame(0x7E8, "2232313233343536");
+        link.bus->inject({last});
+        QCOMPARE(vin->text(), QStringLiteral("LSVAA4187N2123456"));
+        QCOMPARE(vinAtToast, vin->text());
+        compareReplyNotice(notices, QStringLiteral("读取成功"), NotifyType::Success);
+        QCOMPARE(voltage->text().toDouble(), 750.0);
+        QCOMPARE(context->projectData()->sample("voltage").quality, DataQuality::Current);
+        QCOMPARE(context->projectData()->sample("voltage").value.toInt(), 750);
+        QCOMPARE(decoded.size(), 3);
+        QCOMPARE(raw.size(), 3);
+        const auto payload = decoded.last().first().value<CanFrame>();
+        QCOMPARE(payload.tpPackets, 3);
+        QCOMPARE(payload.timestampMs, last.timestampMs);
+        QCOMPARE(payload.receivedAtMs, last.receivedAtMs);
+        QCOMPARE(decoded.last().at(1).value<Message>().value("sid").toInt(), 0x62);
+        QCOMPARE(link.receivedCount(), 6u);
+        const int tpIndex = typeFilter->findText(QStringLiteral("TP"));
+        QVERIFY(tpIndex >= 0);
+        typeFilter->setCurrentIndex(tpIndex);
+        const auto *model = view->model();
+        QTRY_COMPARE(model->rowCount(), 4); // SF voltage, SF request, NRC, VIN.
+        QCOMPARE(model->index(3, 4).data().toString(), QStringLiteral("TP (3)"));
+        QCOMPARE(model->index(3, 5).data().toInt(), 20);
+        QVERIFY(view->columnWidth(5) >= QFontMetrics(view->font()).horizontalAdvance(QStringLiteral("16384")));
+
+        notices.clear();
+        writeButton->click();
+        QCOMPARE(link.bus->writes.last().data, QByteArray::fromHex("042E010022CCCCCC"));
+        link.bus->inject({frame(0x7E8, "037F2E33CCCCCCCC")});
+        compareReplyNotice(notices, QStringLiteral("安全访问被拒绝"), NotifyType::Error);
+    }
+
+    void canReplyWaitMatchesFunctionalResponsesAndExplicitLoopback()
+    {
+        RuntimeContext context;
+        CanLink loopback;
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        QString error;
+        QVERIFY2(loopback.open(settings, {}, {}, {}, &error), qPrintable(error));
+        context.hub()->addLink(&loopback, "can");
+        context.setActive(true);
+        QJsonObject props{{"commandMode", "CAN"}, {"commandTargetId", "can"}, {"canId", "7E0"}, {"command", "22 F1 90"},
+                          {"waitForReply", true}, {"replyTimeoutMs", 50}};
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        QVERIFY(notices.isEmpty()); // The unpaired fallback ignores the request echo.
+        QTRY_COMPARE(notices.size(), 1);
+        compareReplyNotice(notices, QStringLiteral("设备无响应"), NotifyType::Warning);
+        props.insert("replyCanId", "7E0");
+        widget->setProperties(props);
+        notices.clear();
+        button->click();
+        compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
+
+        ReceiveCanLink diagnostic;
+        settings.transport = CanTransportMode::IsoTp;
+        settings.isoTpPairs = QStringLiteral("18DA");
+        QVERIFY2(diagnostic.open(settings, {}, {}, {}, &error), qPrintable(error));
+        context.hub()->removeLink(&loopback);
+        context.hub()->addLink(&diagnostic, "can");
+        props.remove("replyCanId");
+        props.insert("canId", "18DB33F1");
+        props.insert("replySuccess", "62 F1 90");
+        props.insert("replyFailure", "7F 22");
+        widget->setProperties(props);
+        const auto frame = [](quint32 id, const char *data) {
+            return CanFrame{id, true, false, false, false, false, QByteArray::fromHex(data)};
+        };
+        diagnostic.bus->replyOnSend = {frame(0x18DAF1F4, "037F2278CCCCCCCC")};
+        notices.clear();
+        button->click();
+        QCOMPARE(diagnostic.bus->writes.last().id, 0x18DB33F1u);
+        diagnostic.bus->inject({frame(0x18DAF0F4, "0362F190CCCCCCCC")});
+        QTest::qWait(100);
+        QVERIFY(notices.isEmpty()); // NRC received inside sendResolved extends the initial timeout too.
+        diagnostic.bus->inject({frame(0x0CDAF1E1, "0362F190CCCCCCCC")});
+        compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
+    }
+
+    void isoTpManualCanFdSendAndBitPreviewSupportFourKiB()
+    {
+        RuntimeContext context;
+        ReceiveCanLink link;
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.transport = CanTransportMode::IsoTp;
+        settings.fd = true;
+        QString error;
+        QVERIFY2(link.open(settings, {}, "7E0 lastBit : 32767|1@1+ (1,0)", {}, &error), qPrintable(error));
+        context.hub()->addLink(&link, "can");
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> card(createHmiWidget("DataSendCard", {{"commandMode", "CAN"}, {"commandTargetId", "can"}}));
+        card->attach(&context);
+        auto *input = card->findChild<QLineEdit *>();
+        auto *send = card->findChild<QPushButton *>();
+        QVERIFY(input && send);
+        QList<CanFrame> logical;
+        connect(&link, &CanLink::canFrames, &context, [&](const auto &frames, bool sent) {
+            if (sent)
+                for (const auto &frame : frames)
+                    if (frame.tpPackets)
+                        logical.append(frame);
+        });
+        input->setText(QStringLiteral("7E0##1010203040506070809"));
+        send->click();
+        QCOMPARE(link.bus->writes.size(), 1);
+        QCOMPARE(link.bus->writes.last().data, QByteArray::fromHex("0009010203040506070809CC"));
+        QCOMPARE(logical.size(), 1);
+        QCOMPARE(logical.last().data.size(), 9);
+        logical.clear();
+
+        const QByteArray payload(Can::MaxSignalBytes, char(0xE1));
+        input->setText(QStringLiteral("7E0##1") + QString::fromLatin1(payload.toHex()));
+        send->click();
+        QCOMPARE(link.bus->writes.size(), 2);
+        QCOMPARE(link.bus->writes.last().data.first(6), QByteArray::fromHex("100000001000"));
+        QVERIFY(logical.isEmpty());
+        link.bus->inject({{0x7E8, false, true, true, false, false, QByteArray::fromHex("300000")}});
+        QTRY_COMPARE(logical.size(), 1);
+        QCOMPARE(logical.last().data, payload);
+        QCOMPARE(logical.last().tpPackets, 66);
+        openCanPacketPreview(logical.last(), link.signalSet(), link.dataSource(), card.get());
+        auto *preview = card->findChild<AppDialog *>("canPacketPreview");
+        QVERIFY(preview);
+        auto *bits = preview->findChild<QTableView *>("canPacketBits");
+        auto *fields = preview->findChild<QTableWidget *>();
+        QVERIFY(bits && fields);
+        QCOMPARE(bits->model()->rowCount(), Can::MaxSignalBytes);
+        QCOMPARE(fields->item(0, 1)->text(), QStringLiteral("32767"));
+        QCOMPARE(fields->item(0, 3)->text(), QStringLiteral("1"));
+        preview->close();
+
+        QTimer::singleShot(0, card.get(), [&] {
+            auto *dialog = card->findChild<AppDialog *>("canBitBindingDialog");
+            if (!dialog)
+                return;
+            auto *prefix = dialog->findChild<QLineEdit *>("canSignalPrefix");
+            auto *sample = dialog->findChild<QLineEdit *>("canSignalSample");
+            if (!prefix || !sample) {
+                dialog->reject();
+                return;
+            }
+            prefix->setText(QStringLiteral("E1 E1"));
+            sample->setText(Can::frameLine(logical.last()));
+            dialog->yesButton()->click();
+        });
+        QTimer::singleShot(1000, card.get(), [parent = card.get()] {
+            if (auto *dialog = parent->findChild<AppDialog *>("canBitBindingDialog"))
+                dialog->reject();
+        });
+        const auto binding = editCanBitBinding(nullptr,
+            {{"canId", "7E0"}, {"canStartBit", Can::MaxSignalBit}, {"canBitLength", 1}}, {}, card.get());
+        QVERIFY(binding);
+        QCOMPARE(binding->value("canPrefix").toString(), QStringLiteral("E1 E1"));
+        QCOMPARE(binding->value("canStartBit").toInt(), Can::MaxSignalBit);
+    }
+
     void canMultiFrameReachesMonitorAndWidgets()
     {
         Project project;
@@ -7096,6 +7403,15 @@ class TestRuntime : public QObject
         QCOMPARE(gap->value(), 10);
         QCOMPARE(card.propertyValue("canTpIntervalMs").toInt(), 10);
         QVERIFY(!gap->isHidden());
+        mode->setCurrentIndex(mode->findData(CanTransportMode::J1939));
+        QCOMPARE(gap->value(), 50);
+        auto *pairs = fieldFor(&editor, QStringLiteral("ISO-TP 通道配对"));
+        auto *role = fieldFor(&editor, QStringLiteral("ISO-TP 角色"));
+        auto *padding = fieldFor(&editor, QStringLiteral("ISO-TP 填充字节"));
+        QVERIFY(pairs && role && padding && pairs->isHidden() && role->isHidden() && padding->isHidden());
+        mode->setCurrentIndex(mode->findData(CanTransportMode::IsoTp));
+        QCOMPARE(gap->value(), 0);
+        QVERIFY(!pairs->isHidden() && !role->isHidden() && !padding->isHidden());
         mode->setCurrentIndex(mode->findData(CanTransportMode::J1939));
         QCOMPARE(gap->value(), 50);
         gap->setValue(25);

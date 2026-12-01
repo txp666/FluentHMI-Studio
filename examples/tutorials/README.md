@@ -49,6 +49,7 @@ Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects t
 | [10 PLC 恒压供水](10-PLC恒压供水.uidp) | Modbus 地址轮询、输出设置 / Modbus polling and write settings |
 | [11 温控仪模拟器](11-温控仪模拟器.uidp) | 从站寄存器表和应答 / Slave register tables and replies |
 | [12 CAN 收发测试](12-CAN收发测试.uidp) | CAN 通道、[DBC](12-CAN收发测试.dbc) 与信号 / CAN channels, DBC, and signals |
+| [18 CAN 多帧传输与 UDS 诊断](18-CAN多帧传输与UDS诊断.uidp) | J1939 TP / GB/T 27930 多帧（[DBC](18-CAN多帧传输与UDS诊断.dbc)、17B ASCII VIN、12 串电芯矩阵）与 ISO-TP / UDS（`0x78` 展期、`canPrefix` 同 ID 多 DID） / Multi-frame J1939 TP, GB/T 27930, ISO-TP, UDS reply wait, and prefix-filtered DIDs |
 | [13 S7 PLC 联调](13-S7PLC联调.uidp) · [English project](13-S7-PLC-Monitor-en.uidp) | PLC 读数、曲线、BOOL 与 INT 写入 / S7 reads, trends, and writes |
 | [14 工程数据与报警](14-工程数据与报警.uidp) | 两路来源、表达式、低电量与历史 / Two sources, expressions, alarms, and history |
 | [15 分页与控件风格](15-分页与控件风格.uidp) | 四种分页导航、启动页、按钮和卡片 / Four navigation styles, the start page, buttons and cards |

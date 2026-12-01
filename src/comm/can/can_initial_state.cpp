@@ -1,5 +1,7 @@
 #include "comm/can/can_initial_state.h"
 
+#include "core/isotp.h"
+
 #include <QtCore/QCoreApplication>
 
 #include <algorithm>
@@ -197,11 +199,12 @@ bool CanInitialState::acceptsFilter(const CanFilter &filter, QString *error) con
 void CanInitialState::observe(const CanFrame &frame, qint64 receivedAtMs)
 {
     auto found = m_sources.find(CanId{frame.id, frame.extended}.key());
+    const auto length = frame.data.size();
+    const bool validLength = frame.isoTp ? frame.tpPackets && length <= IsoTp::MaxPayloadBytes
+        : frame.fd ? length <= 64 && Can::isValidFdLength(int(length)) : length <= (frame.tpPackets ? J1939::MaxTpBytes : 8);
     if (found == m_sources.end() || receivedAtMs < 0 || frame.error || frame.rtr ||
         (found->fd && frame.fd != *found->fd && !(frame.tpPackets && found->inlineTransport)) ||
-        frame.data.size() < found->length ||
-        (frame.fd ? !Can::isValidFdLength(frame.data.size()) :
-                    frame.data.size() > (frame.tpPackets ? J1939::MaxTpBytes : 8))) {
+        length < found->length || !validLength) {
         return;
     }
     found->received = true;

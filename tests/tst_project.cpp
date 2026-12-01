@@ -4,6 +4,7 @@
 #include "core/project_logic.h"
 #include "core/expression.h"
 #include "core/frame_templates.h"
+#include "core/isotp.h"
 #include "core/widget_meta.h"
 
 #include <QtCore/QDirIterator>
@@ -33,7 +34,7 @@ class TestProject : public QObject
         QVERIFY(directory.isValid());
         const QString path = directory.filePath("can.uidp");
         QString error;
-        for (const QString &mode : {CanTransportMode::J1939, CanTransportMode::Gb27930}) {
+        for (const QString &mode : {CanTransportMode::J1939, CanTransportMode::Gb27930, CanTransportMode::IsoTp}) {
             auto card = can(mode, QStringLiteral("0xF4"));
             auto properties = card.value("properties").toObject();
             properties.insert("canTpIntervalMs", CanTransportMode::defaultIntervalMs(mode));
@@ -76,6 +77,81 @@ class TestProject : public QObject
                 {"_curve_0_canId", "1C1556F4"}, {"_curve_0_canStartBit", 1024}, {"_curve_0_canBitLength", 16}}}}};
         QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.4"));
         QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+    }
+
+    void isoTpPairingPrefixesAndCanReplyWaitRequireUidp14()
+    {
+        Project project;
+        QString error;
+        const auto checkV14 = [&] {
+            const auto current = project.toJson();
+            QCOMPARE(current.value("version").toString(), QStringLiteral("1.4"));
+            Project loaded;
+            QVERIFY2(Project::fromJson(current, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), current);
+            auto older = current;
+            older.insert("version", "1.3");
+            QVERIFY(!Project::validate(older, &error));
+            QVERIFY(error.contains("UIDP 1.4"));
+        };
+        const auto card = [](const QJsonObject &props) {
+            return QJsonObject{{"id", "can"}, {"type", "CanConfigCard"}, {"properties", props}};
+        };
+        QJsonObject link{{"canTransport", CanTransportMode::IsoTp}};
+        project.widgets = {card(link)};
+        checkV14();
+        for (const auto *invalid : {"", "  # cleared", "7E0:7E0"}) {
+            link.insert("canIsoTpPairs", invalid);
+            project.widgets = {card(link)};
+            QVERIFY(!Project::validate(project.toJson(), &error));
+            QVERIFY(error.contains(QStringLiteral("通道配对")));
+        }
+        link.insert("canIsoTpPairs", "18DA");
+        link.insert("canIsoTpRole", IsoTpRole::Ecu);
+        project.widgets = {card(link)};
+        QVERIFY(!Project::validate(project.toJson(), &error));
+        QVERIFY(error.contains(QStringLiteral("本地节点地址")));
+        link.insert("canLocalAddress", "F4");
+        project.widgets = {card(link)};
+        checkV14();
+
+        QJsonObject binding{{"parseMode", ParseMode::CanSignal}, {"sourceCardId", "can"}, {"canId", "7E8"},
+                            {"canStartBit", 24}, {"canBitLength", 16}, {"canPrefix", "62 01 00"}};
+        QJsonObject label{{"id", "voltage"}, {"type", "Label"}, {"binding", binding}};
+        project.widgets = {card({}), label};
+        checkV14();
+        project.widgets = {card({})};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "batteryVoltage"}, {"binding", binding}}}}};
+        checkV14();
+        project.logic = {};
+        binding.insert("canPrefix", "g1");
+        label.insert("binding", binding);
+        project.widgets = {card({}), label};
+        QVERIFY(!Project::validate(project.toJson(), &error));
+        QVERIFY(error.contains("HEX"));
+
+        const QJsonObject chart{{"curveCount", 1}, {"_curve_0_parseMode", ParseMode::CanSignal},
+                                {"_curve_0_canId", "7E8"}, {"_curve_0_canBitLength", 1},
+                                {"_curve_0_canPrefix", "62 01 00"}, {"_curve_0_sourceCardId", "can"}};
+        for (const auto *type : {"RealtimeChart", "DigitalTimingChart"}) {
+            project.widgets = {card({}), QJsonObject{{"id", "chart"}, {"type", type}, {"properties", chart}}};
+            checkV14();
+        }
+        QJsonObject command{{"commandMode", "CAN"}, {"canId", "7E0"}, {"commandTargetId", "can"},
+                            {"waitForReply", true}, {"replySuccess", "62 F1 90"}};
+        const auto button = [&] {
+            return QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", command}};
+        };
+        project.widgets = {card({}), button()};
+        checkV14();
+        command.insert("replyCanId", "7DF-7EF");
+        project.widgets = {card({}), button()};
+        QVERIFY(!Project::validate(project.toJson(), &error));
+        QVERIFY(error.contains("CAN ID"));
+        command.insert("replyCanId", "7E8");
+        command.remove("waitForReply");
+        project.widgets = {card({}), button()};
+        checkV14();
     }
 
     void dataPointRenameFollowsReferencesWithoutChangingDeviceFields()

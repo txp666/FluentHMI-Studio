@@ -25,6 +25,7 @@ struct CanFrame
     bool requireAdapterReply = false; // feedback-initialized writes cannot use a silent serial transport
     quint16 tpPackets = 0; // zero on wire frames; packet count on a completed logical message
     quint64 tpWireToken = 0; // correlates an adapter result with a pending TP packet
+    bool isoTp = false; // ISO-TP wire data or its logical payload, distinguished by tpPackets
 };
 
 // An identifier with its format: 0x123 standard and 0x123 extended are different frames.
@@ -43,6 +44,8 @@ namespace Can {
 
 constexpr quint32 MaxStandardId = 0x7FF;
 constexpr quint32 MaxExtendedId = 0x1FFFFFFF;
+constexpr int MaxSignalBytes = 4096;
+constexpr int MaxSignalBit = MaxSignalBytes * 8 - 1;
 
 // Shared monotonic clock for receive timestamps and feedback age checks; independent of wall-clock changes.
 qint64 monotonicMs();
@@ -76,7 +79,7 @@ QString frameLine(const CanFrame &frame);
 
 // DataSendCard on a CAN link, cansend syntax: <ID>#<data> a classic frame, <ID>#R a remote frame (optionally
 // #R<len>), <ID>##<flags><data> an FD frame whose flags nibble has BRS at bit 0. Data is hex bytes; dots and
-// spaces between them are allowed. With allowTransport, a single # also accepts logical TP payloads.
+// spaces between them are allowed. With allowTransport, both formats also accept logical TP payloads.
 std::optional<CanFrame> parseSendText(const QString &text, QString *error = nullptr, bool padFd = true,
                                      bool allowTransport = false);
 

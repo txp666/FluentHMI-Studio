@@ -5,6 +5,7 @@
 #include "core/binding.h"
 #include "core/chart_limits.h"
 #include "core/command_encoder.h"
+#include "core/isotp.h"
 #include "core/manual_command.h"
 
 #include <algorithm>
@@ -589,6 +590,7 @@ QList<PropDef> chartSeriesProperties(bool timing)
         // CAN信号, as a control's binding. The panel edits factor and offset as text, so none is rounded and empty
         // keeps the default.
         str(QStringLiteral("curveCanId"), QT_TR_NOOP("CAN ID"), QString()),
+        str(QStringLiteral("curveCanPrefix"), QT_TR_NOOP("匹配前缀(HEX)"), QString()),
         integer(QStringLiteral("curveCanStartBit"), QT_TR_NOOP("起始位"), 0, 0, J1939::MaxSignalBit),
         integer(QStringLiteral("curveCanBitLength"), QT_TR_NOOP("长度"), 8, 1, CanSignalDef::MaxAsciiBits),
         choice(QStringLiteral("curveCanByteOrder"), QT_TR_NOOP("字节序(CAN)"), CanByteOrder::Intel,
@@ -771,13 +773,19 @@ QList<WidgetMeta> commWidgets()
                 boolean(QStringLiteral("canFd"), QT_TR_NOOP("CAN FD"), false),
                 described(choice(QStringLiteral("canTransport"), QT_TR_NOOP("多帧协议"), CanTransportMode::Off,
                                  CanTransportMode::options()).withHelp("can.multiframe"),
-                          QT_TR_NOOP("重组 BAM 广播和 RTS/CTS 定向报文，设置本地地址后可参与接收端握手")),
+                          QT_TR_NOOP("重组和发送 J1939、GB/T 27930 或 ISO-TP 报文")),
+                text(QStringLiteral("canIsoTpPairs"), QT_TR_NOOP("ISO-TP 通道配对"), IsoTp::DefaultPairs)
+                    .withHelp("can.multiframe"),
+                choice(QStringLiteral("canIsoTpRole"), QT_TR_NOOP("ISO-TP 角色"), IsoTpRole::Tester, IsoTpRole::options())
+                    .withHelp("can.multiframe"),
+                choice(QStringLiteral("canIsoTpPadding"), QT_TR_NOOP("ISO-TP 填充字节"), IsoTpPadding::PadCC,
+                       IsoTpPadding::options()).withHelp("can.multiframe"),
                 described(str(QStringLiteral("canLocalAddress"), QT_TR_NOOP("本地节点地址"), QString())
                               .withHelp("can.multiframe"),
-                          QT_TR_NOOP("十六进制节点地址（如充电机 56、BMS F4）；留空仅旁路监听重组，不回流控帧")),
+                          QT_TR_NOOP("十六进制节点地址。J1939 和 GB/T 27930 留空时旁路监听，ISO-TP 诊断仪的 18DA 地址默认为 F1")),
                 described(integer(QStringLiteral("canTpIntervalMs"), QT_TR_NOOP("多帧包间隔(ms)"), 50, 0, 200)
                               .withHelp("can.multiframe"),
-                          QT_TR_NOOP("主动发送 TP.DT 数据包的时间间隔：J1939 默认 50 ms，GB/T 27930 默认 10 ms")),
+                          QT_TR_NOOP("J1939 的 TP.DT 间隔默认 50 ms，GB/T 27930 默认 10 ms。ISO-TP 的 FC STmin 默认 0 ms，上限 127 ms")),
                 choice(QStringLiteral("defaultDataBitrate"), QT_TR_NOOP("数据域波特率"), QStringLiteral("2M"),
                        {QStringLiteral("1M"), QStringLiteral("2M"), QStringLiteral("4M"), QStringLiteral("5M"),
                         QStringLiteral("8M")}),
@@ -910,6 +918,8 @@ QList<WidgetMeta> builtinWidgets()
             widget.properties.append(boolean(QStringLiteral("waitForReply"), QT_TR_NOOP("等待设备回复"), false)
                                          .withHelp("command.reply"));
             widget.properties.append(integer(QStringLiteral("replyTimeoutMs"), QT_TR_NOOP("回复超时(ms)"), 1000, 10, 60000));
+            widget.properties.append(described(str(QStringLiteral("replyCanId"), QT_TR_NOOP("回复报文 ID"), QString()),
+                QT_TR_NOOP("期望接收回复的十六进制 CAN ID（如 7E8）；ISO-TP 配对通道留空时自动匹配响应 ID")));
             widget.properties.append(str(QStringLiteral("replySuccess"), QT_TR_NOOP("成功条件"), QString()));
             widget.properties.append(str(QStringLiteral("replyFailure"), QT_TR_NOOP("失败条件"), QString()));
             widget.properties.append(str(QStringLiteral("replySuccessText"), QT_TR_NOOP("成功提示"), QT_TR_NOOP("设置成功")));

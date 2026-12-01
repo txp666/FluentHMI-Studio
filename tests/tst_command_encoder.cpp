@@ -15,11 +15,12 @@ class TestCommandEncoder : public QObject
     Q_OBJECT
 
   private slots:
-    void replyWaitOnlySupportsSingleShotByteCommands()
+    void replyWaitOnlySupportsSingleShotCommands()
     {
         using namespace CommandEncoder;
-        const QStringList supported{QString(), QStringLiteral("文本"), QStringLiteral("JSON"), QStringLiteral("HEX")};
-        const QStringList unsupported{QStringLiteral("Modbus"), QStringLiteral("S7"), QStringLiteral("CAN"),
+        const QStringList supported{QString(), QStringLiteral("文本"), QStringLiteral("JSON"), QStringLiteral("HEX"),
+                                    QStringLiteral("CAN")};
+        const QStringList unsupported{QStringLiteral("Modbus"), QStringLiteral("S7"),
                                       QStringLiteral("unknown")};
         for (const auto &mode : supported + unsupported) {
             const bool expected = supported.contains(mode);
@@ -35,6 +36,53 @@ class TestCommandEncoder : public QObject
             QVERIFY(!supportsReplyWait(properties));
             QVERIFY(!waitsForReply(properties));
         }
+        QVERIFY(!supportsReplyWait(QJsonObject{{"commandMode", "CAN"}, {"canCycle", 10}}));
+        QVERIFY(!waitsForReply({{"commandMode", "CAN"}, {"canCycle", "50"}, {"waitForReply", true}}));
+        QVERIFY(waitsForReply({{"commandMode", "CAN"}, {"canCycle", 0}, {"waitForReply", true}}));
+    }
+
+    void canReplyExpectationMatchesPrefixesAndUdsResponsePending()
+    {
+        using namespace CommandEncoder;
+        QJsonObject props{{"commandMode", "CAN"}, {"replyCanId", " 0x7E8 "}, {"replySuccess", "62 F1 90"},
+                          {"replyFailure", "7F 22"}};
+        QString error;
+        auto expectation = replyExpectation(props, &error);
+        QVERIFY2(expectation, qPrintable(error));
+        QVERIFY(expectation->canMode && expectation->hexMode);
+        QCOMPARE(expectation->replyCanId, (std::optional<CanId>{{0x7E8, false}}));
+        const auto payload = [](const char *hex) { return QByteArray::fromHex(hex); };
+        bool pending78 = false;
+        QCOMPARE(expectation->matchCanPayload(payload("7F2278"), &pending78), ReplyMatch::Pending);
+        QVERIFY(pending78);
+        QCOMPARE(expectation->matchCanPayload(payload("62F1904C5356"), &pending78), ReplyMatch::Success);
+        QVERIFY(!pending78);
+        QCOMPARE(expectation->matchCanPayload(payload("0062F190")), ReplyMatch::Pending);
+        QCOMPARE(expectation->matchCanPayload(payload("62F187")), ReplyMatch::Pending);
+        QCOMPARE(expectation->matchCanPayload(payload("7F2233")), ReplyMatch::Failure);
+
+        props.insert("replyFailure", "7F 22 78");
+        QCOMPARE(replyExpectation(props)->matchCanPayload(payload("7F2278"), &pending78), ReplyMatch::Failure);
+        QVERIFY(!pending78);
+        props.insert("replyFailure", "7F 2E");
+        props.insert("replySuccess", "7F 22");
+        QCOMPARE(replyExpectation(props)->matchCanPayload(payload("7F2278"), &pending78), ReplyMatch::Success);
+        QVERIFY(!pending78);
+        const auto noPatterns = replyExpectation({{"commandMode", "CAN"}});
+        QCOMPARE(noPatterns->matchCanPayload(payload("7F2278"), &pending78), ReplyMatch::Pending);
+        QVERIFY(pending78);
+        QCOMPARE(noPatterns->matchCanPayload(payload("62F190")), ReplyMatch::Success);
+        props.insert("replyCanId", "000007E8");
+        QVERIFY(replyExpectation(props)->replyCanId->extended);
+        for (const auto *id : {"zz", "20000000", "7E8-7EF"}) {
+            props.insert("replyCanId", id);
+            QVERIFY(!replyExpectation(props, &error));
+            QVERIFY(error.contains("CAN ID"));
+        }
+        props.remove("replyCanId");
+        props.insert("replySuccess", "success");
+        QVERIFY(!replyExpectation(props, &error));
+        QVERIFY(error.contains("HEX"));
     }
 
     void replyExpectationDefaultsAndClampsTimeout()

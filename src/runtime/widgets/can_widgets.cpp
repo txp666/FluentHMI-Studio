@@ -156,6 +156,10 @@ CanConfigCardWidget::CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent
 
     m_transport = comboOf(this, CanTransportMode::options());
     m_transport->setObjectName(QStringLiteral("canTransport"));
+    m_isoTpRole = comboOf(this, IsoTpRole::options());
+    m_isoTpRole->setObjectName(QStringLiteral("canIsoTpRole"));
+    m_isoTpRole->setAccessibleName(tr("ISO-TP 角色"));
+    m_isoTpRole->setSizePolicy(QSizePolicy::Ignored, m_isoTpRole->sizePolicy().verticalPolicy());
     m_localAddress = new FluentQt::EditableComboBox(this);
     m_localAddress->setObjectName(QStringLiteral("canLocalAddress"));
     m_localAddress->setPlaceholderText(tr("仅监听"));
@@ -169,7 +173,7 @@ CanConfigCardWidget::CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent
     connect(m_localAddress, &FluentQt::EditableComboBox::currentIndexChanged, m_localAddress,
             [addr = m_localAddress] { addr->setCursorPosition(0); });
     auto *tpHelp = createFieldHelpButton(FieldHelpTopic::CanMultiFrame, this);
-    m_tpRow = row({{m_transport, 4}, {m_localAddress, 5}, {tpHelp, 0}});
+    m_tpRow = row({{m_transport, 4}, {m_localAddress, 5}, {m_isoTpRole, 5}, {tpHelp, 0}});
 
     m_customTiming = new FluentQt::LineEdit(this);
     m_customTiming->setObjectName(QStringLiteral("canCustomTiming"));
@@ -254,6 +258,7 @@ void CanConfigCardWidget::apply()
     selectValue(m_dataSamplePoint, text("defaultDataSamplePoint"));
     const QString transport = text("canTransport");
     selectValue(m_transport, transport.isEmpty() ? CanTransportMode::Off : transport);
+    selectValue(m_isoTpRole, text("canIsoTpRole"));
     const QString rawAddress = text("canLocalAddress").trimmed();
     const auto parsedAddress = J1939::parseNodeAddress(rawAddress);
     const int presetIndex = parsedAddress
@@ -316,7 +321,12 @@ CanSettings CanConfigCardWidget::settings() const
     s.txInitialState = text("canTxInitialState");
     s.txInitialMaxAgeMs = integer("canTxInitialMaxAge");
     s.transport = selectedValue(m_transport);
-    if (s.transportEnabled()) {
+    s.isoTpPairs = text("canIsoTpPairs");
+    s.isoTpRole = selectedValue(m_isoTpRole);
+    s.isoTpPadding = text("canIsoTpPadding");
+    if (s.isIsoTp()) {
+        s.localAddress = text("canLocalAddress").trimmed();
+    } else if (s.isJ1939Tp()) {
         const QString address = m_localAddress->currentText().trimmed();
         const int preset = m_localAddress->findText(address);
         s.localAddress = preset >= 0 ? m_localAddress->itemData(preset).toString() : address;
@@ -383,7 +393,8 @@ void CanConfigCardWidget::updateAdapterUi()
     showRow(m_bitrateRow, m_bitrateCaption, nominal);
     showRow(m_fdRow, m_fdCaption, caps.fd && !compact);
     showRow(m_tpRow, m_tpCaption, !compact || configured.transportEnabled());
-    m_localAddress->setVisible(configured.transportEnabled());
+    m_localAddress->setVisible(configured.isJ1939Tp());
+    m_isoTpRole->setVisible(configured.isIsoTp());
     m_samplePoint->setVisible(caps.samplePoint);
     m_sampleCaption->setVisible(caps.samplePoint);
     m_dataBitrate->setVisible(data);
@@ -393,7 +404,7 @@ void CanConfigCardWidget::updateAdapterUi()
     m_detect->setEnabled(editable && !m_scanning);
     for (QWidget *w : QList<QWidget *>{m_channel, m_adapter, m_zlgModel, m_device, m_zlgChannel, m_bitrate,
                                       m_samplePoint, m_fd, m_dataBitrate, m_dataSamplePoint, m_customTiming,
-                                      m_transport, m_localAddress}) {
+                                      m_transport, m_localAddress, m_isoTpRole}) {
         w->setEnabled(editable);
     }
     showRow(m_customRow, m_customTimingCaption, zlg && caps.customTiming);
@@ -1764,7 +1775,7 @@ void CanMonitorWidget::apply()
         fit(CanMonitorModel::Id, advance(QStringLiteral("0x1DDDDDDD"))),
         fit(CanMonitorModel::Direction, advance(QStringLiteral("00"))),
         fit(CanMonitorModel::Type, advance(QStringLiteral("TP (255)"))),
-        fit(CanMonitorModel::Length, advance(QStringLiteral("0000"))),
+        fit(CanMonitorModel::Length, advance(QStringLiteral("00000"))),
         fit(CanMonitorModel::Data, advance(QStringLiteral("DD DD DD DD DD DD DD DD DD DD DD DD"))),
         fit(CanMonitorModel::Period, advance(QStringLiteral("0000.0"))),
         fit(CanMonitorModel::Count, advance(QStringLiteral("0,000,000"))),

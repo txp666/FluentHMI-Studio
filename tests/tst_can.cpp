@@ -1,4 +1,5 @@
 #include "comm/can/can_discovery.h"
+#include "comm/can/isotp_transport.h"
 #include "comm/can/j1939_transport.h"
 #include "comm/can/zlg_api.h"
 // CAN: the DBC parser and the signal codec against the golden vectors cantools produced, the bit timing against
@@ -44,6 +45,63 @@ std::shared_ptr<const CanDatabase> database()
 QByteArray hex(const QString &text)
 {
     return QByteArray::fromHex(text.toLatin1());
+}
+
+CanFrame isoTpFrame(quint32 id, QByteArray data, bool fd = false)
+{
+    return {id, id > Can::MaxStandardId, fd, fd, false, false, std::move(data), 1700000000000LL, 4000};
+}
+
+struct IsoTpProbe
+{
+    qint64 now = 0;
+    QList<CanFrame> writes;
+    QList<CanFrame> received;
+    QList<QPair<CanFrame, QString>> finished;
+    bool confirm = true;
+    bool reject = false;
+    IsoTpTransport transport{[this](const CanFrame &frame, QString *error) {
+        if (reject) {
+            *error = QStringLiteral("adapter rejected");
+            return false;
+        }
+        writes.append(frame);
+        if (confirm)
+            transport.wireSent(frame);
+        return true;
+    }, [this] { return now; }};
+
+    IsoTpProbe()
+    {
+        QObject::connect(&transport, &IsoTpTransport::transmitFinished, &transport,
+                         [this](const CanFrame &frame, const QString &error) { finished.append({frame, error}); });
+    }
+
+    void feed(const CanFrame &frame)
+    {
+        if (const auto payload = transport.receive(frame))
+            received.append(*payload);
+    }
+
+    void advance(int ms)
+    {
+        now += ms;
+        transport.processTimers();
+    }
+};
+
+QList<CanFrame> isoTpMultiFrame(quint32 id, const QByteArray &payload, bool fd = false)
+{
+    const int dl = fd ? 64 : 8;
+    const auto ff = IsoTp::encodeFf(payload, dl);
+    QList<CanFrame> frames{isoTpFrame(id, ff, fd)};
+    int sn = 1;
+    for (qsizetype offset = dl - (payload.size() <= 4095 ? 2 : 6); offset < payload.size(); offset += dl - 1) {
+        auto cf = IsoTp::encodeCf(sn++, payload.mid(offset, dl - 1));
+        IsoTp::padFrame(cf, fd, 0xCC);
+        frames.append(isoTpFrame(id, cf, fd));
+    }
+    return frames;
 }
 
 // Doubles within a relative 1e-12, as the vectors ask; whole numbers exactly.
@@ -187,8 +245,446 @@ class TestCan : public QObject
             QCOMPARE(parsed.bytes, logical.data);
             QVERIFY(!parsed.fd);
         }
-        QVERIFY(!Can::parseFrameSample(QStringLiteral("18FECA00##0") + bytes).error.isEmpty());
-        QVERIFY(!Can::parseFrameSample(bytes + QStringLiteral("FF")).error.isEmpty());
+        QVERIFY(!Can::parseSendText(QStringLiteral("18FECA00##0") + bytes));
+    }
+
+    void isoTpPciAndChannelRules()
+    {
+        using namespace IsoTp;
+        const auto decode = [](const QByteArray &bytes, bool fd = false) {
+            return decodePci(isoTpFrame(0x7E8, bytes, fd));
+        };
+        const QByteArray request = hex("22 F1 90");
+        QCOMPARE(encodeSf(request, false), hex("03 22 F1 90"));
+        for (const bool fd : {false, true}) {
+            for (const int length : {1, 7, 8, 24, 62}) {
+                const QByteArray payload(length, char(0x62));
+                auto data = encodeSf(payload, fd);
+                if (!fd && length > 7) {
+                    QVERIFY(data.isEmpty());
+                    continue;
+                }
+                QCOMPARE(data.first(length <= 7 ? 1 : 2),
+                         length <= 7 ? QByteArray(1, char(length)) : QByteArray(1, char(0)) + char(length));
+                padFrame(data, fd, 0xCC);
+                const auto pci = decode(data, fd);
+                QVERIFY(pci);
+                QCOMPARE(pci->type, PciType::Sf);
+                QCOMPARE(pci->payload, payload);
+            }
+        }
+        QVERIFY(encodeSf({}, false).isEmpty());
+        QVERIFY(encodeSf(QByteArray(63, 'A'), true).isEmpty());
+        QVERIFY(!decode(hex("00")));
+        QVERIFY(!decode(hex("03 22 F1")));
+        QVERIFY(!decode(QByteArray(8, char(0x08))));
+        QVERIFY(!decode(hex("00 07").leftJustified(12, char(0xCC)), true));
+        QVERIFY(!decode(hex("07 22").leftJustified(12, char(0xCC)), true));
+        QVERIFY(!decode(hex("00 0B").leftJustified(12, char(0xCC)), true));
+        QVERIFY(!decode(hex("00 08").leftJustified(10, char(0xCC)), true)); // invalid FD DLC
+
+        for (const auto &entry : QList<QPair<int, QByteArray>>{{8, hex("10 08")}, {4095, hex("1F FF")},
+                 {4096, hex("10 00 00 00 10 00")}, {MaxPayloadBytes, hex("10 00 00 00 40 00")}}) {
+            const auto &[length, header] = entry;
+            const QByteArray payload(length, char(0xFF));
+            for (int txDl : {8, 64}) {
+                if (length <= txDl - 2)
+                    continue;
+                const auto data = encodeFf(payload, txDl);
+                QCOMPARE(data.size(), txDl);
+                QVERIFY(data.startsWith(header));
+                const auto pci = decode(data, txDl > 8);
+                QVERIFY(pci);
+                QCOMPARE(pci->type, PciType::Ff);
+                QCOMPARE(pci->totalBytes, quint32(length));
+                QCOMPARE(pci->payload, payload.first(txDl - header.size()));
+            }
+        }
+        const auto overflow = decode(hex("10 00 00 00 40 01 00 00"));
+        QVERIFY(overflow);
+        QCOMPARE(overflow->type, PciType::OverflowFf);
+        QCOMPARE(overflow->totalBytes, 16385u);
+        QVERIFY(!decode(hex("10 00 00 00 0F FF 00 00")));
+        QVERIFY(!decode(hex("10 06 00 00 00 00 00 00")));
+        QVERIFY(!decode(hex("10 07 00 00 00 00 00 00")));
+        QVERIFY(encodeFf(QByteArray(7, 'A'), 8).isEmpty());
+        QVERIFY(!decode(hex("10 08 00 00 00 00 00")));
+        QVERIFY(!decode(hex("10 3E").leftJustified(64, char(0)), true));
+        for (int seq = 1; seq <= 35; ++seq) {
+            const auto data = encodeCf(seq, request);
+            QCOMPARE(quint8(data[0]), quint8(0x20 | (seq & 0x0F)));
+            const auto cf = decode(data);
+            QVERIFY(cf);
+            QCOMPARE(cf->type, PciType::Cf);
+            QCOMPARE(cf->sn, quint8(seq & 0x0F));
+            QCOMPARE(cf->payload, request);
+        }
+        for (const auto status : {FlowStatus::Cts, FlowStatus::Wait, FlowStatus::Overflow}) {
+            const auto fc = decode(encodeFc(status, 2, 0xF5));
+            QVERIFY(fc);
+            QCOMPARE(fc->type, PciType::Fc);
+            QCOMPARE(fc->fs, status);
+            QCOMPARE(fc->bs, 2);
+            QCOMPARE(fc->stMin, 0xF5);
+        }
+        QVERIFY(!decode(hex("33 01 00")));
+        QVERIFY(!decode(hex("30 00")));
+        for (int raw = 0; raw <= 0xFF; ++raw)
+            QCOMPARE(stMinMs(raw), raw <= 127 ? raw : raw >= 0xF1 && raw <= 0xF9 ? 1 : 127);
+        const auto pads = IsoTpPadding::options();
+        QCOMPARE(pads.size(), 5);
+        const QList<std::optional<quint8>> padValues{0xCC, 0xFF, 0x00, 0xAA, std::nullopt};
+        for (qsizetype i = 0; i < pads.size(); ++i) {
+            const auto pad = IsoTpPadding::padByte(pads.at(i));
+            QCOMPARE(pad, padValues.at(i));
+            for (bool fd : {false, true}) {
+                QByteArray data = request;
+                padFrame(data, fd, pad);
+                QCOMPARE(data, pad ? request.leftJustified(8, char(*pad)) : request);
+            }
+            int previous = 8;
+            for (const int dl : {12, 16, 20, 24, 32, 48, 64}) {
+                QByteArray data(previous + 1, 'A');
+                const QByteArray expected = data.leftJustified(dl, char(pad.value_or(0xCC)));
+                padFrame(data, true, pad);
+                QCOMPARE(data, expected);
+                previous = dl;
+            }
+        }
+
+        QString error;
+        const auto rules = Rules::parse("7E0:7E8, 0x7E1 -> 0x7E9;\n7DF = 7E8-7EF // OBD\n # comment\n18da/18DB",
+                                        &error);
+        QVERIFY2(rules, qPrintable(error));
+        const CanId req{0x7E0, false}, resp{0x7E8, false}, func{0x7DF, false};
+        const CanId req29{0x18DAF4F1, true}, resp29{0x18DAF1F4, true}, func29{0x18DB33F1, true};
+        QVERIFY(rules->managesFrame(req) && rules->managesFrame(resp) && rules->managesFrame(func));
+        QVERIFY(rules->managesFrame({0x7EF, false}) && !rules->managesFrame({0x7EF, true}));
+        QVERIFY(rules->isFunctionalId(func) && rules->isFunctionalId(func29) && !rules->isFunctionalId(resp29));
+        QCOMPARE(rules->flowControlTxIdForRx(resp, IsoTpRole::Tester, {}), std::optional(req));
+        QVERIFY(!rules->flowControlTxIdForRx(req, IsoTpRole::Tester, {}));
+        QCOMPARE(rules->flowControlTxIdForRx(req, IsoTpRole::Ecu, {}), std::optional(resp));
+        QVERIFY(!rules->flowControlTxIdForRx(resp, IsoTpRole::Ecu, {}));
+        QVERIFY(!rules->flowControlTxIdForRx(resp, IsoTpRole::Passive, {}));
+        QCOMPARE(rules->flowControlTxIdForRx({0x7EA, false}, IsoTpRole::Tester, {}),
+                 (std::optional<CanId>{{0x7E2, false}}));
+        QVERIFY(!rules->flowControlRxIdForTx(func));
+        const auto replyIds = rules->expectedReplyIds(func);
+        QCOMPARE(replyIds.size(), 8);
+        QCOMPARE(replyIds.front(), resp);
+        QCOMPARE(replyIds.back().id, 0x7EFu);
+        QCOMPARE(rules->expectedReplyIds(req), QList<CanId>{resp});
+        QCOMPARE(rules->flowControlRxIdForTx(req29), std::optional(resp29));
+        QCOMPARE(rules->peerDataIdForFc(resp29), std::optional(req29));
+        QCOMPARE(rules->flowControlRxIdForTx({0x0CDAF4F1, true}), (std::optional<CanId>{{0x0CDAF1F4, true}}));
+        QCOMPARE(rules->flowControlTxIdForRx({0x0CDAF1F4, true}, IsoTpRole::Tester, {}), std::optional(req29));
+        QVERIFY(!rules->flowControlTxIdForRx(req29, IsoTpRole::Ecu, {}));
+        QCOMPARE(rules->flowControlTxIdForRx(req29, IsoTpRole::Ecu, 0xF4), std::optional(resp29));
+        QVERIFY(!rules->flowControlRxIdForTx({0x18DAFEF1, true}));
+        QVERIFY(!rules->flowControlRxIdForTx({0x18DAF1F1, true}));
+        QVERIFY(rules->expectedReplyIds(func29).contains(resp29));
+        QCOMPARE(rules->matchesExpectedReplyId(func29, {0x0CDAF1A0, true}), std::optional(true));
+        QCOMPARE(rules->matchesExpectedReplyId(func29, {0x18DAF0A0, true}), std::optional(false));
+        QVERIFY(Rules::parse(""));
+        QVERIFY(Rules::parse("18DAF4F1:18DAF1F4; 7E0:7E8 7E0:7E8"));
+        for (const auto *entry : {"7E0", "7E0:7E0", "7E0:000007E8", "7E0:7E8 7E0:7E9", "7E0:7E8 7E1:7E8",
+                                  "7DF:7EF-7E8", "7DF:7E8-18DAF1F4", "7DF:7DF-7EF", "7DF:7E8-7EF 7DF:7E0",
+                                  "7DF:ZZZ", "7E0:20000000"}) {
+            QVERIFY2(!Rules::parse(QString::fromLatin1(entry), &error), entry);
+            QVERIFY(!error.isEmpty());
+        }
+    }
+
+    void isoTpSamplesAndSignalRange()
+    {
+        static_assert(Can::MaxSignalBit == 32767);
+        static_assert(J1939::MaxTpBytes == 1785);
+        CanFrame logical = isoTpFrame(0x7E8, QByteArray(Can::MaxSignalBytes, char(0x80)), true);
+        logical.tpPackets = 66;
+        const QString bytes = QString::fromLatin1(logical.data.toHex());
+        for (const auto &sample : {bytes, QStringLiteral("7E8#") + bytes, QStringLiteral("7E8##0") + bytes,
+                                   Can::frameLine(logical)}) {
+            const auto parsed = Can::parseFrameSample(sample);
+            QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+            QCOMPARE(parsed.bytes, logical.data);
+        }
+        QVERIFY(!Can::parseFrameSample(bytes + QStringLiteral("80")).error.isEmpty());
+        QVERIFY(!Can::parseSendText(QStringLiteral("7E8#") + bytes + QStringLiteral("80"), nullptr, false, true));
+        CanSignalDef lastBit;
+        lastBit.start = Can::MaxSignalBit;
+        lastBit.length = 1;
+        QVERIFY(lastBit.validate(nullptr));
+        QCOMPARE(lastBit.decode(logical.data).toInt(), 1);
+        lastBit.length = 2;
+        QVERIFY(!lastBit.validate(nullptr));
+    }
+
+    void isoTpPassiveAndActiveTransport()
+    {
+        using namespace IsoTp;
+        const auto readVin = isoTpFrame(0x7E0, hex("03 22 F1 90 CC CC CC CC"));
+        const QByteArray vin = "LSVAA4187N2123456";
+        const auto response = hex("62 F1 90") + vin;
+        const auto reply = isoTpMultiFrame(0x7E8, response);
+        QCOMPARE(reply.size(), 3);
+        CanSettings settings;
+        settings.transport = CanTransportMode::IsoTp;
+        settings.isoTpRole = IsoTpRole::Passive;
+        IsoTpProbe probe;
+        QVERIFY(probe.transport.configure(settings));
+        probe.feed(readVin);
+        probe.feed(reply.first());
+        probe.advance(1400);
+        probe.feed(isoTpFrame(0x7E0, hex("30 00 00")));
+        probe.advance(1400); // Observed FC refreshes a passive receive session.
+        probe.feed(reply.at(1));
+        probe.feed(reply.at(2));
+        QVERIFY(probe.writes.isEmpty());
+        QCOMPARE(probe.received.size(), 2);
+        QCOMPARE(probe.received.first().data, hex("22 F1 90"));
+        QCOMPARE(probe.received.first().tpPackets, 1);
+        QCOMPARE(probe.received.first().timestampMs, readVin.timestampMs);
+        QCOMPARE(probe.received.first().receivedAtMs, readVin.receivedAtMs);
+        QCOMPARE(probe.received.last().data, response);
+        QCOMPARE(probe.received.last().tpPackets, 3);
+
+        settings.isoTpRole = IsoTpRole::Tester;
+        QVERIFY(probe.transport.configure(settings));
+        probe.received.clear();
+        const auto request = isoTpFrame(0x7E0, hex("22 F1 90"));
+        QVERIFY(probe.transport.startTransmit(request));
+        QCOMPARE(probe.writes.first().data, readVin.data);
+        QCOMPARE(probe.finished.first().first.tpPackets, 1);
+        probe.feed(probe.writes.first()); // SF echo can be unwrapped.
+        QCOMPARE(probe.received.first().data, request.data);
+        probe.feed(reply.first());
+        QCOMPARE(probe.writes.last().id, 0x7E0u);
+        QCOMPARE(probe.writes.last().data, hex("30 00 00 CC CC CC CC CC"));
+        probe.feed(reply.at(1));
+        QCOMPARE(probe.received.size(), 1);
+        probe.feed(reply.at(2));
+        QCOMPARE(probe.received.last().data, response);
+        QCOMPARE(probe.received.last().tpPackets, 3);
+
+        const QByteArray wrapped(134, char(0xAD));
+        const auto longerReply = isoTpMultiFrame(0x7E8, wrapped);
+        QCOMPARE(quint8(longerReply.at(15).data[0]), 0x2F);
+        QCOMPARE(quint8(longerReply.at(16).data[0]), 0x20);
+        QCOMPARE(quint8(longerReply.at(17).data[0]), 0x21);
+        for (const auto &wire : longerReply)
+            probe.feed(wire);
+        QCOMPARE(probe.received.last().data, wrapped);
+        QCOMPARE(probe.received.last().tpPackets, longerReply.size());
+
+        const auto writeVin = isoTpFrame(0x7E0, hex("2E F1 90") + vin);
+        probe.writes.clear();
+        probe.finished.clear();
+        probe.confirm = false;
+        QVERIFY(probe.transport.startTransmit(writeVin));
+        QCOMPARE(probe.writes.first().data, hex("10 14 2E F1 90 4C 53 56"));
+        QVERIFY(!probe.transport.startTransmit(writeVin));
+        probe.feed(probe.writes.first()); // Loopback FF during TX must not create an RX session.
+        probe.feed(isoTpFrame(0x7E1, hex("30 00 00"))); // Wrong channel.
+        probe.advance(0);
+        QCOMPARE(probe.writes.size(), 1);
+        probe.feed(isoTpFrame(0x7E8, hex("30 02 03"))); // CTS can arrive ahead of the wire confirmation.
+        probe.advance(0);
+        QCOMPARE(probe.writes.size(), 1);
+        probe.transport.wireSent(probe.writes.first());
+        probe.advance(0);
+        QCOMPARE(probe.writes.at(1).data, hex("21 41 41 34 31 38 37 4E"));
+        probe.transport.wireSent(probe.writes.at(1));
+        probe.advance(2);
+        QCOMPARE(probe.writes.size(), 2);
+        probe.advance(1);
+        QCOMPARE(probe.writes.at(2).data, hex("22 32 31 32 33 34 35 36"));
+        QVERIFY(probe.finished.isEmpty());
+        probe.transport.wireSent(probe.writes.at(2));
+        QCOMPARE(probe.finished.first().first.data, writeVin.data);
+        QCOMPARE(probe.finished.first().first.tpPackets, 3);
+        const auto nReceived = probe.received.size();
+        probe.feed(probe.writes.at(1));
+        probe.feed(probe.writes.at(2));
+        QCOMPARE(probe.received.size(), nReceived);
+
+        probe.confirm = true;
+        probe.writes.clear();
+        probe.finished.clear();
+        const auto longTx = isoTpFrame(0x7E0, wrapped);
+        QVERIFY(probe.transport.startTransmit(longTx));
+        const auto cts = isoTpFrame(0x7E8, hex("30 02 00"));
+        const auto wt = isoTpFrame(0x7E8, hex("31 00 00"));
+        probe.feed(cts);
+        probe.advance(0);
+        probe.advance(0);
+        QCOMPARE(probe.writes.size(), 3);
+        probe.advance(900);
+        probe.feed(wt);
+        probe.advance(900);
+        QCOMPARE(probe.writes.size(), 3);
+        QVERIFY(probe.finished.isEmpty());
+        for (int packet = 3; packet < longerReply.size(); ++packet) {
+            if (packet % 2 == 1)
+                probe.feed(cts);
+            probe.advance(0);
+            QCOMPARE(probe.writes.size(), packet + 1);
+            QCOMPARE(probe.writes.last().data, longerReply.at(packet).data);
+        }
+        QCOMPARE(probe.finished.size(), 1);
+        QCOMPARE(probe.finished.last().first.data, wrapped);
+        QCOMPARE(probe.finished.last().first.tpPackets, longerReply.size());
+        QVERIFY(probe.finished.last().second.isEmpty());
+        QVERIFY(probe.transport.startTransmit(longTx));
+        probe.feed(cts);
+        probe.advance(0);
+        probe.advance(0);
+        probe.feed(isoTpFrame(0x7E8, hex("32 00 00")));
+        QVERIFY(probe.finished.last().second.contains("FC.OVFLW"));
+
+        const auto functional = isoTpFrame(0x7DF, hex("3E 80"));
+        QVERIFY(probe.transport.startTransmit(functional));
+        QCOMPARE(probe.writes.last().data, hex("02 3E 80 CC CC CC CC CC"));
+        QVERIFY(!probe.transport.startTransmit(isoTpFrame(0x7DF, wrapped)));
+        const auto before = probe.writes.size();
+        probe.feed(isoTpFrame(0x7DF, reply.first().data));
+        probe.feed(isoTpFrame(0x7DF, reply.at(1).data));
+        probe.feed(isoTpFrame(0x7DF, reply.at(2).data));
+        QCOMPARE(probe.writes.size(), before);
+        QCOMPARE(probe.received.size(), nReceived);
+
+        const auto extended = isoTpFrame(0x18DAF4F1, writeVin.data);
+        QVERIFY(probe.transport.startTransmit(extended));
+        const auto index = probe.writes.size() - 1;
+        probe.feed(isoTpFrame(0x0CDAF1F4, hex("30 00 00")));
+        probe.advance(0);
+        probe.advance(0);
+        QCOMPARE(probe.writes.size(), index + 3);
+        QCOMPARE(probe.finished.last().first.id, extended.id);
+        for (const auto &wire : isoTpMultiFrame(0x18DAF1F4, response))
+            probe.feed(wire);
+        QCOMPARE(probe.writes.last().id, 0x18DAF4F1u);
+        QCOMPARE(probe.received.last().id, 0x18DAF1F4u);
+        QCOMPARE(probe.received.last().data, response);
+
+        settings.isoTpPairs = QStringLiteral("18DA");
+        settings.isoTpRole = IsoTpRole::Ecu;
+        QVERIFY(!probe.transport.configure(settings));
+        settings.localAddress = QStringLiteral("F4");
+        QVERIFY(probe.transport.configure(settings));
+        for (const auto &wire : isoTpMultiFrame(0x18DAF4F1, writeVin.data))
+            probe.feed(wire);
+        QCOMPARE(probe.writes.last().id, 0x18DAF1F4u);
+        QCOMPARE(probe.received.last().data, writeVin.data);
+    }
+
+    void isoTpCanFdAndTransportFailures()
+    {
+        using namespace IsoTp;
+        CanSettings settings;
+        settings.transport = CanTransportMode::IsoTp;
+        settings.fd = true;
+        settings.tpIntervalMs = 200;
+        IsoTpProbe tx, rx;
+        QVERIFY(tx.transport.configure(settings));
+        settings.isoTpRole = IsoTpRole::Ecu;
+        QVERIFY(rx.transport.configure(settings));
+        const auto sf = isoTpFrame(0x7E0, QByteArray(24, 'A'), true);
+        QVERIFY(tx.transport.startTransmit(sf));
+        const auto sfWire = tx.writes.last();
+        QCOMPARE(sfWire.data, (hex("00 18") + sf.data).leftJustified(32, char(0xCC)));
+        QCOMPARE(tx.finished.last().first.tpPackets, 1);
+        rx.feed(sfWire);
+        QCOMPARE(rx.received.last().data, sf.data);
+        QVERIFY(rx.received.last().fd && rx.received.last().brs);
+
+        for (int size : {200, MaxPayloadBytes}) {
+            tx.writes.clear();
+            const auto request = isoTpFrame(0x7E0, QByteArray(size, char(0xAF)), true);
+            QVERIFY(tx.transport.startTransmit(request));
+            QCOMPARE(tx.writes.size(), 1);
+            QCOMPARE(tx.writes.first().data.size(), 64);
+            rx.feed(tx.writes.first());
+            QCOMPARE(rx.writes.last().id, 0x7E8u);
+            QVERIFY(rx.writes.last().fd);
+            QCOMPARE(rx.writes.last().data, hex("30 00 7F CC CC CC CC CC"));
+            tx.feed(rx.writes.last());
+            const auto expected = isoTpMultiFrame(0x7E0, request.data, true);
+            for (qsizetype i = 1; i < expected.size(); ++i) {
+                tx.advance(127);
+                QCOMPARE(tx.writes.size(), i + 1);
+                QCOMPARE(tx.writes.last().data, expected.at(i).data);
+                QVERIFY(tx.writes.last().fd && tx.writes.last().brs);
+                rx.feed(tx.writes.last());
+            }
+            if (size == 200) {
+                QCOMPARE(expected.size(), 4);
+                QCOMPARE(tx.writes.last().data.size(), 16);
+            }
+            QCOMPARE(tx.finished.last().first.data, request.data);
+            QCOMPARE(tx.finished.last().first.tpPackets, expected.size());
+            QCOMPARE(rx.received.last().data, request.data);
+            QCOMPARE(rx.received.last().tpPackets, expected.size());
+        }
+
+        settings.isoTpRole = IsoTpRole::Tester;
+        QVERIFY(rx.transport.configure(settings));
+        rx.feed(isoTpFrame(0x7E8, hex("10 00 00 00 40 01 00 00")));
+        QCOMPARE(rx.writes.last().data, hex("32 00 00 CC CC CC CC CC"));
+        const auto response = isoTpMultiFrame(0x7E8, QByteArray(20, 'A'));
+        const auto before = rx.received.size();
+        rx.feed(response.first());
+        rx.feed(response.at(2)); // Wrong sequence number aborts.
+        rx.feed(response.at(1));
+        rx.feed(response.at(2));
+        QCOMPARE(rx.received.size(), before);
+        rx.feed(response.first());
+        rx.advance(1000);
+        rx.feed(response.at(1));
+        rx.feed(response.at(2));
+        QCOMPARE(rx.received.size(), before);
+        rx.feed(response.first());
+        rx.feed(isoTpFrame(0x7E8, hex("03 7F 22 78")));
+        rx.feed(response.at(1));
+        rx.feed(response.at(2));
+        QCOMPARE(rx.received.size(), before + 1);
+        QCOMPARE(rx.received.last().data, hex("7F 22 78"));
+        settings.listenOnly = true;
+        QVERIFY(rx.transport.configure(settings));
+        const auto written = rx.writes.size();
+        for (const auto &wire : response)
+            rx.feed(wire);
+        QCOMPARE(rx.received.size(), before + 2);
+        QCOMPARE(rx.writes.size(), written);
+        QVERIFY(!rx.transport.startTransmit(sf));
+
+        const auto request = isoTpFrame(0x7E0, QByteArray(20, 'A'));
+        QVERIFY(tx.transport.startTransmit(request));
+        for (int i = 0; i < 10; ++i)
+            tx.feed(isoTpFrame(0x7E8, hex("31 00 00")));
+        QVERIFY(tx.finished.last().second.isEmpty());
+        tx.feed(isoTpFrame(0x7E8, hex("31 00 00")));
+        QVERIFY(tx.finished.last().second.contains("FC.WT"));
+        QVERIFY(tx.transport.startTransmit(request));
+        tx.advance(1000);
+        QVERIFY(tx.finished.last().second.contains(QStringLiteral("流控超时")));
+        tx.confirm = false;
+        QVERIFY(tx.transport.startTransmit(sf));
+        const auto failed = tx.writes.last();
+        QVERIFY(tx.transport.wireFailed(failed, QStringLiteral("from adapter")));
+        QCOMPARE(tx.finished.last().second, QStringLiteral("from adapter"));
+        QVERIFY(!tx.transport.wireFailed(failed, {}));
+        QVERIFY(tx.transport.startTransmit(sf));
+        tx.transport.wireSent(failed);
+        tx.advance(1000);
+        QVERIFY(tx.finished.last().second.contains(QStringLiteral("适配器确认")));
+        tx.reject = true;
+        QString error;
+        QVERIFY(!tx.transport.startTransmit(sf, &error));
+        QCOMPARE(error, QStringLiteral("adapter rejected"));
+        tx.reject = false;
+        tx.confirm = true;
+        QVERIFY(tx.transport.startTransmit(sf));
+        QVERIFY(tx.finished.last().second.isEmpty());
     }
 
     void dbcJ1939MultiFrameAndAsciiSignals()

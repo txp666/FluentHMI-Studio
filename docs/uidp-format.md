@@ -61,10 +61,10 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 | 连接经典 S7 PLC，按类型读写绝对地址 | [S7 连接、绑定与命令](s7.md) | [本地 S7 模拟器](../examples/s7-demo.uidp) |
 | 向设备发命令、预览编码或增加下发确认 | [命令格式与触发时机](uidp/commands.md) | [AT 指令助手](../examples/tutorials/05-AT指令调试助手.uidp) |
 | 用表格记录收到的指定字段 | [数据表格](uidp/data.md#数据表格) | |
-| 在 Studio 连接 CAN 总线，使用 DBC | [CAN 卡片、信号与命令](uidp/can.md) | [CAN 收发测试](../examples/tutorials/12-CAN收发测试.uidp)及[配套 DBC](../examples/tutorials/12-CAN收发测试.dbc) |
+| 在 Studio 连接 CAN 总线，使用 DBC 或多帧协议 | [CAN 卡片、信号与命令](uidp/can.md) | [12 CAN 收发](../examples/tutorials/12-CAN收发测试.uidp)（[DBC](../examples/tutorials/12-CAN收发测试.dbc)）· [18 多帧与 UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) |
 | 查控件属性名、默认值、范围或最小尺寸 | [Studio 控件参考](uidp-widgets.md) · [Python 版控件参考](https://raw.githubusercontent.com/txp666/PyQt-UI-Designer/main/docs/uidp-widgets.md) | 下方按类别列出控件名 |
 
-CAN 多帧工程在 `CanConfigCard` 的属性中填写 `canTransport`（`"J1939"` 或 `"GB/T 27930"`）、`canLocalAddress`（留空旁路监听，或填写如 `"56"`、`"F4"`）及 `canTpIntervalMs`。扩展按位取值可读取第 512 位之后的信号，`canValueType: "ASCII"` 用于字节对齐文本。[CAN 多帧配置与信号](uidp/can.md#can-multiframe)
+在 `CanConfigCard` 中用 `canTransport` 选择 `"J1939"`、`"GB/T 27930"` 或 `"ISO-TP"`。ISO-TP 使用 `canIsoTpPairs`、`canIsoTpRole`、`canIsoTpPadding`。CAN 按位绑定可用 `canPrefix` 匹配载荷前缀，CAN 等待回复可用 `replyCanId` 指定响应 ID。[CAN 多帧配置与信号](uidp/can.md#can-multiframe)
 
 ## 分页与控件风格
 

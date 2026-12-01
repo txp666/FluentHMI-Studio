@@ -21,6 +21,10 @@
 
 namespace fhmi::CommandEncoder {
 
+namespace {
+std::optional<qint64> integerProp(const QJsonObject &props, const char *name, qint64 fallback);
+}
+
 Mode commandMode(QStringView value)
 {
     if (value.isEmpty() || value == QStringLiteral("文本")) // i18n: value
@@ -63,12 +67,14 @@ bool supportsPeriodicInputs(const QJsonObject &props)
 bool supportsReplyWait(QStringView value)
 {
     const auto mode = commandMode(value);
-    return mode == Mode::Text || mode == Mode::Json || mode == Mode::Hex;
+    return mode == Mode::Text || mode == Mode::Json || mode == Mode::Hex || mode == Mode::Can;
 }
 
 bool supportsReplyWait(const QJsonObject &props)
 {
-    return supportsReplyWait(props.value(QStringLiteral("commandMode")).toString()) && periodicSendInterval(props) == 0;
+    const QString mode = props.value(QStringLiteral("commandMode")).toString();
+    return supportsReplyWait(mode) && periodicSendInterval(props) == 0 &&
+           (commandMode(mode) != Mode::Can || integerProp(props, "canCycle", 0).value_or(0) <= 0);
 }
 
 bool waitsForReply(const QJsonObject &props)
@@ -95,12 +101,42 @@ ReplyMatch ReplyExpectation::match(const QByteArray &buffer, const QString &enco
     return ReplyMatch::Pending;
 }
 
+ReplyMatch ReplyExpectation::matchCanPayload(const QByteArray &payload, bool *udsResponsePending) const
+{
+    if (udsResponsePending)
+        *udsResponsePending = false;
+    if (payload.size() >= 3 && quint8(payload[0]) == 0x7F && quint8(payload[2]) == 0x78) {
+        const bool explicitSuccess = successBytes.startsWith(char(0x7F)) && payload.startsWith(successBytes);
+        const bool explicitFailure = failureBytes.size() >= 3 && payload.startsWith(failureBytes);
+        if (!explicitSuccess && !explicitFailure) {
+            if (udsResponsePending)
+                *udsResponsePending = true;
+            return ReplyMatch::Pending;
+        }
+    }
+    if (!failureBytes.isEmpty() && payload.startsWith(failureBytes))
+        return ReplyMatch::Failure;
+    if (successBytes.isEmpty() ? failureBytes.isEmpty() : payload.startsWith(successBytes))
+        return ReplyMatch::Success;
+    return ReplyMatch::Pending;
+}
+
 std::optional<ReplyExpectation> replyExpectation(const QJsonObject &props, QString *error)
 {
     const auto tr = [](const char *source) { return QCoreApplication::translate("fhmi", source); };
     ReplyExpectation reply;
     reply.timeoutMs = int(std::clamp(props.value(QStringLiteral("replyTimeoutMs")).toDouble(1000), 10.0, 60000.0));
-    reply.hexMode = commandMode(props.value(QStringLiteral("commandMode")).toString()) == Mode::Hex;
+    const Mode mode = commandMode(props.value(QStringLiteral("commandMode")).toString());
+    reply.canMode = mode == Mode::Can;
+    reply.hexMode = reply.canMode || mode == Mode::Hex;
+    if (reply.canMode) {
+        const QString id = props.value(QStringLiteral("replyCanId")).toString().trimmed();
+        if (!id.isEmpty()) {
+            reply.replyCanId = Can::parseId(id, error);
+            if (!reply.replyCanId)
+                return std::nullopt;
+        }
+    }
     const QString success = props.value(QStringLiteral("replySuccess")).toString();
     const QString failure = props.value(QStringLiteral("replyFailure")).toString();
     if (reply.hexMode) {

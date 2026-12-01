@@ -857,7 +857,8 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
     auto *bits = new BitMapView(dialog);
     bits->setObjectName(QStringLiteral("canPacketBits"));
     const bool hasPayload = !frame.rtr && !frame.error;
-    const auto target = definitions && hasPayload ? definitions->target(id) : std::nullopt;
+    const bool isoTpWire = frame.isoTp && !frame.tpPackets;
+    const auto target = definitions && hasPayload && !isoTpWire ? definitions->target(id) : std::nullopt;
     auto *table = packetTable({tr("信号"), tr("起始位"), tr("位长度"), tr("解析值")}, dialog);
     const Message decoded = target ? definitions->decode(frame) : Message{};
     const auto fields = target ? target->signalDefs : QList<const CanSignalDef *>{};
@@ -884,8 +885,9 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
         table->setAccessibleName(tr("信号列表"));
     } else {
         table->hide();
-        dialog->viewLayout()->addWidget(new FluentQt::BodyLabel(
-            hasPayload ? tr("该报文 ID 没有信号定义") : tr("远程帧或错误帧没有可解析的数据"), dialog));
+        if (!isoTpWire)
+            dialog->viewLayout()->addWidget(new FluentQt::BodyLabel(
+                hasPayload ? tr("该报文 ID 没有信号定义") : tr("远程帧或错误帧没有可解析的数据"), dialog));
     }
     dialog->viewLayout()->addLayout(content, 1);
     const auto showSignal = [bits, fields, definitions = std::move(definitions), payload = frame.data](int row) {

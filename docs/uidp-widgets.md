@@ -30,6 +30,7 @@
 - `showSendConfirmationDetails`（确认时显示详情，true/false）默认 `false`
 - `waitForReply`（等待设备回复，true/false）默认 `false`
 - `replyTimeoutMs`（回复超时(ms)，整数）默认 `1000`，范围 10–60000
+- `replyCanId`（回复报文 ID，文本）默认 `""`，期望接收回复的十六进制 CAN ID（如 7E8）；ISO-TP 配对通道留空时自动匹配响应 ID
 - `replySuccess`（成功条件，文本）默认 `""`
 - `replyFailure`（失败条件，文本）默认 `""`
 - `replySuccessText`（成功提示，文本）默认 `"设置成功"`
@@ -342,7 +343,8 @@
 - `curveMbSlaveFilter`（从站过滤，整数）默认 `-1`，范围 -1–255
 - `curveMbPeriod`（采集周期(ms)，整数）默认 `0`，范围 0–60000
 - `curveCanId`（CAN ID，文本）默认 `""`
-- `curveCanStartBit`（起始位，整数）默认 `0`，范围 0–14279
+- `curveCanPrefix`（匹配前缀(HEX)，文本）默认 `""`
+- `curveCanStartBit`（起始位，整数）默认 `0`，范围 0–32767
 - `curveCanBitLength`（长度，整数）默认 `8`，范围 1–2040
 - `curveCanByteOrder`（字节序(CAN)，选项）默认 `"Intel"`，可选 `"Intel"` `"Motorola MSB"` `"Motorola LSB"`
 - `curveCanSigned`（有符号，true/false）默认 `false`
@@ -501,9 +503,12 @@
 - `defaultSamplePoint`（默认采样点，选项）默认 `"87.5%"`，可选 `"87.5%"` `"81.25%"` `"80%"` `"75%"`
 - `zlgSamplePoint`（ZLG 采样点，选项）默认 `"设备标准"`，可选 `"设备标准"` `"87.5%"` `"81.25%"` `"80%"` `"75%"`
 - `canFd`（CAN FD，true/false）默认 `false`
-- `canTransport`（多帧协议，选项）默认 `"关闭"`，可选 `"关闭"` `"J1939"` `"GB/T 27930"`，重组 BAM 广播和 RTS/CTS 定向报文，设置本地地址后可参与接收端握手
-- `canLocalAddress`（本地节点地址，文本）默认 `""`，十六进制节点地址（如充电机 56、BMS F4）；留空仅旁路监听重组，不回流控帧
-- `canTpIntervalMs`（多帧包间隔(ms)，整数）默认 `50`，范围 0–200，主动发送 TP.DT 数据包的时间间隔：J1939 默认 50 ms，GB/T 27930 默认 10 ms
+- `canTransport`（多帧协议，选项）默认 `"关闭"`，可选 `"关闭"` `"J1939"` `"GB/T 27930"` `"ISO-TP"`，重组和发送 J1939、GB/T 27930 或 ISO-TP 报文
+- `canIsoTpPairs`（ISO-TP 通道配对，多行文本）默认 `"7E0:7E8\n7DF:7E8-7EF\n18DA"`
+- `canIsoTpRole`（ISO-TP 角色，选项）默认 `"诊断仪 (Tester)"`，可选 `"诊断仪 (Tester)"` `"模拟节点 (ECU)"` `"仅监听"`
+- `canIsoTpPadding`（ISO-TP 填充字节，选项）默认 `"0xCC"`，可选 `"0xCC"` `"0xFF"` `"0x00"` `"0xAA"` `"不填充"`
+- `canLocalAddress`（本地节点地址，文本）默认 `""`，十六进制节点地址。J1939 和 GB/T 27930 留空时旁路监听，ISO-TP 诊断仪的 18DA 地址默认为 F1
+- `canTpIntervalMs`（多帧包间隔(ms)，整数）默认 `50`，范围 0–200，J1939 的 TP.DT 间隔默认 50 ms，GB/T 27930 默认 10 ms。ISO-TP 的 FC STmin 默认 0 ms，上限 127 ms
 - `defaultDataBitrate`（数据域波特率，选项）默认 `"2M"`，可选 `"1M"` `"2M"` `"4M"` `"5M"` `"8M"`
 - `defaultDataSamplePoint`（数据域采样点，选项）默认 `"75%"`，可选 `"75%"` `"80%"`
 - `canBrs`（加速 (BRS)，true/false）默认 `true`，CAN FD 报文的数据段用数据域波特率发送

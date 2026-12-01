@@ -1,0 +1,611 @@
+{
+    "appName": "18 CAN多帧传输与UDS诊断",
+    "canvas": {
+        "gridSize": 10,
+        "height": 860,
+        "width": 1360
+    },
+    "serial": {
+        "baudRate": 115200,
+        "dataBits": 8,
+        "parity": "None",
+        "parser": "line",
+        "parserConfig": {
+            "separator": ","
+        },
+        "stopBits": 1
+    },
+    "version": "1.4",
+    "widgets": [
+        {
+            "geometry": {
+                "h": 34,
+                "w": 1320,
+                "x": 20,
+                "y": 12
+            },
+            "id": "demoTitle",
+            "properties": {
+                "bold": true,
+                "fontSize": 21,
+                "text": "18 CAN 多帧传输与 UDS 诊断（J1939 TP · GB/T 27930 · ISO-TP）"
+            },
+            "type": "Label"
+        },
+        {
+            "geometry": {
+                "h": 24,
+                "w": 1320,
+                "x": 20,
+                "y": 48
+            },
+            "id": "demoGuide",
+            "properties": {
+                "fontSize": 13,
+                "text": "本机零外设演练：点「运行预览」，在当前页签点「连接」（虚拟 CAN），依次点击右侧按钮即可体验多帧分包重组、电芯矩阵聚合、UDS 0x78 展期与同 ID 多 DID 取值。"
+            },
+            "type": "Label"
+        },
+        {
+            "children": [
+                {
+                    "geometry": {
+                        "h": 286,
+                        "w": 384,
+                        "x": 16,
+                        "y": 62
+                    },
+                    "id": "canGb",
+                    "properties": {
+                        "canTpIntervalMs": 10,
+                        "canTransport": "GB/T 27930",
+                        "dbcFile": "18-CAN多帧传输与UDS诊断.dbc",
+                        "defaultAdapter": "虚拟 CAN",
+                        "defaultBitrate": "250k",
+                        "title": "国标充电 / J1939 通道"
+                    },
+                    "type": "CanConfigCard"
+                },
+                {
+                    "children": [
+                        {
+                            "binding": {
+                                "key": "BRM.VIN",
+                                "parseMode": "CAN 信号名称",
+                                "sourceCardId": "canGb"
+                            },
+                            "geometry": {
+                                "h": 34,
+                                "w": 310,
+                                "x": 16,
+                                "y": 40
+                            },
+                            "id": "gbVinText",
+                            "properties": {
+                                "bold": true,
+                                "fontSize": 17,
+                                "text": "—"
+                            },
+                            "type": "Label"
+                        },
+                        {
+                            "binding": {
+                                "key": "BRM.Manufacturer",
+                                "parseMode": "CAN 信号名称",
+                                "sourceCardId": "canGb"
+                            },
+                            "geometry": {
+                                "h": 34,
+                                "w": 120,
+                                "x": 340,
+                                "y": 40
+                            },
+                            "id": "gbMakerText",
+                            "properties": {
+                                "bold": true,
+                                "fontSize": 16,
+                                "text": "—"
+                            },
+                            "type": "Label"
+                        }
+                    ],
+                    "geometry": {
+                        "h": 86,
+                        "w": 476,
+                        "x": 416,
+                        "y": 62
+                    },
+                    "id": "gbVinCard",
+                    "properties": {
+                        "cardStyle": "标准",
+                        "layout": "自由",
+                        "title": "BRM 电池辨识信息 · 17B ASCII VIN 码与电池厂商"
+                    },
+                    "type": "CardContainer"
+                },
+                {
+                    "binding": {
+                        "key": "BRM.RatedCapacity",
+                        "parseMode": "CAN 信号名称",
+                        "sourceCardId": "canGb"
+                    },
+                    "geometry": {
+                        "h": 90,
+                        "w": 152,
+                        "x": 416,
+                        "y": 158
+                    },
+                    "id": "gbCap",
+                    "properties": {
+                        "decimals": "1",
+                        "title": "额定容量 (BRM)",
+                        "unit": "Ah"
+                    },
+                    "type": "NumericDisplay"
+                },
+                {
+                    "binding": {
+                        "key": "BRM.RatedVoltage",
+                        "parseMode": "CAN 信号名称",
+                        "sourceCardId": "canGb"
+                    },
+                    "geometry": {
+                        "h": 90,
+                        "w": 152,
+                        "x": 578,
+                        "y": 158
+                    },
+                    "id": "gbRatedV",
+                    "properties": {
+                        "decimals": "1",
+                        "title": "额定总压 (BRM)",
+                        "unit": "V"
+                    },
+                    "type": "NumericDisplay"
+                },
+                {
+                    "binding": {
+                        "key": "BCS.CurrentSoc",
+                        "parseMode": "CAN 信号名称",
+                        "sourceCardId": "canGb"
+                    },
+                    "geometry": {
+                        "h": 90,
+                        "w": 152,
+                        "x": 740,
+                        "y": 158
+                    },
+                    "id": "gbSoc",
+                    "properties": {
+                        "decimals": "0",
+                        "title": "当前 SOC (BCS)",
+                        "unit": "%"
+                    },
+                    "type": "NumericDisplay"
+                },
+                {
+                    "geometry": {
+                        "h": 40,
+                        "w": 232,
+                        "x": 416,
+                        "y": 260
+                    },
+                    "id": "btnSendBrm",
+                    "properties": {
+                        "buttonStyle": "强调",
+                        "canId": "BRM",
+                        "command": "ProtocolVersion=257,BatteryType=3,RatedCapacity=150,RatedVoltage=624,Manufacturer=CATL,VIN=LSVAA4187N2123456",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canGb",
+                        "text": "① 发 BRM 辨识长帧 (49B · 7包)"
+                    },
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 40,
+                        "w": 232,
+                        "x": 660,
+                        "y": 260
+                    },
+                    "id": "btnSendBcs",
+                    "properties": {
+                        "canId": "BCS",
+                        "command": "ChargeVoltage=638.5,ChargeCurrent=185.2,CurrentSoc=72,RemainMinutes=26",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canGb",
+                        "text": "② 发 BCS 充电状态 (9B · 2包)"
+                    },
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 40,
+                        "w": 476,
+                        "x": 416,
+                        "y": 308
+                    },
+                    "id": "btnSendBmv",
+                    "properties": {
+                        "buttonStyle": "描边",
+                        "canId": "BMV",
+                        "command": "CellVoltage_1=3.312,CellVoltage_2=3.318,CellVoltage_3=3.325,CellVoltage_4=3.321,CellVoltage_5=3.330,CellVoltage_6=3.328,CellVoltage_7=3.334,CellVoltage_8=3.329,CellVoltage_9=3.348,CellVoltage_10=3.336,CellVoltage_11=3.322,CellVoltage_12=3.326",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canGb",
+                        "text": "③ 发 BMV 12串单体电压长帧 (24B · 4包 → 驱动右侧电芯矩阵)"
+                    },
+                    "type": "PushButton"
+                },
+                {
+                    "binding": {
+                        "key": "BMV.CellVoltage",
+                        "parseMode": "键值匹配",
+                        "sourceCardId": "canGb"
+                    },
+                    "geometry": {
+                        "h": 286,
+                        "w": 396,
+                        "x": 908,
+                        "y": 62
+                    },
+                    "id": "gbCells",
+                    "properties": {
+                        "showTitle": true,
+                        "showValue": true,
+                        "title": "BMV 单体电芯电压矩阵 (12串多帧聚合)"
+                    },
+                    "type": "BmsCellMatrix"
+                },
+                {
+                    "geometry": {
+                        "h": 396,
+                        "w": 1288,
+                        "x": 16,
+                        "y": 360
+                    },
+                    "id": "gbMonitor",
+                    "properties": {
+                        "autoSaveRows": 1000,
+                        "autoScroll": true,
+                        "displayMode": "滚动日志",
+                        "showFilter": true,
+                        "showSignals": true,
+                        "sourceCardId": "canGb"
+                    },
+                    "type": "CanMonitor"
+                },
+                {
+                    "geometry": {
+                        "h": 286,
+                        "w": 384,
+                        "x": 16,
+                        "y": 62
+                    },
+                    "id": "canUds",
+                    "properties": {
+                        "canFd": true,
+                        "canIsoTpPadding": "0xCC",
+                        "canIsoTpPairs": "7E0:7E8\n7DF:7E8-7EF\n18DA",
+                        "canIsoTpRole": "诊断仪 (Tester)",
+                        "canTpIntervalMs": 0,
+                        "canTransport": "ISO-TP",
+                        "defaultAdapter": "虚拟 CAN",
+                        "defaultBitrate": "500k",
+                        "defaultDataBitrate": "2M",
+                        "title": "UDS 诊断 CAN · ISO-TP"
+                    },
+                    "tabIndex": 1,
+                    "type": "CanConfigCard"
+                },
+                {
+                    "children": [
+                        {
+                            "geometry": {
+                                "h": 20,
+                                "w": 240,
+                                "x": 16,
+                                "y": 34
+                            },
+                            "id": "udsVinCap",
+                            "properties": {
+                                "fontSize": 12,
+                                "text": "DID F190 · VIN (前缀 62 F1 90)"
+                            },
+                            "type": "Label"
+                        },
+                        {
+                            "binding": {
+                                "canBitLength": 136,
+                                "canId": "7E8",
+                                "canPrefix": "62 F1 90",
+                                "canStartBit": 24,
+                                "canValueType": "ASCII",
+                                "parseMode": "CAN信号",
+                                "sourceCardId": "canUds"
+                            },
+                            "geometry": {
+                                "h": 30,
+                                "w": 300,
+                                "x": 16,
+                                "y": 56
+                            },
+                            "id": "udsVinVal",
+                            "properties": {
+                                "bold": true,
+                                "fontSize": 17,
+                                "text": "—"
+                            },
+                            "type": "Label"
+                        },
+                        {
+                            "geometry": {
+                                "h": 20,
+                                "w": 250,
+                                "x": 340,
+                                "y": 34
+                            },
+                            "id": "udsPartCap",
+                            "properties": {
+                                "fontSize": 12,
+                                "text": "DID F187 · 零件号 (前缀 62 F1 87)"
+                            },
+                            "type": "Label"
+                        },
+                        {
+                            "binding": {
+                                "canBitLength": 88,
+                                "canId": "7E8",
+                                "canPrefix": "62 F1 87",
+                                "canStartBit": 24,
+                                "canValueType": "ASCII",
+                                "parseMode": "CAN信号",
+                                "sourceCardId": "canUds"
+                            },
+                            "geometry": {
+                                "h": 30,
+                                "w": 250,
+                                "x": 340,
+                                "y": 56
+                            },
+                            "id": "udsPartVal",
+                            "properties": {
+                                "bold": true,
+                                "fontSize": 17,
+                                "text": "—"
+                            },
+                            "type": "Label"
+                        },
+                        {
+                            "geometry": {
+                                "h": 20,
+                                "w": 272,
+                                "x": 602,
+                                "y": 34
+                            },
+                            "id": "udsBusVCap",
+                            "properties": {
+                                "fontSize": 12,
+                                "text": "DID 0100 · 母线电压 V (62 01 00)"
+                            },
+                            "type": "Label"
+                        },
+                        {
+                            "binding": {
+                                "canBitLength": 16,
+                                "canByteOrder": "Motorola MSB",
+                                "canFactor": 0.1,
+                                "canId": "7E8",
+                                "canPrefix": "62 01 00",
+                                "canStartBit": 31,
+                                "parseMode": "CAN信号",
+                                "sourceCardId": "canUds"
+                            },
+                            "geometry": {
+                                "h": 30,
+                                "w": 180,
+                                "x": 602,
+                                "y": 56
+                            },
+                            "id": "udsBusVVal",
+                            "properties": {
+                                "bold": true,
+                                "decimals": "1",
+                                "fontSize": 17,
+                                "text": "—"
+                            },
+                            "type": "Label"
+                        }
+                    ],
+                    "geometry": {
+                        "h": 96,
+                        "w": 888,
+                        "x": 416,
+                        "y": 62
+                    },
+                    "id": "udsDidCard",
+                    "properties": {
+                        "cardStyle": "标准",
+                        "layout": "自由",
+                        "title": "同响应 ID (0x7E8) 多 DID 独立绑定 · canPrefix 前缀隔离"
+                    },
+                    "tabIndex": 1,
+                    "type": "CardContainer"
+                },
+                {
+                    "geometry": {
+                        "h": 24,
+                        "w": 888,
+                        "x": 416,
+                        "y": 166
+                    },
+                    "id": "udsStepHint",
+                    "properties": {
+                        "fontSize": 12,
+                        "text": "实车直点 ① 即可读取；虚拟 CAN 演练：先点 ① 进入等待，再点 ②(0x78展期) → ③(正响应) 或 ④(负响应)。"
+                    },
+                    "tabIndex": 1,
+                    "type": "Label"
+                },
+                {
+                    "geometry": {
+                        "h": 42,
+                        "w": 438,
+                        "x": 416,
+                        "y": 198
+                    },
+                    "id": "btnUdsReqVin",
+                    "properties": {
+                        "buttonStyle": "强调",
+                        "canFd": false,
+                        "canId": "7E0",
+                        "command": "22 F1 90",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canUds",
+                        "replyFailure": "7F 22",
+                        "replyFailureText": "UDS 负响应：请求被控制器拒绝 (0x7F)",
+                        "replySuccess": "62 F1 90",
+                        "replySuccessText": "UDS 正响应：VIN 读取成功！",
+                        "replyTimeoutMs": 4000,
+                        "text": "① 发 UDS 读 VIN 请求 (7E0: 22 F1 90 · 等待回复)",
+                        "waitForReply": true
+                    },
+                    "tabIndex": 1,
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 42,
+                        "w": 438,
+                        "x": 866,
+                        "y": 198
+                    },
+                    "id": "btnSimPending78",
+                    "properties": {
+                        "buttonStyle": "标准",
+                        "canFd": false,
+                        "canId": "7E8",
+                        "command": "7F 22 78",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canUds",
+                        "text": "② 模拟 ECU 回 0x78 延迟响应 (7E8: 7F 22 78)"
+                    },
+                    "tabIndex": 1,
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 42,
+                        "w": 438,
+                        "x": 416,
+                        "y": 250
+                    },
+                    "id": "btnSimVinOk",
+                    "properties": {
+                        "buttonStyle": "描边",
+                        "canFd": true,
+                        "canId": "7E8",
+                        "command": "62 F1 90 4C 53 56 41 41 34 31 38 37 4E 32 31 32 33 34 35 36",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canUds",
+                        "text": "③ 模拟 ECU 回 VIN 正响应 (7E8 FD · 20B)"
+                    },
+                    "tabIndex": 1,
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 42,
+                        "w": 438,
+                        "x": 866,
+                        "y": 250
+                    },
+                    "id": "btnSimVinNrc",
+                    "properties": {
+                        "buttonStyle": "标准",
+                        "canFd": false,
+                        "canId": "7E8",
+                        "command": "7F 22 31",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canUds",
+                        "text": "④ 模拟 ECU 回 7F 22 31 负响应 (超范围)"
+                    },
+                    "tabIndex": 1,
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 42,
+                        "w": 438,
+                        "x": 416,
+                        "y": 302
+                    },
+                    "id": "btnSimDidPart",
+                    "properties": {
+                        "buttonStyle": "标准",
+                        "canFd": true,
+                        "canId": "7E8",
+                        "command": "62 F1 87 33 51 30 39 30 37 35 33 30 41 43",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canUds",
+                        "text": "⑤ 模拟 ECU 回 DID F187 零件号 (7E8 FD · 14B)"
+                    },
+                    "tabIndex": 1,
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 42,
+                        "w": 438,
+                        "x": 866,
+                        "y": 302
+                    },
+                    "id": "btnSimDid0100",
+                    "properties": {
+                        "buttonStyle": "标准",
+                        "canFd": false,
+                        "canId": "7E8",
+                        "command": "62 01 00 0F 80 01 A9",
+                        "commandMode": "CAN",
+                        "commandTargetId": "canUds",
+                        "text": "⑥ 模拟 ECU 回 DID 0100 母线电压 396.8V (7E8)"
+                    },
+                    "tabIndex": 1,
+                    "type": "PushButton"
+                },
+                {
+                    "geometry": {
+                        "h": 396,
+                        "w": 1288,
+                        "x": 16,
+                        "y": 360
+                    },
+                    "id": "udsMonitor",
+                    "properties": {
+                        "autoSaveRows": 1000,
+                        "autoScroll": true,
+                        "displayMode": "滚动日志",
+                        "showFilter": true,
+                        "showSignals": false,
+                        "sourceCardId": "canUds"
+                    },
+                    "tabIndex": 1,
+                    "type": "CanMonitor"
+                }
+            ],
+            "geometry": {
+                "h": 764,
+                "w": 1320,
+                "x": 20,
+                "y": 80
+            },
+            "id": "protocolTabs",
+            "properties": {
+                "currentTab": 0,
+                "navigationStyle": "分段导航",
+                "startupTab": 0,
+                "tabNames": "J1939 与 GB/T 27930 多帧\nISO-TP 与 UDS 诊断闭环"
+            },
+            "type": "TabWidget"
+        }
+    ]
+}
