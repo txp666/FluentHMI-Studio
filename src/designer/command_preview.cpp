@@ -127,8 +127,13 @@ CommandTargetPreview previewCommandTarget(const QJsonObject &properties, const Q
         return result;
     }
     result.route = *resolved;
-    QStringList names;
     const bool broadcast = result.route.isBroadcast();
+    if (broadcast && CommandEncoder::waitsForReply(properties)) {
+        result.routeInvalid = true;
+        result.error = tr("等待设备回复不支持广播发送，请选择具体连接");
+        return result;
+    }
+    QStringList names;
     auto targets = broadcast ? routeConnections(widgets, filter, !route.endpoint.isEmpty(), projectParser)
                              : QList<QPair<QString, QString>>{};
     if (broadcast && targets.isEmpty() && filter.transport == RouteTransport::Modbus)
@@ -202,22 +207,34 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
         if (type == QLatin1String("DataSendCard") || CommandEncoder::supportsPeriodicInputs(properties))
             target->setText(target->text() + QStringLiteral(" · ") + tr("每轮取当前值"));
     }
+    QString replyError;
+    if (CommandEncoder::waitsForReply(properties)) {
+        const auto expectation = CommandEncoder::replyExpectation(properties, &replyError);
+        if (expectation && destination.error.isEmpty())
+            target->setText(target->text() + QStringLiteral(" · ") + tr("等待回复 %1 ms").arg(expectation->timeoutMs));
+    }
     if (!destination.error.isEmpty())
         target->setTextColor(QColor(0xC42B1C), QColor(0xFF99A4));
     target->setWordWrap(true);
     layout->addWidget(target);
-    if (destination.routeInvalid) {
+    if (destination.routeInvalid && replyError.isEmpty()) {
         dialog->setPreferredSize(QSize(540, 215));
         layout->addStretch();
         dialog->open();
         return;
     }
-    auto *sampleForm = new QFormLayout;
-    sampleForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     auto *output = new FluentQt::PlainTextEdit(dialog);
     output->setObjectName(QStringLiteral("commandPreviewOutput"));
     output->setAccessibleName(tr("发送预览"));
     output->setReadOnly(true);
+    if (!replyError.isEmpty()) {
+        output->setPlainText(replyError);
+        layout->addWidget(output, 1);
+        dialog->open();
+        return;
+    }
+    auto *sampleForm = new QFormLayout;
+    sampleForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     const auto resultText = [mode, canSources](const CommandResult &result) { return previewText(result, mode, canSources); };
     const auto renderValue = [output, properties, resultText, frameTemplates](const QString &value) {
         output->setPlainText(value.isEmpty() ? tr("请输入示例值")

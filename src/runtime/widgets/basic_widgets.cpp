@@ -152,8 +152,10 @@ void PushButtonWidget::sendCommand()
                     notify, {}, interval, std::move(readInputs));
         return;
     }
-    if (command.command || !command.error.isEmpty()) {
-        if (confirmsSend() || CommandEncoder::usesFrameFields(properties()) || CommandEncoder::usesFrameSequence(properties()) ||
+    const bool waitsReply = CommandEncoder::waitsForReply(properties());
+    if (waitsReply || command.command || !command.error.isEmpty()) {
+        if (confirmsSend() || waitsReply ||
+            CommandEncoder::usesFrameFields(properties()) || CommandEncoder::usesFrameSequence(properties()) ||
             !CommandEncoder::commandInputs(properties()).isEmpty()) {
             requestSend(command, notify);
             return;

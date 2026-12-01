@@ -92,7 +92,8 @@ class CommHub : public QObject
     void wireReceived(const QByteArray &bytes, const fhmi::DataSource &source);
     void frameRejected(const fhmi::FrameNotice &notice, const fhmi::DataSource &source);
     void bytesSent(const QByteArray &bytes, const fhmi::DataSource &source = {});
-    void streamClosed(const fhmi::DataSource &source);
+    // The link has already dropped this stream by the time the hub forwards its closure.
+    void streamClosed(const fhmi::DataSource &source, fhmi::Link *link = nullptr);
     void linkConnected(const QString &description, const fhmi::DataSource &source = {});
     void linkDisconnected(const QString &description, const fhmi::DataSource &source = {});
     void linkError(const QString &message, const fhmi::DataSource &source = {});

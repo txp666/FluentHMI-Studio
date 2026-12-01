@@ -118,6 +118,28 @@ class RuntimeContext : public QObject
     QJsonArray activeModbusCards() const;
     QStringList commandTargetLabels(const EncodedCommand &command, const CommandTargets &targets) const;
     bool sendResolved(const EncodedCommand &command, const CommandTargets &targets, QList<QByteArray> *sent = nullptr);
+
+    using ReplyChannel = QPair<Link *, QString>;
+    struct ReplyWait
+    {
+        SendTarget target;
+        QString commandEncoding;
+        CommandEncoder::ReplyExpectation expectation;
+        QByteArray buffer;
+        CommandEncoder::ReplyMatch match = CommandEncoder::ReplyMatch::Pending;
+        QTimer *timer = nullptr;
+    };
+    using ReplyWaits = QHash<ReplyChannel, ReplyWait>;
+    static ReplyChannel replyChannel(const SendTarget &target);
+    bool replyChannelsAvailable(const QList<SendTarget> &targets);
+    bool sendAwaitingReply(const EncodedCommand &command, const CommandTargets &targets,
+                           const CommandEncoder::ReplyExpectation &expectation);
+    void onReplyBytes(const QByteArray &bytes, const DataSource &source);
+    void finishReplyWait(ReplyWaits::iterator wait);
+    ReplyWaits::iterator removeReplyWait(ReplyWaits::iterator wait);
+    void pruneReplyWaits(Link *closedLink = nullptr, const QString &endpoint = {});
+    void clearReplyWaits();
+
     void onUnit(const QByteArray &bytes, const Message &message, const DataSource &source);
     void applyMessage(const Message &message, const DataSource &source);
     void applyRaw(const QByteArray &bytes, const DataSource &source, bool evaluateSamples);
@@ -134,6 +156,7 @@ class RuntimeContext : public QObject
     QHash<const QObject *, QList<S7::Need>> m_s7Curves;
     ModbusPoller *m_poller = nullptr;
     QPointer<AppDialog> m_sendConfirmation;
+    ReplyWaits m_replyWaits;
     QHash<QString, QPointer<HmiWidget>> m_widgets;
     QString m_projectPreferencesGroup;
     QJsonArray m_connectionCards;

@@ -151,6 +151,41 @@ class TestProject : public QObject
         QVERIFY(!Project::validate(project.toJson(), &error));
     }
 
+    void waitingForAReplyRequiresUidp14WhenEnabled()
+    {
+        Project project;
+        const auto setButton = [&project](bool wait, bool confirm) {
+            project.widgets = {QJsonObject{{"type", "PushButton"}, {"id", "send"},
+                {"properties", QJsonObject{{"waitForReply", wait}, {"replySuccess", "OK"}, {"confirmBeforeSend", confirm}}}}};
+        };
+        QString error;
+        Project loaded;
+        for (bool confirm : {false, true}) {
+            setButton(false, confirm);
+            const auto legacy = project.toJson();
+            QCOMPARE(legacy.value("version").toString(), confirm ? QStringLiteral("1.3") : QStringLiteral("1.0"));
+            QVERIFY2(Project::fromJson(legacy, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), legacy);
+        }
+
+        setButton(true, false);
+        const auto current = project.toJson();
+        QCOMPARE(current.value("version").toString(), QStringLiteral("1.4"));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("reply.uidp"));
+        QVERIFY2(project.save(path, &error), qPrintable(error));
+        QVERIFY2(Project::load(path, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.toJson(), current);
+        for (const auto &version : {QStringLiteral("1.0"), QStringLiteral("1.2"), QStringLiteral("1.3")}) {
+            auto older = current;
+            older.insert("version", version);
+            QVERIFY(!Project::validate(older, &error));
+            QCOMPARE(error, QStringLiteral("此工程需要使用 UIDP 1.4 格式"));
+            QVERIFY(!Project::fromJson(older, &loaded, &error));
+        }
+    }
+
     void explicitRoutesRoundTripAndRequireCapableRuntime()
     {
         Project project;

@@ -896,6 +896,15 @@ QList<WidgetMeta> builtinWidgets()
                                               QT_TR_NOOP("确认时显示详情"), false)
                                          .visibleWhen("confirmBeforeSend", {true}));
         }
+        if (widget.prop(QStringLiteral("commandMode")) && widget.typeName != QLatin1String("DataSendCard")) {
+            widget.properties.append(boolean(QStringLiteral("waitForReply"), QT_TR_NOOP("等待设备回复"), false)
+                                         .withHelp("command.reply"));
+            widget.properties.append(integer(QStringLiteral("replyTimeoutMs"), QT_TR_NOOP("回复超时(ms)"), 1000, 10, 60000));
+            widget.properties.append(str(QStringLiteral("replySuccess"), QT_TR_NOOP("成功条件"), QString()));
+            widget.properties.append(str(QStringLiteral("replyFailure"), QT_TR_NOOP("失败条件"), QString()));
+            widget.properties.append(str(QStringLiteral("replySuccessText"), QT_TR_NOOP("成功提示"), QT_TR_NOOP("设置成功")));
+            widget.properties.append(str(QStringLiteral("replyFailureText"), QT_TR_NOOP("失败提示"), QT_TR_NOOP("设置失败")));
+        }
         if (QStringList{QStringLiteral("DataTable"), QStringLiteral("DataRecvCard"), QStringLiteral("LogBox"), QStringLiteral("CanMonitor"), QStringLiteral("ModbusSlaveTable")}.contains(widget.typeName)) {
             if (widget.typeName != QLatin1String("CanMonitor") && widget.typeName != QLatin1String("ModbusSlaveTable"))
                 widget.properties.prepend(str(QStringLiteral("sourceEndpoint"), QT_TR_NOOP("来源子通道"), QString()));

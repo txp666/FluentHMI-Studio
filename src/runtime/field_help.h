@@ -23,6 +23,7 @@ enum class FieldHelpTopic
     TransformExpression,
     CommandTemplates,
     PeriodicSend,
+    ReplyWait,
     ModbusAddressing,
     S7Addressing,
     ReceiveFraming,

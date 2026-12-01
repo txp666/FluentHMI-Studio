@@ -28,6 +28,12 @@
 - `s7Command`（S7 写入，对象）默认 `{"address":"DB1.DBD4","dataType":"REAL","offValue":"0","onValue":"1","value":"1"}`
 - `confirmBeforeSend`（下发前确认，true/false）默认 `false`
 - `showSendConfirmationDetails`（确认时显示详情，true/false）默认 `false`
+- `waitForReply`（等待设备回复，true/false）默认 `false`
+- `replyTimeoutMs`（回复超时(ms)，整数）默认 `1000`，范围 10–60000
+- `replySuccess`（成功条件，文本）默认 `""`
+- `replyFailure`（失败条件，文本）默认 `""`
+- `replySuccessText`（成功提示，文本）默认 `"设置成功"`
+- `replyFailureText`（失败提示，文本）默认 `"设置失败"`
 
 <a id="link-properties"></a>
 

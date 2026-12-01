@@ -55,7 +55,7 @@ void CommHub::addLink(Link *link, const QString &connectionId)
     }
     if (!connectionId.isEmpty()) link->setConnectionId(connectionId);
     m_links.append(link);
-    connect(link, &Link::streamClosed, this, &CommHub::streamClosed);
+    connect(link, &Link::streamClosed, this, [this, link](const DataSource &source) { emit streamClosed(source, link); });
     connect(link, &Link::wireReceived, this, &CommHub::wireReceived);
     connect(link, &Link::unitReceived, this, &CommHub::unitReceived);
     connect(link, &Link::frameRejected, this, &CommHub::frameRejected);

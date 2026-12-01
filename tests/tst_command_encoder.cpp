@@ -15,6 +15,103 @@ class TestCommandEncoder : public QObject
     Q_OBJECT
 
   private slots:
+    void replyWaitOnlySupportsSingleShotByteCommands()
+    {
+        using namespace CommandEncoder;
+        const QStringList supported{QString(), QStringLiteral("文本"), QStringLiteral("JSON"), QStringLiteral("HEX")};
+        const QStringList unsupported{QStringLiteral("Modbus"), QStringLiteral("S7"), QStringLiteral("CAN"),
+                                      QStringLiteral("unknown")};
+        for (const auto &mode : supported + unsupported) {
+            const bool expected = supported.contains(mode);
+            QJsonObject properties{{"commandMode", mode}};
+            QCOMPARE(supportsReplyWait(mode), expected);
+            QCOMPARE(supportsReplyWait(properties), expected);
+            QVERIFY(!waitsForReply(properties));
+            properties.insert("waitForReply", false);
+            QVERIFY(!waitsForReply(properties));
+            properties.insert("waitForReply", true);
+            QCOMPARE(waitsForReply(properties), expected);
+            properties.insert("sendIntervalMs", 50);
+            QVERIFY(!supportsReplyWait(properties));
+            QVERIFY(!waitsForReply(properties));
+        }
+    }
+
+    void replyExpectationDefaultsAndClampsTimeout()
+    {
+        using namespace CommandEncoder;
+        const auto defaults = replyExpectation({});
+        QVERIFY(defaults);
+        QCOMPARE(defaults->timeoutMs, 1000);
+        QCOMPARE(defaults->successText, QStringLiteral("设置成功"));
+        QCOMPARE(defaults->failureText, QStringLiteral("设置失败"));
+        QCOMPARE(defaults->match({}, "utf-8"), ReplyMatch::Pending);
+        QCOMPARE(defaults->match(QByteArray(1, '\0'), "utf-8"), ReplyMatch::Success);
+
+        const auto shortWait = replyExpectation({{"replyTimeoutMs", 1}, {"replySuccessText", "  Applied "},
+                                                 {"replyFailureText", " \t"}});
+        QVERIFY(shortWait);
+        QCOMPARE(shortWait->timeoutMs, 10);
+        QCOMPARE(shortWait->successText, QStringLiteral("Applied"));
+        QCOMPARE(shortWait->failureText, defaults->failureText);
+        const auto longWait = replyExpectation({{"replyTimeoutMs", 1.0e10}, {"replyFailureText", "  Rejected  "}});
+        QVERIFY(longWait);
+        QCOMPARE(longWait->timeoutMs, 60000);
+        QCOMPARE(longWait->failureText, QStringLiteral("Rejected"));
+    }
+
+    void textReplyMatchingChecksFailureFirstAndUsesTheReceiveEncoding()
+    {
+        using namespace CommandEncoder;
+        const auto reply = replyExpectation({{"commandMode", "JSON"}, {"replySuccess", "OK"}, {"replyFailure", "NOT_OK"}});
+        QVERIFY(reply);
+        QCOMPARE(reply->match("O", "utf-8"), ReplyMatch::Pending);
+        QCOMPARE(reply->match("OK\r\n", "utf-8"), ReplyMatch::Success);
+        QCOMPARE(reply->match("NOT_OK", "utf-8"), ReplyMatch::Failure);
+        QCOMPARE(reply->match("ok", "utf-8"), ReplyMatch::Pending);
+
+        const auto gbk = replyExpectation({{"replySuccess", " 成功 "}});
+        QVERIFY(gbk);
+        const auto bytes = QByteArray::fromHex("20B3C9B9A620");
+        QCOMPARE(gbk->match(bytes.left(2), "gbk"), ReplyMatch::Pending);
+        QCOMPARE(gbk->match(bytes, "gbk"), ReplyMatch::Success);
+        QCOMPARE(gbk->match(bytes.trimmed(), "gbk"), ReplyMatch::Pending);
+        QCOMPARE(gbk->match(bytes, "utf-8"), ReplyMatch::Pending);
+
+        const auto failureOnly = replyExpectation({{"replyFailure", "ERR"}});
+        QVERIFY(failureOnly);
+        QCOMPARE(failureOnly->match("OK", "utf-8"), ReplyMatch::Pending);
+        QCOMPARE(failureOnly->match("ERR", "utf-8"), ReplyMatch::Failure);
+    }
+
+    void hexReplyMatchingValidatesBothConditions()
+    {
+        using namespace CommandEncoder;
+        QJsonObject properties{{"commandMode", "HEX"}, {"replySuccess", "AA 55 00"}, {"replyFailure", "AA 55 FF"}};
+        QString error;
+        const auto reply = replyExpectation(properties, &error);
+        QVERIFY2(reply, qPrintable(error));
+        QVERIFY(reply->hexMode);
+        QCOMPARE(reply->successBytes, QByteArray::fromHex("AA5500"));
+        QCOMPARE(reply->failureBytes, QByteArray::fromHex("AA55FF"));
+        QCOMPARE(reply->match(QByteArray::fromHex("00AA55"), {}), ReplyMatch::Pending);
+        QCOMPARE(reply->match(QByteArray::fromHex("00AA5500FF"), {}), ReplyMatch::Success);
+        QCOMPARE(reply->match(QByteArray::fromHex("AA5500AA55FF"), {}), ReplyMatch::Failure);
+
+        properties.insert("replySuccess", "AA GG");
+        QVERIFY(!replyExpectation(properties, &error));
+        QCOMPARE(error, QStringLiteral("成功条件不是有效的 HEX 字节"));
+        properties.insert("replySuccess", " \t");
+        properties.insert("replyFailure", "ZZ");
+        QVERIFY(!replyExpectation(properties, &error));
+        QCOMPARE(error, QStringLiteral("失败条件不是有效的 HEX 字节"));
+        properties.insert("replyFailure", QString());
+        const auto any = replyExpectation(properties);
+        QVERIFY(any);
+        QCOMPARE(any->match({}, {}), ReplyMatch::Pending);
+        QCOMPARE(any->match(QByteArray(1, '\0'), {}), ReplyMatch::Success);
+    }
+
     void typedRegisterWritesUseFc06OrFc16()
     {
         struct Case
