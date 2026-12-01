@@ -24,6 +24,8 @@
 
 ## CAN 多帧传输
 
+可直接打开双页签实训工程 [18 CAN 多帧传输与 UDS 诊断](../../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp)（配套 [DBC](../../examples/tutorials/18-CAN多帧传输与UDS诊断.dbc)），通过虚拟 CAN 在本机体验 J1939 / GB/T 27930 多帧重组、电芯矩阵聚合及 ISO-TP / UDS 诊断交互。
+
 ### J1939 与 GB/T 27930
 
 在 CAN 配置卡将「多帧协议」设为 `J1939` 或 `GB/T 27930`，重新连接后生效。两种模式使用 29 位扩展 ID 的经典 CAN TP.CM 和 TP.DT，支持 9–1785 字节的 BAM 广播和 RTS/CTS 定向报文。GB/T 27930 模式可用于 BRM、BCP、BCS、BMV、BMT 等使用该传输机制的充电机与 BMS 报文。[SAE J1939/21](https://saemobilus.sae.org/standards/j193921_202205-data-link-layer)

@@ -1,0 +1,58 @@
+VERSION ""
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	SIG_VALTYPE_
+
+BS_:
+
+BU_: BMS Charger ECU
+
+BO_ 2617442292 BRM: 49 BMS
+ SG_ ProtocolVersion : 0|24@1+ (1,0) [0|16777215] "" Charger
+ SG_ BatteryType : 24|8@1+ (1,0) [0|255] "" Charger
+ SG_ RatedCapacity : 32|16@1+ (0.1,0) [0|1000] "Ah" Charger
+ SG_ RatedVoltage : 48|16@1+ (0.1,0) [0|1000] "V" Charger
+ SG_ Manufacturer : 64|32@1+ (1,0) [0|0] "" Charger
+ SG_ VIN : 192|136@1+ (1,0) [0|0] "" Charger
+
+BO_ 2618425332 BCS: 9 BMS
+ SG_ ChargeVoltage : 0|16@1+ (0.1,0) [0|1000] "V" Charger
+ SG_ ChargeCurrent : 16|16@1+ (0.1,-400) [-400|400] "A" Charger
+ SG_ CurrentSoc : 48|8@1+ (1,0) [0|100] "%" Charger
+ SG_ RemainMinutes : 56|16@1+ (1,0) [0|600] "min" Charger
+
+BO_ 2618687476 BMV: 24 BMS
+ SG_ CellVoltage_1 : 0|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_2 : 16|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_3 : 32|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_4 : 48|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_5 : 64|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_6 : 80|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_7 : 96|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_8 : 112|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_9 : 128|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_10 : 144|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_11 : 160|16@1+ (0.001,0) [0|15] "V" Charger
+ SG_ CellVoltage_12 : 176|16@1+ (0.001,0) [0|15] "V" Charger
+
+BO_ 2566834688 DM1: 22 ECU
+ SG_ ProtectLamp : 0|2@1+ (1,0) [0|3] "" Charger
+ SG_ AmberWarningLamp : 2|2@1+ (1,0) [0|3] "" Charger
+ SG_ RedStopLamp : 4|2@1+ (1,0) [0|3] "" Charger
+ SG_ SPN1 : 16|16@1+ (1,0) [0|65535] "" Charger
+ SG_ FMI1 : 32|5@1+ (1,0) [0|31] "" Charger
+
+BA_DEF_ BO_ "VFrameFormat" ENUM "StandardCAN","ExtendedCAN","reserved","J1939PG";
+BA_DEF_DEF_ "VFrameFormat" "J1939PG";
+BA_DEF_ "ProtocolType" STRING;
+BA_DEF_DEF_ "ProtocolType" "J1939";
+BA_ "ProtocolType" "J1939";
+BA_DEF_ SG_ "SigType" ENUM "Default","ASCII";
+BA_DEF_DEF_ "SigType" "Default";
+BA_ "SigType" SG_ 2617442292 Manufacturer 1;
+BA_ "SigType" SG_ 2617442292 VIN 1;
+VAL_ 2617442292 BatteryType 6 "三元材料" 3 "磷酸铁锂" 1 "铅酸电池" ;
