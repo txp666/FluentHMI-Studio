@@ -3,6 +3,7 @@
 #include "core/binding.h"
 #include "core/command_encoder.h"
 #include "core/dbc.h"
+#include "core/isotp.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QLocale>
@@ -375,8 +376,8 @@ bool CanSignalDef::validate(QString *error) const
     if (valueType == ValueType::Double && length != 64) {
         return fail(error, QCoreApplication::translate("fhmi", "信号 %1 是 double，长度必须是 64 位").arg(name));
     }
-    if (!fits(J1939::MaxTpBytes)) {
-        return fail(error, QCoreApplication::translate("fhmi", "信号 %1 的位置超出 1785 字节").arg(name));
+    if (!fits(Can::MaxSignalBytes)) {
+        return fail(error, QCoreApplication::translate("fhmi", "信号 %1 的位置超出 4096 字节").arg(name));
     }
     return true;
 }
@@ -609,7 +610,7 @@ quint32 CanSignalSet::resolveJ1939Id(quint8 wirePriority, quint32 pgn, quint8 da
 Message CanSignalSet::decode(const CanFrame &frame) const
 {
     Message out;
-    if (frame.error || frame.rtr) {
+    if (frame.error || frame.rtr || (frame.isoTp && !frame.tpPackets)) {
         return out;
     }
     const CanId id = definitionId({frame.id, frame.extended});
@@ -666,7 +667,7 @@ Message CanSignalSet::decode(const CanFrame &frame) const
 
 QString CanSignalSet::signalsText(const CanFrame &frame) const
 {
-    if (frame.error || frame.rtr) {
+    if (frame.error || frame.rtr || (frame.isoTp && !frame.tpPackets)) {
         return QString();
     }
     QStringList parts;
@@ -750,7 +751,7 @@ std::optional<CanSignalSet::Target> CanSignalSet::target(const QString &canId, Q
 }
 
 std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanCommand &command, QString *error,
-                                                                bool transportEnabled) const
+                                                                bool j1939Tp, const IsoTp::Rules *isoTpRules) const
 {
     const auto resolved = target(command.target, error);
     if (!resolved)
@@ -764,9 +765,15 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
     CanFrame &frame = payload.frame;
     frame.id = resolved->id.id;
     frame.extended = resolved->id.extended;
+    const bool isoTp = isoTpRules && isoTpRules->managesFrame(resolved->id);
     payload.targetName = resolved->name.isEmpty() ? Can::idText(resolved->id) : resolved->name;
     payload.periodMs = command.cycleMs.value_or(resolved->cycleTime);
     const auto checkLength = [&](int length) -> QString {
+        if (isoTp) {
+            if (length > IsoTp::MaxPayloadBytes)
+                return QCoreApplication::translate("fhmi", "ISO-TP 报文最大支持 16384 字节");
+            return {};
+        }
         if (frame.fd && length > 64)
             return QCoreApplication::translate("fhmi", "CAN FD 数据最多 64 字节");
         if (!frame.fd && length > J1939::MaxTpBytes)
@@ -783,7 +790,7 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
         frame.data = *command.payload;
         if (const QString problem = checkLength(frame.data.size()); !problem.isEmpty())
             return rejected(problem);
-        if (frame.fd)
+        if (frame.fd && !isoTp)
             Can::padFdPayload(frame.data);
         return payload;
     }
@@ -797,9 +804,14 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
     int length = resolved->length;
     frame.fd = resolved->fd;
     if (resolved->name.isEmpty()) {
-        if (command.fd) {
+        if (isoTp) {
+            frame.fd = command.fd;
+            length = 0;
+            for (const auto *signal : resolved->signalDefs)
+                length = std::max(length, signal->bytesNeeded());
+        } else if (command.fd) {
             frame.fd = true;
-        } else if (frame.extended && transportEnabled && frame.fd) {
+        } else if (frame.extended && j1939Tp && frame.fd) {
             frame.fd = false;
             length = 8;
             for (const auto *signal : resolved->signalDefs)
@@ -809,7 +821,7 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
     if (const QString problem = checkLength(length); !problem.isEmpty())
         return rejected(problem);
     const int definedLength = length;
-    if (frame.fd)
+    if (frame.fd && !isoTp)
         length = Can::fdPaddedLength(length);
     payload.initialData = QByteArray(length, '\0');
     for (const CanSignalDef *signal : resolved->signalDefs) {

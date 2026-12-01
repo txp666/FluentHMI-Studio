@@ -298,13 +298,14 @@ const HelpContent topics[] = {
         },
         "uidp/commands.md#周期发送", "guide.en.md#commands-confirmation-and-periodic-tasks"}, // i18n: ignore
     {FieldHelpTopic::ReplyWait, "command.reply", QT_TR_NOOP("等待设备回复"),
-        QT_TR_NOOP("在文本、JSON 或 HEX 单次发送中开启。选择目标连接，运行时根据设备回复显示结果。"),
+        QT_TR_NOOP("在文本、JSON、HEX 或 CAN 单次发送中开启。选择目标连接，运行时根据设备回复显示结果。"),
         {
             {QT_TR_NOOP("成功条件"), "OK"},
             {QT_TR_NOOP("失败条件"), "ERR"},
         },
         {
-            {QT_TR_NOOP("匹配规则"), QT_TR_NOOP("文本和 JSON 匹配子串，HEX 匹配字节序列。先检查失败条件。两个条件均留空时，收到任意非空回复即成功。")},
+            {QT_TR_NOOP("匹配规则"), QT_TR_NOOP("文本和 JSON 匹配子串，HEX 匹配字节序列，CAN 匹配应用载荷的 HEX 前缀。先检查失败条件。两个条件均留空时，收到任意回复即成功。")},
+            {QT_TR_NOOP("回复报文 ID"), QT_TR_NOOP("CAN 回复 ID 留空时优先使用 ISO-TP 配对。UDS 0x78 会将等待时间重置为至少 5 秒。")},
             {QT_TR_NOOP("回复超时(ms)"), QT_TR_NOOP("从实际发送后开始计时。超时未匹配时提示「设备无响应」。")},
         },
         "uidp/commands.md#等待设备回复", "guide.en.md#commands-confirmation-and-periodic-tasks"}, // i18n: ignore
@@ -329,14 +330,15 @@ const HelpContent topics[] = {
         },
         "uidp/can.md#zlg-采样点与自定义位时序"}, // i18n: ignore
     {FieldHelpTopic::CanMultiFrame, "can.multiframe", QT_TR_NOOP("CAN 多帧传输"),
-        QT_TR_NOOP("启用 J1939 或 GB/T 27930 后，CAN 卡片重组 BAM 广播与 RTS/CTS 定向报文。"),
+        QT_TR_NOOP("J1939 和 GB/T 27930 支持 BAM 和 RTS/CTS。ISO-TP 支持经典 CAN 和 CAN FD 上的 UDS 等应用数据。"),
         {
             {QT_TR_NOOP("充电机节点地址"), "56"},
             {QT_TR_NOOP("BMS 节点地址"), "F4"},
+            {QT_TR_NOOP("ISO-TP 通道配对"), "7E0:7E8"},
         },
         {
-            {QT_TR_NOOP("旁路监听"), QT_TR_NOOP("本地地址留空或启用只听模式时，接收多帧报文不会发送流控应答。")},
-            {QT_TR_NOOP("接收端握手"), QT_TR_NOOP("设置本地地址后，发给此地址的 RTS 报文会收到 CTS 与收齐确认。")},
+            {QT_TR_NOOP("旁路监听"), QT_TR_NOOP("J1939 和 GB/T 27930 的本地地址留空、ISO-TP 选择仅监听或适配器启用只听时，接收多帧报文不发送流控。")},
+            {QT_TR_NOOP("接收端握手"), QT_TR_NOOP("J1939 和 GB/T 27930 按本地地址回应 RTS。ISO-TP 诊断仪对配对响应 ID 回流控，模拟节点对配对请求 ID 回流控。")},
         },
         "uidp/can.md#can-multiframe"},
     {FieldHelpTopic::CanReceiveFilter, "can.receive-filter", QT_TR_NOOP("CAN 接收过滤"),

@@ -18,6 +18,9 @@
 namespace fhmi {
 
 struct CanCommand;
+namespace IsoTp {
+class Rules;
+}
 
 // One signal of a CAN message, from a DBC SG_ line or a line of the card's canSignals.
 struct CanSignalDef
@@ -160,7 +163,7 @@ class CanSignalSet
     // the DBC or the inline signals define some for it.
     std::optional<Target> target(const QString &canId, QString *error = nullptr) const;
     std::optional<Payload> preparePayload(const CanCommand &command, QString *error = nullptr,
-                                          bool transportEnabled = false) const;
+                                          bool j1939Tp = false, const IsoTp::Rules *isoTpRules = nullptr) const;
     // Every message name and every signal key a binding can use, for the designer's completions.
     QStringList messageNames() const;
     QStringList signalKeys() const;

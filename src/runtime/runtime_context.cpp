@@ -649,6 +649,8 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
             notify(tr("提示"), error, NotifyType::Error);
             return;
         }
+        if (command.kind == EncodedCommand::Kind::Can)
+            command.can.cycleMs = 0; // A reply wait owns one transmission, even for a cyclic DBC message.
     }
     const auto target = resolveCommandRoute(command, &error);
     if (!target) {
@@ -797,8 +799,22 @@ bool RuntimeContext::sendAwaitingReply(const EncodedCommand &command, const Comm
         auto *timer = new QTimer(this);
         timer->setSingleShot(true);
         timer->setTimerType(Qt::PreciseTimer);
-        timer->setInterval(expectation.timeoutMs);
-        m_replyWaits.insert(channel, {target, command.textEncoding, expectation, {}, CommandEncoder::ReplyMatch::Pending, timer});
+        ReplyWait reply;
+        reply.target = target;
+        reply.commandEncoding = command.textEncoding;
+        reply.expectation = expectation;
+        reply.timer = timer;
+        if (command.kind == EncodedCommand::Kind::CanFrame) {
+            reply.sentCanId = CanId{command.frame.id, command.frame.extended};
+        } else if (command.kind == EncodedCommand::Kind::Can) {
+            const auto *can = qobject_cast<CanLink *>(target.link.data());
+            const auto set = can ? can->signalSet() : nullptr;
+            if (const auto resolved = set ? set->target(command.can.target) : std::nullopt)
+                reply.sentCanId = resolved->id;
+            else
+                reply.sentCanId = Can::parseId(command.can.target);
+        }
+        m_replyWaits.insert(channel, std::move(reply));
         armed.append({channel, QPointer(timer)});
         connect(timer, &QTimer::timeout, this, [this, channel, timer] {
             const auto wait = m_replyWaits.find(channel);
@@ -819,7 +835,7 @@ bool RuntimeContext::sendAwaitingReply(const EncodedCommand &command, const Comm
         if (!sent || !wait->target.isCurrent())
             removeReplyWait(wait);
         else if (wait->match == CommandEncoder::ReplyMatch::Pending)
-            timer->start();
+            timer->start(wait->udsExtended ? std::max(wait->expectation.timeoutMs, 5000) : wait->expectation.timeoutMs);
         else
             finishReplyWait(wait);
     }
@@ -836,7 +852,8 @@ void RuntimeContext::onReplyBytes(const QByteArray &bytes, const DataSource &sou
     auto wait = m_replyWaits.find({link, source.endpoint});
     if (wait == m_replyWaits.end() && !source.endpoint.isEmpty())
         wait = m_replyWaits.find({link, {}});
-    if (wait == m_replyWaits.end() || !wait->target.isCurrent() || wait->match != CommandEncoder::ReplyMatch::Pending)
+    if (wait == m_replyWaits.end() || wait->expectation.canMode || !wait->target.isCurrent() ||
+        wait->match != CommandEncoder::ReplyMatch::Pending)
         return;
 
     wait->buffer += bytes;
@@ -847,6 +864,43 @@ void RuntimeContext::onReplyBytes(const QByteArray &bytes, const DataSource &sou
     wait->match = wait->expectation.match(wait->buffer, encoding);
     if (wait->match != CommandEncoder::ReplyMatch::Pending && wait->timer->isActive())
         finishReplyWait(wait);
+}
+
+void RuntimeContext::onReplyCanFrame(const CanFrame &frame, const DataSource &source)
+{
+    if (m_replyWaits.isEmpty() || frame.rtr || frame.error)
+        return;
+    auto *link = qobject_cast<CanLink *>(m_hub->sourceLink(source));
+    if (!link || link->isTransportWireFrame(frame))
+        return;
+    auto wait = m_replyWaits.find({link, {}});
+    if (wait == m_replyWaits.end() || !wait->expectation.canMode || !wait->target.isCurrent() ||
+        wait->match != CommandEncoder::ReplyMatch::Pending)
+        return;
+
+    const CanId id{frame.id, frame.extended};
+    if (const auto &expected = wait->expectation.replyCanId) {
+        const bool matchesJ1939 = frame.tpPackets && link->settings().isJ1939Tp() &&
+            id.extended && expected->extended && J1939::nonPriorityKey(id.id) == J1939::nonPriorityKey(expected->id);
+        if (id != *expected && !matchesJ1939)
+            return;
+    } else if (wait->sentCanId) {
+        // A functional pairing may cover a range of IDs. Match it without expanding the range.
+        const auto pairMatch = link->matchesIsoTpReplyId(*wait->sentCanId, id);
+        const bool loopbackEcho = link->settings().adapter == CanAdapter::Virtual && id == *wait->sentCanId;
+        if (!pairMatch.value_or(!loopbackEcho))
+            return;
+    }
+
+    bool pending78 = false;
+    wait->match = wait->expectation.matchCanPayload(frame.data, &pending78);
+    if (pending78) {
+        wait->udsExtended = true;
+        if (wait->timer->isActive())
+            wait->timer->start(std::max(wait->expectation.timeoutMs, 5000));
+    } else if (wait->match != CommandEncoder::ReplyMatch::Pending && wait->timer->isActive()) {
+        finishReplyWait(wait);
+    }
 }
 
 void RuntimeContext::finishReplyWait(ReplyWaits::iterator wait)
@@ -1064,7 +1118,7 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
             return;
         for (const size_t index : *it) {
             const auto &binding = m_bindings[index];
-            if (!binding.route().accepts(source))
+            if (!binding.route().accepts(source) || !binding.matchesCanPrefix(frame))
                 continue;
             const auto value = binding.extractFromCan(frame);
             if (value.isValid() || (!binding.projectPoint.isEmpty() && !frame.rtr && !frame.error))
@@ -1072,7 +1126,7 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
         }
     };
     applyBitBindings({frame.id, frame.extended});
-    if (frame.extended && frame.tpPackets > 0) {
+    if (frame.extended && !frame.isoTp && frame.tpPackets > 0) {
         const quint32 key = J1939::nonPriorityKey(frame.id);
         for (quint32 priority = 0; priority < 8; ++priority) {
             const quint32 id = key | (priority << 26);
@@ -1083,6 +1137,7 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
     if (!message.isEmpty())
         applyMessage(message, source);
     m_data->evaluate();
+    onReplyCanFrame(frame, source);
 }
 
 void RuntimeContext::push(const BindingEntry &binding, const QVariant &raw, const DataSource &source)

@@ -990,16 +990,16 @@ void RealtimeChartWidget::onAttached()
         }
     }));
     live(connect(hub, &CommHub::canFrames, this, [this](CanLink *, const QList<CanFrame> &frames, bool sent, const DataSource &source) {
-        // Only what the bus brought in, as for a control's CAN信号 binding.
         if (!m_hasCanCurves || sent || !context()->isActive()) {
             return;
         }
         for (const CanFrame &frame : frames) {
+            if (frame.isoTp && !frame.tpPackets)
+                continue;
             for (size_t i = 0; i < m_curves.size(); ++i) {
                 const auto &binding = m_curves[i].binding;
-                if (!binding || binding->parseMode != ParseMode::CanSignal || !binding->route().accepts(source)) {
+                if (!binding || binding->parseMode != ParseMode::CanSignal || !binding->route().accepts(source))
                     continue;
-                }
                 receiveCurve(int(i), binding->extractFromCan(frame), source);
             }
         }
@@ -2156,7 +2156,7 @@ void DataSendCardWidget::sendInput()
         return;
     m_sendingFields = false;
     const QJsonObject props = inputProperties();
-    const auto encode = [this, props] { return ManualCommand::encode(props, m_input->text(), frameTemplates()); };
+    const auto encode = [this, props] { return ManualCommand::encode(props, m_input->text(), frameTemplates(), true); };
     const int interval = CommandEncoder::periodicSendInterval(props);
     std::function<void()> onSent;
     if (interval == 0)

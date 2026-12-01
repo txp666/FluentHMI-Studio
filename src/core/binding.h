@@ -66,6 +66,7 @@ inline QStringList options() { return {Intel, MotorolaMsb, MotorolaLsb}; }
 
 // The bit layout of a raw CAN binding, independently of whether its CAN ID has been set.
 std::optional<CanSignalDef> canBitField(const QJsonObject &binding, QString *error = nullptr);
+std::optional<QByteArray> canBindingPrefix(const QJsonObject &binding, QString *error = nullptr);
 
 // Why a CAN信号 binding (the widget's "binding" object) reads nothing: its ID does not parse, its byte order is
 // unknown, or its signal does not fit a frame. Empty when it is fine.
@@ -156,6 +157,7 @@ class BindingEntry
     // frame. A Motorola LSB start is already turned into the DBC (MSB) one.
     CanId canId;
     CanSignalDef canSignal;
+    QByteArray canPrefix;
 
     // Which feed a binding reads: parsed messages, the bytes of a byte link, or CAN frames (extractFromCan).
     bool usesParsedData() const
@@ -173,6 +175,7 @@ class BindingEntry
     // A CAN信号 binding's physical value (raw × factor + offset) in a received frame; invalid for another ID, a
     // remote or error frame, or data too short for the signal.
     bool matchesCanId(const CanFrame &frame) const;
+    bool matchesCanPrefix(const CanFrame &frame) const { return canPrefix.isEmpty() || frame.data.startsWith(canPrefix); }
     QVariant extractFromCan(const CanFrame &frame) const;
     void resetStream();
     void resetStream(quint64 stream);

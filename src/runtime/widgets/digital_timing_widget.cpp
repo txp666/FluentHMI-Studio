@@ -674,7 +674,8 @@ void DigitalTimingChartWidget::bindChannels()
                     if (!set || !set->definesSignal(id, binding.key))
                         continue;
                 }
-            } else if (binding.parseMode == ParseMode::CanSignal && binding.matchesCanId(frame)) {
+            } else if (binding.parseMode == ParseMode::CanSignal && binding.matchesCanId(frame) &&
+                       binding.matchesCanPrefix(frame)) {
                 raw = binding.extractFromCan(frame);
             } else {
                 continue;

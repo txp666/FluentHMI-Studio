@@ -19,6 +19,7 @@ class QTimer;
 
 namespace fhmi {
 
+class IsoTpTransport;
 class J1939Transport;
 
 // One CAN channel as a link. Received frames that pass the card's filter are shown as text lines (rawReceived),
@@ -89,6 +90,10 @@ class CanLink : public Link
 
     // What the link decodes with while connected; null before.
     std::shared_ptr<const CanSignalSet> signalSet() const { return m_signals; }
+    const CanSettings &settings() const { return m_settings; }
+    bool isTransportWireFrame(const CanFrame &frame) const;
+    QList<CanId> expectedIsoTpReplyIds(const CanId &txId) const;
+    std::optional<bool> matchesIsoTpReplyId(const CanId &txId, const CanId &replyId) const;
     quint64 receivedCount() const { return m_received; }
     quint64 sentCount() const { return m_sent; }
     CanBusState busState() const { return m_state; }
@@ -168,7 +173,8 @@ class CanLink : public Link
     std::shared_ptr<const CanSignalSet> m_signals;
     CanFilter m_filter;
     CanSettings m_settings;
-    J1939Transport *m_transport;
+    J1939Transport *m_j1939Transport;
+    IsoTpTransport *m_isoTpTransport;
     QHash<quint64, Entry> m_table; // by CanId::key()
     CanInitialState m_initialState;
     qsizetype m_waiting = 0;

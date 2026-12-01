@@ -1,7 +1,6 @@
 #include "core/can_frame.h"
 
 #include "core/hex_utils.h"
-#include "core/j1939.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QRegularExpression>
@@ -200,6 +199,12 @@ std::optional<CanFrame> parseSendText(const QString &text, QString *error, bool 
     CanFrame frame;
     frame.id = id->id;
     frame.extended = id->extended;
+    const auto transportTooLong = [error, allowTransport](qsizetype size) {
+        if (!allowTransport || size <= MaxSignalBytes)
+            return false;
+        fail(error, QCoreApplication::translate("fhmi", "CAN 多帧输入最多 4096 字节"));
+        return true;
+    };
     QStringView rest = QStringView(input).mid(hash + 1);
     if (rest.startsWith(u'#')) {
         // ##<flags><data>: one hex nibble of flags, then the payload.
@@ -214,11 +219,13 @@ std::optional<CanFrame> parseSendText(const QString &text, QString *error, bool 
         frame.fd = true;
         frame.brs = flags & 0x1;
         frame.data = *data;
-        if (frame.data.size() > 64) {
+        if (transportTooLong(frame.data.size()))
+            return std::nullopt;
+        if (!allowTransport && frame.data.size() > 64) {
             fail(error, QCoreApplication::translate("fhmi", "CAN FD 数据最多 64 字节"));
             return std::nullopt;
         }
-        if (padFd)
+        if (padFd && frame.data.size() <= 64)
             padFdPayload(frame.data);
         return frame;
     }
@@ -238,10 +245,8 @@ std::optional<CanFrame> parseSendText(const QString &text, QString *error, bool 
     if (!data) {
         return invalid();
     }
-    if (allowTransport && data->size() > J1939::MaxTpBytes) {
-        fail(error, QCoreApplication::translate("fhmi", "J1939 / GB/T 27930 多帧报文最大支持 1785 字节"));
+    if (transportTooLong(data->size()))
         return std::nullopt;
-    }
     if (!allowTransport && data->size() > 8) {
         fail(error, QCoreApplication::translate("fhmi", "CAN 数据最多 8 字节，CAN FD 请用 ID##标志数据"));
         return std::nullopt;
@@ -283,8 +288,8 @@ FrameSample parseFrameSample(const QString &text)
             declaredSize = match.capturedView(3).toInt();
         }
         const auto bytes = sendData(match.hasMatch() ? match.capturedView(4) : QStringView(input));
-        if (!bytes || bytes->size() > J1939::MaxTpBytes) {
-            sample.error = tr("请输入完整的 HEX 字节，最多 1785 字节");
+        if (!bytes || bytes->size() > MaxSignalBytes) {
+            sample.error = tr("请输入完整的 HEX 字节，最多 4096 字节");
             return sample;
         }
         sample.bytes = *bytes;
@@ -296,10 +301,10 @@ FrameSample parseFrameSample(const QString &text)
         sample.error = tr("样例报文的字节数与标记不符");
     else if (sample.id && !sample.fd && !tp && length > 8 && length <= 64)
         sample.error = tr("CAN 数据最多 8 字节，CAN FD 请用 ID##标志数据");
-    else if (sample.fd && length > 64)
-        sample.error = tr("CAN FD 数据最多 64 字节");
-    else if (sample.fd && !isValidFdLength(int(length)))
+    else if (sample.fd && !tp && length <= 64 && !isValidFdLength(int(length)))
         sample.error = tr("CAN FD 样例长度应为 0–8、12、16、20、24、32、48 或 64 字节");
+    else if (sample.fd && !tp && declaredSize >= 0 && length > 64)
+        sample.error = tr("CAN FD 数据最多 64 字节");
     return sample;
 }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/can_frame.h"
+
 #include <QtCore/QHash>
 #include <QtCore/QSet>
 #include <QtCore/QStringList>
@@ -11,10 +13,11 @@ namespace fhmi::CanTransportMode {
 inline const QString Off = QStringLiteral("关闭"); // i18n: value
 inline const QString J1939 = QStringLiteral("J1939");
 inline const QString Gb27930 = QStringLiteral("GB/T 27930");
+inline const QString IsoTp = QStringLiteral("ISO-TP");
 
-inline QStringList options() { return {Off, J1939, Gb27930}; }
-inline bool enabled(const QString &mode) { return mode == J1939 || mode == Gb27930; }
-inline int defaultIntervalMs(const QString &mode) { return mode == Gb27930 ? 10 : 50; }
+inline QStringList options() { return {Off, J1939, Gb27930, IsoTp}; }
+inline bool enabled(const QString &mode) { return mode == J1939 || mode == Gb27930 || mode == IsoTp; }
+inline int defaultIntervalMs(const QString &mode) { return mode == Gb27930 ? 10 : mode == IsoTp ? 0 : 50; }
 
 } // namespace fhmi::CanTransportMode
 
@@ -36,7 +39,7 @@ constexpr quint8 CmAbort = 0xFF;
 constexpr int MinTpBytes = 9;
 constexpr int MaxTpPackets = 255;
 constexpr int MaxTpBytes = MaxTpPackets * 7;
-constexpr int MaxSignalBit = MaxTpBytes * 8 - 1;
+constexpr int MaxSignalBit = Can::MaxSignalBit;
 
 struct Identifier
 {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/can_frame.h"
+#include "core/isotp.h"
 #include "core/j1939.h"
 
 #include <QtCore/QList>
@@ -61,10 +62,16 @@ struct CanSettings
     int txInitialMaxAgeMs = 2000;
     bool standardZlgTiming = false; // classic ZLG vendor presets instead of computed sample point
     QString transport; // CanTransportMode; empty also disables TP
-    QString localAddress; // empty for passive receive reassembly
-    int tpIntervalMs = 50;
+    QString localAddress;
+    std::optional<int> tpIntervalMs;
+    QString isoTpPairs = IsoTp::DefaultPairs;
+    QString isoTpRole = IsoTpRole::Tester;
+    QString isoTpPadding = IsoTpPadding::PadCC;
 
     bool transportEnabled() const { return CanTransportMode::enabled(transport); }
+    bool isIsoTp() const { return transport == CanTransportMode::IsoTp; }
+    bool isJ1939Tp() const { return transport == CanTransportMode::J1939 || transport == CanTransportMode::Gb27930; }
+    int effectiveTpIntervalMs() const { return tpIntervalMs.value_or(CanTransportMode::defaultIntervalMs(transport)); }
 };
 
 // A channel the card offers for an adapter: the value stored in CanSettings::channel, and what the user sees.

@@ -11,6 +11,7 @@
 #include "core/command_encoder.h"
 #include "core/data_source.h"
 #include "core/frame_templates.h"
+#include "core/isotp.h"
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
 #include "core/widget_meta.h"
@@ -187,7 +188,14 @@ bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, con
             QString problem;
             if (!address.isUndefined() && !address.isString())
                 return fail(error, QCoreApplication::translate("fhmi", "本地节点地址必须是十六进制文本"));
-            J1939::parseNodeAddress(address.toString(), &problem);
+            const auto localAddress = J1939::parseNodeAddress(address.toString(), &problem);
+            if (problem.isEmpty() && properties.value(QStringLiteral("canTransport")).toString() == CanTransportMode::IsoTp) {
+                const auto pairs = properties.value(QStringLiteral("canIsoTpPairs")).toString(IsoTp::DefaultPairs);
+                if (const auto rules = IsoTp::Rules::parse(pairs, &problem))
+                    problem = rules->configurationProblem(
+                        properties.value(QStringLiteral("canIsoTpRole")).toString(IsoTpRole::Tester), localAddress,
+                        properties.value(QStringLiteral("listenOnly")).toBool());
+            }
             if (!problem.isEmpty())
                 return fail(error, id.toString() + QStringLiteral(" · ") + problem);
         }
@@ -256,16 +264,24 @@ bool usesModbusBitWrite(const QString &type, const QJsonObject &props)
            CommandEncoder::modbusBit(props) != CommandEncoder::WholeRegister;
 }
 
-bool usesV14Features(const QJsonArray &widgets)
+bool hasCanPrefix(const QJsonObject &binding)
 {
+    return !binding.value(QStringLiteral("canPrefix")).toString().trimmed().isEmpty();
+}
+
+bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
+{
+    for (const auto &point : logic.value(QStringLiteral("points")).toArray())
+        if (hasCanPrefix(point.toObject().value(QStringLiteral("binding")).toObject()))
+            return true;
     return !visitWidgets(widgets, [](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
         const auto usesExtendedCanBits = [](const QJsonObject &binding) {
-            return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::CanSignal &&
+            return hasCanPrefix(binding) || (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::CanSignal &&
                    (binding.value(QStringLiteral("canStartBit")).toInt() > 511 ||
                     binding.value(QStringLiteral("canBitLength")).toInt() > 64 ||
-                    !binding.value(QStringLiteral("canValueType")).toString().isEmpty());
+                    !binding.value(QStringLiteral("canValueType")).toString().isEmpty()));
         };
         const QString transport = props.value(QStringLiteral("canTransport")).toString();
         if ((type == u"CanConfigCard" && !transport.isEmpty() && transport != CanTransportMode::Off) ||
@@ -279,6 +295,7 @@ bool usesV14Features(const QJsonArray &widgets)
         return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
                props.value(QStringLiteral("enumTable")).toString().isEmpty() &&
                !props.value(QStringLiteral("waitForReply")).toBool() &&
+               props.value(QStringLiteral("replyCanId")).toString().trimmed().isEmpty() &&
                !(type == u"LEDIndicator" && usesMultiStateLed(props)) &&
                !(type == u"TcpConfigCard" && !props.value(QStringLiteral("tcpTargets")).toArray().isEmpty());
     });
@@ -741,7 +758,7 @@ Project::Project()
 QString Project::formatVersion(const QJsonArray &widgets, const QJsonObject &logic, const QJsonObject &frameTemplates,
                                const QJsonObject &enumTables)
 {
-    if (!enumTables.isEmpty() || usesV14Features(widgets))
+    if (!enumTables.isEmpty() || usesV14Features(widgets, logic))
         return QString::fromLatin1(FormatVersion);
     if (!frameTemplates.isEmpty() || !logic.isEmpty() || usesV13Features(widgets) ||
         hasNewCanConfiguration(widgets) || usesStructuredRows(widgets))
@@ -945,7 +962,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     const auto tables = tablesValue.toObject();
     if (!tablesValue.isUndefined() && !tablesValue.isObject())
         return fail(error, QCoreApplication::translate("fhmi", "工程枚举表必须是对象"));
-    if ((!tables.isEmpty() || usesV14Features(widgets)) && version != QLatin1String("1.4"))
+    if ((!tables.isEmpty() || usesV14Features(widgets, logic.toObject())) && version != QLatin1String("1.4"))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.4 格式"));
     for (auto it = tables.begin(); it != tables.end(); ++it) {
         if (it.key().isEmpty() || it.key() != it.key().trimmed() || !it.value().isString())
@@ -978,10 +995,18 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         widgets = migrateLegacyInputIds(widgets, inputWidgets, pointNames);
     }
     QJsonArray withPoints = widgets;
+    const auto checkCanPrefix = [error](const QJsonObject &binding, const QString &location) {
+        QString problem;
+        return binding.value(QStringLiteral("parseMode")).toString() != ParseMode::CanSignal ||
+               canBindingPrefix(binding, &problem).has_value() ||
+               fail(error, location + QStringLiteral(" · ") + problem);
+    };
     for (const auto &p : logic.toObject().value(QStringLiteral("points")).toArray()) {
         const auto point = p.toObject();
         if (!isProjectParameter(point) && point.value(QStringLiteral("expression")).toString().trimmed().isEmpty()) {
             const auto binding = point.value(QStringLiteral("binding")).toObject();
+            if (!checkCanPrefix(binding, point.value(QStringLiteral("name")).toString()))
+                return false;
             if (checkUniqueRoutes && !allowExternalReferences) {
                 const auto problem = dataPointSourceProblem(binding, widgets, parser, ModbusParserChoice::OnConnect);
                 if (!problem.isEmpty())
@@ -1000,6 +1025,12 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     if (!visitWidgets(widgets, [&](const QJsonObject &widget) {
             const auto props = widget.value(QStringLiteral("properties")).toObject();
             const auto type = widget.value(QStringLiteral("type")).toString();
+            const QString widgetId = widget.value(QStringLiteral("id")).toString();
+            if (props.value(QStringLiteral("commandMode")).toString() == u"CAN" && CommandEncoder::waitsForReply(props)) {
+                QString problem;
+                if (!CommandEncoder::replyExpectation(props, &problem))
+                    return fail(error, widgetId + QStringLiteral(" · ") + problem);
+            }
             if (type == u"TcpConfigCard") {
                 QString problem;
                 parseTcpTargets(props.value(QStringLiteral("tcpTargets")), &problem);
@@ -1040,8 +1071,9 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
                   props.value(QStringLiteral("chargeLow")).toDouble(20) <=
                       props.value(QStringLiteral("chargeWarning")).toDouble(40)))
                 return fail(error, QCoreApplication::translate("fhmi", "电量阈值必须满足 0 ≤ 低电量 ≤ 预警 ≤ 100"));
-            const QString widgetId = widget.value(QStringLiteral("id")).toString();
             const auto checkPoint = [&](const QJsonObject &binding, int curve = -1) {
+                if (!checkCanPrefix(binding, widgetId))
+                    return false;
                 const QString key = binding.value(QStringLiteral("key")).toString();
                 if (binding.value(QStringLiteral("parseMode")).toString() != ParseMode::DataPoint || key.isEmpty() ||
                     pointNames.contains(key) || allowExternalReferences)

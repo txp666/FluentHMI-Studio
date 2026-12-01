@@ -214,6 +214,7 @@ const QSet<QString> &modeFields()
 }
 
 const QStringList replyFields{QStringLiteral("waitForReply"), QStringLiteral("replyTimeoutMs"),
+                              QStringLiteral("replyCanId"),
                               QStringLiteral("replySuccess"), QStringLiteral("replyFailure"),
                               QStringLiteral("replySuccessText"), QStringLiteral("replyFailureText")};
 
@@ -376,7 +377,15 @@ CanNames canNames(const Project *project, const QJsonArray &widgets, const QStri
             names.keys += set->signalKeys();
             names.messages += set->messageNames();
         }
-        names.sources.append({id, std::move(set), error, card.value(QStringLiteral("canTxInitialState")).toString()});
+        const auto transport = card.value(QStringLiteral("canTransport")).toString();
+        std::optional<IsoTp::Rules> isoTpRules;
+        if (transport == CanTransportMode::IsoTp) {
+            isoTpRules = IsoTp::Rules::parse(card.value(QStringLiteral("canIsoTpPairs")).toString(IsoTp::DefaultPairs), &error);
+            if (!isoTpRules)
+                set.reset();
+        }
+        names.sources.append({id, std::move(set), error, card.value(QStringLiteral("canTxInitialState")).toString(),
+                              transport, std::move(isoTpRules)});
         return true;
     });
     names.keys.removeDuplicates();
@@ -535,6 +544,7 @@ const QHash<QString, QString> &curveFields()
         {QStringLiteral("curveMbSlaveFilter"), QStringLiteral("mbSlaveFilter")},
         {QStringLiteral("curveMbArea"), QStringLiteral("mbArea")},
         {QStringLiteral("curveCanId"), QStringLiteral("canId")},
+        {QStringLiteral("curveCanPrefix"), QStringLiteral("canPrefix")},
         {QStringLiteral("curveCanStartBit"), QStringLiteral("canStartBit")},
         {QStringLiteral("curveCanBitLength"), QStringLiteral("canBitLength")},
         {QStringLiteral("curveCanByteOrder"), QStringLiteral("canByteOrder")},
@@ -2240,14 +2250,12 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         edit->clear();
     }
     m_item->setPropertyValue(key, value);
-    if (name == u"canTransport" && value.toString() != previousTpMode && CanTransportMode::enabled(value.toString())) {
+    if (name == u"canTransport" && value.toString() != previousTpMode) {
         const QString intervalKey = QStringLiteral("canTpIntervalMs");
         const int oldDefault = CanTransportMode::defaultIntervalMs(previousTpMode);
         const int interval = m_item->properties().value(intervalKey).toInt(oldDefault);
         const int newDefault = CanTransportMode::defaultIntervalMs(value.toString());
-        const QString alternate = value.toString() == CanTransportMode::Gb27930 ? CanTransportMode::J1939
-                                                                                : CanTransportMode::Gb27930;
-        if (interval == CanTransportMode::defaultIntervalMs(alternate)) {
+        if (interval == oldDefault) {
             m_item->setPropertyValue(intervalKey, newDefault);
             if (auto *spin = qobject_cast<QSpinBox *>(m_rows.value(intervalKey).second)) {
                 const QSignalBlocker blocked(spin);
@@ -3252,6 +3260,9 @@ void PropertyEditor::updateCanBindingRow(const QJsonObject &binding, bool curve)
                                   .arg(binding.value(QStringLiteral("canBitLength")).toInt());
             text = QStringLiteral("%1 · %2 · %3").arg(address ? Can::idText(*address) : id, span,
                 binding.value(QStringLiteral("canByteOrder")).toString(CanByteOrder::Intel));
+            const auto prefix = binding.value(QStringLiteral("canPrefix")).toString().trimmed();
+            if (!prefix.isEmpty())
+                text += u'\n' + tr("匹配前缀(HEX)") + u' ' + prefix;
         }
     }
     summary->setText(text);
@@ -3941,14 +3952,19 @@ void PropertyEditor::updateVisibility()
         const bool sends = widgetSendsCommands(meta.typeName, props);
         const bool canWaitReply = sends && CommandEncoder::supportsReplyWait(props);
         const bool waitsReply = canWaitReply && m_item->propertyValue(QStringLiteral("waitForReply")).toBool();
+        const bool canReply = mode == u"CAN";
         for (const QString &field : replyFields)
-            setRowVisible(field, field == QLatin1String("waitForReply") ? canWaitReply : waitsReply);
+            setRowVisible(field, field == u"waitForReply" ? canWaitReply : waitsReply && (field != u"replyCanId" || canReply));
+        if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(QStringLiteral("replyCanId")).second))
+            edit->setPlaceholderText(tr("如 7E8"));
         const bool hexReply = mode == QLatin1String("HEX");
         if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(QStringLiteral("replySuccess")).second))
-            edit->setPlaceholderText(hexReply ? tr("如 AA 55 00，留空则收到任意回复即成功")
+            edit->setPlaceholderText(canReply ? tr("如 62 F1 90")
+                                              : hexReply ? tr("如 AA 55 00，留空则收到任意回复即成功")
                                               : tr("如 OK，留空则收到任意回复即成功"));
         if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(QStringLiteral("replyFailure")).second))
-            edit->setPlaceholderText(hexReply ? tr("如 AA 55 FF，留空则不判定失败") : tr("如 ERR，留空则不判定失败"));
+            edit->setPlaceholderText(canReply ? tr("如 7F 22") : hexReply ? tr("如 AA 55 FF，留空则不判定失败")
+                                                                         : tr("如 ERR，留空则不判定失败"));
         setRowVisible(QStringLiteral("canWriteSignal"), sends && mode == u"CAN");
         const bool linked = sends && !writePoint.isEmpty();
         const auto widgets = m_project && (linked || (sends && !pointKey.isEmpty() && m_rows.contains(QStringLiteral("writeDevicePoint"))))
@@ -4134,7 +4150,12 @@ void PropertyEditor::updateVisibility()
         setRowVisible(QStringLiteral("autoSaveDirectory"), m_item->propertyValue(QStringLiteral("autoSave")).toBool());
     }
     if (meta.typeName == QLatin1String("CanConfigCard")) {
-        const bool tp = CanTransportMode::enabled(m_item->propertyValue(QStringLiteral("canTransport")).toString());
+        const auto mode = m_item->propertyValue(QStringLiteral("canTransport")).toString();
+        const bool tp = CanTransportMode::enabled(mode);
+        const bool isoTp = mode == CanTransportMode::IsoTp;
+        for (const auto &key : {QStringLiteral("canIsoTpPairs"), QStringLiteral("canIsoTpRole"),
+                                QStringLiteral("canIsoTpPadding")})
+            setRowVisible(key, isoTp);
         setRowVisible(QStringLiteral("canLocalAddress"), tp);
         setRowVisible(QStringLiteral("canTpIntervalMs"), tp);
         setRowVisible(QStringLiteral("canTxInitialMaxAge"),

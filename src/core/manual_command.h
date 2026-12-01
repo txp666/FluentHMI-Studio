@@ -2,7 +2,6 @@
 
 #include "core/command_encoder.h"
 #include "core/frame_templates.h"
-#include "core/j1939.h"
 
 #include <QtCore/QCoreApplication>
 
@@ -26,7 +25,8 @@ inline QStringList newlines()
     return {QStringLiteral("无"), QStringLiteral("\\r\\n"), QStringLiteral("\\n"), QStringLiteral("\\r")}; // i18n: value
 }
 
-inline CommandResult encode(const QJsonObject &props, const QString &input, const QJsonObject &frameTemplates = {})
+inline CommandResult encode(const QJsonObject &props, const QString &input, const QJsonObject &frameTemplates = {},
+                            bool deferCanPadding = false)
 {
     const QString value = input.trimmed();
     if (value.isEmpty())
@@ -38,18 +38,20 @@ inline CommandResult encode(const QJsonObject &props, const QString &input, cons
         QString error;
         QString framingNotice;
         const auto settings = FrameTemplates::sendSettings(frameTemplates, props);
-        auto frame = fhmi::Can::parseSendText(value, &error, !settings, true);
+        auto frame = fhmi::Can::parseSendText(value, &error, false, true);
         if (!frame)
             return CommandResult::failure(error);
         if (settings && !frame->rtr) {
             auto payload = FrameTemplates::buildSendFrame(frame->data, *settings, &error);
             if (!payload)
                 return CommandResult::failure(error);
-            if (frame->fd ? !fhmi::Can::padFdPayload(*payload) : payload->size() > J1939::MaxTpBytes)
+            if (payload->size() > fhmi::Can::MaxSignalBytes)
                 return CommandResult::failure(QCoreApplication::translate("fhmi", "发送数据超出 CAN 帧的载荷上限"));
             framingNotice = FrameTemplates::sendMatchNotice(*payload, *settings);
             frame->data = std::move(*payload);
         }
+        if (frame->fd && !deferCanPadding && frame->data.size() <= 64)
+            fhmi::Can::padFdPayload(frame->data);
         EncodedCommand command;
         command.kind = EncodedCommand::Kind::CanFrame;
         command.frame = *frame;

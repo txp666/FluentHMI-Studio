@@ -76,6 +76,52 @@ class TestBinding : public QObject
         QCOMPARE(entry.chartSample(12.5), std::optional<double>(42.0));
     }
 
+    void canPrefixDisambiguatesDidsOnTheSameId()
+    {
+        QJsonObject props{{"parseMode", ParseMode::CanSignal}, {"canId", "7E8"}, {"canStartBit", 24},
+                          {"canPrefix", "62 F1 90"}, {"canBitLength", 136}, {"canValueType", "ASCII"}};
+        const auto vin = BindingEntry::fromWidget(widget("Label", props));
+        QVERIFY(vin);
+        QCOMPARE(vin->canPrefix, QByteArray::fromHex("62F190"));
+        const QJsonObject chart{{"_curve_0_parseMode", ParseMode::CanSignal}, {"_curve_0_canId", "7E8"},
+                                {"_curve_0_canPrefix", "620100"}, {"_curve_0_canStartBit", 24},
+                                {"_curve_0_canBitLength", 16}};
+        const auto voltage = BindingEntry::fromWidget(widget("RealtimeChart", chartCurveBinding(chart, 0)));
+        QVERIFY(voltage);
+        CanFrame response;
+        response.id = 0x7E8;
+        response.tpPackets = 3;
+        response.isoTp = true;
+        response.data = QByteArray::fromHex("62F190") + "LSVAA4187N2123456";
+        QCOMPARE(vin->extractFromCan(response).toString(), QStringLiteral("LSVAA4187N2123456"));
+        QVERIFY(!voltage->extractFromCan(response).isValid());
+        response.tpPackets = 1;
+        response.data = QByteArray::fromHex("6201003412");
+        QCOMPARE(voltage->extractFromCan(response).toInt(), 0x1234);
+        QVERIFY(!vin->extractFromCan(response).isValid());
+        response.tpPackets = 0;
+        QVERIFY(!voltage->extractFromCan(response).isValid()); // ISO-TP wire frames aren't binding samples.
+
+        for (const auto &invalid : {QStringLiteral("62 G1"), QStringLiteral("620"), QString(34, u'A')}) {
+            props.insert("canPrefix", invalid);
+            const auto problem = canSignalProblem(props);
+            QVERIFY(problem.contains("HEX") && problem.contains("16"));
+            QVERIFY(!BindingEntry::fromWidget(widget("Label", props)));
+        }
+        props.insert("canPrefix", "");
+        props.insert("canId", "18DAF1F4");
+        const auto extended = BindingEntry::fromWidget(widget("Label", props));
+        QVERIFY(extended);
+        response.extended = true;
+        response.tpPackets = 3;
+        response.id = 0x18DAF1F4;
+        QVERIFY(extended->matchesCanId(response));
+        response.id = 0x1CDAF1F4;
+        QVERIFY(!extended->matchesCanId(response)); // ISO-TP bit bindings match the full ID.
+        response.isoTp = false;
+        QVERIFY(extended->matchesCanId(response)); // Preserve J1939 transport matching.
+    }
+
     void chartCurveExpressions()
     {
         QJsonObject props{{"_curve_0_key", "temperature"},

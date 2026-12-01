@@ -2,6 +2,7 @@
 
 #include "core/can_signal.h"
 #include "core/command_encoder.h"
+#include "core/isotp.h"
 
 #include <QtCore/QMap>
 
@@ -19,6 +20,8 @@ struct CanPreviewSource
     std::optional<CanSignalSet> signalSet;
     QString error;
     QString initialState = {};
+    QString transport = {};
+    std::optional<IsoTp::Rules> isoTpRules = {};
 };
 
 struct BinaryFrameExample
