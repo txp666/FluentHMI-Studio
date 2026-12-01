@@ -30,6 +30,7 @@
 #include "runtime/app_dialog.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/field_help.h"
+#include "runtime/can_channels_view.h"
 #include "runtime/receive_frame_preview.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/data_widgets.h"
@@ -353,50 +354,38 @@ bool hasCanCard(const QJsonArray &widgets)
     });
 }
 
-CanNames canNames(const Project *project, const QJsonArray &widgets, const QString &connectionId)
+CanNames canNames(const Project *project, const QJsonArray &widgets, const DataRoute &route)
 {
     CanNames names;
-    if (!project) {
-        return names;
-    }
-    const DataRoute route{connectionId, {}};
-    visitWidgets(widgets, [&](const QJsonObject &widget) {
-        const QString id = widget.value(QStringLiteral("id")).toString();
-        if (!supportsRouteTransport(widget.value(QStringLiteral("type")).toString(), RouteTransport::Can) ||
-            !route.acceptsConnection(id))
-            return true;
-        const auto card = widget.value(QStringLiteral("properties")).toObject();
+    for (const auto &source : designerCanSources(widgets, route)) {
+        const auto &card = source.properties;
         QString error;
         const auto dbc = designerCanDatabase(project, card.value(QStringLiteral("dbcFile")).toString(), &error);
-        if (!error.isEmpty()) {
-            names.sources.append({id, std::nullopt, error});
-            return true;
-        }
-        auto set = CanSignalSet::build(dbc, card.value(QStringLiteral("canSignals")).toString(), &error);
+        auto set = error.isEmpty() ? CanSignalSet::build(dbc, card.value(QStringLiteral("canSignals")).toString(), &error)
+                                   : std::nullopt;
         if (set) {
             names.keys += set->signalKeys();
             names.messages += set->messageNames();
         }
         const auto transport = card.value(QStringLiteral("canTransport")).toString();
         std::optional<IsoTp::Rules> isoTpRules;
-        if (transport == CanTransportMode::IsoTp) {
+        if (set && transport == CanTransportMode::IsoTp) {
             isoTpRules = IsoTp::Rules::parse(card.value(QStringLiteral("canIsoTpPairs")).toString(IsoTp::DefaultPairs), &error);
             if (!isoTpRules)
                 set.reset();
         }
-        names.sources.append({id, std::move(set), error, card.value(QStringLiteral("canTxInitialState")).toString(),
-                              transport, std::move(isoTpRules)});
-        return true;
-    });
+        names.sources.append({source.route.connectionId, std::move(set), error,
+                              card.value(QStringLiteral("canTxInitialState")).toString(), transport, std::move(isoTpRules),
+                              source.route.endpoint, card.value(QStringLiteral("canFd")).toBool()});
+    }
     names.keys.removeDuplicates();
     names.messages.removeDuplicates();
     return names;
 }
 
-QStringList receivedFieldNames(const Project *project, const QJsonArray &widgets, const QString &connectionId, bool jsonPaths = false)
+QStringList receivedFieldNames(const Project *project, const QJsonArray &widgets, const DataRoute &route, bool jsonPaths = false)
 {
-    auto names = jsonPaths ? QStringList{} : canNames(project, widgets, connectionId).keys;
-    const DataRoute route{connectionId, {}};
+    auto names = jsonPaths ? QStringList{} : canNames(project, widgets, route).keys;
     const auto addText = [&](const Message &message) {
         for (const auto &field : textFieldValues(message))
             if (jsonPaths ? field.supportsJsonPath() : !field.nested)
@@ -443,8 +432,8 @@ QList<CanPreviewSource> commandCanSources(const Project *project, const QJsonArr
 {
     if (props.value(QStringLiteral("commandMode")).toString() != QLatin1String("CAN"))
         return {};
-    const QString target = props.value(QStringLiteral("commandTargetId")).toString();
-    return canNames(project, widgets, target == DataRoute::Broadcast ? QString() : target).sources;
+    return canNames(project, widgets, {props.value(QStringLiteral("commandTargetId")).toString(),
+                                       props.value(QStringLiteral("commandEndpoint")).toString()}).sources;
 }
 
 // What a canId stands for on the project's CAN cards, resolved as CanLink::prepare does. A message with signals
@@ -1008,7 +997,7 @@ void PropertyEditor::updateRouteEndpoint(const QString &connection, const QStrin
     const auto configureKey = endpoint + QStringLiteral("Configure");
     if (auto *configure = m_rows.value(configureKey).second) {
         configure->setProperty("preferredConnection", selectedValue(select));
-        setRowVisible(configureKey, m_project && !compatibility.isEmpty() &&
+        setRowVisible(configureKey, m_project && select->usesModbus() && !compatibility.isEmpty() &&
             !routeConnections(currentWidgets(m_project, m_scene), RouteTransport::Bytes).isEmpty());
     }
 }
@@ -2236,7 +2225,7 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
     const QString previousTpMode = name == u"canTransport" ? m_item->propertyValue(key).toString() : QString();
     const bool templateContextChanged = m_item->meta().prop(QStringLiteral("commandInputs")) &&
         (name == QLatin1String("commandInputs") || name == QLatin1String("commandMode") ||
-         name == QLatin1String("canId") || name == QLatin1String("commandTargetId"));
+         name == QLatin1String("canId") || name == QLatin1String("commandTargetId") || name == u"commandEndpoint");
     const auto previous = templateContextChanged ? m_item->properties() : QJsonObject{};
     const int curves = chartCurveCount(m_item->typeName(), m_item->properties());
     const QString endpoint = endpointProperty(name);
@@ -2263,14 +2252,14 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
             }
         }
     }
-    if ((name == QLatin1String("commandMode") || name == QLatin1String("canId") || name == QLatin1String("commandTargetId")) &&
+    if ((name == u"commandMode" || name == u"canId" || name == u"commandTargetId" || name == u"commandEndpoint") &&
         m_item->meta().prop(QStringLiteral("canId")) &&
         m_item->propertyValue(QStringLiteral("commandMode")).toString() == QLatin1String("CAN")) {
         const auto props = m_item->properties();
         if (CommandEncoder::usesFrameFields(props) || !props.value(FrameTemplates::SendValueField).toString().isEmpty()) {
-            const auto target = props.value(QStringLiteral("commandTargetId")).toString();
             const auto names = canNames(m_project, currentWidgets(m_project, m_scene),
-                                        target == DataRoute::Broadcast ? QString() : target);
+                                        {props.value(QStringLiteral("commandTargetId")).toString(),
+                                         props.value(QStringLiteral("commandEndpoint")).toString()});
             if (!canTargetKind(names, props.value(QStringLiteral("canId")).toString()).usesRawEncoding) {
                 if (props.contains(FrameTemplates::SendFieldsEnabled))
                     m_item->setPropertyValue(FrameTemplates::SendFieldsEnabled, false);
@@ -2627,10 +2616,11 @@ void PropertyEditor::buildItemProperties()
             addRow(form, {}, {}, save);
             connect(save, &QPushButton::clicked, this, [this] {
                 const auto source = m_item->widgetId();
-                if (const auto picked = chooseCanSignal(m_project, currentWidgets(m_project, m_scene), source, {},
+                if (const auto picked = chooseCanSignal(m_project, currentWidgets(m_project, m_scene), {source, {}}, {},
                                                         window(), true))
                     addDataPoint({{QStringLiteral("parseMode"), ParseMode::CanField},
                                   {QStringLiteral("sourceCardId"), picked->connectionId},
+                                  {QStringLiteral("sourceEndpoint"), picked->endpoint},
                                   {QStringLiteral("key"), picked->key}}, picked->name);
             });
         }
@@ -2646,7 +2636,8 @@ void PropertyEditor::buildItemProperties()
                 const QPointer<CanvasItem> item = m_item;
                 const auto props = item->properties();
                 const auto choice = chooseCanSignal(m_project, currentWidgets(m_project, m_scene),
-                    props.value(QStringLiteral("commandTargetId")).toString(), {}, window());
+                    {props.value(QStringLiteral("commandTargetId")).toString(),
+                     props.value(QStringLiteral("commandEndpoint")).toString()}, {}, window());
                 if (!choice || !item || item != m_item)
                     return;
                 if (item->typeName() == u"ToggleSwitch") {
@@ -2667,7 +2658,7 @@ void PropertyEditor::buildItemProperties()
                     item->setPropertyValue(QStringLiteral("offCommand"), off->text().trimmed());
                 }
                 item->setPropertyValue(QStringLiteral("commandTargetId"), choice->connectionId);
-                item->setPropertyValue(QStringLiteral("commandEndpoint"), QString());
+                item->setPropertyValue(QStringLiteral("commandEndpoint"), choice->endpoint);
                 item->setPropertyValue(QStringLiteral("canId"), choice->key.section(u'.', 0, -2));
                 item->setPropertyValue(QStringLiteral("commandTemplate"), choice->name + QStringLiteral("={value}"));
                 item->setPropertyValue(FrameTemplates::SendValueField, QString());
@@ -2770,8 +2761,7 @@ void PropertyEditor::showSendPreview()
                                              m_item->typeName(), ModbusParserChoice::OnConnect);
     const auto destination = effective ? previewCommandTarget(*effective, m_item->typeName(), project)
                                        : CommandTargetPreview{{}, {}, pointProblem, true};
-    const auto resolved = destination.route.isBroadcast() ? QString() : destination.route.connectionId;
-    const auto sources = mode == QLatin1String("CAN") ? canNames(m_project, widgets, resolved).sources
+    const auto sources = mode == QLatin1String("CAN") ? canNames(m_project, widgets, destination.route).sources
                                                      : QList<CanPreviewSource>{};
     const auto inputs = m_item->typeName() == QLatin1String("PushButton") &&
                         !CommandEncoder::commandInputIds(m_item->properties()).isEmpty()
@@ -3050,6 +3040,8 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
             edit->setObjectName(QStringLiteral("editFrameTemplate"));
             addRow(form, name, tr("发送配置"), edit, QStringLiteral("command.inputs"));
             connect(edit, &QPushButton::clicked, this, &PropertyEditor::editFrameTemplate);
+        } else if (name == u"canChannels") {
+            addCanChannelsRow(form, *def);
         } else if (!def->columns.isEmpty()) {
             const auto rows = itemValue(*def).toArray();
             auto *edit = new FluentQt::PushButton(tr("编辑（%1 项）").arg(rows.size()), m_content);
@@ -3068,10 +3060,11 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
                     const QPointer<CanvasItem> item = m_item;
                     const auto props = item->properties();
                     if (const auto frame = chooseCanMessage(m_project, currentWidgets(m_project, m_scene),
-                            props.value(QStringLiteral("commandTargetId")).toString(), line->text(), window());
+                            {props.value(QStringLiteral("commandTargetId")).toString(),
+                             props.value(QStringLiteral("commandEndpoint")).toString()}, line->text(), window());
                         frame && item && item == m_item) {
                         item->setPropertyValue(QStringLiteral("commandTargetId"), frame->connectionId);
-                        item->setPropertyValue(QStringLiteral("commandEndpoint"), QString());
+                        item->setPropertyValue(QStringLiteral("commandEndpoint"), frame->endpoint);
                         const QSignalBlocker blocker(line);
                         line->setText(frame->key);
                         commitProperty(QStringLiteral("canId"), frame->key);
@@ -3138,13 +3131,14 @@ void PropertyEditor::addCanBindingRow(QFormLayout *form, bool curve)
             const int count = chartCurveCount(item->typeName(), props);
             const int limit = isTimingChart(item->typeName()) ? MaxTimingChannels : MaxRealtimeCurves;
             QList<int> free;
-            QSet<QPair<QString, QString>> bound;
+            QMultiHash<QPair<QString, QString>, QString> bound;
             for (int i = 0; i < limit; ++i) {
                 const auto binding = chartCurveBinding(props, i);
                 const auto mode = binding.value(QStringLiteral("parseMode")).toString();
                 if (mode == ParseMode::CanField)
                     bound.insert({binding.value(QStringLiteral("sourceCardId")).toString(),
-                                  binding.value(QStringLiteral("key")).toString()});
+                                  binding.value(QStringLiteral("sourceEndpoint")).toString()},
+                                 binding.value(QStringLiteral("key")).toString());
                 if (mode == ParseMode::None || (mode == ParseMode::KeyValue && binding.value(QStringLiteral("key")).toString().isEmpty()))
                     free.append(i);
             }
@@ -3153,14 +3147,16 @@ void PropertyEditor::addCanBindingRow(QFormLayout *form, bool curve)
                                           true, 3000, FluentQt::InfoBarPosition::TopRight, window());
                 return;
             }
-            const auto source = chartCurveBinding(props, editorCurve(*item)).value(QStringLiteral("sourceCardId")).toString();
-            const auto selected = chooseCanSignals(m_project, currentWidgets(m_project, m_scene), source, free.size(), batch);
+            const auto source = chartCurveBinding(props, editorCurve(*item));
+            const DataRoute route{source.value(QStringLiteral("sourceCardId")).toString(),
+                                  source.value(QStringLiteral("sourceEndpoint")).toString()};
+            const auto selected = chooseCanSignals(m_project, currentWidgets(m_project, m_scene), route, free.size(), batch);
             if (selected.isEmpty() || !item || item != m_item)
                 return;
             int firstAdded = -1;
             int newCount = count;
             for (const auto &signal : selected) {
-                if (bound.contains({signal.connectionId, signal.key}))
+                if (bound.contains({signal.connectionId, signal.endpoint}, signal.key))
                     continue;
                 const int index = free.takeFirst();
                 if (firstAdded < 0)
@@ -3170,7 +3166,7 @@ void PropertyEditor::addCanBindingRow(QFormLayout *form, bool curve)
                 item->setPropertyValue(prefix + QStringLiteral("name"), signal.name);
                 item->setPropertyValue(prefix + QStringLiteral("parseMode"), ParseMode::CanField);
                 item->setPropertyValue(prefix + QStringLiteral("sourceCardId"), signal.connectionId);
-                item->setPropertyValue(prefix + QStringLiteral("sourceEndpoint"), QString());
+                item->setPropertyValue(prefix + QStringLiteral("sourceEndpoint"), signal.endpoint);
                 item->setPropertyValue(prefix + QStringLiteral("key"), signal.key);
                 item->setPropertyValue(prefix + QStringLiteral("expression"), QString());
             }
@@ -3193,27 +3189,21 @@ void PropertyEditor::addCanBindingRow(QFormLayout *form, bool curve)
         QJsonObject changes;
         if (named) {
             const auto picked = chooseCanSignal(m_project, widgets,
-                                                binding.value(QStringLiteral("sourceCardId")).toString(),
+                                                {binding.value(QStringLiteral("sourceCardId")).toString(),
+                                                 binding.value(QStringLiteral("sourceEndpoint")).toString()},
                                                 binding.value(QStringLiteral("key")).toString(), edit);
             if (!picked)
                 return;
             changes = {{QStringLiteral("sourceCardId"), picked->connectionId},
-                       {QStringLiteral("sourceEndpoint"), QString()},
+                       {QStringLiteral("sourceEndpoint"), picked->endpoint},
                        {QStringLiteral("key"), picked->key}};
         } else {
             const DataRoute route{binding.value(QStringLiteral("sourceCardId")).toString(),
                                   binding.value(QStringLiteral("sourceEndpoint")).toString()};
             const auto source = resolveProjectRoute(widgets, m_project ? m_project->parserType() : QStringLiteral("line"),
                                                     RouteTransport::Can, route, RoutePurpose::DataPoint);
-            QJsonObject card;
-            if (source && !source->connectionId.isEmpty()) {
-                visitWidgets(widgets, [&](const QJsonObject &widget) {
-                    if (widget.value(QStringLiteral("id")).toString() != source->connectionId)
-                        return true;
-                    card = widget.value(QStringLiteral("properties")).toObject();
-                    return false;
-                });
-            }
+            const auto card = source && !source->connectionId.isEmpty() ? designerCanSources(widgets, *source).value(0)
+                                                                       : CanSignalSource{};
             const auto fields = editCanBitBinding(m_project, binding, card, edit);
             if (!fields)
                 return;
@@ -3273,6 +3263,178 @@ void PropertyEditor::updateCanBindingRow(const QJsonObject &binding, bool curve)
                               : (curve ? QStringLiteral("editCurveCanBits") : QStringLiteral("editBindingCanBits")));
 }
 
+void PropertyEditor::addCanChannelsRow(QFormLayout *form, const PropDef &def)
+{
+    auto *row = new QWidget(m_content);
+    auto *layout = new QVBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(4);
+    auto *preset = new FluentQt::ComboBox(row);
+    preset->setObjectName(QStringLiteral("canChannelPreset"));
+    preset->addItem(tr("单通道"), {}, QStringLiteral("0"));
+    preset->addItem(tr("双通道 (CAN0–1)"), {}, QStringLiteral("2"));
+    preset->addItem(tr("四通道 (CAN0–3)"), {}, QStringLiteral("4"));
+    preset->addItem(tr("自定义"), {}, QStringLiteral("-1"));
+    preset->setItemEnabled(3, false);
+    layout->addWidget(preset);
+    auto *edit = new FluentQt::PushButton(tr("配置通道…"), row);
+    edit->setObjectName(QStringLiteral("editCanChannelsButton"));
+    layout->addWidget(edit);
+    addRow(form, def.name, translated(def.label), row, def.helpKey);
+    addRow(form, QStringLiteral("canChannelsProblem"), {}, newProblemLabel(m_content));
+    connect(edit, &QPushButton::clicked, this, &PropertyEditor::editCanChannels);
+    connect(preset, &FluentQt::ComboBox::currentIndexChanged, this, [this, preset] {
+        const int count = selectedValue(preset).toInt();
+        const auto properties = m_item->properties();
+        const auto previous = parseCanChannels(properties.value(QStringLiteral("canChannels")));
+        QList<CanChannelTarget> channels;
+        for (int row = 0; row < count; ++row) {
+            const auto id = QStringLiteral("CAN%1").arg(row);
+            const auto existing = std::find_if(previous.cbegin(), previous.cend(), [&](const CanChannelTarget &target) {
+                return target.id == id;
+            });
+            CanChannelTarget target;
+            target.id = id;
+            channels.append(existing != previous.cend() ? *existing : target);
+        }
+        if (const auto problem = normalizeCanChannels(channels, properties); !problem.isEmpty()) {
+            FluentQt::InfoBar::warning(tr("多通道配置"), problem, Qt::Horizontal, true, 4000,
+                                      FluentQt::InfoBarPosition::TopRight, window());
+            updateVisibility();
+            return;
+        }
+        commitProperty(QStringLiteral("canChannels"), toJson(channels));
+    });
+}
+
+void PropertyEditor::editCanChannels()
+{
+    const QPointer<CanvasItem> item = m_item;
+    const auto properties = item->properties();
+    auto channels = parseCanChannels(properties.value(QStringLiteral("canChannels")));
+    const auto assetBase = m_project ? m_project->assetBaseDir() : QString();
+    CanSettings settings;
+    settings.adapter = item->propertyValue(QStringLiteral("defaultAdapter")).toString();
+    settings.zlgModel = item->propertyValue(QStringLiteral("zlgModel")).toString();
+    const auto caps = CanAdapter::caps(settings.adapter, settings.zlgModel);
+    const int limit = caps.channelCount > 0 ? caps.channelCount : 8;
+
+    AppDialog dialog(tr("多通道配置"), window());
+    dialog.setObjectName(QStringLiteral("canChannelsEditor"));
+    dialog.setPreferredSize({760, 520});
+    auto *actions = new QHBoxLayout;
+    auto *add = new FluentQt::PushButton(tr("添加通道"), dialog.widget());
+    auto *edit = new FluentQt::PushButton(tr("修改参数…"), dialog.widget());
+    auto *remove = new FluentQt::PushButton(tr("删除所选"), dialog.widget());
+    add->setObjectName(QStringLiteral("addCanChannel"));
+    edit->setObjectName(QStringLiteral("editCanChannelParameters"));
+    remove->setObjectName(QStringLiteral("removeCanChannel"));
+    actions->addWidget(add);
+    actions->addWidget(edit);
+    actions->addWidget(remove);
+    actions->addStretch();
+    dialog.viewLayout()->addLayout(actions);
+    auto *table = new FluentQt::TableWidget(dialog.widget());
+    table->setObjectName(QStringLiteral("canChannelConfigurationRows"));
+    configureTablePanel(table, 32);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setColumnCount(4);
+    table->setHorizontalHeaderLabels({tr("通道"), tr("物理通道"), tr("波特率"), tr("DBC 文件")});
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    dialog.viewLayout()->addWidget(table, 1);
+    auto *problem = newProblemLabel(dialog.widget());
+    problem->hide();
+    dialog.viewLayout()->addWidget(problem);
+    const auto selectionChanged = [&] {
+        add->setEnabled(channels.size() < limit);
+        edit->setEnabled(table->currentRow() >= 0);
+        remove->setEnabled(table->currentRow() >= 0);
+    };
+    const auto populate = [&](int selected) {
+        table->setRowCount(channels.size());
+        for (int row = 0; row < channels.size(); ++row) {
+            const auto &target = channels.at(row);
+            const auto resolved = resolveCanChannelSettings(settings, properties, target, row);
+            QString physical = resolved.channel;
+            if (settings.adapter == CanAdapter::Zlg)
+                physical = QString::number(resolved.channelIndex);
+            else if (physical.isEmpty())
+                physical = settings.adapter == CanAdapter::Virtual ? tr("回环") : tr("自动");
+            const QStringList columns{canChannelLabel(target), physical,
+                                       target.bitrate.isEmpty() ? tr("跟随卡片") : target.bitrate, target.dbcFile};
+            for (int column = 0; column < columns.size(); ++column) {
+                auto *cell = new QTableWidgetItem(columns.at(column));
+                cell->setToolTip(cell->text());
+                table->setItem(row, column, cell);
+            }
+        }
+        if (!channels.isEmpty())
+            table->setCurrentCell(std::clamp(selected, 0, int(channels.size()) - 1), 0);
+        selectionChanged();
+    };
+    const auto addRow = [&] {
+        QSet<QString> ids;
+        for (const auto &target : std::as_const(channels))
+            ids.insert(target.id);
+        for (int index = 0; index < 8; ++index) {
+            const auto id = QStringLiteral("CAN%1").arg(index);
+            if (!ids.contains(id)) {
+                CanChannelTarget target;
+                target.id = id;
+                channels.append(target);
+                return;
+            }
+        }
+    };
+    const auto editRow = [&](int row) {
+        if (row < 0)
+            return;
+        AppDialog parameters(tr("修改参数…") + QStringLiteral(" · ") + channels.at(row).id, &dialog);
+        parameters.setObjectName(QStringLiteral("canChannelParametersEditor"));
+        parameters.setPreferredSize({530, 570});
+        auto *area = new FluentQt::ScrollArea(parameters.widget());
+        area->setWidgetResizable(true);
+        area->setFrameShape(QFrame::NoFrame);
+        auto *content = new QWidget;
+        auto *fields = new QFormLayout(content);
+        fields->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        fields->setVerticalSpacing(8);
+        area->setWidget(content);
+        parameters.viewLayout()->addWidget(area, 1);
+        const auto read = addCanChannelFields(fields, settings, channels.at(row), CanChannelEditMode::Project, {}, assetBase);
+        if (parameters.exec() == QDialog::Accepted) {
+            channels[row] = read();
+            populate(row);
+        }
+    };
+    connect(table, &QTableWidget::currentCellChanged, &dialog, selectionChanged);
+    connect(table, &QTableWidget::cellDoubleClicked, &dialog, editRow);
+    connect(edit, &QPushButton::clicked, &dialog, [&] { editRow(table->currentRow()); });
+    connect(add, &QPushButton::clicked, &dialog, [&] {
+        addRow();
+        populate(int(channels.size()) - 1);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int row = table->currentRow();
+        if (row >= 0) {
+            channels.removeAt(row);
+            populate(row);
+        }
+    });
+    if (channels.isEmpty())
+        for (int i = 0; i < std::min(2, limit); ++i)
+            addRow();
+    populate(0);
+    dialog.setValidator([&] {
+        const auto error = normalizeCanChannels(channels, properties);
+        problem->setProblem(error);
+        problem->setVisible(!error.isEmpty());
+        return error.isEmpty();
+    });
+    if (dialog.exec() == QDialog::Accepted && item && item == m_item)
+        commitProperty(QStringLiteral("canChannels"), toJson(channels));
+}
+
 void PropertyEditor::editPropertyRows(const PropDef &def)
 {
     const QPointer<CanvasItem> item = m_item;
@@ -3309,7 +3471,8 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     if (pointColumns)
         labels[0] = tr("工程数据点");
     if (recordColumns) {
-        const auto source = item->propertyValue(QStringLiteral("sourceCardId")).toString();
+        const DataRoute source{item->propertyValue(QStringLiteral("sourceCardId")).toString(),
+                               item->propertyValue(QStringLiteral("sourceEndpoint")).toString()};
         const auto fields = pointColumns ? pointFields :
             receivedFieldNames(m_project, currentWidgets(m_project, m_scene), source) + QStringList{QStringLiteral("@time")};
         table->setItemDelegateForColumn(0, new RecordFieldDelegate(fields, table));
@@ -4029,7 +4192,7 @@ void PropertyEditor::updateVisibility()
         if (sends && mode == QLatin1String("CAN") && meta.prop(QStringLiteral("canId"))) {
             // The link ignores these for a message with signals; show them only where they still matter.
             const auto names = canNames(m_project, currentWidgets(m_project, m_scene),
-                                        target == DataRoute::Broadcast ? QString() : target);
+                                        {target, props.value(QStringLiteral("commandEndpoint")).toString()});
             if (auto *edit = qobject_cast<FluentQt::LineEdit *>(m_rows.value(QStringLiteral("canId")).second))
                 complete(edit, names.messages);
             const CanTargetKind kind = canTargetKind(names,
@@ -4150,9 +4313,37 @@ void PropertyEditor::updateVisibility()
         setRowVisible(QStringLiteral("autoSaveDirectory"), m_item->propertyValue(QStringLiteral("autoSave")).toBool());
     }
     if (meta.typeName == QLatin1String("CanConfigCard")) {
+        const auto properties = m_item->properties();
+        const auto value = properties.value(QStringLiteral("canChannels"));
+        QString channelProblem;
+        const auto channels = parseCanChannels(value, &channelProblem, properties);
+        const bool multi = !value.toArray().isEmpty();
+        if (auto *row = m_rows.value(QStringLiteral("canChannels")).second) {
+            auto *preset = row->findChild<FluentQt::ComboBox *>(QStringLiteral("canChannelPreset"));
+            const QSignalBlocker blocker(preset);
+            int count = channels.size();
+            if (multi && count != 2 && count != 4)
+                count = -1;
+            for (int i = 0; i < count; ++i) {
+                if (channels.at(i).id != QStringLiteral("CAN%1").arg(i)) {
+                    count = -1;
+                    break;
+                }
+            }
+            selectValue(preset, QString::number(count));
+            auto *problem = static_cast<ProblemLabel *>(m_rows.value(QStringLiteral("canChannelsProblem")).second);
+            problem->setProblem(channelProblem);
+            setRowVisible(QStringLiteral("canChannelsProblem"), !channelProblem.isEmpty());
+        }
         const auto mode = m_item->propertyValue(QStringLiteral("canTransport")).toString();
-        const bool tp = CanTransportMode::enabled(mode);
-        const bool isoTp = mode == CanTransportMode::IsoTp;
+        const bool tp = CanTransportMode::enabled(mode) ||
+                        std::any_of(channels.cbegin(), channels.cend(), [](const CanChannelTarget &channel) {
+                            return CanTransportMode::enabled(channel.canTransport);
+                        });
+        const bool isoTp = mode == CanTransportMode::IsoTp ||
+                           std::any_of(channels.cbegin(), channels.cend(), [](const CanChannelTarget &channel) {
+                               return channel.canTransport == CanTransportMode::IsoTp;
+                           });
         for (const auto &key : {QStringLiteral("canIsoTpPairs"), QStringLiteral("canIsoTpRole"),
                                 QStringLiteral("canIsoTpPadding")})
             setRowVisible(key, isoTp);
@@ -4163,9 +4354,9 @@ void PropertyEditor::updateVisibility()
         // The ZLG fields for a ZLG adapter, the data phase for CAN FD.
         const QString adapter = m_item->propertyValue(QStringLiteral("defaultAdapter")).toString();
         const bool zlg = adapter == CanAdapter::Zlg;
-        for (const char *field : {"zlgModel", "defaultDeviceIndex", "defaultChannel"}) {
-            setRowVisible(QLatin1String(field), zlg);
-        }
+        setRowVisible(QStringLiteral("zlgModel"), zlg);
+        setRowVisible(QStringLiteral("defaultDeviceIndex"), zlg);
+        setRowVisible(QStringLiteral("defaultChannel"), zlg && !multi);
         const auto caps = CanAdapter::caps(adapter, m_item->propertyValue(QStringLiteral("zlgModel")).toString());
         if (auto *spin = qobject_cast<QSpinBox *>(m_rows.value(QStringLiteral("defaultChannel")).second)) {
             const QSignalBlocker blocker(spin);
@@ -4182,15 +4373,18 @@ void PropertyEditor::updateVisibility()
         const QString custom = m_item->propertyValue(zlg ? QStringLiteral("zlgCustomTiming")
                                                         : QStringLiteral("customTiming")).toString();
         const auto timing = CanAdapter::timingOverrides(adapter, caps.customTiming ? custom : QString());
-        const bool fd = caps.fdEnabled(m_item->propertyValue(QStringLiteral("canFd")).toBool());
+        const bool fd = caps.fdEnabled(m_item->propertyValue(QStringLiteral("canFd")).toBool()) ||
+                        std::any_of(channels.cbegin(), channels.cend(), [&](const CanChannelTarget &channel) {
+                            return effectiveCanChannelFd(properties, channel);
+                        });
         const bool systemTiming = adapter == CanAdapter::SocketCan; // presets fill the ip link command
-        setRowVisible(QStringLiteral("defaultBitrate"), (caps.bitrate || systemTiming) && !timing.nominal);
+        setRowVisible(QStringLiteral("defaultBitrate"), (caps.bitrate || systemTiming || multi) && !timing.nominal);
         setRowVisible(QStringLiteral("defaultSamplePoint"), !zlg && (caps.samplePoint || systemTiming) && !timing.nominal);
         setRowVisible(QStringLiteral("zlgSamplePoint"), zlg && caps.samplePoint && !timing.nominal);
         setRowVisible(QStringLiteral("customTiming"), !zlg && caps.customTiming);
         setRowVisible(QStringLiteral("zlgCustomTiming"), zlg && caps.customTiming);
         setRowVisible(QStringLiteral("canFd"), caps.fd);
-        setRowVisible(QStringLiteral("defaultDataBitrate"), fd && (caps.bitrate || systemTiming) && !timing.data);
+        setRowVisible(QStringLiteral("defaultDataBitrate"), fd && (caps.bitrate || systemTiming || multi) && !timing.data);
         setRowVisible(QStringLiteral("defaultDataSamplePoint"), fd && (caps.dataSamplePoint || systemTiming) && !timing.data);
         setRowVisible(QStringLiteral("canBrs"), fd);
         setRowVisible(QStringLiteral("listenOnly"), caps.listenOnly);
@@ -4206,11 +4400,12 @@ void PropertyEditor::updateVisibility()
     if (usesChartSeries(meta.typeName, m_item->properties())) {
         const QString mode = itemValue(*meta.prop(QStringLiteral("curveParseMode"))).toString();
         auto *key = static_cast<BindingKeyEdit *>(m_rows.value(QStringLiteral("curveKey")).second);
-        const QString source = m_item->properties().value(storageKey(QStringLiteral("curveSourceCardId"))).toString();
+        const DataRoute source{m_item->properties().value(storageKey(QStringLiteral("curveSourceCardId"))).toString(),
+                               m_item->properties().value(storageKey(QStringLiteral("curveSourceEndpoint"))).toString()};
         const auto widgets = currentWidgets(m_project, m_scene);
         setRowVisible(QStringLiteral("curve.canBatch"), !routeConnections(widgets, RouteTransport::Can).isEmpty());
         if (auto *box = static_cast<ConnectionSourceEdit *>(m_rows.value(QStringLiteral("curveSourceCardId")).second))
-            box->setSources(m_project, m_scene, bindingRouteTransport(mode), source);
+            box->setSources(m_project, m_scene, bindingRouteTransport(mode), source.connectionId);
         if (mode == ParseMode::DataPoint)
             key->setNames(dataPointNames(m_project), tr("选择或搜索工程数据点"));
         else if (mode == ParseMode::KeyValue)
@@ -4249,7 +4444,7 @@ void PropertyEditor::updateVisibility()
         // Only once the curve has an ID to judge: an empty one is a field still to fill, not a mistake.
         QString problem;
         if (mode == ParseMode::CanSignal && !binding.value(QStringLiteral("canId")).toString().isEmpty())
-            problem = canSignalProblem(binding);
+            problem = canSignalProblem(m_project, widgets, binding);
         if (const auto row = m_rows.constFind(QStringLiteral("curveCanProblem")); row != m_rows.constEnd()) {
             if (auto *label = dynamic_cast<ProblemLabel *>(row->second)) {
                 label->setProblem(problem);
@@ -4270,15 +4465,17 @@ void PropertyEditor::updateVisibility()
         const auto binding = m_item->binding();
         auto *source = static_cast<ConnectionSourceEdit *>(m_bindingEditors.value(QStringLiteral("sourceCardId")));
         const QString sourceId = selectedValue(source);
+        const DataRoute route{sourceId, binding.value(QStringLiteral("sourceEndpoint")).toString()};
+        const auto widgets = currentWidgets(m_project, m_scene);
         source->setSources(m_project, m_scene, bindingRouteTransport(mode), sourceId);
         auto *key = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("key")));
         if (mode == ParseMode::JsonPath) {
             auto *path = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("jsonPath")));
-            path->setNames(receivedFieldNames(m_project, currentWidgets(m_project, m_scene), sourceId, true),
+            path->setNames(receivedFieldNames(m_project, widgets, route, true),
                            tr("路径 (如 data.sensors.0.temp)"));
         }
         key->setNames(mode == ParseMode::DataPoint ? dataPointNames(m_project)
-                                                 : receivedFieldNames(m_project, currentWidgets(m_project, m_scene), sourceId),
+                                                 : receivedFieldNames(m_project, widgets, route),
                       mode == ParseMode::DataPoint ? tr("选择或搜索工程数据点") : tr("字段名 (如 temperature)"));
         const bool usesSource = mode != ParseMode::None && mode != ParseMode::DataPoint;
         updateRouteEndpoint(QStringLiteral("binding.sourceCardId"), QStringLiteral("binding.sourceEndpoint"), usesSource);
@@ -4348,7 +4545,7 @@ void PropertyEditor::updateVisibility()
         }
         QString problem;
         if (mode == ParseMode::CanSignal)
-            problem = canSignalProblem(binding);
+            problem = canSignalProblem(m_project, widgets, binding);
         else if (mode == ParseMode::S7) {
             QString s7Error;
             if (!S7::point(binding.value(QStringLiteral("s7")).toObject(), &s7Error))

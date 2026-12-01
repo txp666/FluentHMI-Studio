@@ -130,30 +130,59 @@ constexpr BundledAssetKind kBundledAssetKinds[] = {
      QT_TRANSLATE_NOOP("fhmi", "无法复制 DBC 文件: %1")},
 };
 
+template <typename Map>
+bool mapAssetPaths(QJsonObject &widget, const Map &map)
+{
+    const auto original = widget.value(QStringLiteral("properties")).toObject();
+    auto props = original;
+    const auto type = widget.value(QStringLiteral("type")).toString();
+    for (const auto &kind : kBundledAssetKinds) {
+        if (type != QLatin1String(kind.type))
+            continue;
+        const auto apply = [&](QJsonObject &object) {
+            const auto key = QLatin1String(kind.property);
+            const auto file = object.value(key).toString();
+            auto path = file;
+            if (!file.isEmpty() && !map(path, kind))
+                return false;
+            if (path != file)
+                object.insert(key, path);
+            return true;
+        };
+        if (!apply(props))
+            return false;
+        if (type == u"CanConfigCard") {
+            auto channels = props.value(QStringLiteral("canChannels")).toArray();
+            for (qsizetype row = 0; row < channels.size(); ++row) {
+                auto channel = channels.at(row).toObject();
+                if (!apply(channel))
+                    return false;
+                channels[row] = channel;
+            }
+            if (!channels.isEmpty())
+                props.insert(QStringLiteral("canChannels"), channels);
+        }
+    }
+    if (props != original)
+        widget.insert(QStringLiteral("properties"), props);
+    return true;
+}
+
+bool readableAsset(const QString &path, const BundledAssetKind &kind, QString *error)
+{
+    const QFileInfo source(path);
+    return (source.isFile() && source.isReadable()) ||
+           fail(error, QCoreApplication::translate("fhmi", kind.unreadable).arg(QDir::toNativeSeparators(path)));
+}
+
 // Verifies every referenced asset exists and is readable before copying the runtime.
 bool validateAssets(const QJsonArray &widgets, const QDir &base, QString *error)
 {
-    for (int i = 0; i < widgets.size(); ++i) {
-        const QJsonObject widget = widgets.at(i).toObject();
-        const QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
-        const QString type = widget.value(QStringLiteral("type")).toString();
-        for (const BundledAssetKind &kind : kBundledAssetKinds) {
-            const QString file = props.value(QLatin1String(kind.property)).toString();
-            if (type != QLatin1String(kind.type) || file.isEmpty()) {
-                continue;
-            }
-            const QString source = QDir::isRelativePath(file) ? base.absoluteFilePath(file) : file;
-            if (!QFileInfo(source).isReadable()) {
-                return fail(error, QCoreApplication::translate("fhmi", kind.unreadable)
-                                       .arg(QDir::toNativeSeparators(source)));
-            }
-        }
-        const QJsonArray children = widget.value(QStringLiteral("children")).toArray();
-        if (!children.isEmpty() && !validateAssets(children, base, error)) {
-            return false;
-        }
-    }
-    return true;
+    return visitWidgets(widgets, [&](QJsonObject widget) {
+        return mapAssetPaths(widget, [&](QString &path, const BundledAssetKind &kind) {
+            return readableAsset(base.absoluteFilePath(path), kind, error);
+        });
+    });
 }
 
 // Copies every file the project's widgets use (an ImageDisplay's image, a CanConfigCard's DBC) into assets/ and
@@ -162,26 +191,19 @@ bool bundleImages(QJsonArray &widgets, const QDir &base, const QDir &assets, QSe
 {
     for (int i = 0; i < widgets.size(); ++i) {
         QJsonObject widget = widgets.at(i).toObject();
-        QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
-        for (const BundledAssetKind &kind : kBundledAssetKinds) {
-            const QString property = QLatin1String(kind.property);
-            const QString file = props.value(property).toString();
-            if (widget.value(QStringLiteral("type")).toString() != QLatin1String(kind.type) || file.isEmpty()) {
-                continue;
-            }
-            const QString source = QDir::isRelativePath(file) ? base.absoluteFilePath(file) : file;
-            if (!QFileInfo(source).isReadable()) {
-                return fail(error, QCoreApplication::translate("fhmi", kind.unreadable)
-                                       .arg(QDir::toNativeSeparators(source)));
-            }
+        if (!mapAssetPaths(widget, [&](QString &path, const BundledAssetKind &kind) {
+            const auto source = base.absoluteFilePath(path);
+            if (!readableAsset(source, kind, error))
+                return false;
             const QString name = assetName(source, used);
             if (!assets.mkpath(QStringLiteral(".")) || !QFile::copy(source, assets.filePath(name))) {
                 return fail(error, QCoreApplication::translate("fhmi", kind.uncopyable)
                                        .arg(QDir::toNativeSeparators(source)));
             }
-            props.insert(property, QStringLiteral("assets/") + name);
-            widget.insert(QStringLiteral("properties"), props);
-        }
+            path = QStringLiteral("assets/") + name;
+            return true;
+        }))
+            return false;
         QJsonArray children = widget.value(QStringLiteral("children")).toArray();
         if (!children.isEmpty()) {
             if (!bundleImages(children, base, assets, used, error)) {

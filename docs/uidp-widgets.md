@@ -497,6 +497,7 @@
 - `displayMode`（显示模式，选项）默认 `"完整"`，可选 `"完整"` `"简洁"`
 - `defaultAdapter`（默认适配器，选项）默认 `"PCAN"`，可选 `"PCAN"` `"ZLG"` `"SocketCAN"` `"slcan"` `"虚拟 CAN"`，PCAN：Windows、macOS；ZLG：Windows；SocketCAN：Linux；slcan：所有系统
 - `zlgModel`（ZLG 型号，选项）默认 `"USBCANFD-200U"`，可选 `"USBCAN-I"` `"USBCAN-I+"` `"USBCAN-I-mini"` `"USBCAN-II"` `"USBCAN-II+"` `"USBCAN-E-U"` `"USBCAN-E-mini"` `"USBCAN-2E-U"` `"USBCAN-4E-U"` `"USBCAN-8E-U"` `"USBCANFD-100U-mini"` `"USBCANFD-100U"` `"USBCANFD-200U"` `"USBCANFD-400U"` `"USBCANFD-800U"`
+- `canChannels`（多通道配置，数组）默认 `[]`
 - `defaultDeviceIndex`（ZLG 设备索引，整数）默认 `0`，范围 0–15，同型号插了多个时的序号，从 0 开始
 - `defaultChannel`（ZLG 通道，整数）默认 `0`，范围 0–7，设备上的第几路 CAN，从 0 开始
 - `defaultBitrate`（默认波特率，选项）默认 `"500k"`，可选 `"10k"` `"20k"` `"50k"` `"100k"` `"125k"` `"250k"` `"500k"` `"800k"` `"1M"`
@@ -559,6 +560,7 @@
 默认尺寸 560×280，最小 240×100
 
 - `sourceCardId`（来源连接，文本）默认 `""`
+- `sourceEndpoint`（来源子通道，文本）默认 `""`
 - `displayMode`（显示模式，选项）默认 `"按 ID 汇总"`，可选 `"按 ID 汇总"` `"滚动日志"`
 - `maxMessages`（显示行数，整数）默认 `1000`，范围 1–50000，超出上限时移除最早记录；汇总模式按最近更新的 ID 保留
 - `autoScroll`（自动滚动，true/false）默认 `true`

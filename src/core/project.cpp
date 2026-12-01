@@ -7,6 +7,7 @@
 #include "core/value_text.h"
 
 #include "core/binding.h"
+#include "core/can_channels.h"
 #include "core/chart_limits.h"
 #include "core/command_encoder.h"
 #include "core/data_source.h"
@@ -271,20 +272,39 @@ bool hasCanPrefix(const QJsonObject &binding)
 
 bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
 {
+    QSet<QString> canCards;
+    visitWidgets(widgets, [&](const QJsonObject &widget) {
+        if (widget.value(QStringLiteral("type")).toString() == u"CanConfigCard")
+            canCards.insert(widget.value(QStringLiteral("id")).toString());
+        return true;
+    });
+    const auto usesCanEndpoint = [&](const QJsonObject &binding) {
+        return !binding.value(QStringLiteral("sourceEndpoint")).toString().isEmpty() &&
+               (bindingRouteTransport(binding.value(QStringLiteral("parseMode")).toString()) == RouteTransport::Can ||
+                canCards.contains(binding.value(QStringLiteral("sourceCardId")).toString()));
+    };
     for (const auto &point : logic.value(QStringLiteral("points")).toArray())
-        if (hasCanPrefix(point.toObject().value(QStringLiteral("binding")).toObject()))
+        if (const auto binding = point.toObject().value(QStringLiteral("binding")).toObject();
+            hasCanPrefix(binding) || usesCanEndpoint(binding))
             return true;
-    return !visitWidgets(widgets, [](const QJsonObject &widget) {
+    return !visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
-        const auto usesExtendedCanBits = [](const QJsonObject &binding) {
-            return hasCanPrefix(binding) || (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::CanSignal &&
+        const auto usesExtendedCanBits = [&](const QJsonObject &binding) {
+            return hasCanPrefix(binding) || usesCanEndpoint(binding) ||
+                   (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::CanSignal &&
                    (binding.value(QStringLiteral("canStartBit")).toInt() > 511 ||
                     binding.value(QStringLiteral("canBitLength")).toInt() > 64 ||
                     !binding.value(QStringLiteral("canValueType")).toString().isEmpty()));
         };
         const QString transport = props.value(QStringLiteral("canTransport")).toString();
-        if ((type == u"CanConfigCard" && !transport.isEmpty() && transport != CanTransportMode::Off) ||
+        if ((type == u"CanConfigCard" && ((!transport.isEmpty() && transport != CanTransportMode::Off) ||
+                                        !props.value(QStringLiteral("canChannels")).toArray().isEmpty())) ||
+            (!props.value(QStringLiteral("sourceEndpoint")).toString().isEmpty() &&
+             (type == u"CanMonitor" || canCards.contains(props.value(QStringLiteral("sourceCardId")).toString()))) ||
+            (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty() &&
+             (props.value(QStringLiteral("commandMode")).toString() == u"CAN" ||
+              canCards.contains(props.value(QStringLiteral("commandTargetId")).toString()))) ||
             usesExtendedCanBits(widget.value(QStringLiteral("binding")).toObject()))
             return false;
         const int limit = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
@@ -468,12 +488,16 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
 {
     QHash<QString, QJsonObject> cards;
     QHash<QString, QString> inputs;
+    bool hasCanChannels = false;
     const auto projectPoints = dataPointNames(logic);
     const auto parameters = dataPointNames(logic, true);
     visitWidgets(widgets, [&](const QJsonObject &widget) {
         const QString type = widget.value(QStringLiteral("type")).toString();
         if (isConnectionCard(type))
             cards.insert(widget.value(QStringLiteral("id")).toString(), widget);
+        if (type == u"CanConfigCard" &&
+            !widget.value(QStringLiteral("properties")).toObject().value(QStringLiteral("canChannels")).toArray().isEmpty())
+            hasCanChannels = true;
         if (type == u"LineEdit" || type == u"ComboBox")
             inputs.insert(widget.value(QStringLiteral("id")).toString(), type);
         return true;
@@ -504,11 +528,21 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
         }
         return true;
     };
+    const auto checkCanRoute = [&](RouteTransport transport, const QString &id, const QString &endpoint, RoutePurpose purpose) {
+        if (allowExternal && (id.isEmpty() || !cards.contains(id)))
+            return true;
+        const bool canCard = cards.value(id).value(QStringLiteral("type")).toString() == u"CanConfigCard";
+        const bool automaticCan = id.isEmpty() && transport == RouteTransport::Can &&
+                                  (!endpoint.isEmpty() || (purpose != RoutePurpose::Observe && hasCanChannels));
+        return (!canCard && !automaticCan) ||
+               resolveProjectRoute(widgets, projectParser, transport, {id, endpoint}, purpose, error).has_value();
+    };
     const auto checkBinding = [&](const QJsonObject &object, QStringView mode) {
         const auto transport = bindingRouteTransport(mode);
         const auto id = object.value(QStringLiteral("sourceCardId")).toString();
         const auto endpoint = object.value(QStringLiteral("sourceEndpoint")).toString();
-        if (!check(object, QStringLiteral("sourceCardId"), QStringLiteral("sourceEndpoint"), transport))
+        if (!check(object, QStringLiteral("sourceCardId"), QStringLiteral("sourceEndpoint"), transport) ||
+            !checkCanRoute(transport, id, endpoint, RoutePurpose::Binding))
             return false;
         return transport != RouteTransport::Modbus || allowExternal || !checkSendTargets ||
                resolveProjectRoute(widgets, projectParser, transport, {id, endpoint}, RoutePurpose::Binding, error,
@@ -523,7 +557,10 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
             receiveMode != ParseMode::DataPoint && BindingEntry::fromWidget(widget) &&
             !checkBinding(binding, receiveMode))
             return false;
-        if (!check(props, QStringLiteral("sourceCardId"), QStringLiteral("sourceEndpoint"), widgetReceiveTransport(type)))
+        const auto observeTransport = widgetReceiveTransport(type);
+        if (!check(props, QStringLiteral("sourceCardId"), QStringLiteral("sourceEndpoint"), observeTransport) ||
+            !checkCanRoute(observeTransport, props.value(QStringLiteral("sourceCardId")).toString(),
+                           props.value(QStringLiteral("sourceEndpoint")).toString(), RoutePurpose::Observe))
             return false;
         const QString sendMode = props.value(QStringLiteral("commandMode")).toString();
         if (widgetSendsCommands(type, props)) {
@@ -553,6 +590,9 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                        oldManualCard ? RouteTransport::Any : filter.transport))
                 return false;
             const QString target = command.value(QStringLiteral("commandTargetId")).toString();
+            if (!referenced && !checkCanRoute(oldManualCard ? RouteTransport::Any : filter.transport, target,
+                                             command.value(QStringLiteral("commandEndpoint")).toString(), RoutePurpose::Send))
+                return false;
             if (checkSendTargets && !allowExternal && (filter.modbus || (target.isEmpty() && type == u"PushButton"))) {
                 const auto authored = referenced || CommandEncoder::usesFrameFields(props) || CommandEncoder::usesFrameSequence(props) ||
                     !CommandEncoder::commandInputIds(props).isEmpty() || sendMode == QLatin1String("Modbus") ||
@@ -699,10 +739,32 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
     QString targetProblem;
     if (!route.connectionId.isEmpty() && transport != RouteTransport::ModbusSlave) {
         visitWidgets(widgets, [&](const QJsonObject &widget) {
-            if (widget.value(QStringLiteral("id")).toString() != route.connectionId ||
-                widget.value(QStringLiteral("type")).toString() != u"TcpConfigCard")
+            if (widget.value(QStringLiteral("id")).toString() != route.connectionId)
                 return true;
-            const auto targets = clientTcpTargets(widget.value(QStringLiteral("properties")).toObject());
+            const auto type = widget.value(QStringLiteral("type")).toString();
+            const auto props = widget.value(QStringLiteral("properties")).toObject();
+            if (type == u"CanConfigCard") {
+                const auto channels = configuredCanChannels(props);
+                if (channels.isEmpty()) {
+                    if (!route.endpoint.isEmpty())
+                        targetProblem = tr("CAN 连接 %1 未启用多通道，请清空子通道").arg(route.connectionId);
+                } else if (route.endpoint.isEmpty()) {
+                    if (purpose != RoutePurpose::Observe) {
+                        if (channels.size() == 1)
+                            route.endpoint = channels.first().id;
+                        else
+                            targetProblem = tr("CAN 连接 %1 配置了多个通道，请选择子通道").arg(route.connectionId);
+                    }
+                } else if (std::none_of(channels.cbegin(), channels.cend(), [&](const CanChannelTarget &channel) {
+                               return channel.id == route.endpoint;
+                           })) {
+                    targetProblem = tr("CAN 连接 %1 中没有子通道 %2").arg(route.connectionId, route.endpoint);
+                }
+                return false;
+            }
+            if (type != u"TcpConfigCard")
+                return false;
+            const auto targets = clientTcpTargets(props);
             if (targets.isEmpty() ||
                 (transport == RouteTransport::Modbus && route.endpoint.isEmpty() &&
                  routeCardSupports(widget, RouteTransport::ModbusSlave, false, projectParser)))
@@ -1036,6 +1098,12 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
                 parseTcpTargets(props.value(QStringLiteral("tcpTargets")), &problem);
                 if (!problem.isEmpty())
                     return fail(error, widget.value(QStringLiteral("id")).toString() + QStringLiteral(" · ") + problem);
+            }
+            if (type == u"CanConfigCard") {
+                QString problem;
+                parseCanChannels(props.value(QStringLiteral("canChannels")), &problem, props);
+                if (!problem.isEmpty())
+                    return fail(error, widgetId + QStringLiteral(" · ") + problem);
             }
             if (type == u"ProgressBar" || type == u"GaugeMeter" || type == u"NumericDisplay") {
                 QString problem;

@@ -1,10 +1,12 @@
 #include "comm/can/can_discovery.h"
+#include "comm/can/can_link.h"
 #include "comm/can/isotp_transport.h"
 #include "comm/can/j1939_transport.h"
 #include "comm/can/zlg_api.h"
 // CAN: the DBC parser and the signal codec against the golden vectors cantools produced, the bit timing against
 // the reference rule's vectors, and the small text formats users type (IDs, inline signals, cansend lines, slcan).
 #include "comm/can/slcan_protocol.h"
+#include "core/can_channels.h"
 #include "core/can_frame.h"
 #include "core/can_signal.h"
 #include "core/can_timing.h"
@@ -195,6 +197,239 @@ class TestCan : public QObject
     Q_OBJECT
 
   private slots:
+    void parseAndResolveCanChannels()
+    {
+        const QJsonArray json{QJsonObject{{"id", " can0 "}, {"name", " Drive "}},
+                              QJsonObject{{"channel", " vcan1 "}, {"bitrate", "250K"}, {"canFd", false},
+                                          {"dataBitrate", "5m"}, {"dbcFile", " drive.dbc "},
+                                          {"canTransport", CanTransportMode::IsoTp}, {"canLocalAddress", " A1 "},
+                                          {"canIsoTpRole", IsoTpRole::Ecu}}};
+        const QJsonObject props{{"defaultAdapter", CanAdapter::Virtual}, {"dbcFile", "shared.dbc"},
+                                {"canFd", true}, {"canTransport", CanTransportMode::J1939},
+                                {"canTpIntervalMs", 50}, {"canLocalAddress", "56"}};
+        QString error;
+        auto channels = parseCanChannels(json, &error, props);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(channels.size(), 2);
+        QCOMPARE(canChannelLabel(channels.first()), QStringLiteral("CAN0 · Drive"));
+        QCOMPARE(channels.last().id, QStringLiteral("CAN1"));
+        QCOMPARE(channels.last().bitrate, QStringLiteral("250k"));
+        QCOMPARE(channels.last().dataBitrate, QStringLiteral("5M"));
+        QCOMPARE(parseCanChannels(toJson(channels)), channels);
+        QVERIFY(configuredCanChannels(props).isEmpty());
+        QVERIFY(parseCanChannels(QJsonArray(), &error).isEmpty());
+        QVERIFY(error.isEmpty());
+
+        CanSettings defaults;
+        defaults.adapter = CanAdapter::Virtual;
+        defaults.channel = QStringLiteral("ignored");
+        defaults.fd = true;
+        defaults.transport = CanTransportMode::J1939;
+        defaults.localAddress = QStringLiteral("56");
+        defaults.tpIntervalMs = 50;
+        const auto inherited = resolveCanChannelSettings(defaults, props, channels.first(), 0);
+        QCOMPARE(inherited.channel, QString());
+        QCOMPARE(inherited.bitrate, 500000u);
+        QCOMPARE(inherited.dataBitrate, 2000000u);
+        QCOMPARE(inherited.fd, true);
+        QCOMPARE(inherited.localAddress, QStringLiteral("56"));
+        QCOMPARE(inherited.transport, CanTransportMode::J1939);
+        QCOMPARE(inherited.effectiveTpIntervalMs(), 50);
+        const auto override = resolveCanChannelSettings(defaults, props, channels.last(), 1);
+        QCOMPARE(override.channel, QStringLiteral("vcan1"));
+        QCOMPARE(override.bitrate, 250000u);
+        QCOMPARE(override.dataBitrate, 5000000u);
+        QCOMPARE(override.fd, false);
+        QCOMPARE(override.transport, CanTransportMode::IsoTp);
+        QCOMPARE(override.localAddress, QStringLiteral("A1"));
+        QCOMPARE(override.isoTpRole, IsoTpRole::Ecu);
+        QCOMPARE(override.effectiveTpIntervalMs(), 0);
+        QCOMPARE(effectiveCanChannelDbc(props, channels.first()), QStringLiteral("shared.dbc"));
+        QCOMPARE(effectiveCanChannelDbc(props, channels.last()), QStringLiteral("drive.dbc"));
+        QVERIFY(effectiveCanChannelFd(props, channels.first()));
+        QVERIFY(!effectiveCanChannelFd(props, channels.last()));
+
+        defaults.tpIntervalMs = 12;
+        QCOMPARE(resolveCanChannelSettings(defaults, props, channels.last(), 1).effectiveTpIntervalMs(), 12);
+        auto off = channels.last();
+        off.canTransport = CanTransportMode::Off;
+        QVERIFY(resolveCanChannelSettings(defaults, props, off, 1).localAddress.isEmpty());
+        off.canTransport = CanTransportMode::Gb27930;
+        off.canLocalAddress.clear();
+        CanSettings disabled;
+        disabled.adapter = CanAdapter::Virtual;
+        QCOMPARE(resolveCanChannelSettings(disabled, props, off, 1).localAddress, QStringLiteral("56"));
+
+        defaults.adapter = CanAdapter::SocketCan;
+        QCOMPARE(resolveCanChannelSettings(defaults, props, {}, 2).channel, QStringLiteral("can2"));
+        defaults.adapter = CanAdapter::Pcan;
+        const QList<CanChannel> detected{{"0x51", "USB 1"}, {"0x53", "USB 3"}};
+        QCOMPARE(resolveCanChannelSettings(defaults, props, {}, 1, detected).channel, QStringLiteral("0x53"));
+        QVERIFY(resolveCanChannelSettings(defaults, props, {}, 2, detected).channel.isEmpty());
+        defaults.adapter = CanAdapter::Zlg;
+        auto channel = channels.first();
+        QCOMPARE(resolveCanChannelSettings(defaults, props, channel, 1).channelIndex, 1);
+        channel.zlgChannel = 0;
+        QCOMPARE(resolveCanChannelSettings(defaults, props, channel, 1).channelIndex, 0);
+    }
+
+    void invalidCanChannels()
+    {
+        const QJsonObject zlg{{"defaultAdapter", CanAdapter::Zlg}, {"zlgModel", "USBCANFD-200U"}};
+        const auto rejected = [](const QJsonValue &value, const QJsonObject &properties = {}) {
+            QString error;
+            const auto channels = parseCanChannels(value, &error, properties);
+            return channels.isEmpty() && !error.isEmpty();
+        };
+        QVERIFY(rejected(QJsonObject()));
+        QVERIFY(rejected(QJsonArray{0}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"id", "CAN8"}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"id", "can1"}}, QJsonObject{{"id", " CAN1 "}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"id", "CAN1"}}, QJsonObject()}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"zlgChannel", 1}}, QJsonObject()}, zlg));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"zlgChannel", 2}}}, zlg));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"zlgChannel", 1.5}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"zlgChannel", 8}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"bitrate", "7M"}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"dataBitrate", "bogus"}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"canFd", 1}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"dbcFile", false}}}));
+        QVERIFY(rejected(QJsonArray{QJsonObject{{"canTransport", "unknown"}}}));
+        QJsonArray channels;
+        for (int row = 0; row < 8; ++row)
+            channels.append(QJsonObject());
+        const auto full = parseCanChannels(channels);
+        QCOMPARE(full.size(), 8);
+        QCOMPARE(full.last().id, QStringLiteral("CAN7"));
+        QVERIFY(rejected(channels, zlg));
+        channels.append(QJsonObject());
+        QVERIFY(rejected(channels));
+    }
+
+    void sharedVirtualBusDeliversToPeersOnly()
+    {
+        auto sender = CanBackend::create(CanAdapter::Virtual);
+        auto peer = CanBackend::create(CanAdapter::Virtual);
+        auto secondPeer = CanBackend::create(CanAdapter::Virtual);
+        auto isolated = CanBackend::create(CanAdapter::Virtual);
+        auto loopback = CanBackend::create(CanAdapter::Virtual);
+        QVERIFY(sender && peer && secondPeer && isolated && loopback);
+        QVERIFY(!CanAdapter::caps(CanAdapter::Virtual).channelList);
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.channel = QStringLiteral(" VCAN0 ");
+        QVERIFY(sender->open(settings, nullptr));
+        settings.channel = QStringLiteral("vcan0");
+        QVERIFY(peer->open(settings, nullptr));
+        QVERIFY(secondPeer->open(settings, nullptr));
+        settings.channel = QStringLiteral("vcan1");
+        QVERIFY(isolated->open(settings, nullptr));
+        settings.channel = QStringLiteral(" LoOpBaCk ");
+        QVERIFY(loopback->open(settings, nullptr));
+        QCOMPARE(sender->description(), QStringLiteral("虚拟 CAN vcan0"));
+        QCOMPARE(loopback->description(), QStringLiteral("虚拟 CAN 回环"));
+        QSignalSpy echoed(sender.get(), &CanBackend::framesReceived);
+        QSignalSpy sent(sender.get(), &CanBackend::framesSent);
+        QSignalSpy received(peer.get(), &CanBackend::framesReceived);
+        QSignalSpy otherReceived(secondPeer.get(), &CanBackend::framesReceived);
+        QSignalSpy isolatedReceived(isolated.get(), &CanBackend::framesReceived);
+        QStringList loopbackOrder;
+        connect(loopback.get(), &CanBackend::framesSent, this, [&] { loopbackOrder.append("sent"); });
+        connect(loopback.get(), &CanBackend::framesReceived, this, [&] { loopbackOrder.append("received"); });
+        CanFrame frame{0x100, false, false, false, false, false, hex("01 02")};
+        frame.submissionId = 42;
+        frame.tpWireToken = 7;
+        QVERIFY(loopback->send(frame, nullptr));
+        QCOMPARE(loopbackOrder, QStringList({"sent", "received"}));
+        QVERIFY(sender->send(frame, nullptr));
+        QCOMPARE(sent.size(), 1);
+        QTRY_COMPARE(received.size(), 1);
+        QTRY_COMPARE(otherReceived.size(), 1);
+        const auto rx = received.first().first().value<QList<CanFrame>>().first();
+        QCOMPARE(rx.data, frame.data);
+        QCOMPARE(rx.id, frame.id);
+        QCOMPARE(rx.submissionId, 0u);
+        QCOMPARE(rx.tpWireToken, 0u);
+        QVERIFY(rx.timestampMs > 0);
+        QVERIFY(rx.receivedAtMs > 0);
+        QVERIFY(echoed.isEmpty());
+        QVERIFY(isolatedReceived.isEmpty());
+
+        QVERIFY(sender->send(frame, nullptr));
+        peer->close();
+        settings.channel = QStringLiteral("vcan0");
+        QVERIFY(peer->open(settings, nullptr));
+        QTRY_COMPARE(otherReceived.size(), 2);
+        QCOMPARE(received.size(), 1);
+        QVERIFY(sender->send(frame, nullptr));
+        QTRY_COMPARE(received.size(), 2);
+        QCOMPARE(otherReceived.size(), 3);
+    }
+
+    void sharedVirtualBusCompletesTransport_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("ISO-TP FF-FC-CF") << CanTransportMode::IsoTp;
+        QTest::newRow("J1939 RTS-CTS") << CanTransportMode::J1939;
+    }
+
+    void sharedVirtualBusCompletesTransport()
+    {
+        QFETCH(QString, mode);
+        const bool isoTp = mode == CanTransportMode::IsoTp;
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.channel = QStringLiteral("vcan0");
+        settings.transport = mode;
+        settings.localAddress = isoTp ? QString() : QStringLiteral("F4");
+        settings.tpIntervalMs = 0;
+        CanLink sender(nullptr, QStringLiteral("CAN0"));
+        CanLink receiver(nullptr, QStringLiteral("CAN1"));
+        QString error;
+        QVERIFY2(sender.openAsync(settings, {}, {}, {}, &error), qPrintable(error));
+        settings.isoTpRole = IsoTpRole::Ecu;
+        settings.localAddress = isoTp ? QString() : QStringLiteral("56");
+        QVERIFY2(receiver.open(settings, {}, {}, {}, &error), qPrintable(error));
+        QTRY_VERIFY(sender.isConnected());
+        QCOMPARE(sender.dataSource().endpoint, QStringLiteral("CAN0"));
+        QVERIFY(sender.canSendTo(QStringLiteral("CAN0")));
+        QVERIFY(!sender.canSendTo(QStringLiteral("CAN1")));
+
+        QList<CanFrame> tx, responses, decoded;
+        connect(&sender, &CanLink::canFrames, this, [&](const QList<CanFrame> &frames, bool sent) {
+            if (sent)
+                tx.append(frames);
+        });
+        connect(&receiver, &CanLink::canFrames, this, [&](const QList<CanFrame> &frames, bool sent) {
+            if (sent)
+                responses.append(frames);
+        });
+        connect(&receiver, &CanLink::frameDecoded, this, [&](const CanFrame &frame) {
+            if (frame.tpPackets > 0)
+                decoded.append(frame);
+        });
+        const auto payload = hex("2E F1 90") + QByteArrayLiteral("CAN VIRTUAL TEST");
+        const quint32 id = isoTp ? 0x7E0 : J1939::makeId(7, BcpPgn, Charger, Bms);
+        QVERIFY2(sender.sendFrame(isoTpFrame(id, payload), &error), qPrintable(error));
+        QTRY_COMPARE(decoded.size(), 1);
+        QTRY_VERIFY(!tx.isEmpty() && tx.last().tpPackets > 1);
+        QVERIFY(!responses.isEmpty());
+        QCOMPARE(decoded.first().id, id);
+        QCOMPARE(decoded.first().data, payload);
+        QCOMPARE(tx.last().data, payload);
+        if (isoTp) {
+            QCOMPARE(IsoTp::decodePci(tx.first())->type, IsoTp::PciType::Ff);
+            QCOMPARE(IsoTp::decodePci(responses.first())->type, IsoTp::PciType::Fc);
+            QCOMPARE(IsoTp::decodePci(tx.at(1))->type, IsoTp::PciType::Cf);
+        } else {
+            QCOMPARE(quint8(tx.first().data.at(0)), J1939::CmRts);
+            QCOMPARE(quint8(responses.first().data.at(0)), J1939::CmCts);
+            QCOMPARE(J1939::unpack(tx.at(1).id).pgn, J1939::TpDtPgn);
+            QCOMPARE(quint8(responses.last().data.at(0)), J1939::CmEndOfMsgAck);
+        }
+        sender.close();
+        QTRY_VERIFY(!sender.isBusy());
+    }
 
     void j1939IdAndPgnCodec()
     {

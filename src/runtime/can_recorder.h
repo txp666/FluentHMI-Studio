@@ -34,6 +34,7 @@ class CanRecorder : public QObject
 
 QString canCsvTime(qint64 timestamp);
 QString canCsvType(const CanFrame &frame);
+QString canCsvChannel(const DataSource &source, const QString &channel);
 QByteArray canCsvLine(QStringList fields);
 
 } // namespace fhmi

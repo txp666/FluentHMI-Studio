@@ -46,7 +46,7 @@ QString canBusStateText(CanBusState state)
     return QString();
 }
 
-CanLink::CanLink(QObject *parent) : Link(parent),
+CanLink::CanLink(QObject *parent, QString endpoint) : Link(parent), m_endpoint(std::move(endpoint)),
     m_j1939Transport(new J1939Transport([this](const CanFrame &frame, QString *error) {
         return checkSendAvailable(error) && m_backend->send(frame, error);
     }, [this](quint8 priority, quint32 pgn, quint8 da, quint8 sa) {

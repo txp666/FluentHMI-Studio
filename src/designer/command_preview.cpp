@@ -22,6 +22,8 @@
 #include <QtWidgets/QVBoxLayout>
 #include <QtCore/qalgorithms.h>
 
+#include <algorithm>
+
 namespace fhmi {
 
 namespace {
@@ -42,18 +44,21 @@ QString previewCan(const CanCommand &command, const QList<CanPreviewSource> &con
     QByteArray rawFrame;
     bool onlyRaw = true;
     for (const auto &source : sources) {
+        const auto label = source.endpoint.isEmpty() ? source.connectionId
+                           : source.connectionId + QStringLiteral(" · ") + source.endpoint;
         QString error = source.error;
         const bool j1939Tp = source.transport == CanTransportMode::J1939 || source.transport == CanTransportMode::Gb27930;
         const auto payload = source.signalSet ? source.signalSet->preparePayload(
             command, &error, j1939Tp, source.isoTpRules ? &*source.isoTpRules : nullptr) : std::nullopt;
-        if (!payload) {
-            return source.connectionId.isEmpty() ? error : source.connectionId + QStringLiteral(" · ") + error;
-        }
+        if (payload && payload->frame.fd && source.fd == false)
+            error = tr("报文 %1 是 CAN FD 报文，请在 CAN 卡片上勾选 CAN FD 后重新连接").arg(payload->targetName);
+        if (!payload || !error.isEmpty())
+            return label.isEmpty() ? error : label + QStringLiteral(" · ") + error;
         const CanId id{payload->frame.id, payload->frame.extended};
         const QString format = QStringLiteral("%1 · %2 · %3")
             .arg(Can::idText(id), payload->frame.fd ? QStringLiteral("CAN FD") : QStringLiteral("CAN"),
                  id.extended ? tr("扩展帧") : tr("标准帧"));
-        const QString target = source.connectionId.isEmpty() ? format : source.connectionId + QStringLiteral(" · ") + format;
+        const QString target = label.isEmpty() ? format : label + QStringLiteral(" · ") + format;
         if (!lines.contains(target))
             lines.append(target);
         const QString result = payload->signalMask.isEmpty() ? tr("数据 %1").arg(hexBytes(payload->frame.data))
@@ -93,6 +98,13 @@ QString previewText(const CommandResult &result, const QString &mode, const QLis
     if (example && mode == QLatin1String("HEX")) {
         example->bytes = result.command->bytes;
         example->applicationSize = example->bytes.size();
+    }
+    if (result.command->kind == EncodedCommand::Kind::CanFrame && result.command->frame.fd) {
+        const auto classic = std::find_if(canSources.cbegin(), canSources.cend(), [](const CanPreviewSource &source) {
+            return source.fd == false;
+        });
+        if (classic != canSources.cend())
+            return tr("通道是经典 CAN，不能发送 CAN FD 报文（勾选 CAN FD 后重新连接）");
     }
     QString text = result.command->kind == EncodedCommand::Kind::Can ? previewCan(result.command->can, canSources, example)
                                                                      : CommandEncoder::describe(*result.command, mode);
@@ -157,8 +169,8 @@ CommandTargetPreview previewCommandTarget(const QJsonObject &properties, const Q
         result.error = tr("尚未配置发送连接");
     } else {
         result.label = (result.route.isBroadcast() ? tr("广播到 %1") : tr("目标连接 %1")).arg(names.join(QStringLiteral(", ")));
-        if (!route.endpoint.isEmpty())
-            result.label += QStringLiteral(" · ") + route.endpoint;
+        if (!result.route.endpoint.isEmpty())
+            result.label += QStringLiteral(" · ") + result.route.endpoint;
     }
     return result;
 }

@@ -66,6 +66,8 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 
 在 `CanConfigCard` 中用 `canTransport` 选择 `"J1939"`、`"GB/T 27930"` 或 `"ISO-TP"`。ISO-TP 使用 `canIsoTpPairs`、`canIsoTpRole`、`canIsoTpPadding`。CAN 按位绑定可用 `canPrefix` 匹配载荷前缀，CAN 等待回复可用 `replyCanId` 指定响应 ID。[CAN 多帧配置与信号](uidp/can.md#can-multiframe)
 
+UIDP 1.4 的 `CanConfigCard.canChannels` 在同一卡片配置最多 8 路 CAN。绑定和发送使用 `sourceEndpoint` 或 `commandEndpoint` 选择 `CAN0` 等逻辑通道。[CAN 多通道与共享虚拟总线](uidp/can.md#can-multichannel)
+
 ## 分页与控件风格
 
 Studio 的「布局容器 → 分页容器」仍保存为 `TabWidget`。点击画布页签或在属性区选择「当前编辑页」进入该页编辑。「运行时启动页」决定预览和导出应用打开时显示的页，对应工程原有的 `currentTab`。页面内容、布局和启动页设置与各自页面一起移动。删除页面时，其控件并入相邻保留页，至少保留一页。页面管理与风格切换均支持撤销。

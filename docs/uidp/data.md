@@ -95,12 +95,12 @@ Modbus 回读线圈或离散输入时直接使用位值。读取保持或输入�
 
 命令用 `properties.commandTargetId` 指定发送连接，`commandEndpoint` 指定 TCP 服务端客户端、UDP 目的地址或 MQTT 发布 Topic。接收绑定和发送操作的连接留空时，会尝试自动匹配唯一连接。有多个匹配连接时请指定目标。用 `"@all"` 表示明确匹配所有兼容连接，发送时表示广播。指定连接按名称精确匹配，`*` 也是普通名称。S7 继续使用指定的 S7 卡片。单个 TCP 服务端有多个在线客户端时，发送前请选择子通道。
 
-接收卡片、日志、数据表和 CAN 监视器通过自身的 `sourceCardId` 筛选来源，默认显示所有匹配流量。接收卡片、日志和数据表还可以设置 `sourceEndpoint`，按对端或 Topic 筛选。绑定选 `"未绑定"` 时可保留填写内容，运行时从已填完整并且启用的绑定取数。
+接收卡片、日志、数据表和 CAN 监视器通过自身的 `sourceCardId` 筛选来源，也可用 `sourceEndpoint` 指定子通道。默认显示所有匹配流量。绑定选 `"未绑定"` 时可保留填写内容，运行时从已填完整并且启用的绑定取数。
 
 Modbus 轮询按连接及 TCP/UDP 对端独立排队，各自使用连接卡的周期、超时和默认从站地址。TCP 服务端只轮询当前在线的客户端，UDP 可以向明确设置的对端主动发请求。某个块超时或应答异常时，只把由该块提供的绑定标为未知。MQTT 的请求 Topic 与应答 Topic 可以不同，Modbus 请求在同一 MQTT 连接内串行，轮询使用连接卡的发布 Topic。`sourceEndpoint` 筛选应答 Topic。多台 MQTT Modbus 设备应分别配置连接卡及发布 Topic。
 
 设计器按所选连接展示子通道。更换连接后，原地址或 Topic 会退出当前配置。切换模式后若已有定向设置不适用，属性栏提示清空子通道或重新选择连接。
 
-例如两路 CAN 都有 `IO.B4b4`：第一个控件的 `sourceCardId` 填 `CAN_A`，第二个填 `CAN_B`，各控制按钮的 `commandTargetId` 也选对应连接。ID 与信号名不负责选择通道。
+例如同一张 CAN 卡的两路都有 `IO.B4b4`，两个控件选择相同的 `sourceCardId`，分别把 `sourceEndpoint` 设为 `CAN0` 和 `CAN1`。按钮选择相同的 `commandTargetId`，用 `commandEndpoint` 确定发送和等待回复的通道。[CAN 多通道](can.md#can-multichannel)
 
 工程级共用数据、跨信号公式和报警参见[工程数据与报警](alarms.md)。控件和曲线可用 `parseMode: "工程数据点"` 配合 `key` 读取命名数据点。

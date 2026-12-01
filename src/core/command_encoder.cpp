@@ -3,6 +3,7 @@
 #include "core/frame_templates.h"
 
 #include "core/binding.h"
+#include "core/can_channels.h"
 #include "core/hex_utils.h"
 #include "core/i18n.h"
 #include "core/project_logic.h"
@@ -1459,10 +1460,11 @@ CommandResult canCommand(const QJsonObject &props, const QString &assignments,
                          std::optional<QByteArray> payload, const QString &payloadError, BinaryFrameLayout *layout,
                          const std::optional<QJsonObject> &shared, bool sendOnce = false)
 {
-    if (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty())
+    const auto endpoint = props.value(QStringLiteral("commandEndpoint")).toString();
+    if (!endpoint.isEmpty() && !isCanChannelId(endpoint))
         return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
     EncodedCommand command;
-    command.route.connectionId = props.value(QStringLiteral("commandTargetId")).toString();
+    command.route = {props.value(QStringLiteral("commandTargetId")).toString(), endpoint};
     command.kind = EncodedCommand::Kind::Can;
     CanCommand &can = command.can;
     can.target = prop(props, "canId", QString()).trimmed();

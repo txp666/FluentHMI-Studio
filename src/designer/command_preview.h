@@ -22,6 +22,8 @@ struct CanPreviewSource
     QString initialState = {};
     QString transport = {};
     std::optional<IsoTp::Rules> isoTpRules = {};
+    QString endpoint = {};
+    std::optional<bool> fd = {};
 };
 
 struct BinaryFrameExample

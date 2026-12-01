@@ -76,12 +76,17 @@ add_library(fhmi_core STATIC
     src/core/binding.cpp
     src/core/binding.h
     src/core/builtin_widgets.cpp
+    src/core/can_channels.cpp
+    src/core/can_channels.h
     src/core/can_frame.cpp
     src/core/can_frame.h
+    src/core/can_settings.cpp
+    src/core/can_settings.h
     src/core/can_signal.cpp
     src/core/can_signal.h
     src/core/can_timing.cpp
     src/core/can_timing.h
+    src/core/zlg_models.h
     src/core/j1939.cpp
     src/core/j1939.h
     src/core/isotp.cpp
@@ -237,6 +242,8 @@ add_library(fhmi_runtime STATIC
     src/runtime/runtime_surface.h
     src/runtime/tcp_connections_view.cpp
     src/runtime/tcp_connections_view.h
+    src/runtime/can_channels_view.cpp
+    src/runtime/can_channels_view.h
     src/runtime/ui_helpers.cpp
     src/runtime/ui_helpers.h
     src/runtime/widgets/basic_widgets.cpp
@@ -501,6 +508,13 @@ if(FHMI_BUILD_TESTS)
         FHMI_RUNTIME_BUILD_PATH="$<TARGET_FILE:FluentHMIRuntime>")
     add_dependencies(tst_runtime FluentHMIRuntime)
     add_test(NAME runtime COMMAND tst_runtime)
+
+    add_executable(tst_studio tests/tst_studio.cpp src/studio/export_service.cpp
+        resources/app.qrc resources/widget_icons.qrc)
+    target_link_libraries(tst_studio PRIVATE fhmi_designer Qt6::Test)
+    target_compile_definitions(tst_studio PRIVATE FHMI_RUNTIME_BUILD_PATH="$<TARGET_FILE:FluentHMIRuntime>")
+    add_dependencies(tst_studio FluentHMIRuntime)
+    add_test(NAME studio COMMAND tst_studio)
     set_tests_properties(runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(tst_update tests/tst_update.cpp src/studio/update_release.cpp src/studio/update_service.cpp

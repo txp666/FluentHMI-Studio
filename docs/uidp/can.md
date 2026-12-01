@@ -6,9 +6,9 @@
 2. 接实际设备时，在 CAN 卡选适配器、设备和通道，再填总线速率。CAN FD 还要设置数据域速率。[适配器与驱动](../build.zh.md#can-适配器)
 3. 要按信号查看或发送时，先加载 DBC。在可视化编辑器核对报文与信号；测试发送前先看发送预览。
 
-`CanConfigCard` 连接一路 CAN。`defaultAdapter` 可选 `"PCAN"`、`"ZLG"`（另设 `zlgModel`）、`"SocketCAN"`、`"slcan"` 和 `"虚拟 CAN"`。`defaultBitrate` 如 `"500k"`。物理 CAN FD 使用 `canFd: true` 和数据域速率 `defaultDataBitrate`。DBC 文件写在 `dbcFile`，路径相对于工程，Studio 导出时会复制文件。
+`CanConfigCard` 默认连接一路 CAN。`defaultAdapter` 可选 `"PCAN"`、`"ZLG"`（另设 `zlgModel`）、`"SocketCAN"`、`"slcan"` 和 `"虚拟 CAN"`。`defaultBitrate` 如 `"500k"`。物理 CAN FD 使用 `canFd: true` 和数据域速率 `defaultDataBitrate`。DBC 文件写在 `dbcFile`，路径相对于工程，Studio 导出时会复制文件。
 
-桌面版「虚拟 CAN」在本卡回环已发送的帧，可验证标准帧、扩展帧、RTR、CAN FD 和信号解析。实际总线位时序、仲裁、负载及物理适配器需要实机验证。[17.7 CAN 教程](../tutorials/17-frame-io.zh.md#177-can-经典帧与-fd-信号)
+桌面版「虚拟 CAN」默认回环已发送的帧，也可加入[共享虚拟总线](#can-multichannel)。实际总线位时序、仲裁、负载及物理适配器需要实机验证。[17.7 CAN 教程](../tutorials/17-frame-io.zh.md#177-can-经典帧与-fd-信号)
 
 经典 CAN 单帧最多 8 字节，CAN FD 单帧最多 64 字节。启用多帧传输后，监视器和 CSV 同时记录总线帧与完整的 J1939、GB/T 27930 或 ISO-TP 报文。[CAN 多帧配置](#can-multiframe)
 
@@ -155,9 +155,44 @@ slcan 使用适配器对发送的应答来确认映射报文。旧固件若在�
 
 `DataSendCard` 可发 `ID#数据`，如 `102#11223344`。[可运行的 CAN 工程](../../examples/tutorials/12-CAN收发测试.uidp)和[它的 DBC](../../examples/tutorials/12-CAN收发测试.dbc)应放在同一目录。
 
-## 多通道与自动保存
+<a id="can-multichannel"></a>
 
-绑定、曲线、发送命令及监视器均可选具体连接卡，参见[连接与子通道](data.md#连接与子通道)。汇总键包含连接会话、CAN ID、标准/扩展格式与收发方向；不同连接的同 ID 报文不会合并。表格增加「连接 / 通道」，CSV 增加 `connection_id` 与 `channel`。
+## 一张 CAN 卡连接多个通道
+
+在设计器的「多通道配置」选双通道、四通道，或点「配置通道…」编辑列表。一张卡的通道共用适配器和设备设置。运行时用「全部连接」连接各路，或在「通道管理…」连接、断开及编辑所选通道。运行时修改只在本次运行生效。
+
+`properties.canChannels` 使用 UIDP 1.4。缺省或 `[]` 使用原有的单通道模式。非空数组支持 1–8 个通道。`id` 可取 `CAN0` 到 `CAN7`，读取时转为大写，同一卡内须唯一。省略时按照数组下标生成。`name` 用于备注。
+
+| 通道设置 | 留空时采用的设置 |
+| --- | --- |
+| `channel`，例如 `"0x51"`、`"can0"`、`"COM3"` 或 `"vcan0"` | PCAN 按检测到的通道顺序分配，SocketCAN 用 `can0`、`can1` 等系统接口，虚拟 CAN 回环。slcan 需填写串口 |
+| `zlgChannel`（0–7 的整数） | 使用数组下标。每路占用不同的索引，且索引必须在所选型号的通道范围内 |
+| `bitrate`、`canFd`、`dataBitrate` | 继承卡片速率和 FD 设置。`canFd: false` 显式使用经典 CAN |
+| `dbcFile` | 继承卡片的 DBC。相对路径以工程目录为准，独立 DBC 也随导出应用打包 |
+| `canTransport`、`canLocalAddress`、`canIsoTpRole` | 继承卡片的多帧协议、地址和角色。显式选择 `"关闭"` 时当前通道停用多帧协议 |
+
+以下 `CanConfigCard` 属性将两路虚拟 CAN 分配到不同总线，第二路使用独立 DBC 和 ISO-TP。
+
+```json
+{
+  "defaultAdapter": "虚拟 CAN",
+  "dbcFile": "drive.dbc",
+  "canChannels": [
+    { "id": "CAN0", "name": "动力", "channel": "vcan0" },
+    { "id": "CAN1", "name": "诊断", "channel": "vcan1", "dbcFile": "diag.dbc", "canTransport": "ISO-TP" }
+  ]
+}
+```
+
+绑定、数据点与曲线用 `sourceEndpoint` 指定通道，发送用 `commandEndpoint`。卡片配置多路时须明确选择逻辑通道。只有一项时可以自动选择。报文监视、接收卡、日志和数据表留空时观察所选卡片的所有通道。表格把连接显示为 `can · CAN1 / 虚拟 CAN vcan1`。CSV 的 `connection_id` 保留卡片 ID，`channel` 记录子通道和适配器描述。[连接与子通道](data.md#连接与子通道)
+
+同一进程内，选择同一个虚拟总线名称的通道互相收发。管理器提供 `vcan0` 到 `vcan3`，也可输入其他名称。发送帧交付给该总线上的其他已连接节点。留空或填 `loopback` 时在本通道回环。测试 ISO-TP 流控或 J1939 RTS/CTS 时，将两个节点放在同一条虚拟总线，分别配置配对角色或节点地址。
+
+<a id="多通道与自动保存"></a>
+
+## 自动保存
+
+汇总键包含连接会话、CAN ID、标准或扩展格式及收发方向。不同通道的同 ID 报文独立汇总。
 
 开启「自动保存」并选择目录后，后台记录所选连接的全部收发帧。表格筛选、清空和显示行数只改变当前显示。要保存当前筛选后的表格，使用手动 CSV 导出。
 

@@ -1,10 +1,10 @@
 #pragma once
 
-#include "comm/can/can_backend.h"
+#include "core/can_channels.h"
 #include "runtime/widgets/link_cards.h"
 
 class QFileDialog;
-
+class QVBoxLayout;
 class QTimer;
 
 namespace FluentQt {
@@ -31,17 +31,50 @@ class CanRecorder;
 // bitrate are in the card's fields and, with the rest, in the header's tooltip.
 class CanConfigCardWidget : public LinkCardBase
 {
+    Q_OBJECT
+
   public:
+    enum class ChannelState { Disconnected, Connecting, Connected, Disconnecting, Failed };
+
     CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent);
     ~CanConfigCardWidget() override;
+
+    const QList<CanChannelTarget> &channels() const { return m_channels; }
+    const QList<CanChannel> &detectedChannels() const { return m_detectedChannels; }
+    CanSettings channelSettings(int row) const;
+    ChannelState channelState(int row) const;
+    QString channelStatusText(int row, bool includeLoad = true) const;
+    QString channelError(int row) const;
+    bool canConnectChannel(int row) const;
+    void connectChannel(int row);
+    void disconnectChannel(int row);
+    QString setChannelParameters(int row, const CanChannelTarget &target);
+
+  signals:
+    void channelsChanged();
 
   protected:
     void apply() override;
     void onAttached() override;
     void onDetached() override;
     Link *currentLink() const override;
+    void hideEvent(QHideEvent *event) override;
 
   private:
+    struct ChannelSession
+    {
+        CanLink *link;
+        QString error;
+    };
+
+    bool isMultiChannel() const { return !m_channels.isEmpty(); }
+    bool hasActiveChannel() const;
+    void createLinks();
+    void dropLinks();
+    void closeChannelManager();
+    void rebuildChannelOverview();
+    void showChannels();
+    QString absoluteDbcPath(const QString &dbc) const;
     CanSettings settings() const;
     void resetAdapterOptions(bool restoreDefaults);
     void resetSamplePointOptions();
@@ -73,6 +106,7 @@ class CanConfigCardWidget : public LinkCardBase
     FluentQt::ComboBox *m_zlgModel = nullptr;
     FluentQt::ComboBox *m_device = nullptr;
     FluentQt::ComboBox *m_zlgChannel = nullptr;
+    FluentQt::CaptionLabel *m_zlgChannelCaption = nullptr;
     QWidget *m_bitrateRow = nullptr;
     QPointer<QWidget> m_bitrateCaption;
     FluentQt::ComboBox *m_bitrate = nullptr;
@@ -100,6 +134,18 @@ class CanConfigCardWidget : public LinkCardBase
     QTimer *m_statusTimer = nullptr;
     CanLink *m_link = nullptr;
     QString m_connectionError;
+    QList<CanChannelTarget> m_configuredChannels;
+    QList<CanChannelTarget> m_channels;
+    QList<ChannelSession> m_sessions;
+    QList<CanChannel> m_detectedChannels;
+    QWidget *m_channelOverview = nullptr;
+    QVBoxLayout *m_channelOverviewLayout = nullptr;
+    QList<QPair<FluentQt::CaptionLabel *, FluentQt::CaptionLabel *>> m_channelLabels;
+    QWidget *m_channelActions = nullptr;
+    FluentQt::PushButton *m_manage = nullptr;
+    QPointer<AppDialog> m_channelManager;
+    int m_singleButtonWidth = 0;
+    int m_groupButtonWidth = 0;
 };
 
 // CAN summary or bounded chronological log. Both modes filter by ID/type and export the retained visible rows.

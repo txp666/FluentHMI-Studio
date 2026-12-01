@@ -341,6 +341,16 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("接收端握手"), QT_TR_NOOP("J1939 和 GB/T 27930 按本地地址回应 RTS。ISO-TP 诊断仪对配对响应 ID 回流控，模拟节点对配对请求 ID 回流控。")},
         },
         "uidp/can.md#can-multiframe"},
+    {FieldHelpTopic::CanMultichannel, "can.multichannel", QT_TR_NOOP("CAN 多通道"),
+        QT_TR_NOOP("在一张 CAN 卡片上配置多个通道。绑定和发送可按 CAN0、CAN1 等子通道独立选路。"),
+        {
+            {QT_TR_NOOP("共享虚拟总线"), "vcan0"},
+        },
+        {
+            {QT_TR_NOOP("继承卡片参数"), QT_TR_NOOP("通道参数留空时使用卡片默认值。运行时的通道修改仅用于本次运行。")},
+            {QT_TR_NOOP("观察全部通道"), QT_TR_NOOP("报文监视的来源子通道留空时，显示所选卡片的全部通道。")},
+        },
+        "uidp/can.md#can-multichannel"},
     {FieldHelpTopic::CanReceiveFilter, "can.receive-filter", QT_TR_NOOP("CAN 接收过滤"),
         QT_TR_NOOP("留空接收全部。填写十六进制 ID 或连续范围时，只有匹配的帧进入绑定和反馈缓存。"),
         {
