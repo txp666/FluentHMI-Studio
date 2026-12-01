@@ -589,11 +589,12 @@ QList<PropDef> chartSeriesProperties(bool timing)
         // CAN信号, as a control's binding. The panel edits factor and offset as text, so none is rounded and empty
         // keeps the default.
         str(QStringLiteral("curveCanId"), QT_TR_NOOP("CAN ID"), QString()),
-        integer(QStringLiteral("curveCanStartBit"), QT_TR_NOOP("起始位"), 0, 0, 511),
-        integer(QStringLiteral("curveCanBitLength"), QT_TR_NOOP("长度"), 8, 1, 64),
+        integer(QStringLiteral("curveCanStartBit"), QT_TR_NOOP("起始位"), 0, 0, J1939::MaxSignalBit),
+        integer(QStringLiteral("curveCanBitLength"), QT_TR_NOOP("长度"), 8, 1, CanSignalDef::MaxAsciiBits),
         choice(QStringLiteral("curveCanByteOrder"), QT_TR_NOOP("字节序(CAN)"), CanByteOrder::Intel,
                CanByteOrder::options()),
         boolean(QStringLiteral("curveCanSigned"), QT_TR_NOOP("有符号"), false),
+        str(QStringLiteral("curveCanValueType"), QT_TR_NOOP("数据类型"), QString()),
         unranged(QStringLiteral("curveCanFactor"), QT_TR_NOOP("因子"), 1),
         unranged(QStringLiteral("curveCanOffset"), QT_TR_NOOP("偏移"), 0),
         str(QStringLiteral("curveExpression"), QT_TR_NOOP("转换表达式"), QString()).withHelp("data.expression"),
@@ -768,6 +769,15 @@ QList<WidgetMeta> commWidgets()
                      QStringLiteral("80%"), QStringLiteral("75%")})
                     .withHelp("can.timing"),
                 boolean(QStringLiteral("canFd"), QT_TR_NOOP("CAN FD"), false),
+                described(choice(QStringLiteral("canTransport"), QT_TR_NOOP("多帧协议"), CanTransportMode::Off,
+                                 CanTransportMode::options()).withHelp("can.multiframe"),
+                          QT_TR_NOOP("重组 BAM 广播和 RTS/CTS 定向报文，设置本地地址后可参与接收端握手")),
+                described(str(QStringLiteral("canLocalAddress"), QT_TR_NOOP("本地节点地址"), QString())
+                              .withHelp("can.multiframe"),
+                          QT_TR_NOOP("十六进制节点地址（如充电机 56、BMS F4）；留空仅旁路监听重组，不回流控帧")),
+                described(integer(QStringLiteral("canTpIntervalMs"), QT_TR_NOOP("多帧包间隔(ms)"), 50, 0, 200)
+                              .withHelp("can.multiframe"),
+                          QT_TR_NOOP("主动发送 TP.DT 数据包的时间间隔：J1939 默认 50 ms，GB/T 27930 默认 10 ms")),
                 choice(QStringLiteral("defaultDataBitrate"), QT_TR_NOOP("数据域波特率"), QStringLiteral("2M"),
                        {QStringLiteral("1M"), QStringLiteral("2M"), QStringLiteral("4M"), QStringLiteral("5M"),
                         QStringLiteral("8M")}),

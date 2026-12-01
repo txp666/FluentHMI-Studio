@@ -1,6 +1,7 @@
 #include "core/can_frame.h"
 
 #include "core/hex_utils.h"
+#include "core/j1939.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QRegularExpression>
@@ -13,7 +14,7 @@ namespace fhmi {
 
 double Can::estimatedFrameSeconds(const CanFrame &frame, double nominalBitrate, double dataBitrate)
 {
-    if (frame.error || nominalBitrate <= 0)
+    if (frame.error || frame.tpPackets > 0 || nominalBitrate <= 0)
         return 0;
     const int dataBits = frame.rtr ? 0 : int(frame.data.size()) * 8;
     if (!frame.fd) {
@@ -171,6 +172,9 @@ QString frameLine(const CanFrame &frame)
     if (frame.rtr) {
         parts << QStringLiteral("[RTR]");
     }
+    if (frame.tpPackets > 0) {
+        parts << QStringLiteral("[TP]");
+    }
     parts << QStringLiteral("[%1]").arg(frame.data.size());
     if (!frame.data.isEmpty() && !frame.rtr) {
         parts << toHexString(frame.data);
@@ -178,7 +182,7 @@ QString frameLine(const CanFrame &frame)
     return parts.join(QLatin1Char(' '));
 }
 
-std::optional<CanFrame> parseSendText(const QString &text, QString *error, bool padFd)
+std::optional<CanFrame> parseSendText(const QString &text, QString *error, bool padFd, bool allowTransport)
 {
     const QString input = text.trimmed();
     const auto invalid = [error]() {
@@ -234,7 +238,11 @@ std::optional<CanFrame> parseSendText(const QString &text, QString *error, bool 
     if (!data) {
         return invalid();
     }
-    if (data->size() > 8) {
+    if (allowTransport && data->size() > J1939::MaxTpBytes) {
+        fail(error, QCoreApplication::translate("fhmi", "J1939 / GB/T 27930 多帧报文最大支持 1785 字节"));
+        return std::nullopt;
+    }
+    if (!allowTransport && data->size() > 8) {
         fail(error, QCoreApplication::translate("fhmi", "CAN 数据最多 8 字节，CAN FD 请用 ID##标志数据"));
         return std::nullopt;
     }
@@ -248,9 +256,10 @@ FrameSample parseFrameSample(const QString &text)
     const QString input = text.trimmed();
     FrameSample sample;
     bool dataFrame = true;
+    bool tp = false;
     qsizetype declaredSize = -1;
     if (input.contains(u'#')) {
-        const auto frame = parseSendText(input, &sample.error, false);
+        const auto frame = parseSendText(input, &sample.error, false, true);
         if (!frame)
             return sample;
         sample.id = CanId{frame->id, frame->extended};
@@ -259,7 +268,7 @@ FrameSample parseFrameSample(const QString &text)
         dataFrame = !frame->rtr && !frame->error;
     } else {
         static const QRegularExpression line(
-            QStringLiteral(R"(^(\S+)\s+((?:\[(?:ERR|FD|BRS|EXT|RTR)\]\s*)*)\[(\d{1,2})\]\s*(.*)$)"));
+            QStringLiteral(R"(^(\S+)\s+((?:\[(?:ERR|FD|BRS|EXT|RTR|TP)\]\s*)*)\[(\d{1,4})\]\s*(.*)$)"));
         const auto match = line.match(input);
         if (match.hasMatch()) {
             sample.id = parseId(match.capturedView(1), &sample.error);
@@ -269,12 +278,13 @@ FrameSample parseFrameSample(const QString &text)
             if (flags.contains(QLatin1String("[EXT]")))
                 sample.id->extended = true;
             sample.fd = flags.contains(QLatin1String("[FD]"));
+            tp = flags.contains(QLatin1String("[TP]"));
             dataFrame = !flags.contains(QLatin1String("[RTR]")) && !flags.contains(QLatin1String("[ERR]"));
             declaredSize = match.capturedView(3).toInt();
         }
         const auto bytes = sendData(match.hasMatch() ? match.capturedView(4) : QStringView(input));
-        if (!bytes || bytes->size() > 64) {
-            sample.error = tr("请输入完整的 HEX 字节，最多 64 字节");
+        if (!bytes || bytes->size() > J1939::MaxTpBytes) {
+            sample.error = tr("请输入完整的 HEX 字节，最多 1785 字节");
             return sample;
         }
         sample.bytes = *bytes;
@@ -284,8 +294,10 @@ FrameSample parseFrameSample(const QString &text)
         sample.error = tr("远程帧或错误帧没有可解析的数据");
     else if (declaredSize >= 0 && declaredSize != length)
         sample.error = tr("样例报文的字节数与标记不符");
-    else if (sample.id && !sample.fd && length > 8)
+    else if (sample.id && !sample.fd && !tp && length > 8 && length <= 64)
         sample.error = tr("CAN 数据最多 8 字节，CAN FD 请用 ID##标志数据");
+    else if (sample.fd && length > 64)
+        sample.error = tr("CAN FD 数据最多 64 字节");
     else if (sample.fd && !isValidFdLength(int(length)))
         sample.error = tr("CAN FD 样例长度应为 0–8、12、16、20、24、32、48 或 64 字节");
     return sample;

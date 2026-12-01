@@ -82,6 +82,8 @@ add_library(fhmi_core STATIC
     src/core/can_signal.h
     src/core/can_timing.cpp
     src/core/can_timing.h
+    src/core/j1939.cpp
+    src/core/j1939.h
     src/core/chart_file.cpp
     src/core/chart_file.h
     src/core/command_encoder.cpp
@@ -141,6 +143,8 @@ add_library(fhmi_comm STATIC
     src/comm/can/can_initial_state.h
     src/comm/can/can_link.cpp
     src/comm/can/can_link.h
+    src/comm/can/j1939_transport.cpp
+    src/comm/can/j1939_transport.h
     src/comm/can/can_polling_backend.cpp
     src/comm/can/can_polling_backend.h
     src/comm/can/pcan_api.h

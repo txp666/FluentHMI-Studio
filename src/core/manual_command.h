@@ -2,6 +2,7 @@
 
 #include "core/command_encoder.h"
 #include "core/frame_templates.h"
+#include "core/j1939.h"
 
 #include <QtCore/QCoreApplication>
 
@@ -37,14 +38,14 @@ inline CommandResult encode(const QJsonObject &props, const QString &input, cons
         QString error;
         QString framingNotice;
         const auto settings = FrameTemplates::sendSettings(frameTemplates, props);
-        auto frame = fhmi::Can::parseSendText(value, &error, !settings);
+        auto frame = fhmi::Can::parseSendText(value, &error, !settings, true);
         if (!frame)
             return CommandResult::failure(error);
         if (settings && !frame->rtr) {
             auto payload = FrameTemplates::buildSendFrame(frame->data, *settings, &error);
             if (!payload)
                 return CommandResult::failure(error);
-            if (frame->fd ? !fhmi::Can::padFdPayload(*payload) : payload->size() > 8)
+            if (frame->fd ? !fhmi::Can::padFdPayload(*payload) : payload->size() > J1939::MaxTpBytes)
                 return CommandResult::failure(QCoreApplication::translate("fhmi", "发送数据超出 CAN 帧的载荷上限"));
             framingNotice = FrameTemplates::sendMatchNotice(*payload, *settings);
             frame->data = std::move(*payload);

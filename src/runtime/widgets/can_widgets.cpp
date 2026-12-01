@@ -154,6 +154,23 @@ CanConfigCardWidget::CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent
     m_fdRow = row({{m_fd, 0}, {m_dataBitrate, 1}, {m_dataSampleCaption, 0}, {m_dataSamplePoint, 1}});
     fluentToolTip(m_connect);
 
+    m_transport = comboOf(this, CanTransportMode::options());
+    m_transport->setObjectName(QStringLiteral("canTransport"));
+    m_localAddress = new FluentQt::EditableComboBox(this);
+    m_localAddress->setObjectName(QStringLiteral("canLocalAddress"));
+    m_localAddress->setPlaceholderText(tr("仅监听"));
+    m_localAddress->setAccessibleName(tr("本地节点地址"));
+    fluentToolTip(m_localAddress, tr("本地节点地址"));
+    const auto nodeHex = [](quint8 address) { return QString::number(address, 16).toUpper(); };
+    m_localAddress->addItem(tr("仅监听"), {}, QString());
+    m_localAddress->addItem(tr("56（充电机）"), {}, nodeHex(J1939::GbChargerAddress));
+    m_localAddress->addItem(tr("F4（BMS）"), {}, nodeHex(J1939::GbBmsAddress));
+    m_localAddress->setSizePolicy(QSizePolicy::Ignored, m_localAddress->sizePolicy().verticalPolicy());
+    connect(m_localAddress, &FluentQt::EditableComboBox::currentIndexChanged, m_localAddress,
+            [addr = m_localAddress] { addr->setCursorPosition(0); });
+    auto *tpHelp = createFieldHelpButton(FieldHelpTopic::CanMultiFrame, this);
+    m_tpRow = row({{m_transport, 4}, {m_localAddress, 5}, {tpHelp, 0}});
+
     m_customTiming = new FluentQt::LineEdit(this);
     m_customTiming->setObjectName(QStringLiteral("canCustomTiming"));
     m_customTiming->setClearButtonEnabled(true);
@@ -197,6 +214,7 @@ CanConfigCardWidget::CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent
     connect(m_customTiming, &QLineEdit::textChanged, this, &CanConfigCardWidget::updateAdapterUi);
     connect(m_calculate, &QPushButton::clicked, this, &CanConfigCardWidget::showTimingCalculator);
     connect(m_fd, &QCheckBox::toggled, this, &CanConfigCardWidget::updateAdapterUi);
+    connect(m_transport, &FluentQt::ComboBox::currentIndexChanged, this, &CanConfigCardWidget::updateAdapterUi);
     for (FluentQt::ComboBox *combo : {m_bitrate, m_samplePoint, m_dataBitrate, m_dataSamplePoint}) {
         connect(combo, &FluentQt::ComboBox::currentIndexChanged, this, &CanConfigCardWidget::updateAdapterUi);
     }
@@ -225,7 +243,7 @@ QWidget *CanConfigCardWidget::row(std::initializer_list<QPair<QWidget *, int>> w
 
 void CanConfigCardWidget::apply()
 {
-    const QSignalBlocker adapterBlock(m_adapter), modelBlock(m_zlgModel);
+    const QSignalBlocker adapterBlock(m_adapter), modelBlock(m_zlgModel), tpBlock(m_transport);
     m_title->setText(text("title"));
     selectValue(m_adapter, text("defaultAdapter"));
     selectValue(m_zlgModel, text("zlgModel"));
@@ -234,6 +252,18 @@ void CanConfigCardWidget::apply()
     resetSamplePointOptions();
     m_fd->setChecked(flag("canFd"));
     selectValue(m_dataSamplePoint, text("defaultDataSamplePoint"));
+    const QString transport = text("canTransport");
+    selectValue(m_transport, transport.isEmpty() ? CanTransportMode::Off : transport);
+    const QString rawAddress = text("canLocalAddress").trimmed();
+    const auto parsedAddress = J1939::parseNodeAddress(rawAddress);
+    const int presetIndex = parsedAddress
+        ? m_localAddress->findData(QString::number(*parsedAddress, 16).toUpper())
+        : -1;
+    if (presetIndex >= 0)
+        m_localAddress->setCurrentIndex(presetIndex);
+    else
+        m_localAddress->setCurrentText(rawAddress);
+    m_localAddress->setCursorPosition(0);
     m_customTiming->setText(text("zlgCustomTiming"));
     updatePolling();
 
@@ -243,6 +273,8 @@ void CanConfigCardWidget::apply()
     m_bitrateCaption = m_fieldLabels.last();
     addField(tr("数据域"), m_fdRow);
     m_fdCaption = m_fieldLabels.last();
+    addField(tr("多帧"), m_tpRow);
+    m_tpCaption = m_fieldLabels.last();
     addField(tr("自定义"), m_customRow);
     m_customTimingCaption = m_fieldLabels.last();
     // SocketCAN's command: shown only for that adapter (updateAdapterUi()).
@@ -283,6 +315,17 @@ CanSettings CanConfigCardWidget::settings() const
     s.autoRecover = caps.autoRecover && flag("autoRecover");
     s.txInitialState = text("canTxInitialState");
     s.txInitialMaxAgeMs = integer("canTxInitialMaxAge");
+    s.transport = selectedValue(m_transport);
+    if (s.transportEnabled()) {
+        const QString address = m_localAddress->currentText().trimmed();
+        const int preset = m_localAddress->findText(address);
+        s.localAddress = preset >= 0 ? m_localAddress->itemData(preset).toString() : address;
+    }
+    const QString configuredMode = text("canTransport");
+    const int defaultInterval = CanTransportMode::defaultIntervalMs(configuredMode);
+    const int interval = properties().value(QStringLiteral("canTpIntervalMs")).toInt(defaultInterval);
+    s.tpIntervalMs = s.transport != configuredMode && interval == defaultInterval
+        ? CanTransportMode::defaultIntervalMs(s.transport) : interval;
     return s;
 }
 
@@ -339,6 +382,8 @@ void CanConfigCardWidget::updateAdapterUi()
     const bool data = caps.bitrate && configured.fd && !timing.data;
     showRow(m_bitrateRow, m_bitrateCaption, nominal);
     showRow(m_fdRow, m_fdCaption, caps.fd && !compact);
+    showRow(m_tpRow, m_tpCaption, !compact || configured.transportEnabled());
+    m_localAddress->setVisible(configured.transportEnabled());
     m_samplePoint->setVisible(caps.samplePoint);
     m_sampleCaption->setVisible(caps.samplePoint);
     m_dataBitrate->setVisible(data);
@@ -347,7 +392,8 @@ void CanConfigCardWidget::updateAdapterUi()
     m_refresh->setEnabled(editable && caps.channelList && !m_scanning);
     m_detect->setEnabled(editable && !m_scanning);
     for (QWidget *w : QList<QWidget *>{m_channel, m_adapter, m_zlgModel, m_device, m_zlgChannel, m_bitrate,
-                                      m_samplePoint, m_fd, m_dataBitrate, m_dataSamplePoint, m_customTiming}) {
+                                      m_samplePoint, m_fd, m_dataBitrate, m_dataSamplePoint, m_customTiming,
+                                      m_transport, m_localAddress}) {
         w->setEnabled(editable);
     }
     showRow(m_customRow, m_customTimingCaption, zlg && caps.customTiming);
@@ -718,6 +764,7 @@ class CanMonitorModel : public QAbstractTableModel
     static constexpr int SortRole = Qt::UserRole;
     static constexpr int LinesRole = Qt::UserRole + 1;
     static constexpr int BytesPerLine = 8;
+    static constexpr int MaxDataLines = 8;
     // The type choices of the filter row; FD takes FD BRS frames too.
     enum class TypeFilter
     {
@@ -725,6 +772,7 @@ class CanMonitorModel : public QAbstractTableModel
         Data,
         Rtr,
         Fd,
+        Tp,
     };
 
     using QAbstractTableModel::QAbstractTableModel;
@@ -749,11 +797,13 @@ class CanMonitorModel : public QAbstractTableModel
         }
         switch (type) {
         case TypeFilter::Data:
-            return !r.frame.rtr && !r.frame.fd;
+            return !r.frame.rtr && !r.frame.fd && !r.frame.tpPackets;
         case TypeFilter::Rtr:
             return r.frame.rtr;
         case TypeFilter::Fd:
             return r.frame.fd;
+        case TypeFilter::Tp:
+            return r.frame.tpPackets > 0;
         case TypeFilter::All:
             break;
         }
@@ -901,7 +951,7 @@ class CanMonitorModel : public QAbstractTableModel
                 m_dirty = true;
                 continue;
             }
-            const QPair<quint64, quint64> key{source.stream, (id.key() << 1) | (sent ? 1 : 0)};
+            const auto key = Row::keyFor(source.stream, id, sent, frame.tpPackets > 0);
             auto it = m_index.find(key);
             Row *row = nullptr;
             if (it != m_index.end()) {
@@ -1026,6 +1076,8 @@ class CanMonitorModel : public QAbstractTableModel
         if (role == LinesRole) {
             return row.lines();
         }
+        if (role == Qt::ToolTipRole && index.column() == Data && row.frame.data.size() > BytesPerLine * MaxDataLines)
+            return CanLink::tr("双击查看完整报文（%1 字节）").arg(row.frame.data.size());
         if (role == SortRole) {
             switch (index.column()) {
             case Sequence:
@@ -1135,24 +1187,39 @@ class CanMonitorModel : public QAbstractTableModel
         int intervalCount = 0;
         bool dirty = false;
 
-        QPair<quint64, quint64> key() const { return {source.stream, (id.key() << 1) | (sent ? 1 : 0)}; }
+        static QPair<quint64, quint64> keyFor(quint64 stream, const CanId &id, bool sent, bool tp)
+        {
+            return {stream, (id.key() << 2) | (quint64(sent) << 1) | quint64(tp)};
+        }
+        QPair<quint64, quint64> key() const { return keyFor(source.stream, id, sent, frame.tpPackets > 0); }
         // ID order; a standard ID before the extended one of the same value, received before sent.
-        std::tuple<quint32, bool, bool, QString, quint64> order() const { return {id.id, id.extended, sent, source.connectionId, source.stream}; }
-        quint64 sortKey() const { return (quint64(id.id) << 2) | (quint64(id.extended) << 1) | quint64(sent); }
+        std::tuple<quint32, bool, bool, bool, QString, quint64> order() const
+        {
+            return {id.id, id.extended, sent, frame.tpPackets > 0, source.connectionId, source.stream};
+        }
+        quint64 sortKey() const
+        {
+            return (quint64(id.id) << 3) | (quint64(id.extended) << 2) | (quint64(sent) << 1) |
+                   quint64(frame.tpPackets > 0);
+        }
         // Hex bytes, BytesPerLine to a line; nothing for a remote frame, which has no data.
         QString dataText() const
         {
             QStringList lines;
             if (!frame.rtr) {
-                for (qsizetype at = 0; at < frame.data.size(); at += BytesPerLine) {
+                const bool abbreviated = frame.data.size() > BytesPerLine * MaxDataLines;
+                const auto shown = abbreviated ? (MaxDataLines - 1) * BytesPerLine : frame.data.size();
+                for (qsizetype at = 0; at < shown; at += BytesPerLine) {
                     lines << toHexString(frame.data.mid(at, BytesPerLine));
                 }
+                if (abbreviated)
+                    lines << QStringLiteral("…");
             }
             return lines.join(QLatin1Char('\n'));
         }
         int lines() const
         {
-            return frame.rtr ? 1 : std::max(1, int((frame.data.size() + BytesPerLine - 1) / BytesPerLine));
+            return frame.rtr ? 1 : std::clamp(int((frame.data.size() + BytesPerLine - 1) / BytesPerLine), 1, MaxDataLines);
         }
         double meanInterval() const
         {
@@ -1261,7 +1328,8 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     m_typeFilter = new FluentQt::ComboBox(m_filterRow);
     m_typeFilter->setObjectName(QStringLiteral("canTypeFilter"));
     // Not translated: these are the names of the type column.
-    m_typeFilter->addItems({tr("全部类型"), QStringLiteral("Data"), QStringLiteral("RTR"), QStringLiteral("FD")});
+    m_typeFilter->addItems({tr("全部类型"), QStringLiteral("Data"), QStringLiteral("RTR"), QStringLiteral("FD"),
+                           QStringLiteral("TP")});
     filterLayout->addWidget(m_idFilter, 1);
     filterLayout->addWidget(m_typeFilter);
     layout->addWidget(m_filterRow);
@@ -1695,8 +1763,8 @@ void CanMonitorWidget::apply()
         fit(CanMonitorModel::Time, advance(QStringLiteral("00:00:00.000"))),
         fit(CanMonitorModel::Id, advance(QStringLiteral("0x1DDDDDDD"))),
         fit(CanMonitorModel::Direction, advance(QStringLiteral("00"))),
-        fit(CanMonitorModel::Type, advance(QStringLiteral("FD BRS"))),
-        fit(CanMonitorModel::Length, advance(QStringLiteral("00"))),
+        fit(CanMonitorModel::Type, advance(QStringLiteral("TP (255)"))),
+        fit(CanMonitorModel::Length, advance(QStringLiteral("0000"))),
         fit(CanMonitorModel::Data, advance(QStringLiteral("DD DD DD DD DD DD DD DD DD DD DD DD"))),
         fit(CanMonitorModel::Period, advance(QStringLiteral("0000.0"))),
         fit(CanMonitorModel::Count, advance(QStringLiteral("0,000,000"))),

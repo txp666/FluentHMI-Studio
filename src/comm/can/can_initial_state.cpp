@@ -79,7 +79,11 @@ std::optional<CanInitialState> CanInitialState::build(const CanSignalSet &signal
                 return false;
             }
             QByteArray bits(target->length, '\0');
-            output.putRawBits(bits, std::numeric_limits<quint64>::max());
+            if (output.valueType == CanSignalDef::ValueType::Ascii) {
+                std::fill_n(bits.data() + output.start / 8, output.length / 8, char(0xFF));
+            } else {
+                output.putRawBits(bits, std::numeric_limits<quint64>::max());
+            }
             for (int at = 0; at < bits.size(); ++at) {
                 if ((quint8(rule.usedBits.at(at)) & quint8(bits.at(at))) != 0) {
                     why = tr("目标信号 %1 与其他映射信号重叠").arg(output.name);
@@ -91,6 +95,7 @@ std::optional<CanInitialState> CanInitialState::build(const CanSignalSet &signal
             Source &entry = result.m_sources[source->id.key()];
             entry.id = source->id;
             entry.name = inputRef.first;
+            entry.inlineTransport = source->name.isEmpty() && source->id.extended;
             if (!source->name.isEmpty() || source->fd) {
                 entry.fd = source->fd;
             }
@@ -193,9 +198,10 @@ void CanInitialState::observe(const CanFrame &frame, qint64 receivedAtMs)
 {
     auto found = m_sources.find(CanId{frame.id, frame.extended}.key());
     if (found == m_sources.end() || receivedAtMs < 0 || frame.error || frame.rtr ||
-        (found->fd && frame.fd != *found->fd) ||
+        (found->fd && frame.fd != *found->fd && !(frame.tpPackets && found->inlineTransport)) ||
         frame.data.size() < found->length ||
-        (frame.fd ? !Can::isValidFdLength(frame.data.size()) : frame.data.size() > 8)) {
+        (frame.fd ? !Can::isValidFdLength(frame.data.size()) :
+                    frame.data.size() > (frame.tpPackets ? J1939::MaxTpBytes : 8))) {
         return;
     }
     found->received = true;
@@ -234,7 +240,12 @@ bool CanInitialState::initialize(const CanId &target, QByteArray &data, qint64 n
     }
     for (const Binding &binding : rule->bindings) {
         const Source &source = m_sources.constFind(binding.sourceKey).value();
-        binding.target.putRawBits(data, binding.source.rawBits(source.data));
+        if (binding.target.valueType == CanSignalDef::ValueType::Ascii) {
+            std::copy_n(source.data.constData() + binding.source.start / 8, binding.source.length / 8,
+                        data.data() + binding.target.start / 8);
+        } else {
+            binding.target.putRawBits(data, binding.source.rawBits(source.data));
+        }
     }
     return true;
 }

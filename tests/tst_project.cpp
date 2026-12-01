@@ -20,6 +20,64 @@ class TestProject : public QObject
 
   private slots:
 
+    void canMultiFrameRequiresUidp14()
+    {
+        Project project;
+        const auto can = [](const QString &mode, const QString &address = {}) {
+            return QJsonObject{{"id", "can"}, {"type", "CanConfigCard"},
+                {"properties", QJsonObject{{"canTransport", mode}, {"canLocalAddress", address}}}};
+        };
+        project.widgets = {can(CanTransportMode::Off)};
+        QVERIFY(project.toJson().value("version").toString() != "1.4");
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath("can.uidp");
+        QString error;
+        for (const QString &mode : {CanTransportMode::J1939, CanTransportMode::Gb27930}) {
+            auto card = can(mode, QStringLiteral("0xF4"));
+            auto properties = card.value("properties").toObject();
+            properties.insert("canTpIntervalMs", CanTransportMode::defaultIntervalMs(mode));
+            card.insert("properties", properties);
+            project.widgets = {card};
+            auto json = project.toJson();
+            QCOMPARE(json.value("version").toString(), QStringLiteral("1.4"));
+            QVERIFY2(project.save(path, &error), qPrintable(error));
+            Project loaded;
+            QVERIFY2(Project::load(path, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), json);
+            json.insert("version", "1.3");
+            QVERIFY(!Project::validate(json, &error));
+            QVERIFY(error.contains("UIDP 1.4"));
+        }
+        for (const QString &invalid : {QStringLiteral("FF"), QStringLiteral("GG")}) {
+            project.widgets = {can(CanTransportMode::Gb27930, invalid)};
+            QVERIFY(!Project::validate(project.toJson(), &error));
+            QVERIFY(error.contains(invalid));
+        }
+
+        const auto bitWidget = [](int start, int length, const QString &type = {}) {
+            return QJsonObject{{"id", "meter"}, {"type", "NumericDisplay"},
+                {"binding", QJsonObject{{"parseMode", ParseMode::CanSignal}, {"sourceCardId", "can"},
+                    {"canId", "1C1556F4"}, {"canStartBit", start}, {"canBitLength", length}, {"canValueType", type}}}};
+        };
+        project.widgets = {can(CanTransportMode::Off), bitWidget(511, 1)};
+        QVERIFY(project.toJson().value("version").toString() != "1.4");
+        for (const auto &widget : {bitWidget(512, 8), bitWidget(192, 136, QStringLiteral("ASCII"))}) {
+            project.widgets = {can(CanTransportMode::Off), widget};
+            const auto json = project.toJson();
+            QCOMPARE(json.value("version").toString(), QStringLiteral("1.4"));
+            Project loaded;
+            QVERIFY2(Project::fromJson(json, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), json);
+        }
+        project.widgets = {can(CanTransportMode::Off),
+            QJsonObject{{"type", "RealtimeChart"}, {"properties", QJsonObject{
+                {"_curve_0_parseMode", ParseMode::CanSignal}, {"_curve_0_sourceCardId", "can"},
+                {"_curve_0_canId", "1C1556F4"}, {"_curve_0_canStartBit", 1024}, {"_curve_0_canBitLength", 16}}}}};
+        QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.4"));
+        QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+    }
+
     void dataPointRenameFollowsReferencesWithoutChangingDeviceFields()
     {
         const QString renamed = QStringLiteral("新点'\"\\名");

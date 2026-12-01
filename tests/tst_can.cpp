@@ -1,4 +1,5 @@
 #include "comm/can/can_discovery.h"
+#include "comm/can/j1939_transport.h"
 #include "comm/can/zlg_api.h"
 // CAN: the DBC parser and the signal codec against the golden vectors cantools produced, the bit timing against
 // the reference rule's vectors, and the small text formats users type (IDs, inline signals, cansend lines, slcan).
@@ -60,6 +61,75 @@ bool sameNumber(const QVariant &actual, const QJsonValue &expected)
     return std::fabs(value - want) <= 1e-12 * std::max(1.0, std::fabs(want));
 }
 
+constexpr quint32 Dm1Pgn = 0xFECA;
+constexpr quint32 BrmPgn = 0x0200;
+constexpr quint32 BcpPgn = 0x0600;
+constexpr auto Charger = J1939::GbChargerAddress;
+constexpr auto Bms = J1939::GbBmsAddress;
+constexpr auto Global = J1939::GlobalAddress;
+
+CanFrame cm(quint8 sa, quint8 da, quint32 pgn, const QByteArray &header)
+{
+    CanFrame frame;
+    frame.extended = true;
+    frame.id = J1939::makeId(7, J1939::TpCmPgn, da, sa);
+    frame.data = header.leftJustified(8, char(0xFF));
+    J1939::writePgn(frame.data.data() + 5, pgn);
+    return frame;
+}
+
+CanFrame dt(quint8 sa, quint8 da, int seq, const QByteArray &payload)
+{
+    CanFrame frame;
+    frame.extended = true;
+    frame.id = J1939::makeId(7, J1939::TpDtPgn, da, sa);
+    frame.data = QByteArray(1, char(seq)) + payload.mid((seq - 1) * 7, 7).leftJustified(7, char(0xFF));
+    frame.timestampMs = 1700000000000LL + seq;
+    frame.receivedAtMs = 1000 + seq;
+    return frame;
+}
+
+QByteArray brmPayload()
+{
+    auto bytes = hex("01010003D204E40C4341544C").leftJustified(49, char(0xFF));
+    bytes.replace(24, 17, "LSVAA4187N2123456");
+    return bytes;
+}
+
+struct TransportProbe
+{
+    explicit TransportProbe(J1939Transport::IdResolver resolve = {})
+        : transport([this](const CanFrame &wire, QString *) {
+              writes.append(wire);
+              if (confirm)
+                  transport.wireSent(wire);
+              return true;
+          }, std::move(resolve), [this] { return now; })
+    {
+        QObject::connect(&transport, &J1939Transport::transmitFinished, &transport,
+                         [this](const auto &frame, const auto &error) { finished.append({frame, error}); });
+    }
+
+    void feed(const CanFrame &frame)
+    {
+        if (auto result = transport.receive(frame))
+            received.append(*result);
+    }
+
+    void advance(int ms)
+    {
+        now += ms;
+        transport.processTimers();
+    }
+
+    qint64 now = 1000;
+    bool confirm = true;
+    QList<CanFrame> writes;
+    QList<CanFrame> received;
+    QList<QPair<CanFrame, QString>> finished;
+    J1939Transport transport;
+};
+
 } // namespace
 
 class TestCan : public QObject
@@ -67,6 +137,480 @@ class TestCan : public QObject
     Q_OBJECT
 
   private slots:
+
+    void j1939IdAndPgnCodec()
+    {
+        const QPair<quint32, quint32> ids[] = {
+            {0x1C0256F4, BrmPgn}, {0x1C0656F4, BcpPgn}, {0x1C1156F4, 0x1100}, {0x1C1556F4, 0x1500},
+            {0x1CEC56F4, J1939::TpCmPgn}, {0x1CEB56F4, J1939::TpDtPgn}, {0x18FECA00, Dm1Pgn},
+        };
+        for (const auto &[raw, pgn] : ids) {
+            const auto id = J1939::unpack(raw);
+            const bool pdu1 = pgn != Dm1Pgn;
+            QCOMPARE(id.isPdu1, pdu1);
+            QCOMPARE(id.priority, quint8(pdu1 ? 7 : 6));
+            QCOMPARE(id.pgn, pgn);
+            QCOMPARE(id.sa, quint8(pdu1 ? Bms : 0));
+            QCOMPARE(id.da, quint8(pdu1 ? Charger : Global));
+            QCOMPARE(id.ps, quint8(pdu1 ? Charger : 0xCA));
+            QCOMPARE(J1939::makeId(id.priority, id.pgn, id.da, id.sa), raw);
+            QCOMPARE(J1939::nonPriorityKey(raw), J1939::makeId(0, pgn, id.da, id.sa));
+        }
+        const auto paged = J1939::unpack(J1939::makeId(2, 0x3FECA, Charger, 1));
+        QCOMPARE(paged.edp, 1);
+        QCOMPARE(paged.dp, 1);
+        QCOMPARE(paged.pgn, 0x3FECAu);
+        QCOMPARE(paged.da, Global);
+        char pgn[3];
+        J1939::writePgn(pgn, paged.pgn);
+        QCOMPARE(QByteArray(pgn, 3), hex("CAFE03"));
+        QCOMPARE(J1939::readPgn(pgn), paged.pgn);
+
+        QString error = QStringLiteral("old");
+        QVERIFY(!J1939::parseNodeAddress(" \t", &error) && error.isEmpty());
+        QCOMPARE(J1939::parseNodeAddress(" 0x56 "), std::optional<quint8>(Charger));
+        QCOMPARE(J1939::parseNodeAddress("f4"), std::optional<quint8>(Bms));
+        QCOMPARE(J1939::parseNodeAddress("00"), std::optional<quint8>(0));
+        QCOMPARE(J1939::parseNodeAddress("FD"), std::optional<quint8>(0xFD));
+        for (const auto *address : {"0xfe", "FF", "GG", "-1", "100"}) {
+            QVERIFY(!J1939::parseNodeAddress(QString::fromLatin1(address), &error));
+            QVERIFY(error.contains(QString::fromLatin1(address)));
+        }
+
+        CanFrame logical{0x18FECA00, true, false, false, false, false, QByteArray(J1939::MaxTpBytes, 'A')};
+        logical.tpPackets = 255;
+        QCOMPARE(Can::estimatedFrameSeconds(logical, 250000, 250000), 0.0);
+        const auto bytes = QString::fromLatin1(logical.data.toHex());
+        for (const auto &sample : {bytes, QStringLiteral("18FECA00#") + bytes, Can::frameLine(logical)}) {
+            const auto parsed = Can::parseFrameSample(sample);
+            QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+            QCOMPARE(parsed.bytes, logical.data);
+            QVERIFY(!parsed.fd);
+        }
+        QVERIFY(!Can::parseFrameSample(QStringLiteral("18FECA00##0") + bytes).error.isEmpty());
+        QVERIFY(!Can::parseFrameSample(bytes + QStringLiteral("FF")).error.isEmpty());
+    }
+
+    void dbcJ1939MultiFrameAndAsciiSignals()
+    {
+        QString error;
+        const auto parsed = Dbc::parse(readData("can_j1939.dbc"), &error);
+        QVERIFY2(parsed, qPrintable(error));
+        QVERIFY(parsed->warnings.isEmpty());
+        const auto dbc = std::make_shared<const CanDatabase>(*parsed);
+        const QList<QPair<QString, int>> lengths{{"DM1", 22}, {"BRM", 49}, {"BMV", 512}};
+        for (const auto &[name, length] : lengths) {
+            const auto *definition = dbc->findByName(name);
+            QVERIFY(definition && definition->j1939 && !definition->fd);
+            QCOMPARE(definition->length, length);
+        }
+        QCOMPARE(dbc->find({0x1CFECA00, true})->name, QStringLiteral("DM1"));
+        QCOMPARE(dbc->find({0x180256F4, true})->name, QStringLiteral("BRM"));
+        const auto set = CanSignalSet::build(dbc, {});
+        QVERIFY(set);
+        QCOMPARE(set->resolveJ1939Id(7, Dm1Pgn, Global, 0), 0x18FECA00u);
+        const auto bamId = set->resolveJ1939Id(6, BrmPgn, Global, Bms);
+        QCOMPARE(bamId, 0x1C02FFF4u);
+        QCOMPARE(set->messageName({bamId, true}), QStringLiteral("BRM"));
+        auto target = set->target("180256F4");
+        QVERIFY(target && target->j1939 && !target->fd && target->hasSignals);
+        QCOMPARE(target->id.id, 0x180256F4u);
+        QCOMPARE(set->target("1C02FFF4")->name, QStringLiteral("BRM"));
+
+        CanFrame brm{bamId, true, false, false, false, false, brmPayload()};
+        const auto values = set->decode(brm);
+        QCOMPARE(values.value("BRM.Version").toInt(), 257);
+        QCOMPARE(values.value("BatteryType").toInt(), 3);
+        QCOMPARE(values.value("Capacity").toDouble(), 123.4);
+        QCOMPARE(values.value("TotalVoltage").toDouble(), 330.0);
+        QCOMPARE(values.value("Manufacturer").toString(), QStringLiteral("CATL"));
+        QCOMPARE(values.value("BRM.VIN").toString(), QStringLiteral("LSVAA4187N2123456"));
+        CanCommand command;
+        command.target = QStringLiteral("BRM");
+        command.assignments = QStringLiteral("Manufacturer=BYD, VIN=LSVAA4187N2123456");
+        const auto payload = set->preparePayload(command, &error);
+        QVERIFY2(payload && !payload->frame.fd, qPrintable(error));
+        QCOMPARE(payload->frame.data.size(), 49);
+        QCOMPARE(payload->frame.data.mid(8, 4), hex("425944FF"));
+        QCOMPARE(payload->signalMask.mid(8, 4), QByteArray(4, char(0xFF)));
+        QCOMPARE(set->decode(payload->frame).value("Manufacturer").toString(), QStringLiteral("BYD"));
+
+        CanFrame bmv{0x181556F4u, true, false, false, false, false, hex("450146014701480149014A014B014C01")};
+        bmv.data = bmv.data.leftJustified(512, '\0');
+        bmv.data.replace(510, 2, hex("3412"));
+        auto cells = set->decode(bmv);
+        QCOMPARE(cells.value("Tail").toInt(), 0x1234);
+        QCOMPARE(cells.value("BMV.CellVoltage").toList().size(), 8);
+        bmv.data.truncate(12);
+        cells = set->decode(bmv);
+        QVERIFY(!cells.contains("Tail") && !cells.contains("CellVoltage_7"));
+        const auto partial = cells.value("BMV.CellVoltage").toList();
+        QCOMPARE(partial.size(), 6);
+        QCOMPARE(partial, cells.value("CellVoltage").toList());
+        for (int i = 0; i < partial.size(); ++i)
+            QVERIFY(std::abs(partial.at(i).toDouble() - (3.25 + i * .01)) < 1e-9);
+
+        const QString inlineText = QStringLiteral("180256F4 VIN : 192|136@1a (1,0) [0|0] \"\"\n"
+                                                  "180256F4 Maker : 71|32@0a (1,0) [0|0] \"\"");
+        const auto entries = parseInlineSignals(inlineText, &error);
+        QVERIFY2(entries && entries->size() == 2, qPrintable(error));
+        for (const auto &entry : *entries) {
+            const auto again = parseInlineSignals(formatInlineSignal(entry), &error);
+            QVERIFY2(again && again->first().signal.valueType == CanSignalDef::ValueType::Ascii, qPrintable(error));
+            QCOMPARE(formatInlineSignal(again->first()), formatInlineSignal(entry));
+        }
+        const auto inlineSet = CanSignalSet::build(nullptr, inlineText);
+        QVERIFY(inlineSet);
+        QCOMPARE(inlineSet->resolveJ1939Id(7, BrmPgn, Charger, Bms), 0x180256F4u);
+        auto maker = entries->at(1).signal;
+        QByteArray bytes(16, 0x21), mask(16, '\0');
+        QVERIFY(maker.encode("BYD", bytes, mask, &error));
+        QCOMPARE(bytes.mid(8, 4), hex("425944FF"));
+        QCOMPARE(mask.mid(7, 6), hex("00FFFFFFFF00"));
+        QVERIFY(!maker.encode("TooLong", bytes, mask, &error));
+        QCOMPARE(maker.decode(bytes).toString(), QStringLiteral("BYD"));
+        bytes.replace(8, 4, hex("41200042"));
+        QCOMPARE(maker.decode(bytes).toString(), QStringLiteral("A"));
+        QVERIFY(!maker.decode(bytes.left(10)).isValid());
+        maker.start = 70;
+        QVERIFY(!maker.validate(&error));
+        QVERIFY(!parseInlineSignals("1C0256F4 Bad : 14279|8@1a"));
+        QVERIFY(!Dbc::parse("BO_ 256 Impossible: 65 ECU\n", &error));
+        QVERIFY(error.contains("Impossible"));
+
+        const auto other = Dbc::parse(R"DBC(
+BO_ 2550290164 Packed: 22 BMS
+ SG_ ShortText : 0|32@1+ (1,0) [0|0] "ASCII" Charger
+ SG_ Numeric : 32|8@1+ (1,0) [0|255] "" Charger
+ SG_ DeclaredText : 40|16@1+ (1,0) [0|0] "" Charger
+BO_ 2617399028 Exact: 22 BMS
+BO_ 2566848768 Fd: 64 ECU
+BA_DEF_ BO_ "VFrameFormat" INT 0 15;
+BA_ "VFrameFormat" BO_ 2550290164 3;
+BA_ "VFrameFormat" BO_ 2566848768 15;
+BA_ "ProtocolType" "J1939";
+BA_DEF_ SG_ "SigType" ENUM "a","b","c","d","e","f","g","h","Number","ASCII";
+BA_ "SigType" SG_ 2550290164 Numeric 8;
+BA_ "SigType" SG_ 2550290164 DeclaredText 9;
+)DBC", &error);
+        QVERIFY2(other, qPrintable(error));
+        QCOMPARE(other->find({0x1C0256F4, true})->name, QStringLiteral("Exact"));
+        const auto *packed = other->find({0x140256F4, true});
+        QVERIFY(packed && packed->j1939 && !packed->fd);
+        QCOMPARE(packed->signalDefs.at(0).valueType, CanSignalDef::ValueType::Ascii);
+        QCOMPARE(packed->signalDefs.at(1).valueType, CanSignalDef::ValueType::Integer);
+        QCOMPARE(packed->signalDefs.at(2).valueType, CanSignalDef::ValueType::Ascii);
+        QVERIFY(other->findByName("Exact")->j1939);
+        QVERIFY(other->findByName("Fd")->fd && !other->findByName("Fd")->j1939);
+        QVERIFY(!other->find({0x1C02FFF4, true})); // Two definitions make the broadcast fallback ambiguous.
+
+        J1939::IdIndex wildcard;
+        wildcard.add(0x1802FEF4);
+        QCOMPARE(wildcard.find(0x1C0256F4), std::optional<quint32>(0x1802FEF4));
+        wildcard.add(0x1802FFF4);
+        QVERIFY(!wildcard.find(0x1C0256F4));
+        QCOMPARE(wildcard.find(0x1C02FFF4), std::optional<quint32>(0x1802FFF4));
+    }
+
+    void j1939TransportPassiveSniffing()
+    {
+        const auto dbc = Dbc::parse(readData("can_j1939.dbc"));
+        QVERIFY(dbc);
+        const auto definitions = CanSignalSet::build(std::make_shared<const CanDatabase>(*dbc), {});
+        QVERIFY(definitions);
+        TransportProbe probe([&](quint8 priority, quint32 pgn, quint8 da, quint8 sa) {
+            return definitions->resolveJ1939Id(priority, pgn, da, sa);
+        });
+        CanSettings settings;
+        settings.transport = CanTransportMode::J1939;
+        probe.transport.configure(settings);
+
+        const auto brm = brmPayload();
+        const auto dm1 = hex("112233445566778899AABBCCDDEEFF00123456789AFF");
+        const auto reverse = hex("000102030405060708090A0B0C");
+        probe.feed(cm(Bms, Charger, BrmPgn, hex("1031000703")));
+        probe.feed(cm(0, Global, Dm1Pgn, hex("20160004")));
+        probe.feed(cm(Charger, Bms, BcpPgn, hex("100D000202")));
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("110301")));
+        probe.feed(cm(Bms, Charger, BcpPgn, hex("110201")));
+
+        for (int seq = 1; seq <= 3; ++seq) {
+            probe.feed(dt(Bms, Charger, seq, brm));
+            probe.feed(dt(0, Global, seq, dm1));
+            if (seq < 3)
+                probe.feed(dt(Charger, Bms, seq, reverse));
+        }
+        QCOMPARE(probe.received.size(), 1);
+        QCOMPARE(probe.received.at(0).id, J1939::makeId(7, BcpPgn, Bms, Charger));
+        QCOMPARE(probe.received.at(0).data, reverse);
+        QCOMPARE(probe.received.at(0).tpPackets, 2);
+        probe.feed(dt(0, Global, 4, dm1));
+        QCOMPARE(probe.received.size(), 2);
+        const auto &dm1Frame = probe.received.at(1);
+        QCOMPARE(dm1Frame.id, 0x18FECA00u);
+        QCOMPARE(dm1Frame.data, dm1); // Final payload byte is FF, followed by six padding bytes.
+        QCOMPARE(dm1Frame.tpPackets, 4);
+        QCOMPARE(dm1Frame.timestampMs, 1700000000004LL);
+        QCOMPARE(dm1Frame.receivedAtMs, 1004);
+        QVERIFY(dm1Frame.extended && !dm1Frame.fd && !dm1Frame.brs && !dm1Frame.rtr && !dm1Frame.error);
+
+        auto corrected = brm;
+        corrected.replace(8, 4, "BYD\xFF");
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("110202"))); // Rewind and overwrite the affected slices.
+        probe.feed(dt(Bms, Charger, 2, corrected));
+        probe.feed(dt(Bms, Charger, 3, corrected));
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("110404")));
+        for (int seq = 4; seq <= 7; ++seq)
+            probe.feed(dt(Bms, Charger, seq, corrected));
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("13310007")));
+        QCOMPARE(probe.received.size(), 3);
+        const auto &brmFrame = probe.received.last();
+        QCOMPARE(brmFrame.id, 0x1C0256F4u);
+        QCOMPARE(brmFrame.tpPackets, 7);
+        QCOMPARE(brmFrame.data, corrected);
+        const auto values = definitions->decode(brmFrame);
+        QCOMPARE(values.value("VIN").toString(), QStringLiteral("LSVAA4187N2123456"));
+        QCOMPARE(values.value("Manufacturer").toString(), QStringLiteral("BYD"));
+        QCOMPARE(values.value("Capacity").toDouble(), 123.4);
+
+        const auto announce = cm(Bms, Charger, BcpPgn, hex("100D000202"));
+        probe.feed(announce);
+        probe.feed(dt(Bms, Charger, 1, reverse));
+        probe.feed(cm(Charger, Bms, BcpPgn, hex("FF03")));
+        probe.feed(dt(Bms, Charger, 2, reverse));
+        probe.feed(announce);
+        probe.feed(dt(Bms, Charger, 2, reverse)); // Gap discards the session.
+        probe.feed(dt(Bms, Charger, 1, reverse));
+        probe.feed(dt(Bms, Charger, 2, reverse));
+        probe.feed(announce);
+        probe.advance(1499);
+        probe.feed(dt(Bms, Charger, 1, reverse));
+        probe.advance(1500); // Timeout is measured from packet activity.
+        probe.feed(dt(Bms, Charger, 2, reverse));
+        probe.feed(announce);
+        probe.feed(cm(Bms, Charger, BcpPgn, hex("100D000302"))); // Invalid packet count replaces the session.
+        probe.feed(dt(Bms, Charger, 1, reverse));
+        probe.feed(dt(Bms, Charger, 2, reverse));
+        for (int variant = 0; variant < 4; ++variant) {
+            auto malformed = announce;
+            if (variant == 0)
+                malformed.extended = false;
+            if (variant == 1)
+                malformed.rtr = true;
+            if (variant == 2)
+                malformed.error = true;
+            if (variant == 3)
+                malformed.data.chop(1);
+            probe.feed(malformed);
+            probe.feed(dt(Bms, Charger, 1, reverse));
+            probe.feed(dt(Bms, Charger, 2, reverse));
+        }
+        QCOMPARE(probe.received.size(), 3);
+        QVERIFY(probe.writes.isEmpty());
+    }
+
+    void j1939TransportActiveNodeAndSegmentation()
+    {
+        CanSettings settings;
+        settings.transport = CanTransportMode::Gb27930;
+        settings.localAddress = QStringLiteral("56");
+        settings.tpIntervalMs = 10;
+        TransportProbe probe;
+        probe.transport.configure(settings);
+        const auto bcp = hex("000102030405060708090A0B0C");
+        const auto rts = cm(Bms, Charger, BcpPgn, hex("100D000202"));
+        probe.feed(rts);
+        QCOMPARE(probe.writes.size(), 1);
+        QCOMPARE(probe.writes.first().id, 0x1CECF456u);
+        QCOMPARE(probe.writes.first().data, hex("110201FFFF000600"));
+        probe.feed(dt(Bms, Charger, 1, bcp));
+        QCOMPARE(probe.writes.size(), 1);
+        probe.feed(dt(Bms, Charger, 2, bcp));
+        QCOMPARE(probe.received.size(), 1);
+        QCOMPARE(probe.received.first().id, 0x1C0656F4u);
+        QCOMPARE(probe.received.first().data, bcp);
+        QCOMPARE(probe.received.first().tpPackets, 2);
+        QCOMPARE(probe.writes.size(), 2);
+        QCOMPARE(probe.writes.last().id, 0x1CECF456u);
+        QCOMPARE(probe.writes.last().data, hex("130D0002FF000600"));
+
+        probe.feed(cm(Bms, Charger, BcpPgn, hex("100D000201")));
+        QCOMPARE(probe.writes.last().data, hex("110101FFFF000600"));
+        probe.feed(dt(Bms, Charger, 1, bcp));
+        QCOMPARE(probe.writes.last().data, hex("110102FFFF000600"));
+        probe.advance(749);
+        QCOMPARE(quint8(probe.writes.last().data[0]), J1939::CmCts);
+        probe.advance(1);
+        QCOMPARE(probe.writes.last().data, hex("FF03FFFFFF000600"));
+        probe.feed(rts);
+        probe.feed(dt(Bms, Charger, 2, bcp));
+        QCOMPARE(probe.writes.last().data, hex("FF04FFFFFF000600"));
+        probe.feed(cm(Bms, Charger, BcpPgn, hex("100D000302")));
+        QCOMPARE(probe.writes.last().data, hex("FF03FFFFFF000600"));
+
+        settings.listenOnly = true;
+        probe.transport.configure(settings);
+        probe.writes.clear();
+        probe.feed(rts);
+        probe.feed(dt(Bms, Charger, 1, bcp));
+        probe.feed(dt(Bms, Charger, 2, bcp));
+        QCOMPARE(probe.received.size(), 2);
+        probe.feed(rts);
+        probe.advance(1500);
+        QVERIFY(probe.writes.isEmpty());
+        CanFrame brm{0x1C0256F4, true, false, false, false, false, brmPayload()};
+        QString error;
+        QVERIFY(!probe.transport.startTransmit(brm, &error));
+        QVERIFY(error.contains(QStringLiteral("只听")));
+
+        settings.listenOnly = false;
+        settings.localAddress.clear();
+        probe.transport.configure(settings);
+        probe.confirm = false;
+        CanFrame dm1{0x18FECA00, true, false, false, false, false, bcp};
+        QVERIFY2(probe.transport.startTransmit(dm1, &error), qPrintable(error));
+        QCOMPARE(probe.writes.first().id, 0x1CECFF00u);
+        QCOMPARE(probe.writes.first().data, hex("200D0002FFCAFE00"));
+        QCOMPARE(probe.writes.first().submissionId, 0u);
+        probe.advance(20);
+        QCOMPARE(probe.writes.size(), 1); // Wait until the adapter has sent TP.CM.
+        probe.transport.wireSent(probe.writes.first());
+        probe.advance(9);
+        QCOMPARE(probe.writes.size(), 1);
+        probe.advance(1);
+        QCOMPARE(probe.writes.last().id, 0x1CEBFF00u);
+        QCOMPARE(probe.writes.last().data, hex("0100010203040506"));
+        probe.transport.wireSent(probe.writes.last());
+        probe.advance(10);
+        QCOMPARE(probe.writes.last().data, hex("020708090A0B0CFF"));
+        QVERIFY(probe.finished.isEmpty());
+        probe.transport.wireSent(probe.writes.last());
+        QCOMPARE(probe.finished.size(), 1);
+        QCOMPARE(probe.finished.last().first.tpPackets, 2);
+        QCOMPARE(probe.finished.last().first.data, bcp);
+        QVERIFY(probe.finished.last().second.isEmpty());
+
+        probe.confirm = true;
+        probe.writes.clear();
+        brm.submissionId = 42;
+        QVERIFY2(probe.transport.startTransmit(brm, &error), qPrintable(error));
+        QCOMPARE(probe.writes.first().id, 0x1CEC56F4u);
+        QCOMPARE(probe.writes.first().data, hex("10310007FF000200"));
+        QVERIFY(!probe.transport.startTransmit(brm, &error)); // Same address pair is busy.
+        probe.feed(probe.writes.first()); // Echoed RTS is neither a response nor a second receive session.
+        probe.feed(cm(Bms, Charger, BrmPgn, hex("110301"))); // Wrong direction.
+        probe.advance(20);
+        QCOMPARE(probe.writes.size(), 1);
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("110301")));
+        probe.advance(0);
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("1100FF")));
+        probe.advance(50);
+        QCOMPARE(probe.writes.size(), 2); // Hold pauses an in-progress window.
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("110202")));
+        probe.advance(0);
+        probe.advance(10);
+        probe.advance(10);
+        QCOMPARE(probe.writes.size(), 4);
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("110404")));
+        for (int i = 0; i < 4; ++i)
+            probe.advance(10);
+        QCOMPARE(probe.writes.size(), 8);
+        for (int i = 1; i <= 7; ++i) {
+            QCOMPARE(probe.writes.at(i).id, 0x1CEB56F4u);
+            QCOMPARE(probe.writes.at(i).data, dt(Bms, Charger, i, brm.data).data);
+        }
+        QCOMPARE(probe.finished.size(), 1);
+        probe.feed(cm(Charger, Bms, BrmPgn, hex("13310007")));
+        QCOMPARE(probe.finished.size(), 2);
+        QCOMPARE(probe.finished.last().first.submissionId, 42u);
+        QCOMPARE(probe.finished.last().first.tpPackets, 7);
+        QVERIFY(probe.finished.last().second.isEmpty());
+    }
+
+    void j1939TransportTransmitFailures()
+    {
+        CanSettings settings;
+        settings.transport = CanTransportMode::J1939;
+        settings.tpIntervalMs = 0;
+        TransportProbe probe;
+        probe.transport.configure(settings);
+        const CanFrame bcp{0x1C0656F4, true, false, false, false, false, QByteArray(13, 'A')};
+        QVERIFY(probe.transport.startTransmit(bcp));
+        probe.advance(1249);
+        QVERIFY(probe.finished.isEmpty());
+        probe.advance(1);
+        QCOMPARE(probe.finished.size(), 1);
+        QVERIFY(probe.finished.last().second.contains("CTS"));
+        QCOMPARE(probe.writes.last().data, hex("FF03FFFFFF000600"));
+
+        QVERIFY(probe.transport.startTransmit(bcp));
+        probe.feed(cm(Charger, Bms, BcpPgn, hex("1100FF")));
+        probe.advance(1049);
+        QCOMPARE(probe.finished.size(), 1);
+        probe.advance(1);
+        QCOMPARE(probe.finished.size(), 2);
+        QVERIFY(probe.finished.last().second.contains("CTS"));
+
+        QVERIFY(probe.transport.startTransmit(bcp));
+        probe.feed(cm(Charger, Bms, BcpPgn, hex("130D0002"))); // A premature ACK doesn't confirm the frame.
+        probe.feed(cm(Charger, Bms, BcpPgn, hex("110201")));
+        probe.advance(0);
+        probe.advance(0);
+        QCOMPARE(probe.finished.size(), 2);
+        probe.advance(1250);
+        QVERIFY(probe.finished.last().second.contains("EndOfMsgACK"));
+        QCOMPARE(probe.finished.size(), 3);
+
+        QVERIFY(probe.transport.startTransmit(bcp));
+        probe.feed(cm(Charger, Bms, BcpPgn, hex("FF04")));
+        QVERIFY(probe.finished.last().second.contains(QStringLiteral("连接中止")));
+        QCOMPARE(probe.finished.size(), 4);
+        probe.confirm = false;
+        QVERIFY(probe.transport.startTransmit(bcp));
+        const auto rejected = probe.writes.last();
+        QVERIFY(probe.transport.wireFailed(rejected, QStringLiteral("adapter rejected")));
+        QCOMPARE(probe.finished.last().second, QStringLiteral("adapter rejected"));
+        QVERIFY(probe.transport.startTransmit(bcp));
+        QVERIFY(!probe.transport.wireFailed(rejected, QStringLiteral("stale result")));
+        probe.transport.reset();
+        const auto writes = probe.writes.size();
+        probe.advance(2000);
+        QCOMPARE(probe.writes.size(), writes);
+        QCOMPARE(probe.finished.size(), 5);
+
+        settings.localAddress = "F4";
+        probe.transport.configure(settings);
+        auto withoutSource = bcp;
+        withoutSource.id = 0x1C0656FE;
+        QVERIFY(probe.transport.startTransmit(withoutSource));
+        QCOMPARE(probe.writes.last().id, 0x1CEC56F4u);
+    }
+
+    void j1939MaximumBamPayload()
+    {
+        CanSettings settings;
+        settings.transport = CanTransportMode::J1939;
+        settings.tpIntervalMs = 0;
+        TransportProbe probe;
+        probe.transport.configure(settings);
+        CanFrame frame{0x1CFECA00, true, false, false, false, false, QByteArray(J1939::MaxTpBytes, '\0')};
+        for (qsizetype i = 0; i < frame.data.size(); ++i)
+            frame.data[i] = char(i % 251);
+        QVERIFY(probe.transport.startTransmit(frame));
+        QCOMPARE(probe.writes.first().data, hex("20F906FFFFCAFE00"));
+        probe.feed(probe.writes.first());
+        for (int seq = 1; seq <= J1939::MaxTpPackets; ++seq) {
+            probe.advance(0);
+            QCOMPARE(quint8(probe.writes.last().data[0]), seq);
+            probe.feed(probe.writes.last());
+        }
+        QCOMPARE(probe.writes.size(), J1939::MaxTpPackets + 1);
+        QCOMPARE(probe.finished.size(), 1);
+        QCOMPARE(probe.finished.first().first.tpPackets, J1939::MaxTpPackets);
+        QCOMPARE(probe.received.size(), 1);
+        QCOMPARE(probe.received.first().data, frame.data);
+        QCOMPARE(probe.received.first().tpPackets, J1939::MaxTpPackets);
+    }
 
     void deviceDetectionDoesNotGuessAndLoadAccountsForFrameFormat()
     {
@@ -496,5 +1040,5 @@ class TestCan : public QObject
     }
 };
 
-QTEST_APPLESS_MAIN(TestCan)
+QTEST_GUILESS_MAIN(TestCan)
 #include "tst_can.moc"

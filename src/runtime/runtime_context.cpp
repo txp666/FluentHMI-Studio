@@ -1058,8 +1058,10 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
         if (value.isValid())
             push(binding, value, source);
     }
-    const auto it = m_canBindings.constFind(CanId{frame.id, frame.extended}.key());
-    if (it != m_canBindings.constEnd())
+    const auto applyBitBindings = [&](const CanId &id) {
+        const auto it = m_canBindings.constFind(id.key());
+        if (it == m_canBindings.constEnd())
+            return;
         for (const size_t index : *it) {
             const auto &binding = m_bindings[index];
             if (!binding.route().accepts(source))
@@ -1068,6 +1070,16 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
             if (value.isValid() || (!binding.projectPoint.isEmpty() && !frame.rtr && !frame.error))
                 push(binding, value, source);
         }
+    };
+    applyBitBindings({frame.id, frame.extended});
+    if (frame.extended && frame.tpPackets > 0) {
+        const quint32 key = J1939::nonPriorityKey(frame.id);
+        for (quint32 priority = 0; priority < 8; ++priority) {
+            const quint32 id = key | (priority << 26);
+            if (id != frame.id)
+                applyBitBindings({id, true});
+        }
+    }
     if (!message.isEmpty())
         applyMessage(message, source);
     m_data->evaluate();

@@ -172,6 +172,7 @@ class BindingEntry
     QList<QVariant> extractAllFromRaw(const QByteArray &raw, quint64 stream = 0, bool keepInvalid = false);
     // A CAN信号 binding's physical value (raw × factor + offset) in a received frame; invalid for another ID, a
     // remote or error frame, or data too short for the signal.
+    bool matchesCanId(const CanFrame &frame) const;
     QVariant extractFromCan(const CanFrame &frame) const;
     void resetStream();
     void resetStream(quint64 stream);

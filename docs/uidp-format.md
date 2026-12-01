@@ -10,7 +10,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 | 1.1 | 经典 S7 |
 | 1.2 | 显式收发路由、早期 CAN 自动保存配置 |
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
-| 1.4 | 多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、[等待设备回复](uidp/commands.md#等待设备回复) |
+| 1.4 | 多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe) |
 
 应用版本与文件格式各自管理。相同的 UIDP 版本可以包含多个应用版本陆续新增的可选字段。旧的 Studio、Python 版与网页编辑器按各自实现支持这些字段。
 
@@ -63,6 +63,8 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 | 用表格记录收到的指定字段 | [数据表格](uidp/data.md#数据表格) | |
 | 在 Studio 连接 CAN 总线，使用 DBC | [CAN 卡片、信号与命令](uidp/can.md) | [CAN 收发测试](../examples/tutorials/12-CAN收发测试.uidp)及[配套 DBC](../examples/tutorials/12-CAN收发测试.dbc) |
 | 查控件属性名、默认值、范围或最小尺寸 | [Studio 控件参考](uidp-widgets.md) · [Python 版控件参考](https://raw.githubusercontent.com/txp666/PyQt-UI-Designer/main/docs/uidp-widgets.md) | 下方按类别列出控件名 |
+
+CAN 多帧工程在 `CanConfigCard` 的属性中填写 `canTransport`（`"J1939"` 或 `"GB/T 27930"`）、`canLocalAddress`（留空旁路监听，或填写如 `"56"`、`"F4"`）及 `canTpIntervalMs`。扩展按位取值可读取第 512 位之后的信号，`canValueType: "ASCII"` 用于字节对齐文本。[CAN 多帧配置与信号](uidp/can.md#can-multiframe)
 
 ## 分页与控件风格
 

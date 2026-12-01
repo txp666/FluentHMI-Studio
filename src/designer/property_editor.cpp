@@ -539,6 +539,7 @@ const QHash<QString, QString> &curveFields()
         {QStringLiteral("curveCanBitLength"), QStringLiteral("canBitLength")},
         {QStringLiteral("curveCanByteOrder"), QStringLiteral("canByteOrder")},
         {QStringLiteral("curveCanSigned"), QStringLiteral("canSigned")},
+        {QStringLiteral("curveCanValueType"), QStringLiteral("canValueType")},
         {QStringLiteral("curveCanFactor"), QStringLiteral("canFactor")},
         {QStringLiteral("curveCanOffset"), QStringLiteral("canOffset")},
     };
@@ -2206,6 +2207,8 @@ QJsonValue PropertyEditor::itemValue(const PropDef &def) const
     }
     if (def.name == QLatin1String("curveName") && !isTimingChart(m_item->typeName()))
         return chartCurveName(m_item->properties(), editorCurve(*m_item));
+    if (def.name == u"canTpIntervalMs")
+        return CanTransportMode::defaultIntervalMs(m_item->propertyValue(QStringLiteral("canTransport")).toString());
     return def.defaultValue;
 }
 
@@ -2220,6 +2223,7 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         if(def && !m_item->properties().contains(storageKey(objectName)))m_item->setPropertyValue(storageKey(objectName),def->defaultValue);
     }
     const QString key = storageKey(name);
+    const QString previousTpMode = name == u"canTransport" ? m_item->propertyValue(key).toString() : QString();
     const bool templateContextChanged = m_item->meta().prop(QStringLiteral("commandInputs")) &&
         (name == QLatin1String("commandInputs") || name == QLatin1String("commandMode") ||
          name == QLatin1String("canId") || name == QLatin1String("commandTargetId"));
@@ -2236,6 +2240,21 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         edit->clear();
     }
     m_item->setPropertyValue(key, value);
+    if (name == u"canTransport" && value.toString() != previousTpMode && CanTransportMode::enabled(value.toString())) {
+        const QString intervalKey = QStringLiteral("canTpIntervalMs");
+        const int oldDefault = CanTransportMode::defaultIntervalMs(previousTpMode);
+        const int interval = m_item->properties().value(intervalKey).toInt(oldDefault);
+        const int newDefault = CanTransportMode::defaultIntervalMs(value.toString());
+        const QString alternate = value.toString() == CanTransportMode::Gb27930 ? CanTransportMode::J1939
+                                                                                : CanTransportMode::Gb27930;
+        if (interval == CanTransportMode::defaultIntervalMs(alternate)) {
+            m_item->setPropertyValue(intervalKey, newDefault);
+            if (auto *spin = qobject_cast<QSpinBox *>(m_rows.value(intervalKey).second)) {
+                const QSignalBlocker blocked(spin);
+                spin->setValue(newDefault);
+            }
+        }
+    }
     if ((name == QLatin1String("commandMode") || name == QLatin1String("canId") || name == QLatin1String("commandTargetId")) &&
         m_item->meta().prop(QStringLiteral("canId")) &&
         m_item->propertyValue(QStringLiteral("commandMode")).toString() == QLatin1String("CAN")) {
@@ -4115,6 +4134,9 @@ void PropertyEditor::updateVisibility()
         setRowVisible(QStringLiteral("autoSaveDirectory"), m_item->propertyValue(QStringLiteral("autoSave")).toBool());
     }
     if (meta.typeName == QLatin1String("CanConfigCard")) {
+        const bool tp = CanTransportMode::enabled(m_item->propertyValue(QStringLiteral("canTransport")).toString());
+        setRowVisible(QStringLiteral("canLocalAddress"), tp);
+        setRowVisible(QStringLiteral("canTpIntervalMs"), tp);
         setRowVisible(QStringLiteral("canTxInitialMaxAge"),
                       !m_item->propertyValue(QStringLiteral("canTxInitialState")).toString().trimmed().isEmpty());
         // The ZLG fields for a ZLG adapter, the data phase for CAN FD.

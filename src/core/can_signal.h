@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/can_frame.h"
+#include "core/j1939.h"
 #include "core/message.h"
 
 #include <QtCore/QByteArray>
@@ -26,11 +27,13 @@ struct CanSignalDef
         Integer,
         Float32, // SIG_VALTYPE_ 1: the 32 raw bits are an IEEE float
         Double,  // SIG_VALTYPE_ 2: the 64 raw bits are an IEEE double
+        Ascii,   // byte-aligned text in payload order
     };
+    static constexpr int MaxAsciiBits = 255 * 8;
 
     QString name;
     int start = 0;         // Intel: the LSB's bit; Motorola: the MSB's bit, in DBC "sawtooth" numbering
-    int length = 1;        // 1-64 bits
+    int length = 1;        // up to 64 numerical bits, or 255 text bytes
     bool motorola = false; // @0
     bool isSigned = false; // two's complement
     ValueType valueType = ValueType::Integer;
@@ -63,6 +66,8 @@ struct CanSignalDef
     // number, is an error naming the signal; nothing wraps.
     std::optional<quint64> encode(const QString &value, QString *error = nullptr) const;
     std::optional<quint64> encode(double physical, QString *error = nullptr) const;
+    // Writes only this signal's bits and marks them in mask. Both buffers must hold the signal.
+    bool encode(const QVariant &value, QByteArray &payload, QByteArray &mask, QString *error = nullptr) const;
     // The raw bits GenSigStartValue stands for, or 0.
     quint64 initialBits() const;
     // Checks start, length and the value type; the message names it in the error.
@@ -71,8 +76,7 @@ struct CanSignalDef
 
 // The DBC start (the MSB's bit) of a Motorola signal whose start bit is given at its LSB instead, as some tools
 // number it, in the same sawtooth numbering: from the LSB each step towards the MSB goes up one bit within the
-// byte, or from bit 7 to bit 0 of the byte before. nullopt when that walks off the front of the frame (before
-// byte 0), or the length is not 1-64.
+// byte, or from bit 7 to bit 0 of the byte before. nullopt when that walks off the front of the frame.
 std::optional<int> motorolaMsbStart(int lsbStart, int length);
 
 // A message of a DBC file, or the messages the card's canSignals describe.
@@ -84,11 +88,12 @@ struct CanMessageDef
     int length = 8;
     int cycleTime = 0; // GenMsgCycleTime, ms; 0 when not cyclic
     QList<CanSignalDef> signalDefs;
+    bool j1939 = false;
 };
 
 struct CanDatabase;
 
-// A line of the card's canSignals: <ID> [SG_] <Name> : <start>|<length>@<0|1><+|-> [(<factor>,<offset>)]
+// A line of the card's canSignals: <ID> [SG_] <Name> : <start>|<length>@<0|1><+|-|f|d|a> [(<factor>,<offset>)]
 // [[<min>|<max>]] ["<unit>"]. The ID is hexadecimal (Can::parseId). Blank lines and lines starting with # or //
 // are skipped; a bad line is an error naming its number.
 struct InlineSignal
@@ -102,9 +107,10 @@ QString formatInlineSignal(const InlineSignal &entry);
 QString inlineSignalKey(const CanId &id, const QString &name);
 
 // The body of an SG_ line after its keyword (DBC files and canSignals alike): <Name> [M|m<n>] : <start>|<length>@
-// <0|1><+|-> [(<factor>,<offset>)] [[<min>|<max>]] ["<unit>"] [receivers]. `mux` gets the multiplexer marker,
+// <0|1><+|-|f|d|a> [(<factor>,<offset>)] [[<min>|<max>]] ["<unit>"] [receivers]. `mux` gets the multiplexer marker,
 // `rest` what follows the unit.
-bool parseSignalBody(const QString &body, CanSignalDef *signal, QString *mux, QString *rest, QString *error);
+bool parseSignalBody(const QString &body, CanSignalDef *signal, QString *mux, QString *rest, QString *error,
+                     bool dbc = false);
 
 // A CAN command's signal assignments: Signal=<value> separated by commas, semicolons or newlines.
 std::optional<QList<QPair<QString, QString>>> parseAssignments(const QString &text, QString *error = nullptr);
@@ -117,12 +123,14 @@ class CanSignalSet
     struct Target
     {
         CanId id;
+        CanId definitionId; // ID in the signal definitions, possibly with different priority or destination
         QString name;           // the DBC message's, or empty
         bool hasSignals = false; // false: a raw ID, sent as the command's bytes
         bool fd = false;
         int length = 8;
         int cycleTime = 0;
         QList<const CanSignalDef *> signalDefs; // DBC signals in file order, then inline ones
+        bool j1939 = false;
     };
 
     // The validated payload before an adapter merges the initial or last transmitted state.
@@ -147,10 +155,12 @@ class CanSignalSet
     QString signalsText(const CanFrame &frame) const;
     // The DBC message's name for the ID, or empty.
     QString messageName(const CanId &id) const;
+    quint32 resolveJ1939Id(quint8 wirePriority, quint32 pgn, quint8 da, quint8 sa) const;
     // What a command's canId names: a DBC message by name, else an ID per Can::parseId, which has signals when
     // the DBC or the inline signals define some for it.
     std::optional<Target> target(const QString &canId, QString *error = nullptr) const;
-    std::optional<Payload> preparePayload(const CanCommand &command, QString *error = nullptr) const;
+    std::optional<Payload> preparePayload(const CanCommand &command, QString *error = nullptr,
+                                          bool transportEnabled = false) const;
     // Every message name and every signal key a binding can use, for the designer's completions.
     QStringList messageNames() const;
     QStringList signalKeys() const;
@@ -158,7 +168,9 @@ class CanSignalSet
     QStringList warnings() const;
 
   private:
+    CanId definitionId(const CanId &id) const;
     std::shared_ptr<const CanDatabase> m_dbc;
+    J1939::IdIndex m_extendedIds;
     QHash<quint64, QList<CanSignalDef>> m_inline; // by CanId::key()
     QList<CanId> m_inlineOrder;                   // IDs in the order their first line came
 };

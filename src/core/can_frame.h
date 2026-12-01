@@ -9,7 +9,7 @@
 
 namespace fhmi {
 
-// One CAN or CAN FD frame, as every adapter backend reports it and every sender builds it.
+// One wire frame, or a logical message carried by the CAN transport protocol.
 struct CanFrame
 {
     quint32 id = 0;
@@ -23,6 +23,8 @@ struct CanFrame
     qint64 receivedAtMs = -1; // monotonic receive time, stamped by the backend before queueing; -1 for TX/unread frames
     quint64 submissionId = 0; // local TX correlation; zero for sends outside the command table
     bool requireAdapterReply = false; // feedback-initialized writes cannot use a silent serial transport
+    quint16 tpPackets = 0; // zero on wire frames; packet count on a completed logical message
+    quint64 tpWireToken = 0; // correlates an adapter result with a pending TP packet
 };
 
 // An identifier with its format: 0x123 standard and 0x123 extended are different frames.
@@ -74,8 +76,9 @@ QString frameLine(const CanFrame &frame);
 
 // DataSendCard on a CAN link, cansend syntax: <ID>#<data> a classic frame, <ID>#R a remote frame (optionally
 // #R<len>), <ID>##<flags><data> an FD frame whose flags nibble has BRS at bit 0. Data is hex bytes; dots and
-// spaces between them are allowed. nullopt for anything else.
-std::optional<CanFrame> parseSendText(const QString &text, QString *error = nullptr, bool padFd = true);
+// spaces between them are allowed. With allowTransport, a single # also accepts logical TP payloads.
+std::optional<CanFrame> parseSendText(const QString &text, QString *error = nullptr, bool padFd = true,
+                                     bool allowTransport = false);
 
 struct FrameSample
 {

@@ -12,7 +12,7 @@
 namespace fhmi {
 
 // The messages of a DBC file. Only what decoding and sending need is read: BO_, SG_, VAL_, SIG_VALTYPE_ and the
-// attributes GenMsgCycleTime, VFrameFormat and GenSigStartValue. Multiplexed signals (m<n>) are skipped with a
+// attributes GenMsgCycleTime, VFrameFormat, ProtocolType, SigType and GenSigStartValue. Multiplexed signals (m<n>) are skipped with a
 // warning; a multiplexor (M) is an ordinary signal.
 struct CanDatabase
 {
@@ -20,6 +20,7 @@ struct CanDatabase
     QStringList warnings;          // for the log when the card connects
 
     const CanMessageDef *find(const CanId &id) const;
+    const CanMessageDef *findExact(const CanId &id) const;
     const CanMessageDef *findByName(const QString &name) const;
 
     // Builds the lookup tables; parseDbc() calls it.
@@ -28,6 +29,7 @@ struct CanDatabase
   private:
     QHash<quint64, qsizetype> m_byId;
     QHash<QString, qsizetype> m_byName;
+    J1939::IdIndex m_extendedIds;
 };
 
 namespace Dbc {
