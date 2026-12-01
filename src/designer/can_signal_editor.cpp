@@ -132,9 +132,9 @@ class CanSignalForm final : public QWidget
             m_name->setObjectName(QStringLiteral("canInlineName"));
             m_name->setPlaceholderText(QStringLiteral("ready"));
         }
-        m_start = spin(tr("起始位"), 0, 511, binding.value(QStringLiteral("canStartBit")).toInt());
+        m_start = spin(tr("起始位"), 0, J1939::MaxSignalBit, binding.value(QStringLiteral("canStartBit")).toInt());
         m_start->setObjectName(QStringLiteral("canSignalStartBit"));
-        m_length = spin(tr("位长度"), 1, 64, binding.value(QStringLiteral("canBitLength")).toInt(8));
+        m_length = spin(tr("位长度"), 1, CanSignalDef::MaxAsciiBits, binding.value(QStringLiteral("canBitLength")).toInt(8));
         m_length->setObjectName(QStringLiteral("canSignalBitLength"));
         m_order = new FluentQt::ComboBox(this);
         m_order->setObjectName(QStringLiteral("canSignalByteOrder"));
@@ -147,9 +147,13 @@ class CanSignalForm final : public QWidget
         auto *ordering = definition ? basics : scaling;
         addRow(ordering, tr("字节序"), m_order);
         m_sign = new FluentQt::ComboBox(this);
+        m_sign->setObjectName(QStringLiteral("canSignalValueType"));
         m_sign->addItems({tr("无符号"), tr("有符号")});
-        m_sign->setCurrentIndex(binding.value(QStringLiteral("canSigned")).toBool() ? 1 : 0);
-        addRow(ordering, tr("符号"), m_sign);
+        for (const auto &type : {QStringLiteral("ASCII"), QStringLiteral("float"), QStringLiteral("double")})
+            m_sign->addItem(type, {}, type);
+        const int typeIndex = m_sign->findData(binding.value(QStringLiteral("canValueType")).toString());
+        m_sign->setCurrentIndex(typeIndex >= 0 ? typeIndex : (binding.value(QStringLiteral("canSigned")).toBool() ? 1 : 0));
+        addRow(ordering, tr("数据类型"), m_sign);
         m_factor = line(scaling, tr("比例"), number(binding.value(QStringLiteral("canFactor")).toDouble(1)));
         m_offset = line(scaling, tr("偏移"), number(binding.value(QStringLiteral("canOffset")).toDouble()));
         if (definition) {
@@ -160,7 +164,7 @@ class CanSignalForm final : public QWidget
         m_viewSize = new FluentQt::ComboBox(this);
         m_viewSize->setObjectName(QStringLiteral("canBitMapLength"));
         m_viewSize->addItem(tr("自动"), {}, 0);
-        for (const int size : {8, 12, 16, 20, 24, 32, 48, 64})
+        for (const int size : {8, 12, 16, 20, 24, 32, 48, 64, 128, 256, 512, 1024, J1939::MaxTpBytes})
             m_viewSize->addItem(QString::number(size), {}, size);
         m_viewSizeLabel = new FluentQt::BodyLabel(tr("位图字节数"), this);
         m_viewSizeLabel->setBuddy(m_viewSize);
@@ -191,12 +195,25 @@ class CanSignalForm final : public QWidget
             connect(field, &QLineEdit::textChanged, this, refresh);
         for (auto *field : {m_start, m_length})
             connect(field, &QSpinBox::valueChanged, this, refresh);
-        for (auto *field : {m_order, m_sign, m_viewSize})
+        for (auto *field : {m_order, m_viewSize})
             connect(field, &FluentQt::ComboBox::currentIndexChanged, this, refresh);
+        const auto updateType = [this] {
+            const QSignalBlocker blocked(m_length);
+            const QString type = m_sign->currentData().toString();
+            const bool ascii = type == u"ASCII";
+            const int floatBits = type == u"float" ? 32 : type == u"double" ? 64 : 0;
+            m_length->setRange(ascii ? 8 : std::max(1, floatBits),
+                               ascii ? CanSignalDef::MaxAsciiBits : floatBits == 32 ? 32 : 64);
+            m_length->setSingleStep(ascii ? 8 : 1);
+            m_factor->setEnabled(!ascii);
+            m_offset->setEnabled(!ascii);
+            refreshBits();
+        };
+        connect(m_sign, &FluentQt::ComboBox::currentIndexChanged, this, updateType);
         connect(m_bits, &BitMapView::bitClicked, m_start, &QSpinBox::setValue);
         connect(FluentQt::ThemeManager::instance(), &FluentQt::ThemeManager::effectiveThemeChanged,
                 this, refresh);
-        refreshBits();
+        updateType();
         (m_name ? m_name : m_id)->setFocus();
     }
 
@@ -246,9 +263,10 @@ class CanSignalForm final : public QWidget
 
     std::optional<QJsonObject> readBinding(QString *error) const
     {
-        double factor;
-        double offset;
-        if (!readNumber(m_factor, factor) || !readNumber(m_offset, offset)) {
+        double factor = 1;
+        double offset = 0;
+        const QString type = m_sign->currentData().toString();
+        if (type != u"ASCII" && (!readNumber(m_factor, factor) || !readNumber(m_offset, offset))) {
             *error = tr("比例和偏移须为有效数字");
             return std::nullopt;
         }
@@ -257,6 +275,7 @@ class CanSignalForm final : public QWidget
                            {QStringLiteral("canBitLength"), m_length->value()},
                            {QStringLiteral("canByteOrder"), m_order->currentData().toString()},
                            {QStringLiteral("canSigned"), m_sign->currentIndex() == 1},
+                           {QStringLiteral("canValueType"), type},
                            {QStringLiteral("canFactor"), factor},
                            {QStringLiteral("canOffset"), offset}};
     }
@@ -737,7 +756,8 @@ class CanSignalDialog : public AppDialog
         QString status;
         m_payload.clear();
         m_haveSample = false;
-        const auto frameType = target && target->fd ? QStringLiteral("CAN FD") : QStringLiteral("CAN");
+        const auto frameType = target && target->j1939 ? QStringLiteral("TP") :
+                               target && target->fd ? QStringLiteral("CAN FD") : QStringLiteral("CAN");
         if (target)
             status = tr("%1 · 定义 %2 字节 · 单元格显示位编号").arg(frameType).arg(target->length);
         if (!m_sampleText.isEmpty()) {
@@ -925,7 +945,7 @@ void CanSignalDialog::editSignal(int index)
             for (const int bit : existing.signal.bitPositions())
                 occupied.insert(bit);
         }
-        while (entry.signal.start < 511 && occupied.contains(entry.signal.start))
+        while (entry.signal.start < J1939::MaxSignalBit && occupied.contains(entry.signal.start))
             ++entry.signal.start;
     }
     const auto &signal = entry.signal;
@@ -935,11 +955,19 @@ void CanSignalDialog::editSignal(int index)
     AppDialog editor(row ? tr("编辑信号") : tr("添加信号"), this);
     editor.setObjectName(QStringLiteral("canInlineSignalForm"));
     editor.setPreferredSize({875, 694});
+    QString valueType;
+    switch (signal.valueType) {
+    case CanSignalDef::ValueType::Integer: break;
+    case CanSignalDef::ValueType::Ascii: valueType = QStringLiteral("ASCII"); break;
+    case CanSignalDef::ValueType::Float32: valueType = QStringLiteral("float"); break;
+    case CanSignalDef::ValueType::Double: valueType = QStringLiteral("double"); break;
+    }
     const QJsonObject binding{{QStringLiteral("canId"), Can::idText(entry.id)},
                               {QStringLiteral("canStartBit"), signal.start},
                               {QStringLiteral("canBitLength"), signal.length},
                               {QStringLiteral("canByteOrder"), signal.motorola ? CanByteOrder::MotorolaMsb : CanByteOrder::Intel},
                               {QStringLiteral("canSigned"), signal.isSigned},
+                              {QStringLiteral("canValueType"), valueType},
                               {QStringLiteral("canFactor"), signal.factor},
                               {QStringLiteral("canOffset"), signal.offset}};
     auto *form = new CanSignalForm(binding, editor.widget(), m_signalSet ? &*m_signalSet : nullptr,

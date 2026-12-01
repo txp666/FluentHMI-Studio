@@ -107,7 +107,7 @@ void CanPollingBackend::observeWorkerBusState(CanBusState state)
     if (state == CanBusState::BusOff) {
         const QString error = busOffSendError();
         for (const CanFrame &frame : std::as_const(m_queue)) {
-            if (frame.submissionId || m_rejected.size() < 8)
+            if (frame.submissionId || frame.tpWireToken || m_rejected.size() < 8)
                 m_rejected.append({frame, error});
         }
         m_queue.clear();
@@ -144,7 +144,7 @@ void CanPollingBackend::run()
                 sent.append(frame);
             } else {
                 QMutexLocker lock(&m_mutex);
-                if (frame.submissionId || m_rejected.size() < 8)
+                if (frame.submissionId || frame.tpWireToken || m_rejected.size() < 8)
                     m_rejected.append({frame, error});
             }
         }

@@ -342,10 +342,11 @@
 - `curveMbSlaveFilter`（从站过滤，整数）默认 `-1`，范围 -1–255
 - `curveMbPeriod`（采集周期(ms)，整数）默认 `0`，范围 0–60000
 - `curveCanId`（CAN ID，文本）默认 `""`
-- `curveCanStartBit`（起始位，整数）默认 `0`，范围 0–511
-- `curveCanBitLength`（长度，整数）默认 `8`，范围 1–64
+- `curveCanStartBit`（起始位，整数）默认 `0`，范围 0–14279
+- `curveCanBitLength`（长度，整数）默认 `8`，范围 1–2040
 - `curveCanByteOrder`（字节序(CAN)，选项）默认 `"Intel"`，可选 `"Intel"` `"Motorola MSB"` `"Motorola LSB"`
 - `curveCanSigned`（有符号，true/false）默认 `false`
+- `curveCanValueType`（数据类型，文本）默认 `""`
 - `curveCanFactor`（因子，小数）默认 `1`
 - `curveCanOffset`（偏移，小数）默认 `0`
 - `curveExpression`（转换表达式，文本）默认 `""`
@@ -500,6 +501,9 @@
 - `defaultSamplePoint`（默认采样点，选项）默认 `"87.5%"`，可选 `"87.5%"` `"81.25%"` `"80%"` `"75%"`
 - `zlgSamplePoint`（ZLG 采样点，选项）默认 `"设备标准"`，可选 `"设备标准"` `"87.5%"` `"81.25%"` `"80%"` `"75%"`
 - `canFd`（CAN FD，true/false）默认 `false`
+- `canTransport`（多帧协议，选项）默认 `"关闭"`，可选 `"关闭"` `"J1939"` `"GB/T 27930"`，重组 BAM 广播和 RTS/CTS 定向报文，设置本地地址后可参与接收端握手
+- `canLocalAddress`（本地节点地址，文本）默认 `""`，十六进制节点地址（如充电机 56、BMS F4）；留空仅旁路监听重组，不回流控帧
+- `canTpIntervalMs`（多帧包间隔(ms)，整数）默认 `50`，范围 0–200，主动发送 TP.DT 数据包的时间间隔：J1939 默认 50 ms，GB/T 27930 默认 10 ms
 - `defaultDataBitrate`（数据域波特率，选项）默认 `"2M"`，可选 `"1M"` `"2M"` `"4M"` `"5M"` `"8M"`
 - `defaultDataSamplePoint`（数据域采样点，选项）默认 `"75%"`，可选 `"75%"` `"80%"`
 - `canBrs`（加速 (BRS)，true/false）默认 `true`，CAN FD 报文的数据段用数据域波特率发送

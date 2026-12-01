@@ -1,6 +1,7 @@
 #include "comm/can/can_link.h"
 #include "comm/can/can_diagnostics.h"
 #include "comm/can/can_session.h"
+#include "comm/can/j1939_transport.h"
 #include "comm/can/zlg_timing.h"
 #include "core/can_timing.h"
 
@@ -44,11 +45,19 @@ QString canBusStateText(CanBusState state)
     return QString();
 }
 
-CanLink::CanLink(QObject *parent) : Link(parent)
+CanLink::CanLink(QObject *parent) : Link(parent),
+    m_transport(new J1939Transport([this](const CanFrame &frame, QString *error) {
+        return checkSendAvailable(error) && m_backend->send(frame, error);
+    }, [this](quint8 priority, quint32 pgn, quint8 da, quint8 sa) {
+        return m_signals ? m_signals->resolveJ1939Id(priority, pgn, da, sa)
+                         : J1939::makeId(priority, pgn, da, sa);
+    }, Can::monotonicMs, this))
 {
     qRegisterMetaType<fhmi::CanFrame>();
     qRegisterMetaType<QList<fhmi::CanFrame>>();
     qRegisterMetaType<fhmi::CanBusState>();
+    connect(m_transport, &J1939Transport::transmitFinished, this, &CanLink::onTransportFinished);
+    connect(m_transport, &J1939Transport::responseFailed, this, &CanLink::onSendFailed);
 }
 
 CanLink::~CanLink()
@@ -100,6 +109,13 @@ bool CanLink::openChannel(const CanSettings &settings, const QString &dbcPath, c
     close();
     if (m_closing) {
         if (error) *error = tr("请等待 CAN 通道断开后再连接");
+        return false;
+    }
+    if (!settings.localAddress.trimmed().isEmpty() && !J1939::parseNodeAddress(settings.localAddress, error))
+        return false;
+    if (settings.tpIntervalMs < 0 || settings.tpIntervalMs > 200) {
+        if (error)
+            *error = tr("多帧包间隔须为 0–200 ms");
         return false;
     }
     std::shared_ptr<const CanDatabase> dbc;
@@ -170,6 +186,7 @@ bool CanLink::openChannel(const CanSettings &settings, const QString &dbcPath, c
     m_signals = std::make_shared<const CanSignalSet>(std::move(*signalSet));
     m_filter = *parsedFilter;
     m_settings = settings;
+    m_transport->configure(settings);
     m_loadRate = CanAdapter::caps(settings.adapter, settings.zlgModel).bitrate ? settings.bitrate : 0;
     m_loadDataRate = settings.dataBitrate;
     if (!settings.customTiming.trimmed().isEmpty()) {
@@ -251,6 +268,7 @@ void CanLink::close()
 void CanLink::dropTable()
 {
     ++m_generation;
+    m_transport->reset();
     for (const Entry &entry : std::as_const(m_table)) {
         if (entry.timer) {
             entry.timer->stop();
@@ -288,7 +306,7 @@ std::optional<CanLink::Prepared> CanLink::prepare(const CanCommand &command, QSt
     if (!m_signals) {
         return fail(tr("CAN 未连接"));
     }
-    const auto payload = m_signals->preparePayload(command, error);
+    const auto payload = m_signals->preparePayload(command, error, m_settings.transportEnabled());
     if (!payload) {
         return std::nullopt;
     }
@@ -297,6 +315,8 @@ std::optional<CanLink::Prepared> CanLink::prepare(const CanCommand &command, QSt
     if (frame.fd && !m_settings.fd) {
         return fail(tr("报文 %1 是 CAN FD 报文，请在 CAN 卡片上勾选 CAN FD 后重新连接").arg(payload->targetName));
     }
+    if (!frame.fd && frame.data.size() > 8 && !m_transport->canTransmit(frame, error))
+        return std::nullopt;
     frame.brs = frame.fd && m_settings.brs;
     frame.requireAdapterReply = !prepared.signalMask.isEmpty() && m_initialState.hasRule({frame.id, frame.extended});
     const auto composed = composeFrame(prepared, error);
@@ -409,6 +429,13 @@ std::optional<CanLink::Prepared> CanLink::prepareRawFrame(const CanFrame &frame,
             *error = tr("通道是经典 CAN，不能发送 CAN FD 报文（勾选 CAN FD 后重新连接）");
         return std::nullopt;
     }
+    if (frame.fd && frame.data.size() > 64) {
+        if (error)
+            *error = tr("CAN FD 数据最多 64 字节");
+        return std::nullopt;
+    }
+    if (!frame.fd && frame.data.size() > 8 && !m_transport->canTransmit(frame, error))
+        return std::nullopt;
     return Prepared{frame, 0, {}, {}, m_generation, false};
 }
 
@@ -501,10 +528,13 @@ void CanLink::updateCycleTimer(quint64 key, Entry &entry)
 
 bool CanLink::submitFrame(CanFrame frame, std::optional<int> periodMs, QString *error, quint64 task)
 {
+    frame.tpPackets = 0;
+    frame.tpWireToken = 0;
     frame.submissionId = ++m_nextSubmission;
     m_table[frameKey(frame)].submission = {frame.submissionId, periodMs, task};
     const QPointer<CanLink> alive(this);
-    const bool accepted = m_backend->send(frame, error);
+    const bool accepted = !frame.fd && frame.data.size() > 8
+        ? m_transport->startTransmit(frame, error) : m_backend->send(frame, error);
     if (!accepted && alive)
         finishSubmission(frame, false, error ? *error : QString());
     return accepted;
@@ -688,19 +718,29 @@ void CanLink::onReceived(const QList<CanFrame> &frames)
     recordLoad(frames);
     QList<CanFrame> accepted;
     accepted.reserve(frames.size());
+    const QPointer<CanLink> alive(this);
+    const quint64 generation = m_generation;
+    const auto signalSet = m_signals; // a slot may close the link
     for (const CanFrame &frame : frames) {
-        if (!frame.error && m_filter.accepts(frame.id, frame.extended)) {
+        if (frame.error)
+            continue;
+        const auto reassembled = m_transport->receive(frame);
+        if (!alive || m_generation != generation)
+            return;
+        if (m_filter.accepts(frame.id, frame.extended)) {
             m_initialState.observe(frame, frame.receivedAtMs);
             accepted.append(frame);
+            if (frame.tpPackets == 0)
+                ++m_received;
+        }
+        if (reassembled && m_filter.accepts(reassembled->id, reassembled->extended)) {
+            m_initialState.observe(*reassembled, reassembled->receivedAtMs);
+            accepted.append(*reassembled);
         }
     }
     if (accepted.isEmpty()) {
         return;
     }
-    m_received += quint64(accepted.size());
-    const QPointer<CanLink> alive(this);
-    const quint64 generation = m_generation;
-    const std::shared_ptr<const CanSignalSet> signalSet = m_signals; // a slot may close the link
     emit canFrames(accepted, false);
     for (const CanFrame &frame : std::as_const(accepted)) {
         if (!alive || m_generation != generation) {
@@ -723,10 +763,13 @@ void CanLink::onSent(const QList<CanFrame> &frames)
     if (!isConnected()) return;
     recordLoad(frames);
     m_sent += quint64(frames.size());
-    for (const CanFrame &frame : frames)
-        finishSubmission(frame, true);
     const QPointer<CanLink> alive(this);
     const quint64 generation = m_generation;
+    for (const CanFrame &frame : frames) {
+        finishSubmission(frame, true);
+        if (!alive || m_generation != generation)
+            return;
+    }
     emit canFrames(frames, true);
     for (const CanFrame &frame : frames) {
         if (!alive || m_generation != generation) {
@@ -734,6 +777,33 @@ void CanLink::onSent(const QList<CanFrame> &frames)
         }
         emit bytesSent(Can::frameLine(frame).toUtf8());
     }
+    for (const auto &frame : frames) {
+        if (!alive || m_generation != generation)
+            return;
+        if (frame.tpWireToken)
+            m_transport->wireSent(frame);
+    }
+}
+
+void CanLink::onTransportFinished(CanFrame frame, const QString &error)
+{
+    const QPointer<CanLink> alive(this);
+    const auto generation = m_generation;
+    if (!error.isEmpty()) {
+        finishSubmission(frame, false, error);
+        if (alive && m_generation == generation)
+            onSendFailed(error);
+        return;
+    }
+    frame.timestampMs = QDateTime::currentMSecsSinceEpoch();
+    CanFrame displayed = frame;
+    displayed.id = (frame.id & ~0xFFu) | m_transport->transmitSource(frame.id);
+    emit canFrames({displayed}, true);
+    if (!alive || m_generation != generation)
+        return;
+    emit bytesSent(Can::frameLine(displayed).toUtf8());
+    if (alive && m_generation == generation)
+        finishSubmission(frame, true);
 }
 
 void CanLink::onBusState(CanBusState state)
@@ -746,6 +816,9 @@ void CanLink::onBusState(CanBusState state)
     const QPointer<CanLink> alive(this);
     const quint64 generation = m_generation;
     if (state == CanBusState::BusOff) {
+        m_transport->cancel(CanBackend::busOffSendError());
+        if (!alive || m_generation != generation)
+            return;
         if (m_settings.autoRecover)
             emit warningMessage(text + tr("，自动恢复已启用"));
         else
@@ -763,8 +836,13 @@ void CanLink::onFrameSendFailed(const CanFrame &frame, const QString &message)
 {
     if (!isConnected())
         return;
+    if (frame.tpWireToken && m_transport->wireFailed(frame, message))
+        return;
+    const QPointer<CanLink> alive(this);
+    const auto generation = m_generation;
     finishSubmission(frame, false, message);
-    onSendFailed(message);
+    if (alive && m_generation == generation)
+        onSendFailed(message);
 }
 
 void CanLink::onSendFailed(const QString &message)

@@ -176,9 +176,29 @@ std::optional<qint64> integerToken(const Token &token)
     return ok ? std::optional<qint64>(qint64(unsignedValue)) : std::nullopt;
 }
 
+QString attributeName(const std::optional<Token> &value, const QStringList &enumValues,
+                      const QHash<int, QString> &vectorNames)
+{
+    if (!value)
+        return {};
+    bool numeric = false;
+    const int index = value->text.toInt(&numeric);
+    if (!numeric || value->quoted)
+        return value->text;
+    const QString name = enumValues.value(index);
+    if (name.isEmpty() || name.compare(u"reserved", Qt::CaseInsensitive) == 0)
+        return vectorNames.value(index, name);
+    return name;
+}
+
 } // namespace
 
 const CanMessageDef *CanDatabase::find(const CanId &id) const
+{
+    return id.extended ? findExact({m_extendedIds.find(id.id).value_or(id.id), true}) : findExact(id);
+}
+
+const CanMessageDef *CanDatabase::findExact(const CanId &id) const
 {
     const auto it = m_byId.constFind(id.key());
     return it == m_byId.constEnd() ? nullptr : &messages.at(*it);
@@ -194,9 +214,13 @@ void CanDatabase::index()
 {
     m_byId.clear();
     m_byName.clear();
+    m_extendedIds = {};
     for (qsizetype i = 0; i < messages.size(); ++i) {
-        m_byId.insert(messages.at(i).id.key(), i);
-        m_byName.insert(messages.at(i).name, i);
+        const auto &message = messages.at(i);
+        m_byId.insert(message.id.key(), i);
+        m_byName.insert(message.name, i);
+        if (message.id.extended)
+            m_extendedIds.add(message.id.id);
     }
 }
 
@@ -214,6 +238,7 @@ std::optional<CanDatabase> parse(const QByteArray &bytes, QString *error)
     qsizetype current = -1;            // the message SG_ lines belong to; -1 after a skipped one
     QSet<qsizetype> multiplexWarned;
     QHash<QString, AttributeDef> attributes;
+    QHash<QString, Token> networkAttributes;
     QHash<quint32, QHash<QString, Token>> messageAttributes;
     QHash<QPair<quint32, QString>, QHash<QString, Token>> signalAttributes;
     QHash<QPair<quint32, QString>, QMap<qint64, QString>> descriptions;
@@ -247,8 +272,9 @@ std::optional<CanDatabase> parse(const QByteArray &bytes, QString *error)
             const QRegularExpressionMatch match = messagePattern.match(rest);
             bool idOk = false;
             const quint32 rawId = match.hasMatch() ? match.captured(1).toUInt(&idOk) : 0;
-            const int length = match.captured(3).toInt();
-            if (!match.hasMatch() || !idOk || length > 64) {
+            bool lengthOk = false;
+            const int length = match.capturedView(3).toInt(&lengthOk);
+            if (!match.hasMatch() || !idOk || !lengthOk || length > J1939::MaxTpBytes) {
                 warn(line, QCoreApplication::translate("fhmi", "报文格式错误"));
                 continue;
             }
@@ -259,6 +285,11 @@ std::optional<CanDatabase> parse(const QByteArray &bytes, QString *error)
             message.name = match.captured(2);
             message.id = {rawId & Can::MaxExtendedId, (rawId & kExtendedBit) != 0};
             message.length = length;
+            if (!message.id.extended && length > 64) {
+                fail(error, QCoreApplication::translate("fhmi", "DBC 报文 %1 超过 64 字节，必须使用 29 位扩展帧 ID")
+                                .arg(message.name));
+                return std::nullopt;
+            }
             if ((!message.id.extended && message.id.id > Can::MaxStandardId) || byRawId.contains(rawId)) {
                 warn(line, QCoreApplication::translate("fhmi", "报文 %1 的 ID 无效或重复").arg(message.name));
                 continue;
@@ -276,7 +307,7 @@ std::optional<CanDatabase> parse(const QByteArray &bytes, QString *error)
             QString mux;
             QString receivers;
             QString why;
-            if (!parseSignalBody(rest, &signal, &mux, &receivers, &why)) {
+            if (!parseSignalBody(rest, &signal, &mux, &receivers, &why, true)) {
                 warn(line, why);
                 continue;
             }
@@ -335,8 +366,10 @@ std::optional<CanDatabase> parse(const QByteArray &bytes, QString *error)
                     attributes[tokens.first().text].defaultValue = tokens.at(1);
                 }
             } else if (keyword == QLatin1String("BA_")) {
-                // "name" BO_ <id> value | "name" SG_ <id> <signal> value
-                if (tokens.size() >= 4 && tokens.first().quoted && tokens.at(1).text == QLatin1String("BO_")) {
+                // "name" value | "name" BO_ <id> value | "name" SG_ <id> <signal> value
+                if (tokens.size() == 2 && tokens.first().quoted) {
+                    networkAttributes.insert(tokens.first().text, tokens.at(1));
+                } else if (tokens.size() >= 4 && tokens.first().quoted && tokens.at(1).text == QLatin1String("BO_")) {
                     if (const auto id = rawIdAt(2)) {
                         messageAttributes[*id].insert(tokens.first().text, tokens.at(3));
                     }
@@ -384,32 +417,60 @@ std::optional<CanDatabase> parse(const QByteArray &bytes, QString *error)
     };
     const QString cycleName = QStringLiteral("GenMsgCycleTime");
     const QString formatName = QStringLiteral("VFrameFormat");
+    const QString protocolName = QStringLiteral("ProtocolType");
     const QString startName = QStringLiteral("GenSigStartValue");
+    const QString sigTypeName = QStringLiteral("SigType");
     const QStringList formats = attributes.value(formatName).enumValues;
+    const QStringList signalTypes = attributes.value(sigTypeName).enumValues;
+    const QHash<int, QString> vectorFormats{
+        {0, QStringLiteral("StandardCAN")}, {1, QStringLiteral("ExtendedCAN")}, {3, QStringLiteral("J1939PG")},
+        {14, QStringLiteral("StandardCAN_FD")}, {15, QStringLiteral("ExtendedCAN_FD")}};
+    const QHash<int, QString> vectorSignalTypes{{8, QStringLiteral("ASCII")}};
+    const auto networkProtocol = attribute(networkAttributes, protocolName);
     for (auto it = byRawId.constBegin(); it != byRawId.constEnd(); ++it) {
         CanMessageDef &message = db.messages[it.value()];
         const QHash<QString, Token> own = messageAttributes.value(it.key());
         if (const auto cycle = attribute(own, cycleName)) {
             message.cycleTime = std::max(0, int(cycle->text.toDouble()));
         }
-        if (const auto format = attribute(own, formatName)) {
-            // An enum value is its index; a default may be written as the name.
-            bool isIndex = false;
-            const int index = format->text.toInt(&isIndex);
-            const QString name = format->quoted || !isIndex ? format->text : formats.value(index);
-            message.fd = name.endsWith(QLatin1String("_FD"));
+        const QString format = attributeName(attribute(own, formatName), formats, vectorFormats);
+        const QString protocol = own.contains(protocolName) ? own.value(protocolName).text
+                                                            : (networkProtocol ? networkProtocol->text : QString());
+        const bool explicitNonFdFormat = own.contains(formatName) &&
+            (format == u"StandardCAN" || format == u"ExtendedCAN");
+        message.fd = format.endsWith(u"_FD", Qt::CaseInsensitive);
+        if (!message.fd) {
+            message.j1939 = format.contains(u"J1939", Qt::CaseInsensitive) ||
+                            protocol.compare(u"J1939", Qt::CaseInsensitive) == 0 || message.length > 64;
+            message.fd = !message.j1939 && !explicitNonFdFormat && message.length > 8;
         }
-        message.fd = message.fd || message.length > 8;
-        for (CanSignalDef &signal : message.signalDefs) {
+        for (auto sg = message.signalDefs.begin(); sg != message.signalDefs.end();) {
+            CanSignalDef &signal = *sg;
             const QPair<quint32, QString> key{it.key(), signal.name};
+            const auto ownSignal = signalAttributes.value(key);
+            const auto declaredType = attributeName(attribute(ownSignal, sigTypeName), signalTypes, vectorSignalTypes);
+            if (declaredType.compare(u"ASCII", Qt::CaseInsensitive) == 0)
+                signal.valueType = CanSignalDef::ValueType::Ascii;
+            if (signal.valueType == CanSignalDef::ValueType::Ascii) {
+                signal.isSigned = false;
+                QString why;
+                if (!signal.validate(&why)) {
+                    db.warnings << why;
+                    sg = message.signalDefs.erase(sg);
+                } else {
+                    ++sg;
+                }
+                continue;
+            }
             signal.valueDescriptions = descriptions.value(key);
-            if (const auto start = attribute(signalAttributes.value(key), startName)) {
+            if (const auto start = attribute(ownSignal, startName)) {
                 bool ok = false;
                 const double value = start->text.toDouble(&ok);
                 if (ok) {
                     signal.startValue = value;
                 }
             }
+            ++sg;
             const int type = valueTypes.value(key, 0);
             if (type == 1 || type == 2) {
                 CanSignalDef typed = signal;

@@ -18,6 +18,8 @@ QString canCsvTime(qint64 timestamp)
 }
 QString canCsvType(const CanFrame &frame)
 {
+    if (frame.tpPackets > 0)
+        return QStringLiteral("TP (%1)").arg(frame.tpPackets);
     return frame.rtr  ? QStringLiteral("RTR")
            : frame.fd ? (frame.brs ? QStringLiteral("FD BRS") : QStringLiteral("FD"))
                       : QStringLiteral("Data");

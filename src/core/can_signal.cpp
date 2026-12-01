@@ -51,14 +51,6 @@ template <typename Visit> void forEachBit(const CanSignalDef &signal, Visit visi
     }
 }
 
-// The last (highest) bit position a signal covers.
-int lastPosition(const CanSignalDef &signal)
-{
-    int last = 0;
-    forEachBit(signal, [&last](int position, int) { last = std::max(last, position); });
-    return last;
-}
-
 bool integral(double value)
 {
     return std::isfinite(value) && std::floor(value) == value && std::fabs(value) < 9.0e18;
@@ -107,7 +99,7 @@ std::optional<quint64> integerBits(const CanSignalDef &signal, qint64 raw, bool 
 const QRegularExpression &signalPattern()
 {
     static const QRegularExpression pattern(QStringLiteral(
-        "^([A-Za-z_][A-Za-z0-9_]*)\\s*(M|m\\d+M?)?\\s*:\\s*(\\d+)\\s*\\|\\s*(\\d+)\\s*@\\s*([01])\\s*([+-])"
+        "^([A-Za-z_][A-Za-z0-9_]*)\\s*(M|m\\d+M?)?\\s*:\\s*(\\d+)\\s*\\|\\s*(\\d+)\\s*@\\s*([01])\\s*([+fda-])"
         "\\s*(?:\\(\\s*([^,()]*?)\\s*,\\s*([^,()]*?)\\s*\\))?"
         "\\s*(?:\\[\\s*([^|\\]]*?)\\s*\\|\\s*([^\\]]*?)\\s*\\])?"
         "\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\")?\\s*(.*)$"));
@@ -122,12 +114,14 @@ const QRegularExpression &signalPattern()
 
 bool CanSignalDef::fits(int dataLength) const
 {
-    return start >= 0 && length >= 1 && lastPosition(*this) / 8 < dataLength;
+    return start >= 0 && start <= J1939::MaxSignalBit && length >= 1 &&
+           length <= (valueType == ValueType::Ascii ? MaxAsciiBits : 64) && bytesNeeded() <= dataLength;
 }
 
 int CanSignalDef::bytesNeeded() const
 {
-    return lastPosition(*this) / 8 + 1;
+    const int first = motorola ? 7 - start % 8 : start % 8;
+    return start / 8 + (first + length + 7) / 8;
 }
 
 QList<int> CanSignalDef::bitPositions() const
@@ -140,6 +134,7 @@ QList<int> CanSignalDef::bitPositions() const
 
 quint64 CanSignalDef::rawBits(const QByteArray &data) const
 {
+    Q_ASSERT(valueType != ValueType::Ascii);
     quint64 bits = 0;
     const auto *bytes = reinterpret_cast<const quint8 *>(data.constData());
     forEachBit(*this, [&](int position, int index) {
@@ -152,6 +147,7 @@ quint64 CanSignalDef::rawBits(const QByteArray &data) const
 
 void CanSignalDef::putRawBits(QByteArray &data, quint64 bits) const
 {
+    Q_ASSERT(valueType != ValueType::Ascii);
     char *bytes = data.data();
     forEachBit(*this, [&](int position, int index) {
         const char bit = char(1 << (position % 8));
@@ -167,6 +163,14 @@ QVariant CanSignalDef::decode(const QByteArray &data) const
 {
     if (!fits(int(data.size()))) {
         return QVariant();
+    }
+    if (valueType == ValueType::Ascii) {
+        QByteArray text = data.mid(start / 8, length / 8);
+        if (const qsizetype end = text.indexOf('\0'); end >= 0)
+            text.truncate(end);
+        while (!text.isEmpty() && (quint8(text.back()) == 0xFF || text.back() == ' '))
+            text.chop(1);
+        return QString::fromLatin1(text);
     }
     const quint64 bits = rawBits(data);
     if (valueType == ValueType::Float32) {
@@ -205,6 +209,10 @@ QString CanSignalDef::valueText(const QByteArray &data) const
 
 std::optional<quint64> CanSignalDef::encode(const QString &value, QString *error) const
 {
+    if (valueType == ValueType::Ascii) {
+        fail(error, QCoreApplication::translate("fhmi", "信号 %1 需要按 ASCII 字节写入").arg(name));
+        return std::nullopt;
+    }
     const QString text = value.trimmed();
     if (text.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) {
         // 0x…: the raw bits, taken as they are. Factor, offset and the physical limits are for decimal values; a
@@ -270,6 +278,10 @@ std::optional<quint64> CanSignalDef::encode(const QString &value, QString *error
 
 std::optional<quint64> CanSignalDef::encode(double physical, QString *error) const
 {
+    if (valueType == ValueType::Ascii) {
+        fail(error, QCoreApplication::translate("fhmi", "信号 %1 需要按 ASCII 字节写入").arg(name));
+        return std::nullopt;
+    }
     const QString shown = QString::number(physical, 'g', 15);
     if (!std::isfinite(physical) || factor == 0) {
         fail(error, QCoreApplication::translate("fhmi", "信号 %1 的值无效: %2").arg(name, shown));
@@ -311,6 +323,30 @@ std::optional<quint64> CanSignalDef::encode(double physical, QString *error) con
     return quint64(raw);
 }
 
+bool CanSignalDef::encode(const QVariant &value, QByteArray &payload, QByteArray &written, QString *error) const
+{
+    if (!validate(error))
+        return false;
+    if (!fits(std::min(payload.size(), written.size())))
+        return fail(error, QCoreApplication::translate("fhmi", "信号 %1 超出载荷长度").arg(name));
+    if (valueType == ValueType::Ascii) {
+        const int count = length / 8;
+        const QByteArray text = value.toString().toLatin1();
+        if (text.size() > count)
+            return fail(error, QCoreApplication::translate("fhmi", "ASCII 信号 %1 最多可写入 %2 字节")
+                                   .arg(name).arg(count));
+        payload.replace(start / 8, count, text.leftJustified(count, char(0xFF)));
+        written.replace(start / 8, count, QByteArray(count, char(0xFF)));
+        return true;
+    }
+    const auto bits = encode(value.toString(), error);
+    if (!bits)
+        return false;
+    putRawBits(payload, *bits);
+    putRawBits(written, std::numeric_limits<quint64>::max());
+    return true;
+}
+
 quint64 CanSignalDef::initialBits() const
 {
     if (!startValue || valueType != ValueType::Integer || !std::isfinite(*startValue)) {
@@ -326,7 +362,11 @@ quint64 CanSignalDef::initialBits() const
 
 bool CanSignalDef::validate(QString *error) const
 {
-    if (length < 1 || length > 64) {
+    if (valueType == ValueType::Ascii) {
+        if (length < 8 || length > MaxAsciiBits || length % 8 || start % 8 != (motorola ? 7 : 0))
+            return fail(error, QCoreApplication::translate("fhmi", "ASCII 信号 %1 需要字节对齐，长度为 1–255 字节")
+                                   .arg(name));
+    } else if (length < 1 || length > 64) {
         return fail(error, QCoreApplication::translate("fhmi", "信号 %1 的长度必须在 1–64 位之间").arg(name));
     }
     if (valueType == ValueType::Float32 && length != 32) {
@@ -335,15 +375,15 @@ bool CanSignalDef::validate(QString *error) const
     if (valueType == ValueType::Double && length != 64) {
         return fail(error, QCoreApplication::translate("fhmi", "信号 %1 是 double，长度必须是 64 位").arg(name));
     }
-    if (start < 0 || start > 511 || lastPosition(*this) > 511) {
-        return fail(error, QCoreApplication::translate("fhmi", "信号 %1 的位置超出 64 字节").arg(name));
+    if (!fits(J1939::MaxTpBytes)) {
+        return fail(error, QCoreApplication::translate("fhmi", "信号 %1 的位置超出 1785 字节").arg(name));
     }
     return true;
 }
 
 std::optional<int> motorolaMsbStart(int lsbStart, int length)
 {
-    if (lsbStart < 0 || length < 1 || length > 64) {
+    if (lsbStart < 0 || lsbStart > J1939::MaxSignalBit || length < 1 || length > CanSignalDef::MaxAsciiBits) {
         return std::nullopt;
     }
     int position = lsbStart;
@@ -363,7 +403,7 @@ std::optional<int> motorolaMsbStart(int lsbStart, int length)
 
 // Shared with the DBC parser: fills `signal` from an SG_ body; `mux` gets the multiplexer marker and `rest`
 // what follows the unit (the receivers).
-bool parseSignalBody(const QString &body, CanSignalDef *signal, QString *mux, QString *rest, QString *error)
+bool parseSignalBody(const QString &body, CanSignalDef *signal, QString *mux, QString *rest, QString *error, bool dbc)
 {
     const QRegularExpressionMatch match = signalPattern().match(body.trimmed());
     if (!match.hasMatch()) {
@@ -372,8 +412,13 @@ bool parseSignalBody(const QString &body, CanSignalDef *signal, QString *mux, QS
     CanSignalDef parsed;
     parsed.name = match.captured(1);
     *mux = match.captured(2);
-    parsed.start = match.captured(3).toInt();
-    parsed.length = match.captured(4).toInt();
+    *rest = match.captured(12).trimmed();
+    bool positionOk = false;
+    bool lengthOk = false;
+    parsed.start = match.capturedView(3).toInt(&positionOk);
+    parsed.length = match.capturedView(4).toInt(&lengthOk);
+    if (!positionOk || !lengthOk)
+        return fail(error, QCoreApplication::translate("fhmi", "信号格式错误"));
     parsed.motorola = match.captured(5) == QLatin1String("0");
     parsed.isSigned = match.captured(6) == QLatin1String("-");
     const auto number = [&match](int group, double fallback, bool *ok) {
@@ -394,7 +439,16 @@ bool parseSignalBody(const QString &body, CanSignalDef *signal, QString *mux, QS
         return fail(error, QCoreApplication::translate("fhmi", "信号 %1 的因子、偏移或范围不是数字").arg(parsed.name));
     }
     parsed.unit = match.captured(11);
-    *rest = match.captured(12).trimmed();
+    const auto suffix = match.capturedView(6);
+    if (suffix == u"a" || (dbc && (parsed.length > 64 || parsed.unit.compare(u"ASCII", Qt::CaseInsensitive) == 0 ||
+                                  parsed.unit.compare(u"STRING", Qt::CaseInsensitive) == 0))) {
+        parsed.valueType = CanSignalDef::ValueType::Ascii;
+        parsed.isSigned = false;
+    } else if (suffix == u"f") {
+        parsed.valueType = CanSignalDef::ValueType::Float32;
+    } else if (suffix == u"d") {
+        parsed.valueType = CanSignalDef::ValueType::Double;
+    }
     if (!parsed.validate(error)) {
         return false;
     }
@@ -443,10 +497,17 @@ QString formatInlineSignal(const InlineSignal &entry)
 {
     const auto &signal = entry.signal;
     const auto number = [](double value) { return QString::number(value, 'g', QLocale::FloatingPointShortest); };
+    QChar suffix = signal.isSigned ? u'-' : u'+';
+    switch (signal.valueType) {
+    case CanSignalDef::ValueType::Integer: break;
+    case CanSignalDef::ValueType::Float32: suffix = u'f'; break;
+    case CanSignalDef::ValueType::Double: suffix = u'd'; break;
+    case CanSignalDef::ValueType::Ascii: suffix = u'a'; break;
+    }
     return QStringLiteral("%1 %2 : %3|%4@%5%6 (%7,%8) [%9|%10] \"%11\"")
         .arg(Can::idText(entry.id.id, entry.id.extended), signal.name)
         .arg(signal.start).arg(signal.length)
-        .arg(signal.motorola ? 0 : 1).arg(signal.isSigned ? QLatin1Char('-') : QLatin1Char('+'))
+        .arg(signal.motorola ? 0 : 1).arg(suffix)
         .arg(number(signal.factor), number(signal.offset), number(signal.minimum), number(signal.maximum), signal.unit);
 }
 
@@ -493,6 +554,12 @@ std::optional<CanSignalSet> CanSignalSet::build(std::shared_ptr<const CanDatabas
     }
     CanSignalSet set;
     set.m_dbc = std::move(dbc);
+    if (set.m_dbc) {
+        for (const auto &message : set.m_dbc->messages) {
+            if (message.id.extended)
+                set.m_extendedIds.add(message.id.id);
+        }
+    }
     QSet<QString> names;
     for (const InlineSignal &line : *lines) {
         const auto twice = [&]() {
@@ -503,7 +570,7 @@ std::optional<CanSignalSet> CanSignalSet::build(std::shared_ptr<const CanDatabas
             return twice();
         }
         names.insert(line.signal.name);
-        if (const CanMessageDef *message = set.m_dbc ? set.m_dbc->find(line.id) : nullptr) {
+        if (const CanMessageDef *message = set.m_dbc ? set.m_dbc->findExact(line.id) : nullptr) {
             for (const CanSignalDef &signal : message->signalDefs) {
                 if (signal.name == line.signal.name) {
                     return twice();
@@ -513,6 +580,8 @@ std::optional<CanSignalSet> CanSignalSet::build(std::shared_ptr<const CanDatabas
         auto it = set.m_inline.find(line.id.key());
         if (it == set.m_inline.end()) {
             set.m_inlineOrder.append(line.id);
+            if (line.id.extended)
+                set.m_extendedIds.add(line.id.id);
             it = set.m_inline.insert(line.id.key(), {});
         }
         it->append(line.signal);
@@ -525,38 +594,72 @@ bool CanSignalSet::isEmpty() const
     return m_inline.isEmpty() && (!m_dbc || m_dbc->messages.isEmpty());
 }
 
+CanId CanSignalSet::definitionId(const CanId &id) const
+{
+    return id.extended ? CanId{m_extendedIds.find(id.id).value_or(id.id), true} : id;
+}
+
+quint32 CanSignalSet::resolveJ1939Id(quint8 wirePriority, quint32 pgn, quint8 da, quint8 sa) const
+{
+    const quint32 wireId = J1939::makeId(wirePriority, pgn, da, sa);
+    const auto match = m_extendedIds.find(wireId);
+    return match ? J1939::makeId(J1939::unpack(*match).priority, pgn, da, sa) : wireId;
+}
+
 Message CanSignalSet::decode(const CanFrame &frame) const
 {
     Message out;
     if (frame.error || frame.rtr) {
         return out;
     }
-    const CanId id{frame.id, frame.extended};
-    if (const CanMessageDef *message = m_dbc ? m_dbc->find(id) : nullptr) {
-        const QString prefix = message->name + QLatin1Char('.');
-        for (const CanSignalDef &signal : message->signalDefs) {
-            const QVariant value = signal.decode(frame.data);
-            if (!value.isValid()) {
-                continue;
-            }
-            out.insert(prefix + signal.name, value);
-            out.insert(signal.name, value);
+    const CanId id = definitionId({frame.id, frame.extended});
+    const auto *message = m_dbc ? m_dbc->findExact(id) : nullptr;
+    const QString messageName = message ? message->name : Can::idText(id);
+    static const QRegularExpression indexed(QStringLiteral(R"(^(.+)_(\d+)$)"));
+    QMap<QString, QMap<quint64, QVariant>> arrays;
+    QSet<QString> explicitKeys;
+    const auto add = [&](const CanSignalDef &signal, const QString &qualified, bool descriptions) {
+        explicitKeys.insert(signal.name);
+        explicitKeys.insert(qualified);
+        const QVariant value = signal.decode(frame.data);
+        if (!value.isValid())
+            return;
+        out.insert(qualified, value);
+        out.insert(signal.name, value);
+        if (descriptions) {
             const QString text = signal.valueText(frame.data);
             if (!text.isEmpty()) {
-                out.insert(prefix + signal.name + QLatin1String(".text"), text);
+                out.insert(qualified + QLatin1String(".text"), text);
                 out.insert(signal.name + QLatin1String(".text"), text);
             }
         }
+        if (signal.valueType != CanSignalDef::ValueType::Ascii) {
+            const auto match = indexed.match(signal.name);
+            bool ok = false;
+            const quint64 index = match.capturedView(2).toULongLong(&ok);
+            if (ok)
+                arrays[match.captured(1)].insert(index, value);
+        }
+    };
+    if (message) {
+        const QString prefix = messageName + u'.';
+        for (const auto &signal : message->signalDefs)
+            add(signal, prefix + signal.name, true);
     }
     const auto it = m_inline.constFind(id.key());
     if (it != m_inline.constEnd()) {
-        for (const CanSignalDef &signal : *it) {
-            const QVariant value = signal.decode(frame.data);
-            if (value.isValid()) {
-                out.insert(inlineSignalKey(id, signal.name), value);
-                out.insert(signal.name, value);
-            }
-        }
+        for (const auto &signal : *it)
+            add(signal, inlineSignalKey(id, signal.name), false);
+    }
+    for (auto array = arrays.cbegin(); array != arrays.cend(); ++array) {
+        if (array->size() < 2)
+            continue;
+        const QVariantList values = array->values();
+        const QString qualified = messageName + u'.' + array.key();
+        if (!explicitKeys.contains(array.key()))
+            out.insert(array.key(), values);
+        if (!explicitKeys.contains(qualified))
+            out.insert(qualified, values);
     }
     return out;
 }
@@ -579,8 +682,8 @@ QString CanSignalSet::signalsText(const CanFrame &frame) const
         }
         parts << signal.name + QLatin1Char('=') + shown;
     };
-    const CanId id{frame.id, frame.extended};
-    if (const CanMessageDef *message = m_dbc ? m_dbc->find(id) : nullptr) {
+    const CanId id = definitionId({frame.id, frame.extended});
+    if (const CanMessageDef *message = m_dbc ? m_dbc->findExact(id) : nullptr) {
         for (const CanSignalDef &signal : message->signalDefs) {
             add(signal);
         }
@@ -593,7 +696,7 @@ QString CanSignalSet::signalsText(const CanFrame &frame) const
 
 QString CanSignalSet::messageName(const CanId &id) const
 {
-    const CanMessageDef *message = m_dbc ? m_dbc->find(id) : nullptr;
+    const CanMessageDef *message = m_dbc ? m_dbc->findExact(definitionId(id)) : nullptr;
     return message ? message->name : QString();
 }
 
@@ -604,6 +707,7 @@ std::optional<CanSignalSet::Target> CanSignalSet::target(const QString &canId, Q
     const CanMessageDef *message = m_dbc ? m_dbc->findByName(text) : nullptr;
     if (message) {
         target.id = message->id;
+        target.definitionId = message->id;
     } else {
         QString why;
         const auto id = Can::parseId(text, &why);
@@ -613,35 +717,40 @@ std::optional<CanSignalSet::Target> CanSignalSet::target(const QString &canId, Q
             return std::nullopt;
         }
         target.id = *id;
-        message = m_dbc ? m_dbc->find(*id) : nullptr;
+        target.definitionId = definitionId(*id);
+        message = m_dbc ? m_dbc->findExact(target.definitionId) : nullptr;
     }
     int needed = 0;
+    bool longAscii = false;
     if (message) {
         target.name = message->name;
         target.fd = message->fd;
+        target.j1939 = message->j1939;
         target.length = message->length;
         target.cycleTime = message->cycleTime;
         for (const CanSignalDef &signal : message->signalDefs) {
             target.signalDefs.append(&signal);
         }
     }
-    const auto it = m_inline.constFind(target.id.key());
+    const auto it = m_inline.constFind(target.definitionId.key());
     if (it != m_inline.constEnd()) {
         for (const CanSignalDef &signal : *it) {
             target.signalDefs.append(&signal);
             needed = std::max(needed, signal.bytesNeeded());
+            longAscii |= signal.valueType == CanSignalDef::ValueType::Ascii && signal.bytesNeeded() > 8;
         }
     }
     target.hasSignals = !target.signalDefs.isEmpty();
     if (!message && target.hasSignals) {
-        // Inline signals only: a classic frame of 8 bytes unless they reach further, which takes an FD frame.
-        target.fd = needed > 8;
-        target.length = target.fd ? Can::fdPaddedLength(needed) : 8;
+        target.j1939 = target.id.extended && (needed > 64 || longAscii);
+        target.fd = needed > 8 && !target.j1939;
+        target.length = target.fd && needed <= 64 ? Can::fdPaddedLength(needed) : std::max(8, needed);
     }
     return target;
 }
 
-std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanCommand &command, QString *error) const
+std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanCommand &command, QString *error,
+                                                                bool transportEnabled) const
 {
     const auto resolved = target(command.target, error);
     if (!resolved)
@@ -657,16 +766,25 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
     frame.extended = resolved->id.extended;
     payload.targetName = resolved->name.isEmpty() ? Can::idText(resolved->id) : resolved->name;
     payload.periodMs = command.cycleMs.value_or(resolved->cycleTime);
+    const auto checkLength = [&](int length) -> QString {
+        if (frame.fd && length > 64)
+            return QCoreApplication::translate("fhmi", "CAN FD 数据最多 64 字节");
+        if (!frame.fd && length > J1939::MaxTpBytes)
+            return QCoreApplication::translate("fhmi", "J1939 / GB/T 27930 多帧报文最大支持 1785 字节");
+        if (!frame.fd && length > 8 && !frame.extended)
+            return QCoreApplication::translate("fhmi", "J1939 / GB/T 27930 多帧报文必须使用 29 位扩展帧 ID");
+        return {};
+    };
 
     if (!resolved->hasSignals) {
         if (!command.payload)
             return rejected(command.payloadError);
         frame.fd = command.fd;
         frame.data = *command.payload;
-        if (frame.fd ? !Can::padFdPayload(frame.data) : frame.data.size() > 8) {
-            return rejected(frame.fd ? QCoreApplication::translate("fhmi", "CAN FD 数据最多 64 字节")
-                                     : QCoreApplication::translate("fhmi", "CAN 数据最多 8 字节，更长的报文请勾选 canFd 用 CAN FD 发送"));
-        }
+        if (const QString problem = checkLength(frame.data.size()); !problem.isEmpty())
+            return rejected(problem);
+        if (frame.fd)
+            Can::padFdPayload(frame.data);
         return payload;
     }
 
@@ -675,35 +793,56 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
     const auto assignments = parseAssignments(command.assignments, error);
     if (!assignments)
         return std::nullopt;
-    // A DBC message takes its frame format from the DBC. An inline-only ID can opt into FD in the command.
-    frame.fd = resolved->fd || (resolved->name.isEmpty() && command.fd);
-    payload.initialData = QByteArray(resolved->length, '\0');
+    // A DBC sets its own format. For inline signals, an explicit FD selection overrides channel TP.
+    int length = resolved->length;
+    frame.fd = resolved->fd;
+    if (resolved->name.isEmpty()) {
+        if (command.fd) {
+            frame.fd = true;
+        } else if (frame.extended && transportEnabled && frame.fd) {
+            frame.fd = false;
+            length = 8;
+            for (const auto *signal : resolved->signalDefs)
+                length = std::max(length, signal->bytesNeeded());
+        }
+    }
+    if (const QString problem = checkLength(length); !problem.isEmpty())
+        return rejected(problem);
+    const int definedLength = length;
+    if (frame.fd)
+        length = Can::fdPaddedLength(length);
+    payload.initialData = QByteArray(length, '\0');
     for (const CanSignalDef *signal : resolved->signalDefs) {
-        if (signal->fits(resolved->length))
+        if (signal->valueType != CanSignalDef::ValueType::Ascii && signal->fits(definedLength))
             signal->putRawBits(payload.initialData, signal->initialBits());
     }
-    payload.signalMask = QByteArray(resolved->length, '\0');
-    frame.data = QByteArray(resolved->length, '\0');
+    payload.signalMask = QByteArray(length, '\0');
+    frame.data = QByteArray(length, '\0');
     for (const auto &[name, value] : *assignments) {
         const CanSignalDef *signal = nullptr;
         for (const CanSignalDef *candidate : resolved->signalDefs)
             signal = candidate->name == name ? candidate : signal;
         if (!signal)
             return rejected(QCoreApplication::translate("fhmi", "报文 %1 没有信号 %2").arg(payload.targetName, name));
-        if (!signal->fits(resolved->length)) {
+        if (!signal->fits(definedLength)) {
             return rejected(QCoreApplication::translate("fhmi", "信号 %1 超出报文 %2 的 %3 字节")
-                                .arg(name, payload.targetName).arg(resolved->length));
+                                .arg(name, payload.targetName).arg(definedLength));
         }
-        const auto bits = signal->encode(value, error);
-        if (!bits)
+        QByteArray data(length, '\0');
+        QByteArray written(length, '\0');
+        if (!signal->encode(value, data, written, error))
             return std::nullopt;
-        const quint64 written = signal->rawBits(payload.signalMask);
-        if (((signal->rawBits(frame.data) ^ *bits) & written) != 0) {
-            return rejected(QCoreApplication::translate("fhmi", "报文 %1 的信号 %2 与同帧其他赋值在重叠位上冲突")
-                                .arg(payload.targetName, name));
+        for (int i = signal->start / 8; i < signal->bytesNeeded(); ++i) {
+            const quint8 mask = quint8(written.at(i));
+            const quint8 bits = quint8(data.at(i));
+            const quint8 existing = quint8(frame.data.at(i));
+            if ((existing ^ bits) & mask & quint8(payload.signalMask.at(i))) {
+                return rejected(QCoreApplication::translate("fhmi", "报文 %1 的信号 %2 与同帧其他赋值在重叠位上冲突")
+                                    .arg(payload.targetName, name));
+            }
+            frame.data[i] = char((existing & ~mask) | bits);
+            payload.signalMask[i] = char(quint8(payload.signalMask.at(i)) | mask);
         }
-        signal->putRawBits(frame.data, *bits);
-        signal->putRawBits(payload.signalMask, std::numeric_limits<quint64>::max());
     }
     return payload;
 }
@@ -750,10 +889,11 @@ QStringList CanSignalSet::signalKeys() const
     return out;
 }
 
-bool CanSignalSet::definesSignal(const CanId &id, const QString &key) const
+bool CanSignalSet::definesSignal(const CanId &frameId, const QString &key) const
 {
+    const CanId id = definitionId(frameId);
     if (m_dbc) {
-        if (const auto *message = m_dbc->find(id)) {
+        if (const auto *message = m_dbc->findExact(id)) {
             for (const auto &signal : message->signalDefs) {
                 if (key == signal.name || key == message->name + QLatin1Char('.') + signal.name)
                     return true;

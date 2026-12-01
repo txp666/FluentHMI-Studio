@@ -134,6 +134,13 @@ std::optional<CanSignalDef> canBitField(const QJsonObject &binding, QString *err
     CanSignalDef signal;
     signal.start = binding.value(QStringLiteral("canStartBit")).toInt(0);
     signal.length = binding.value(QStringLiteral("canBitLength")).toInt(0);
+    const auto type = binding.value(QStringLiteral("canValueType")).toString();
+    if (type == u"ASCII")
+        signal.valueType = CanSignalDef::ValueType::Ascii;
+    else if (type == u"float")
+        signal.valueType = CanSignalDef::ValueType::Float32;
+    else if (type == u"double")
+        signal.valueType = CanSignalDef::ValueType::Double;
     signal.name = QStringLiteral("%1 %2|%3").arg(binding.value(QStringLiteral("canId")).toString())
                       .arg(signal.start).arg(signal.length).trimmed();
     const QString order = binding.value(QStringLiteral("canByteOrder")).toString(CanByteOrder::Intel);
@@ -160,7 +167,8 @@ std::optional<CanSignalDef> canBitField(const QJsonObject &binding, QString *err
         }
         return std::nullopt;
     }
-    signal.isSigned = binding.value(QStringLiteral("canSigned")).toBool(false);
+    signal.isSigned = signal.valueType == CanSignalDef::ValueType::Integer &&
+                      binding.value(QStringLiteral("canSigned")).toBool(false);
     signal.factor = binding.value(QStringLiteral("canFactor")).toDouble(1);
     signal.offset = binding.value(QStringLiteral("canOffset")).toDouble(0);
     if (!signal.validate(error)) {
@@ -238,6 +246,7 @@ QJsonObject chartCurveBinding(const QJsonObject &props, int curve)
         {QStringLiteral("canBitLength"), field("canBitLength", 8)},
         {QStringLiteral("canByteOrder"), field("canByteOrder", CanByteOrder::Intel)},
         {QStringLiteral("canSigned"), field("canSigned", false)},
+        {QStringLiteral("canValueType"), field("canValueType", QString())},
     };
     // Factor and offset are left out when unset (Undefined removes the key), so the signal's 1 and 0 apply.
     binding.insert(QStringLiteral("canFactor"), field("canFactor", QJsonValue(QJsonValue::Undefined)));
@@ -629,10 +638,17 @@ QList<QVariant> BindingEntry::extractAllFromRaw(const QByteArray &raw, quint64 s
     return values;
 }
 
+bool BindingEntry::matchesCanId(const CanFrame &frame) const
+{
+    if (frame.extended != canId.extended)
+        return false;
+    return frame.id == canId.id || (frame.extended && frame.tpPackets > 0 &&
+                                   J1939::nonPriorityKey(frame.id) == J1939::nonPriorityKey(canId.id));
+}
+
 QVariant BindingEntry::extractFromCan(const CanFrame &frame) const
 {
-    if (parseMode != ParseMode::CanSignal || frame.rtr || frame.error || frame.id != canId.id ||
-        frame.extended != canId.extended) {
+    if (parseMode != ParseMode::CanSignal || frame.rtr || frame.error || !matchesCanId(frame)) {
         return {};
     }
     return canSignal.decode(frame.data);

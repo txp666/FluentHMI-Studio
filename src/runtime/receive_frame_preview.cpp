@@ -867,7 +867,8 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
                                                           : u' ' + signal->unit) : QStringLiteral("—");
         packetRow(table, {signal->name, QString::number(signal->start), QString::number(signal->length), text});
         if (save && value.isValid() && !source.connectionId.isEmpty()) {
-            const auto key = (target->name.isEmpty() ? id : target->name) + u'.' + signal->name;
+            const auto key = target->name.isEmpty() ? inlineSignalKey(target->definitionId, signal->name)
+                                                    : target->name + u'.' + signal->name;
             table->item(table->rowCount() - 1, 0)->setData(Qt::UserRole, QJsonObject{
                 {QStringLiteral("parseMode"), ParseMode::CanField}, {QStringLiteral("key"), key},
                 {QStringLiteral("sourceCardId"), source.connectionId}});

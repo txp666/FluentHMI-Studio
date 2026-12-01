@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/can_frame.h"
+#include "core/j1939.h"
 
 #include <QtCore/QList>
 #include <QtCore/QObject>
@@ -59,6 +60,11 @@ struct CanSettings
     QString txInitialState; // explicit target=feedback mappings for first signal-based transmission only
     int txInitialMaxAgeMs = 2000;
     bool standardZlgTiming = false; // classic ZLG vendor presets instead of computed sample point
+    QString transport; // CanTransportMode; empty also disables TP
+    QString localAddress; // empty for passive receive reassembly
+    int tpIntervalMs = 50;
+
+    bool transportEnabled() const { return CanTransportMode::enabled(transport); }
 };
 
 // A channel the card offers for an adapter: the value stored in CanSettings::channel, and what the user sees.

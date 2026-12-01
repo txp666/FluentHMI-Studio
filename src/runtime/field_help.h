@@ -16,6 +16,7 @@ enum class FieldHelpTopic
     CanSignalCommand,
     CanSignalDefinitions,
     CanTiming,
+    CanMultiFrame,
     CanReceiveFilter,
     CanMonitorModes,
     DataRouting,

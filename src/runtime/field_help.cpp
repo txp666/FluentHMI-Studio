@@ -328,6 +328,17 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("作为默认值保存"), QT_TR_NOOP("运行时「应用到卡片」用于当次连接。要保存默认时序，在设计器的连接卡属性里填写。")},
         },
         "uidp/can.md#zlg-采样点与自定义位时序"}, // i18n: ignore
+    {FieldHelpTopic::CanMultiFrame, "can.multiframe", QT_TR_NOOP("CAN 多帧传输"),
+        QT_TR_NOOP("启用 J1939 或 GB/T 27930 后，CAN 卡片重组 BAM 广播与 RTS/CTS 定向报文。"),
+        {
+            {QT_TR_NOOP("充电机节点地址"), "56"},
+            {QT_TR_NOOP("BMS 节点地址"), "F4"},
+        },
+        {
+            {QT_TR_NOOP("旁路监听"), QT_TR_NOOP("本地地址留空或启用只听模式时，接收多帧报文不会发送流控应答。")},
+            {QT_TR_NOOP("接收端握手"), QT_TR_NOOP("设置本地地址后，发给此地址的 RTS 报文会收到 CTS 与收齐确认。")},
+        },
+        "uidp/can.md#can-multiframe"},
     {FieldHelpTopic::CanReceiveFilter, "can.receive-filter", QT_TR_NOOP("CAN 接收过滤"),
         QT_TR_NOOP("留空接收全部。填写十六进制 ID 或连续范围时，只有匹配的帧进入绑定和反馈缓存。"),
         {

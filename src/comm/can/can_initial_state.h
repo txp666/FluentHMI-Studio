@@ -40,6 +40,7 @@ class CanInitialState
         QString name;
         int length = 0;
         std::optional<bool> fd; // DBC specifies the format; short inline signals allow classic CAN or CAN FD
+        bool inlineTransport = false; // a long extended inline message may also be delivered via TP
         bool received = false;
         QByteArray data;
         qint64 receivedAt = 0;

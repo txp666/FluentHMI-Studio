@@ -173,6 +173,41 @@ class FakeLink : public Link
     bool m_sendable = true;
 };
 
+class ReceiveCanBackend final : public CanBackend
+{
+  public:
+    bool open(const CanSettings &, QString *) override { m_open = true; return true; }
+    void close() override { m_open = false; }
+    bool isOpen() const override { return m_open; }
+    QString description() const override { return QStringLiteral("CAN test bus"); }
+    bool send(const CanFrame &frame, QString *) override
+    {
+        writes.append(frame);
+        emit framesSent({frame});
+        return true;
+    }
+    void inject(const QList<CanFrame> &frames) { emit framesReceived(frames); }
+
+    QList<CanFrame> writes;
+
+  private:
+    bool m_open = false;
+};
+
+class ReceiveCanLink final : public CanLink
+{
+  public:
+    ReceiveCanBackend *bus = nullptr;
+
+  protected:
+    std::unique_ptr<CanBackend> createBackend(const QString &, QString *) override
+    {
+        auto backend = std::make_unique<ReceiveCanBackend>();
+        bus = backend.get();
+        return backend;
+    }
+};
+
 // A PLC behind Modbus TCP with the given holding registers: it answers FC 1 and FC 3 reads (coil 0 on)
 // and echoes writes; `exception` answers instead with that exception code.
 QByteArray plcReply(const QByteArray &adu, const QHash<int, quint16> &hr, int exception = 0)
@@ -6882,6 +6917,227 @@ class TestRuntime : public QObject
         dialog->yesButton()->click();
         QTRY_VERIFY(dialog.isNull());
         QCOMPARE(btnManual->propertyValue(QStringLiteral("mbBit")).toInt(), 3);
+    }
+
+    void canMultiFrameReachesMonitorAndWidgets()
+    {
+        Project project;
+        const QString dbc = QStringLiteral(FHMI_TEST_DATA_DIR "/can_j1939.dbc");
+        const auto named = [](const char *key, const QString &mode = ParseMode::CanField) {
+            return QJsonObject{{"parseMode", mode}, {"sourceCardId", "can"}, {"key", key}};
+        };
+        const auto widget = [](const char *id, const char *type, int x, int y, int w, int h,
+                               const QJsonObject &properties, const QJsonObject &binding = {}) {
+            return QJsonObject{{"id", id}, {"type", type}, {"properties", properties}, {"binding", binding},
+                {"geometry", QJsonObject{{"x", x}, {"y", y}, {"w", w}, {"h", h}}}};
+        };
+        const QJsonObject bitVin{{"parseMode", ParseMode::CanSignal}, {"sourceCardId", "can"}, {"canId", "180256F4"},
+                                 {"canStartBit", 192}, {"canBitLength", 136}, {"canValueType", "ASCII"}};
+        project.widgets = {
+            widget("can", "CanConfigCard", 10, 10, 355, 180,
+                {{"defaultAdapter", CanAdapter::Virtual}, {"canTransport", CanTransportMode::Gb27930},
+                 {"dbcFile", dbc}, {"canFilter", "1C0256F4"}}),
+            widget("monitor", "CanMonitor", 378, 10, 790, 350,
+                {{"displayMode", "滚动日志"}, {"showFilter", true}, {"showSignals", true}}),
+            widget("vin", "Label", 10, 200, 355, 36, {{"text", "VIN"}}, named("BRM.VIN")),
+            widget("rawVin", "Label", 10, 240, 355, 36, {{"text", "VIN by bit"}}, bitVin),
+            widget("voltage", "NumericDisplay", 10, 288, 355, 90, {{"unit", "V"}}, named("BRM.TotalVoltage")),
+            widget("cells", "BmsCellMatrix", 378, 370, 700, 250, {}, named("BMV.CellVoltage", ParseMode::KeyValue)),
+        };
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        const auto items = surface.widgets();
+        QCOMPARE(items.size(), 6);
+        auto *builtinLink = items.at(0)->findChild<CanLink *>();
+        auto *mode = items.at(0)->findChild<FluentQt::ComboBox *>("canTransport");
+        auto *address = items.at(0)->findChild<FluentQt::EditableComboBox *>("canLocalAddress");
+        QVERIFY(builtinLink && mode && address && mode->isVisible() && address->isVisible());
+        QCOMPARE(mode->currentData().toString(), CanTransportMode::Gb27930);
+        QCOMPARE(address->itemData(address->findText(QStringLiteral("56（充电机）"))).toString(), QStringLiteral("56"));
+        auto *monitor = dynamic_cast<CanMonitorWidget *>(items.at(1));
+        QVERIFY(monitor);
+        auto *view = monitor->findChild<QTableView *>("canMessages");
+        auto *typeFilter = monitor->findChild<FluentQt::ComboBox *>("canTypeFilter");
+        auto *vin = items.at(2)->findChild<QLabel *>();
+        auto *rawVin = items.at(3)->findChild<QLabel *>();
+        auto *voltage = items.at(4)->findChild<QLabel *>("numericDisplayValue");
+        auto *cells = items.at(5);
+        QVERIFY(view && typeFilter && vin && rawVin && voltage);
+        auto *hub = surface.context()->hub();
+        hub->removeLink(builtinLink);
+        ReceiveCanLink link;
+        hub->addLink(&link, QStringLiteral("can"));
+
+        const auto peerTransfer = [](quint32 pgn, const QByteArray &payload) {
+            const qint64 now = Can::monotonicMs();
+            const int packets = (payload.size() + 6) / 7;
+            const auto control = [&](quint32 id, const QByteArray &head) {
+                auto bytes = head.leftJustified(8, char(0xFF));
+                J1939::writePgn(bytes.data() + 5, pgn);
+                return CanFrame{id, true, false, false, false, false, bytes, 1700000000000LL, now};
+            };
+            QByteArray size;
+            size.append(char(payload.size() & 0xFF)).append(char(payload.size() >> 8)).append(char(packets));
+            const auto cts = QByteArray(1, char(J1939::CmCts)) + char(packets) + char(1);
+            QList<CanFrame> frames{control(0x1CEC56F4, QByteArray(1, char(J1939::CmRts)) + size),
+                                   control(0x1CECF456, cts)};
+            for (int seq = 1; seq <= packets; ++seq) {
+                const auto bytes = payload.mid((seq - 1) * 7, 7).leftJustified(7, char(0xFF));
+                frames.append({0x1CEB56F4, true, false, false, false, false, QByteArray(1, char(seq)) + bytes,
+                               1700000000000LL + seq, now});
+            }
+            frames.append(control(0x1CECF456, QByteArray(1, char(J1939::CmEndOfMsgAck)) + size));
+            return frames;
+        };
+        auto brm = QByteArray::fromHex("01010003D204E40C4341544C").leftJustified(49, char(0xFF));
+        brm.replace(24, 17, "LSVAA4187N2123456");
+        const auto brmFrames = peerTransfer(0x0200, brm);
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.transport = CanTransportMode::Gb27930;
+        settings.tpIntervalMs = 0;
+        QString error;
+        settings.localAddress = QStringLiteral("FF");
+        QVERIFY(!link.open(settings, dbc, {}, {}, &error));
+        QVERIFY(error.contains("FF"));
+        settings.localAddress.clear();
+        const QString filter = project.widgets.first().toObject().value("properties").toObject().value("canFilter").toString();
+        QVERIFY2(link.open(settings, dbc, {}, filter, &error), qPrintable(error));
+        QSignalSpy decoded(&link, &CanLink::frameDecoded);
+        link.bus->inject(brmFrames);
+        QCOMPARE(decoded.size(), 1);
+        QCOMPARE(decoded.first().at(0).value<CanFrame>().tpPackets, 7);
+        QCOMPARE(link.receivedCount(), 0u);
+        QCOMPARE(link.sentCount(), 0u);
+        QVERIFY(link.bus->writes.isEmpty());
+        const auto *model = view->model();
+        QTRY_COMPARE(model->rowCount(), 1);
+        QCOMPARE(model->index(0, 2).data().toString(), QStringLiteral("0x1C0256F4"));
+        QCOMPARE(model->index(0, 4).data().toString(), QStringLiteral("TP (7)"));
+        QCOMPARE(model->index(0, 5).data().toInt(), 49);
+        QCOMPARE(vin->text(), QStringLiteral("LSVAA4187N2123456"));
+        QCOMPARE(rawVin->text(), vin->text());
+        QCOMPARE(voltage->text().toDouble(), 330.0);
+
+        link.close();
+        QVERIFY2(link.open(settings, dbc, {}, {}, &error), qPrintable(error));
+        link.bus->inject(brmFrames);
+        QCOMPARE(link.receivedCount(), quint64(brmFrames.size()));
+        QTRY_COMPARE(model->rowCount(), brmFrames.size() + 1);
+        QCOMPARE(model->index(0, 2).data().toString(), QStringLiteral("0x1CEC56F4"));
+        QCOMPARE(model->index(8, 2).data().toString(), QStringLiteral("0x1CEB56F4"));
+        QCOMPARE(model->index(9, 4).data().toString(), QStringLiteral("TP (7)"));
+        const int tpIndex = typeFilter->findText(QStringLiteral("TP"));
+        QVERIFY(tpIndex >= 0);
+        typeFilter->setCurrentIndex(tpIndex);
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->index(0, 5).data().toInt(), 49);
+        QVERIFY(QMetaObject::invokeMethod(view, "doubleClicked", Q_ARG(QModelIndex, model->index(0, 2))));
+        auto *packet = surface.findChild<AppDialog *>("canPacketPreview");
+        QVERIFY(packet);
+        auto *bits = packet->findChild<QTableView *>("canPacketBits");
+        QVERIFY(bits);
+        QCOMPARE(bits->model()->rowCount(), 49);
+        auto *fields = packet->findChild<QTableWidget *>();
+        QVERIFY(fields && fields->findItems(vin->text(), Qt::MatchExactly).size() == 1);
+        packet->close();
+
+        const auto bmvFrames = peerTransfer(0x1500, QByteArray::fromHex("450146014701480149014A01"));
+        link.bus->inject(bmvFrames);
+        QCOMPARE(link.receivedCount(), quint64(brmFrames.size() + bmvFrames.size()));
+        QTRY_COMPARE(model->rowCount(), 2);
+        const QString spread = cells->accessibleDescription();
+        QVERIFY2(spread.contains(QStringLiteral("最低 C1 3.250 V")), qPrintable(spread));
+        QVERIFY2(spread.contains(QStringLiteral("最高 C6 3.300 V")), qPrintable(spread));
+        QVERIFY2(spread.contains(QStringLiteral("50.0 mV")), qPrintable(spread));
+        QTemporaryDir dir;
+        const QString csvPath = dir.filePath("tp.csv");
+        QVERIFY2(monitor->saveCsv(csvPath, &error), qPrintable(error));
+        QFile csv(csvPath);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const auto report = csv.readAll();
+        QVERIFY(report.contains("\"TP (7)\",\"49\""));
+        QVERIFY(report.contains("\"TP (2)\",\"12\""));
+        QVERIFY(report.contains("VIN=LSVAA4187N2123456"));
+
+        auto fullBmv = QByteArray::fromHex("450146014701480149014A014B014C01").leftJustified(512, '\0');
+        fullBmv.replace(510, 2, QByteArray::fromHex("1234"));
+        link.bus->inject(peerTransfer(0x1500, fullBmv));
+        QTRY_COMPARE(model->rowCount(), 3);
+        QCOMPARE(model->index(2, 4).data().toString(), QStringLiteral("TP (74)"));
+        QCOMPARE(model->index(2, 5).data().toInt(), 512);
+        QVERIFY(model->index(2, 6).data().toString().endsWith(QChar(0x2026)));
+        QVERIFY(cells->accessibleDescription().contains(QStringLiteral("最高 C8 3.320 V")));
+        auto *displayMode = monitor->findChild<FluentQt::ComboBox *>("canDisplayMode");
+        QVERIFY(displayMode);
+        displayMode->setCurrentIndex(0);
+        QCOMPARE(model->rowCount(), 2); // Two TP IDs; both BMV lengths share the same summary row.
+        typeFilter->setCurrentIndex(0);
+        const int summaryRows = model->rowCount();
+        link.bus->inject({{0x1C0256F4, true, false, false, false, false, brm.left(8)}});
+        QTRY_COMPARE(model->rowCount(), summaryRows + 1);
+        int brmRows = 0;
+        for (int row = 0; row < model->rowCount(); ++row)
+            brmRows += model->index(row, 2).data().toString() == QStringLiteral("0x1C0256F4");
+        QCOMPARE(brmRows, 2);
+        link.close();
+    }
+
+    void canMultiFrameCardAndLoopbackTransmit()
+    {
+        CanvasItem card("CanConfigCard", {{"defaultAdapter", CanAdapter::Virtual}}, "can");
+        PropertyEditor editor;
+        editor.showItem(&card);
+        auto *mode = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("多帧协议")));
+        auto *gap = qobject_cast<QSpinBox *>(fieldFor(&editor, QStringLiteral("多帧包间隔(ms)")));
+        QVERIFY(mode && gap && gap->isHidden());
+        mode->setCurrentIndex(mode->findData(CanTransportMode::Gb27930));
+        QCOMPARE(gap->value(), 10);
+        QCOMPARE(card.propertyValue("canTpIntervalMs").toInt(), 10);
+        QVERIFY(!gap->isHidden());
+        mode->setCurrentIndex(mode->findData(CanTransportMode::J1939));
+        QCOMPARE(gap->value(), 50);
+        gap->setValue(25);
+        mode->setCurrentIndex(mode->findData(CanTransportMode::Gb27930));
+        QCOMPARE(gap->value(), 25);
+
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.tpIntervalMs = 0;
+        CanLink link;
+        QString error;
+        const QString dbc = QStringLiteral(FHMI_TEST_DATA_DIR "/can_j1939.dbc");
+        CanCommand command;
+        command.target = QStringLiteral("DM1");
+        command.assignments = QStringLiteral("LampState=2");
+        QVERIFY2(link.open(settings, dbc, {}, {}, &error), qPrintable(error));
+        QVERIFY(!link.prepare(command, &error));
+        QVERIFY(error.contains("J1939"));
+        QVERIFY(!link.prepareRawFrame(CanFrame{0x18FECA00, true, false, false, false, false, QByteArray(9, '\0')}, &error));
+        link.close();
+
+        settings.transport = CanTransportMode::J1939;
+        QVERIFY2(link.open(settings, dbc, {}, {}, &error), qPrintable(error));
+        QList<CanFrame> tx, rx;
+        connect(&link, &CanLink::canFrames, &link, [&](const auto &frames, bool sent) {
+            (sent ? tx : rx).append(frames);
+        });
+        const auto prepared = link.prepare(command, &error);
+        QVERIFY2(prepared && link.commit(*prepared, &error), qPrintable(error));
+        QTRY_COMPARE(tx.size(), 6);
+        QCOMPARE(rx.size(), tx.size());
+        QCOMPARE(link.sentCount(), 5u);
+        QCOMPARE(link.receivedCount(), 5u);
+        QCOMPARE(tx.at(0).id, 0x1CECFF00u);
+        QCOMPARE(tx.at(4).id, 0x1CEBFF00u);
+        QCOMPARE(tx.at(4).data, QByteArray::fromHex("0400FFFFFFFFFFFF"));
+        QCOMPARE(tx.last().tpPackets, 4);
+        QVERIFY(tx.last().submissionId > 0);
+        QCOMPARE(rx.last().tpPackets, 4);
+        QCOMPARE(rx.last().id, 0x18FECA00u);
+        QCOMPARE(rx.last().data, tx.last().data);
+        QCOMPARE(link.signalSet()->decode(rx.last()).value("DM1.LampState").toInt(), 2);
     }
 
     // CanMonitor filter accepts hex ID prefixes/substrings (e.g. "18FF" -> 0x18FF50E5), ranges, and DBC/inline

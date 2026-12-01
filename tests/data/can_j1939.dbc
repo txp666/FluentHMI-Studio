@@ -1,0 +1,35 @@
+VERSION ""
+
+BU_: BMS Charger ECU
+
+BO_ 2566834688 DM1: 22 ECU
+ SG_ LampState : 0|8@1+ (1,0) [0|255] "" Charger
+
+BO_ 2617399028 BRM: 49 BMS
+ SG_ Version : 0|24@1+ (1,0) [0|16777215] "" Charger
+ SG_ BatteryType : 24|8@1+ (1,0) [0|255] "" Charger
+ SG_ Capacity : 32|16@1+ (0.1,0) [0|1000] "Ah" Charger
+ SG_ TotalVoltage : 48|16@1+ (0.1,0) [0|1000] "V" Charger
+ SG_ Manufacturer : 64|32@1+ (1,0) [0|0] "" Charger
+ SG_ VIN : 192|136@1+ (1,0) [0|0] "" Charger
+
+BO_ 2618644212 BMV: 512 BMS
+ SG_ CellVoltage_2 : 16|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_1 : 0|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_3 : 32|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_4 : 48|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_5 : 64|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_6 : 80|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_8 : 112|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ CellVoltage_7 : 96|16@1+ (0.01,0) [0|24] "V" Charger
+ SG_ Tail : 4080|16@1+ (1,0) [0|65535] "" Charger
+
+BA_DEF_ BO_ "VFrameFormat" ENUM "StandardCAN","ExtendedCAN","J1939PG";
+BA_DEF_DEF_ "VFrameFormat" "ExtendedCAN";
+BA_ "VFrameFormat" BO_ 2566834688 2;
+BA_DEF_ BO_ "ProtocolType" STRING;
+BA_DEF_DEF_ "ProtocolType" "";
+BA_ "ProtocolType" BO_ 2617399028 "J1939";
+BA_DEF_ SG_ "SigType" ENUM "Default","ASCII";
+BA_DEF_DEF_ "SigType" "Default";
+BA_ "SigType" SG_ 2617399028 Manufacturer 8;

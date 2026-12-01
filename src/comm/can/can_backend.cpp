@@ -41,6 +41,7 @@ class LoopbackCanBackend final : public CanBackend
         sent.receivedAtMs = Can::monotonicMs();
         CanFrame received = sent;
         received.submissionId = 0;
+        received.tpWireToken = 0;
         const QPointer<LoopbackCanBackend> alive(this);
         emit framesSent({sent});
         if (alive && m_open)

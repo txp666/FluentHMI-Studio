@@ -19,6 +19,8 @@ class QTimer;
 
 namespace fhmi {
 
+class J1939Transport;
+
 // One CAN channel as a link. Received frames that pass the card's filter are shown as text lines (rawReceived),
 // decoded with the card's DBC and inline signals into messages (messageReceived) and counted; bytes are never
 // parsed, and send(bytes) does nothing.
@@ -153,6 +155,7 @@ class CanLink : public Link
     void recordLoad(const QList<CanFrame> &frames);
     void onReceived(const QList<CanFrame> &frames);
     void onSent(const QList<CanFrame> &frames);
+    void onTransportFinished(CanFrame frame, const QString &error);
     void onBusState(CanBusState state);
     void onFrameSendFailed(const CanFrame &frame, const QString &message);
     void onSendFailed(const QString &message);
@@ -165,6 +168,7 @@ class CanLink : public Link
     std::shared_ptr<const CanSignalSet> m_signals;
     CanFilter m_filter;
     CanSettings m_settings;
+    J1939Transport *m_transport;
     QHash<quint64, Entry> m_table; // by CanId::key()
     CanInitialState m_initialState;
     qsizetype m_waiting = 0;

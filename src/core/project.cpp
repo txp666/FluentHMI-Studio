@@ -182,6 +182,15 @@ bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, con
                 return fail(error,QCoreApplication::translate("fhmi","每圈脉冲必须是正的安全整数"));
         }
         const auto properties = props.toObject();
+        if (type == u"CanConfigCard") {
+            const auto address = properties.value(QStringLiteral("canLocalAddress"));
+            QString problem;
+            if (!address.isUndefined() && !address.isString())
+                return fail(error, QCoreApplication::translate("fhmi", "本地节点地址必须是十六进制文本"));
+            J1939::parseNodeAddress(address.toString(), &problem);
+            if (!problem.isEmpty())
+                return fail(error, id.toString() + QStringLiteral(" · ") + problem);
+        }
         for (const auto &key : {FrameTemplates::ReceiveId, FrameTemplates::SendId})
             if (!validateTemplateReference(properties.value(key), project.frameTemplates, id.toString(), error))
                 return false;
@@ -252,6 +261,21 @@ bool usesV14Features(const QJsonArray &widgets)
     return !visitWidgets(widgets, [](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
+        const auto usesExtendedCanBits = [](const QJsonObject &binding) {
+            return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::CanSignal &&
+                   (binding.value(QStringLiteral("canStartBit")).toInt() > 511 ||
+                    binding.value(QStringLiteral("canBitLength")).toInt() > 64 ||
+                    !binding.value(QStringLiteral("canValueType")).toString().isEmpty());
+        };
+        const QString transport = props.value(QStringLiteral("canTransport")).toString();
+        if ((type == u"CanConfigCard" && !transport.isEmpty() && transport != CanTransportMode::Off) ||
+            usesExtendedCanBits(widget.value(QStringLiteral("binding")).toObject()))
+            return false;
+        const int limit = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
+        for (int i = 0; i < limit; ++i) {
+            if (usesExtendedCanBits(chartCurveBinding(props, i)))
+                return false;
+        }
         return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
                props.value(QStringLiteral("enumTable")).toString().isEmpty() &&
                !props.value(QStringLiteral("waitForReply")).toBool() &&
