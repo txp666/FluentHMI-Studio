@@ -9,7 +9,7 @@ Drag a display onto the canvas, bind it to a device reading, and add a button to
 
 ## Get started
 
-[v0.10.1 release notes](docs/release-notes/v0.10.1.md#english)
+[v0.10.2 release notes](docs/release-notes/v0.10.2.md#english)
 
 Install Studio for Windows x64, macOS universal, or Linux x64/arm64. The package includes the examples. [Installation](docs/build.en.md#install)
 
@@ -26,10 +26,10 @@ Open **Help** in Studio's sidebar or press **F1**. [Help window](docs/images/v0.
 | I want to | Start here |
 | --- | --- |
 | Design my first screen and connect a device | [Start a blank project](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Choose a connection](docs/guide.en.md#connections-and-routing) |
-| Connect several TCP devices or change an address on site | [Set up a multi-device TCP card](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) |
-| Display a reading, send from a combo box, or share state codes | [Bind a reading](docs/guide.en.md#bind-a-device-reading) · [Send from controls](docs/guide.en.md#commands-confirmation-and-periodic-tasks) · [Colors and indicators](docs/guide.en.md#pages-and-widget-appearance) |
+| Connect several TCP devices or multiple CAN channels | [Set up a multi-device TCP card](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) · [Multi-channel CAN](docs/uidp/can.md#can-multichannel) |
+| Display a reading, wait for a reply, or share state codes | [Bind a reading](docs/guide.en.md#bind-a-device-reading) · [Send from controls](docs/guide.en.md#commands-confirmation-and-periodic-tasks) · [Colors and indicators](docs/guide.en.md#pages-and-widget-appearance) |
 | Set alarms or find a missing reading | [Data and alarms](docs/guide.en.md#project-data-and-alarms) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
-| Practice on a simulator or use a real adapter | [All examples](examples/tutorials/README.md) · [Frames and Modbus labs](docs/tutorials/17-frame-io.en.md) · [S7 tutorial](docs/tutorials/13-s7-plc.en.md) · [CAN signals](docs/tutorials/can-bit-map.en.md) · [Adapter drivers](docs/build.en.md#can-adapters) |
+| Practice on a simulator or use a real adapter | [All examples](examples/tutorials/README.md) · [Frames and Modbus labs](docs/tutorials/17-frame-io.en.md) · [S7 tutorial](docs/tutorials/13-s7-plc.en.md) · [CAN signals](docs/tutorials/can-bit-map.en.md) · [Lesson 18 multi-frame & UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [Adapter drivers](docs/build.en.md#can-adapters) |
 | Export for another computer or update Studio | [Deployment guide](docs/build.en.md) · [Release notes](https://github.com/txp666/FluentHMI-Studio/releases) |
 | Edit the project JSON or build Studio | [UIDP format](docs/uidp-format.md) · [Widget properties](docs/uidp-widgets.md) · [Architecture](docs/architecture.md) |
 

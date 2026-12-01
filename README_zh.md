@@ -9,7 +9,7 @@
 
 ## 第一次运行
 
-[v0.10.1 更新说明](docs/release-notes/v0.10.1.md)
+[v0.10.2 更新说明](docs/release-notes/v0.10.2.md)
 
 选择 Windows x64、macOS 通用版或 Linux x64/arm64 安装包。示例工程随包提供。[安装与平台要求](docs/build.zh.md#安装)
 
@@ -26,10 +26,10 @@
 | 任务 | 文档 |
 | --- | --- |
 | 搭建第一个界面，连接设备 | [从空工程搭建](docs/guide.zh.md#从空工程搭建一条收发链路) · [选择连接](docs/guide.zh.md#配置连接与收发方向) |
-| 一张卡连多台 TCP 设备，现场换 IP | [配置设备与连接管理](docs/guide.zh.md#一张-tcp-卡连接多台设备) |
-| 显示读数、下拉选择发送或按状态着色 | [绑定读数](docs/guide.zh.md#把设备读数显示出来) · [控件下发](docs/guide.zh.md#发送确认与周期任务) · [区间颜色和指示灯](docs/guide.zh.md#分页导航与控件外观) |
+| 一张卡连多台 TCP 设备或多路 CAN 通道 | [配置设备与连接管理](docs/guide.zh.md#一张-tcp-卡连接多台设备) · [CAN 多通道](docs/uidp/can.md#can-multichannel) |
+| 显示读数、下拉选择发送、等待回复或按状态着色 | [绑定读数](docs/guide.zh.md#把设备读数显示出来) · [控件下发](docs/guide.zh.md#发送确认与周期任务) · [区间颜色和指示灯](docs/guide.zh.md#分页导航与控件外观) |
 | 设置报警或查读数不刷新 | [工程数据与报警](docs/guide.zh.md#工程数据与报警) · [核对报文](docs/guide.zh.md#核对报文与排错) |
-| 用模拟设备练习或连接实际适配器 | [全部示例](examples/tutorials/README.md) · [帧格式与 Modbus](docs/tutorials/17-frame-io.zh.md) · [S7 实训](docs/tutorials/13-s7-plc.zh.md) · [CAN 信号](docs/tutorials/can-bit-map.zh.md) · [适配器驱动](docs/build.zh.md#can-适配器) |
+| 用模拟设备练习或连接实际适配器 | [全部示例](examples/tutorials/README.md) · [帧格式与 Modbus](docs/tutorials/17-frame-io.zh.md) · [S7 实训](docs/tutorials/13-s7-plc.zh.md) · [CAN 信号](docs/tutorials/can-bit-map.zh.md) · [18 多帧与 UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [适配器驱动](docs/build.zh.md#can-适配器) |
 | 导出独立应用或升级 Studio | [安装与部署](docs/build.zh.md) · [发行说明](https://github.com/txp666/FluentHMI-Studio/releases) |
 | 编辑工程 JSON 或构建 Studio | [UIDP 工程格式](docs/uidp-format.md) · [控件属性](docs/uidp-widgets.md) · [软件架构](docs/architecture.md) |
 

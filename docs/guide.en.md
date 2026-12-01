@@ -39,7 +39,7 @@ Run Preview, connect `device`, then connect `hmi`. Type `1500` in the line edit 
 | UDP | Match each local port to the other end's destination port. Identify incoming data by the sender's address and port | [17.2 Nested JSON](tutorials/17-frame-io.en.md#172-udp-and-nested-json) |
 | MQTT | Connect both ends to the same broker. Use a subscription topic to receive and a publish topic to send | [17.12 MQTT topics](tutorials/17-frame-io.en.md#1712-mqtt-topics) |
 | Modbus | Choose `modbus` for serial RTU or `modbus_tcp` for Modbus TCP. On the master, set the default slave address and poll interval. In the readout, select the register area and zero-based address | [17.6 Read and write registers](tutorials/17-frame-io.en.md#176-mixed-modbus-registers) |
-| CAN / CAN FD | Set the adapter, channel, and nominal bit rate. Check the data bit rate for FD. Import a DBC to select signals by name | [CAN signal bit map](tutorials/can-bit-map.en.md) |
+| CAN / CAN FD | Set the adapter, channel (or up to eight `CAN0`–`CAN7` sub-channels on one card), and nominal bit rate. Check the data bit rate for FD, or enable J1939, GB/T 27930, or ISO-TP multi-frame transport | [CAN signal bit map](tutorials/can-bit-map.en.md) · [Lesson 18 multi-frame & UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [Multi-channel CAN (Chinese)](uidp/can.md#can-multichannel) |
 | Classic S7 PLC | Set the PLC address, port, rack, and slot. For a reading, select its absolute address and data type | [13 S7 simulator](tutorials/13-s7-plc.en.md) |
 
 ## Connect multiple devices with one TCP card
@@ -117,4 +117,4 @@ Use **Data and alarms → Data points** for device readings, operator parameters
 
 Save the `.uidp` in **Design** and verify the readings and commands in Preview. Click **Export app** and choose a folder. Move the complete export to a computer with a compatible platform and architecture. Windows uses the whole folder, macOS uses the app bundle, and Linux uses `start.sh` in the extracted archive. The package includes the runtime, project, images, and DBCs. [Install and export](build.en.md#exported-apps)
 
-Studio reads UIDP 1.0 through 1.4 and chooses the format according to the features used. Projects with multi-target TCP, shared enums, range colors, or commands that wait for a device reply require a runtime that supports 1.4. Re-export after updating Studio to include the new runtime in the deployed app. [Project format and migration in Chinese](uidp-format.md#从旧版升级)
+Studio reads UIDP 1.0 through 1.4 and chooses the format according to the features used. Projects with multi-target TCP, multi-channel CAN cards, CAN multi-frame protocols or `canPrefix` bindings, shared enums, range colors, or commands that wait for a device reply require a runtime that supports 1.4. Re-export after updating Studio to include the new runtime in the deployed app. [Project format and migration in Chinese](uidp-format.md#从旧版升级)
