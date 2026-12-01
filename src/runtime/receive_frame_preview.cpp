@@ -870,9 +870,12 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
         if (save && value.isValid() && !source.connectionId.isEmpty()) {
             const auto key = target->name.isEmpty() ? inlineSignalKey(target->definitionId, signal->name)
                                                     : target->name + u'.' + signal->name;
-            table->item(table->rowCount() - 1, 0)->setData(Qt::UserRole, QJsonObject{
+            QJsonObject binding{
                 {QStringLiteral("parseMode"), ParseMode::CanField}, {QStringLiteral("key"), key},
-                {QStringLiteral("sourceCardId"), source.connectionId}});
+                {QStringLiteral("sourceCardId"), source.connectionId}};
+            if (!source.endpoint.isEmpty())
+                binding.insert(QStringLiteral("sourceEndpoint"), source.endpoint);
+            table->item(table->rowCount() - 1, 0)->setData(Qt::UserRole, binding);
         }
     }
     auto *content = new QHBoxLayout;

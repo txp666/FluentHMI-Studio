@@ -46,7 +46,7 @@ class CanLink : public Link
     // Re-prepare later sends in the same frame slot. An invalid input skips the tick.
     using PeriodicFrameReader = std::function<std::optional<Prepared>(QString *error)>;
 
-    explicit CanLink(QObject *parent = nullptr);
+    explicit CanLink(QObject *parent = nullptr, QString endpoint = {});
     ~CanLink() override;
 
     // Loads the DBC (an absolute path, or empty), builds the inline signals and the filter, then opens the
@@ -64,6 +64,8 @@ class CanLink : public Link
     QString description() const override;
     bool isConnected() const override;
     bool isCan() const override { return true; }
+    QStringList sendEndpoints() const override { return {m_endpoint}; }
+    bool hasPeerStreams() const override { return false; }
 
     // Resolves a command without sending anything, so a command goes to every CAN link or to none.
     std::optional<Prepared> prepare(const CanCommand &command, QString *error) const;
@@ -110,6 +112,7 @@ class CanLink : public Link
 
   protected:
     qint64 writeBytes(const QByteArray &bytes) override;
+    QString defaultEndpoint() const override { return m_endpoint; }
     virtual std::unique_ptr<CanBackend> createBackend(const QString &adapter, QString *error);
 
   private:
@@ -167,6 +170,7 @@ class CanLink : public Link
     void resend(quint64 key);
     void dropTable();
 
+    const QString m_endpoint;
     bool m_opening = false;
     bool m_closing = false;
     CanBackend *m_backend = nullptr; // a child, while open

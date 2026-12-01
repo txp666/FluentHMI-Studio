@@ -77,6 +77,8 @@ class PropertyEditor : public FluentQt::ScrollArea
     void buildItemForm();
     void buildItemProperties();
     void addItemProperties(QFormLayout *form, const QList<const PropDef *> &properties);
+    void addCanChannelsRow(QFormLayout *form, const PropDef &def);
+    void editCanChannels();
     void editPropertyRows(const PropDef &def);
     void addS7Rows(QFormLayout *form, const PropDef &def);
     void addPageRows(QFormLayout *form);

@@ -37,11 +37,12 @@ class ConnectionSourceEdit : public FluentQt::ComboBox
     QString endpointPlaceholder() const;
     void bindEndpointEditor(FluentQt::LineEdit *editor);
     QString selectionProblem() const;
+    bool usesModbus() const { return m_filter && m_filter->transport == RouteTransport::Modbus; }
 
   private:
-    enum class Endpoint { None, Address, Topic, Either };
+    enum class Endpoint { None, Address, Topic, CanChannel, Either };
     Endpoint endpointKind() const;
-    QStringList endpointSuggestions() const;
+    QList<QPair<QString, QString>> endpointSuggestions() const;
 
     Purpose m_purpose;
     const Project *m_project = nullptr;

@@ -2,6 +2,7 @@
 #include "runtime/receive_frame_preview.h"
 #include "comm/can/can_discovery.h"
 #include "runtime/app_dialog.h"
+#include "runtime/can_channels_view.h"
 #include "runtime/can_recorder.h"
 #include "runtime/widgets/can_timing_dialog.h"
 #include <QtCore/QCoreApplication>
@@ -121,9 +122,10 @@ CanConfigCardWidget::CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent
     fluentToolTip(m_detect, tr("识别已连接设备"));
     connect(m_detect, &QToolButton::clicked, this, [this] { refreshChannels(true); });
     m_adapterRow = row({{m_adapter, 1}, {m_zlgModel, 2}, {m_detect, 0}});
+    m_zlgChannelCaption = new FluentQt::CaptionLabel(QStringLiteral("CAN"), this);
     m_zlgRow = row({{new FluentQt::CaptionLabel(tr("设备"), this), 0},
                     {m_device, 1},
-                    {new FluentQt::CaptionLabel(QStringLiteral("CAN"), this), 0},
+                    {m_zlgChannelCaption, 0},
                     {m_zlgChannel, 1}});
     // One grid row for both, so switching adapters never changes the card's height.
     m_targetRow = new QWidget(this);
@@ -198,11 +200,42 @@ CanConfigCardWidget::CanConfigCardWidget(const WidgetMeta &meta, QWidget *parent
     m_counters->setObjectName(QStringLiteral("canCounters"));
     m_counters->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_counters->hide();
-    static_cast<QVBoxLayout *>(layout())->insertWidget(2, m_counters);
+    auto *cardLayout = static_cast<QVBoxLayout *>(layout());
+    cardLayout->insertWidget(2, m_counters);
+
+    m_channelOverview = new QWidget(this);
+    m_channelOverview->setObjectName(QStringLiteral("canChannelOverview"));
+    m_channelOverviewLayout = new QVBoxLayout(m_channelOverview);
+    m_channelOverviewLayout->setContentsMargins(0, 0, 0, 0);
+    m_channelOverviewLayout->setSpacing(4);
+    m_channelOverview->hide();
+    cardLayout->insertWidget(3, m_channelOverview);
+
+    m_channelActions = new QWidget(this);
+    auto *actions = new QHBoxLayout(m_channelActions);
+    actions->setContentsMargins(0, 0, 0, 0);
+    actions->addStretch();
+    m_manage = new FluentQt::PushButton(tr("通道管理…"), m_channelActions);
+    m_manage->setObjectName(QStringLiteral("canManageChannels"));
+    actions->addWidget(m_manage);
+    m_channelActions->hide();
+    cardLayout->insertWidget(4, m_channelActions);
+    m_singleButtonWidth = m_connect->minimumWidth();
+    const QString singleText = m_connect->text();
+    for (const auto &text : {tr("全部连接"), tr("全部断开")}) {
+        m_connect->setText(text);
+        m_groupButtonWidth = std::max(m_groupButtonWidth, m_connect->sizeHint().width());
+    }
+    m_connect->setText(singleText);
 
     m_statusTimer = new QTimer(this);
     m_statusTimer->setInterval(kStatusRefreshMs);
-    connect(m_statusTimer, &QTimer::timeout, this, &CanConfigCardWidget::showConnection);
+    connect(m_statusTimer, &QTimer::timeout, this, [this] {
+        if (isMultiChannel())
+            showChannels();
+        else
+            showConnection();
+    });
     connect(m_adapter, &FluentQt::ComboBox::currentIndexChanged, this, [this]() {
         resetAdapterOptions(false);
         resetSamplePointOptions();
@@ -247,6 +280,15 @@ QWidget *CanConfigCardWidget::row(std::initializer_list<QPair<QWidget *, int>> w
 
 void CanConfigCardWidget::apply()
 {
+    const auto configured = configuredCanChannels(properties());
+    const bool changed = configured != m_configuredChannels;
+    if (changed) {
+        closeChannelManager();
+        dropLinks();
+        m_configuredChannels = configured;
+        m_channels = configured;
+        rebuildChannelOverview();
+    }
     const QSignalBlocker adapterBlock(m_adapter), modelBlock(m_zlgModel), tpBlock(m_transport);
     m_title->setText(text("title"));
     selectValue(m_adapter, text("defaultAdapter"));
@@ -270,6 +312,10 @@ void CanConfigCardWidget::apply()
         m_localAddress->setCurrentText(rawAddress);
     m_localAddress->setCursorPosition(0);
     m_customTiming->setText(text("zlgCustomTiming"));
+    if (changed && isLive()) {
+        createLinks();
+        refreshChannels();
+    }
     updatePolling();
 
     clearFields();
@@ -288,7 +334,20 @@ void CanConfigCardWidget::apply()
     // The channel comes last so that 连接 ends its row, as on the other cards, whichever adapter hides which rows.
     addField(tr("通道"), m_targetRow);
     m_targetCaption = m_fieldLabels.last();
-    finishFields();
+    m_connect->setFixedWidth(isMultiChannel() ? m_groupButtonWidth : m_singleButtonWidth);
+    m_channelActions->setVisible(isMultiChannel());
+    if (isMultiChannel()) {
+        auto *actions = static_cast<QHBoxLayout *>(m_channelActions->layout());
+        if (actions->indexOf(m_connect) < 0)
+            actions->insertWidget(1, m_connect);
+        m_connect->show();
+    } else {
+        finishFields();
+        if (changed) {
+            m_connect->setEnabled(true);
+            setConnectedUi(false, tr("未连接"));
+        }
+    }
     updateAdapterUi();
 }
 
@@ -300,6 +359,9 @@ CanSettings CanConfigCardWidget::settings() const
     // A listed channel stores its id as data (a PCAN handle); a typed one (a pty, vcan0) is itself.
     const int index = m_channel->findText(typed);
     s.channel = index >= 0 && m_channel->itemData(index).isValid() ? m_channel->itemData(index).toString() : typed;
+    // The hidden physical-channel field can still hold the last hardware selection.
+    if (s.adapter == CanAdapter::Virtual && !isMultiChannel())
+        s.channel.clear();
     s.zlgModel = selectedValue(m_zlgModel);
     const auto caps = CanAdapter::caps(s.adapter, s.zlgModel);
     s.deviceIndex = selectedValue(m_device).toInt();
@@ -375,14 +437,18 @@ void CanConfigCardWidget::updateAdapterUi()
     const CanAdapterCaps caps = CanAdapter::caps(adapter, configured.zlgModel);
     const auto timing = CanAdapter::timingOverrides(adapter, configured.customTiming);
     const bool zlg = adapter == CanAdapter::Zlg;
+    const bool multi = isMultiChannel();
     const bool compact = text("displayMode") == QStringLiteral("简洁"); // i18n: value
-    m_channelRow->setVisible(!zlg && caps.channelList);
+    m_channelRow->setVisible(!multi && !zlg && caps.channelList);
     if (m_targetCaption)
-        m_targetCaption->setVisible(zlg || caps.channelList);
+        m_targetCaption->setVisible(zlg || (!multi && caps.channelList));
+    m_targetRow->setVisible(!multi || zlg);
     m_zlgRow->setVisible(zlg);
+    m_zlgChannel->setVisible(!multi);
+    m_zlgChannelCaption->setVisible(!multi);
     m_zlgModel->setVisible(zlg);
-    m_detect->setVisible(zlg);
-    const bool editable = !(m_link && (m_link->isConnected() || m_link->isBusy())); // settings are locked while connected
+    m_detect->setVisible(zlg || (multi && adapter == CanAdapter::Pcan));
+    const bool editable = !hasActiveChannel(); // shared settings are locked while any channel is active
     const auto showRow = [](QWidget *row, QWidget *caption, bool visible) {
         row->setVisible(visible);
         if (caption)
@@ -411,7 +477,7 @@ void CanConfigCardWidget::updateAdapterUi()
     const bool socketCan = adapter == CanAdapter::SocketCan;
     QString summary;
     bool calculator = false;
-    if (socketCan) {
+    if (socketCan && !multi) {
         // The operating system uses the designer's presets through this command.
         CanSettings s = configured;
         s.bitrate = CanBitTiming::bitrateValue(text("defaultBitrate"));
@@ -459,18 +525,21 @@ void CanConfigCardWidget::updateAdapterUi()
             label->setText(socketCan ? QStringLiteral("ip link") : tr("时序"));
         }
     }
-    if (!caps.supported && !(m_link && (m_link->isConnected() || m_link->isBusy()))) {
+    if (!caps.supported && editable) {
         m_connect->setToolTip(tr("此系统不支持 %1 适配器").arg(adapter));
     } else {
         m_connect->setToolTip(QString());
     }
+    m_channelOverview->setVisible(multi && !compact);
+    if (multi)
+        showChannels();
     updateMinimumHeight();
 }
 
 void CanConfigCardWidget::refreshChannels(bool announce)
 {
     const QString adapter = selectedValue(m_adapter);
-    if (m_link && (m_link->isConnected() || m_link->isBusy()))
+    if (hasActiveChannel())
         return;
     if (adapter == CanAdapter::Zlg && !announce)
         return; // saved device choices stay stable
@@ -496,13 +565,17 @@ void CanConfigCardWidget::refreshChannels(bool announce)
     m_scanning = true;
     m_detect->setEnabled(false);
     m_refresh->setEnabled(false);
+    if (isMultiChannel())
+        showChannels();
     connect(qApp, &QCoreApplication::aboutToQuit, worker, [worker] { worker->wait(); });
     connect(worker, &QThread::finished, this, [this, adapter, current, wasListed, generation, announce, result] {
         if (generation != m_scanGeneration)
             return;
         m_scanning = false;
+        if (adapter == selectedValue(m_adapter))
+            m_detectedChannels = result->channels;
         updateAdapterUi();
-        if (adapter != selectedValue(m_adapter) || (m_link && (m_link->isConnected() || m_link->isBusy())))
+        if (adapter != selectedValue(m_adapter) || hasActiveChannel())
             return;
         if (adapter == CanAdapter::Zlg) {
             if (!result->models.isEmpty()) {
@@ -551,7 +624,7 @@ void CanConfigCardWidget::showTimingCalculator()
     const QByteArray name = current.zlgModel.toLatin1();
     const auto *model = zlg::findModel(name.constData(), name.size());
     if (current.adapter != CanAdapter::Zlg || !model || model->family != zlg::Family::Sja1000 ||
-        (m_link && m_link->isConnected())) {
+        hasActiveChannel()) {
         return;
     }
     auto *dialog = new CanTimingDialog(current, visibleWindow(this));
@@ -559,7 +632,7 @@ void CanConfigCardWidget::showTimingCalculator()
     connect(this, &QObject::destroyed, dialog, &QObject::deleteLater);
     connect(dialog, &QDialog::accepted, this, [this, dialog, current]() {
         if (selectedValue(m_adapter) == CanAdapter::Zlg && selectedValue(m_zlgModel) == current.zlgModel &&
-            !(m_link && m_link->isConnected())) {
+            !hasActiveChannel()) {
             m_customTiming->setText(dialog->selectedTiming());
         }
     });
@@ -568,11 +641,43 @@ void CanConfigCardWidget::showTimingCalculator()
 
 void CanConfigCardWidget::onAttached()
 {
-    m_link = new CanLink(this);
-    context()->hub()->addLink(m_link, property("fhmiWidgetId").toString());
+    createLinks();
     refreshChannels();
     live(connect(m_connect, &QPushButton::clicked, this, &CanConfigCardWidget::toggleConnection));
-    live(connect(m_link, &Link::connectedChanged, this, [this](bool connected) {
+    live(connect(m_manage, &QPushButton::clicked, this, [this] {
+        if (!m_channelManager)
+            m_channelManager = openCanChannelsDialog(this);
+    }));
+    LinkCardBase::onAttached();
+    if (isMultiChannel())
+        showChannels();
+}
+
+void CanConfigCardWidget::createLinks()
+{
+    auto *hub = context()->hub();
+    const auto id = property("fhmiWidgetId").toString();
+    if (isMultiChannel()) {
+        for (int row = 0; row < m_channels.size(); ++row) {
+            auto *link = new CanLink(this, m_channels.at(row).id);
+            m_sessions.append(ChannelSession{link, {}});
+            hub->addLink(link, id);
+            connect(link, &CanLink::lifecycleChanged, this, &CanConfigCardWidget::updateAdapterUi);
+            connect(link, &CanLink::busStateChanged, this, &CanConfigCardWidget::showChannels);
+            connect(link, &Link::errorOccurred, this, [this, link, row](const QString &message) {
+                if (!link->isConnected()) {
+                    m_sessions[row].error = message;
+                    showChannels();
+                }
+                notifyError(tr("CAN 错误"), canChannelLabel(m_channels.at(row)) + QStringLiteral(" · ") + message);
+            });
+        }
+        return;
+    }
+
+    m_link = new CanLink(this);
+    hub->addLink(m_link, id);
+    connect(m_link, &Link::connectedChanged, this, [this](bool connected) {
         setFieldsEnabled(!connected);
         if (connected) {
             m_statusTimer->start();
@@ -582,8 +687,8 @@ void CanConfigCardWidget::onAttached()
             showCounters(QString());
         }
         showConnection();
-    }));
-    live(connect(m_link, &CanLink::lifecycleChanged, this, [this] {
+    });
+    connect(m_link, &CanLink::lifecycleChanged, this, [this] {
         updateAdapterUi();
         m_connect->setEnabled(!m_link->isBusy());
         if (m_link->isBusy()) setConnectedUi(false, m_link->isClosing() ? tr("正在断开") : tr("正在连接"));
@@ -591,16 +696,47 @@ void CanConfigCardWidget::onAttached()
             if (m_connectionError.isEmpty()) setConnectedUi(false, tr("未连接"));
             else showFailure(m_connectionError);
         }
-    }));
-    live(connect(m_link, &CanLink::busStateChanged, this, &CanConfigCardWidget::showConnection));
-    live(connect(m_link, &Link::errorOccurred, this, [this](const QString &message) {
+    });
+    connect(m_link, &CanLink::busStateChanged, this, &CanConfigCardWidget::showConnection);
+    connect(m_link, &Link::errorOccurred, this, [this](const QString &message) {
         // Keep a concise connection state; the flyout carries the full driver error.
         if (!m_link->isConnected()) {
             showFailure(message);
         }
         notifyError(tr("CAN 错误"), message);
-    }));
-    LinkCardBase::onAttached();
+    });
+}
+
+void CanConfigCardWidget::dropLinks()
+{
+    m_statusTimer->stop();
+    const auto drop = [this](CanLink *link) {
+        link->disconnect(this);
+        link->close();
+        context()->hub()->removeLink(link);
+        delete link;
+    };
+    for (const auto &session : std::as_const(m_sessions))
+        drop(session.link);
+    m_sessions.clear();
+    if (m_link) {
+        drop(m_link);
+        m_link = nullptr;
+    }
+    m_connectionError.clear();
+    showCounters(QString());
+}
+
+void CanConfigCardWidget::hideEvent(QHideEvent *event)
+{
+    LinkCardBase::hideEvent(event);
+    closeChannelManager();
+}
+
+void CanConfigCardWidget::closeChannelManager()
+{
+    if (m_channelManager)
+        m_channelManager->reject();
 }
 
 Link *CanConfigCardWidget::currentLink() const
@@ -610,16 +746,15 @@ Link *CanConfigCardWidget::currentLink() const
 
 void CanConfigCardWidget::onDetached()
 {
-    m_statusTimer->stop();
-    if (m_link) {
-        m_link->close();
-        context()->hub()->removeLink(m_link);
-        delete m_link;
-        m_link = nullptr;
+    closeChannelManager();
+    dropLinks();
+    if (isMultiChannel()) {
+        ++m_scanGeneration;
+        m_scanning = false;
+        m_detectedChannels.clear();
+        m_channels = m_configuredChannels;
     }
     LinkCardBase::onDetached();
-    m_connectionError.clear();
-    showCounters(QString());
     setFieldsEnabled(true);
 }
 
@@ -630,19 +765,216 @@ void CanConfigCardWidget::setFieldsEnabled(bool)
 
 void CanConfigCardWidget::toggleConnection()
 {
+    if (isMultiChannel()) {
+        const bool allConnected = std::all_of(m_sessions.cbegin(), m_sessions.cend(),
+                                              [](const ChannelSession &session) { return session.link->isConnected(); });
+        for (int row = 0; row < m_sessions.size(); ++row) {
+            if (allConnected)
+                disconnectChannel(row);
+            else
+                connectChannel(row);
+        }
+        return;
+    }
     m_connectionError.clear();
     if (m_link->isConnected()) {
         m_link->close();
         return;
     }
-    QString dbc = text("dbcFile").trimmed();
-    if (!dbc.isEmpty() && QDir::isRelativePath(dbc) && !assetBaseDir().isEmpty()) {
-        dbc = QDir(assetBaseDir()).absoluteFilePath(dbc);
-    }
+    const auto dbc = absoluteDbcPath(text("dbcFile").trimmed());
     QString error;
     if (!m_link->openAsync(settings(), dbc, text("canSignals"), text("canFilter"), &error)) {
         showFailure(error); // the link has logged it and toasted it too
     }
+}
+
+QString CanConfigCardWidget::absoluteDbcPath(const QString &dbc) const
+{
+    if (!dbc.isEmpty() && QDir::isRelativePath(dbc) && !assetBaseDir().isEmpty())
+        return QDir(assetBaseDir()).absoluteFilePath(dbc);
+    return dbc;
+}
+
+bool CanConfigCardWidget::hasActiveChannel() const
+{
+    const auto active = [](const CanLink *link) { return link->isConnected() || link->isBusy(); };
+    return (m_link && active(m_link)) ||
+           std::any_of(m_sessions.cbegin(), m_sessions.cend(), [&](const ChannelSession &session) {
+               return active(session.link);
+           });
+}
+
+CanSettings CanConfigCardWidget::channelSettings(int row) const
+{
+    if (row < m_sessions.size() && m_sessions.at(row).link->isConnected())
+        return m_sessions.at(row).link->settings();
+    return resolveCanChannelSettings(settings(), properties(), m_channels.at(row), row, m_detectedChannels);
+}
+
+CanConfigCardWidget::ChannelState CanConfigCardWidget::channelState(int row) const
+{
+    if (row >= m_sessions.size())
+        return ChannelState::Disconnected;
+    const auto &session = m_sessions.at(row);
+    if (session.link->isConnected())
+        return ChannelState::Connected;
+    if (session.link->isBusy())
+        return session.link->isClosing() ? ChannelState::Disconnecting : ChannelState::Connecting;
+    return session.error.isEmpty() ? ChannelState::Disconnected : ChannelState::Failed;
+}
+
+QString CanConfigCardWidget::channelError(int row) const
+{
+    return row < m_sessions.size() ? m_sessions.at(row).error : QString();
+}
+
+QString CanConfigCardWidget::channelStatusText(int row, bool includeLoad) const
+{
+    switch (channelState(row)) {
+    case ChannelState::Disconnected: return tr("未连接");
+    case ChannelState::Connecting: return tr("正在连接");
+    case ChannelState::Disconnecting: return tr("正在断开");
+    case ChannelState::Failed: return tr("连接失败");
+    case ChannelState::Connected: break;
+    }
+    auto *link = m_sessions.at(row).link;
+    QString status = tr("收 %1").arg(count(link->receivedCount())) + QStringLiteral(" · ") +
+                     tr("发 %1").arg(count(link->sentCount()));
+    if (link->busState() != CanBusState::Normal)
+        status += QStringLiteral(" · ") + canBusStateText(link->busState());
+    if (includeLoad) {
+        if (const auto load = link->busLoadPercent())
+            status += tr(" · 估算负载 %1%").arg(*load, 0, 'f', 1);
+    }
+    return status;
+}
+
+bool CanConfigCardWidget::canConnectChannel(int row) const
+{
+    if (row < 0 || row >= m_sessions.size())
+        return false;
+    if (m_scanning && selectedValue(m_adapter) == CanAdapter::Pcan &&
+        std::any_of(m_channels.cbegin(), m_channels.cend(), [](const CanChannelTarget &target) {
+            return target.channel.isEmpty();
+        }))
+        return false;
+    const auto state = channelState(row);
+    return state == ChannelState::Disconnected || state == ChannelState::Failed;
+}
+
+void CanConfigCardWidget::connectChannel(int row)
+{
+    if (!canConnectChannel(row))
+        return;
+    auto &session = m_sessions[row];
+    session.error.clear();
+    const auto dbc = absoluteDbcPath(effectiveCanChannelDbc(properties(), m_channels.at(row)));
+    session.link->openAsync(channelSettings(row), dbc, text("canSignals"), text("canFilter"), nullptr);
+}
+
+void CanConfigCardWidget::disconnectChannel(int row)
+{
+    if (row >= 0 && row < m_sessions.size()) {
+        const auto state = channelState(row);
+        if (state == ChannelState::Connected || state == ChannelState::Connecting)
+            m_sessions.at(row).link->close();
+    }
+}
+
+QString CanConfigCardWidget::setChannelParameters(int row, const CanChannelTarget &target)
+{
+    if (row < 0 || row >= m_sessions.size())
+        return tr("通道配置已更改");
+    const auto state = channelState(row);
+    if (state != ChannelState::Disconnected && state != ChannelState::Failed)
+        return tr("请先断开要修改的连接。");
+    auto channels = m_channels;
+    auto &edit = channels[row];
+    edit.channel = target.channel;
+    edit.zlgChannel = target.zlgChannel;
+    edit.bitrate = target.bitrate;
+    edit.canFd = target.canFd;
+    edit.dataBitrate = target.dataBitrate;
+    auto cardProperties = properties();
+    cardProperties.insert(QStringLiteral("defaultAdapter"), selectedValue(m_adapter));
+    cardProperties.insert(QStringLiteral("zlgModel"), selectedValue(m_zlgModel));
+    if (const auto error = normalizeCanChannels(channels, cardProperties); !error.isEmpty())
+        return error;
+    m_channels = std::move(channels);
+    m_sessions[row].error.clear();
+    showChannels();
+    return {};
+}
+
+void CanConfigCardWidget::rebuildChannelOverview()
+{
+    while (auto *item = m_channelOverviewLayout->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    m_channelLabels.clear();
+    for (const auto &target : m_channels) {
+        auto *label = new FluentQt::CaptionLabel(m_channelOverview);
+        label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        auto *status = new FluentQt::CaptionLabel(m_channelOverview);
+        auto *line = row({{label, 1}, {status, 0}});
+        line->setObjectName(target.id);
+        m_channelOverviewLayout->addWidget(line);
+        line->show();
+        m_channelLabels.append(qMakePair(label, status));
+    }
+}
+
+void CanConfigCardWidget::showChannels()
+{
+    int connected = 0;
+    bool connecting = false, disconnecting = false, canConnect = false;
+    QStringList errors;
+    QStringList warnings;
+    for (int row = 0; row < m_channels.size(); ++row) {
+        const auto state = channelState(row);
+        if (state == ChannelState::Connected) {
+            ++connected;
+            const auto bus = m_sessions.at(row).link->busState();
+            if (bus != CanBusState::Normal)
+                warnings.append(m_channels.at(row).id + QLatin1Char(' ') + canBusStateText(bus));
+        }
+        connecting |= state == ChannelState::Connecting;
+        disconnecting |= state == ChannelState::Disconnecting;
+        canConnect |= canConnectChannel(row);
+        const auto &target = m_channels.at(row);
+        const auto error = channelError(row);
+        if (!error.isEmpty())
+            errors.append(canChannelLabel(target) + QStringLiteral(" · ") + error);
+
+        const auto [label, status] = m_channelLabels.at(row);
+        const auto summary = canChannelLabel(target) + QStringLiteral(" · ") + canChannelRateText(channelSettings(row));
+        label->setText(summary);
+        label->setToolTip(summary);
+        status->setText(channelStatusText(row, false));
+        status->setToolTip(error);
+    }
+    const bool busy = connecting || disconnecting;
+    QString status = tr("未连接");
+    if (busy)
+        status = disconnecting ? tr("正在断开") : tr("正在连接");
+    else if (connected > 0)
+        status = tr("已连接 %1/%2").arg(connected).arg(m_channels.size());
+    else if (!errors.isEmpty())
+        status = tr("连接失败");
+    if (!warnings.isEmpty())
+        status += QStringLiteral(" · ") + warnings.join(QStringLiteral(" · "));
+    const auto tooltip = errors.isEmpty() ? status : errors.join(u'\n');
+    if (m_status->text() != status || m_status->toolTip() != tooltip)
+        setConnectedUi(connected > 0, status, tooltip);
+    const bool allConnected = connected == m_channels.size();
+    m_connect->setText(allConnected ? tr("全部断开") : tr("全部连接"));
+    m_connect->setEnabled(!isLive() || (!busy && (allConnected || canConnect)));
+    if (connected > 0 && !m_statusTimer->isActive())
+        m_statusTimer->start();
+    else if (connected == 0)
+        m_statusTimer->stop();
+    emit channelsChanged();
 }
 
 void CanConfigCardWidget::showFailure(const QString &reason)
@@ -934,7 +1266,7 @@ class CanMonitorModel : public QAbstractTableModel
         if (m_showSignals) {
             fields << row.signalText;
         }
-        fields << QString::number(row.frame.timestampMs) << row.source.connectionId << row.channel;
+        fields << QString::number(row.frame.timestampMs) << row.source.connectionId << canCsvChannel(row.source, row.channel);
         return fields;
     }
 
@@ -1128,7 +1460,9 @@ class CanMonitorModel : public QAbstractTableModel
             // Not translated: these are the names the bus tools use.
             return canCsvType(row.frame);
         case Connection:
-            return row.source.connectionId + QStringLiteral(" / ") + row.channel;
+            return row.source.connectionId +
+                   (row.source.endpoint.isEmpty() ? QString() : QStringLiteral(" · ") + row.source.endpoint) +
+                   QStringLiteral(" / ") + row.channel;
         case Name:
             return row.name;
         case Length:
@@ -1796,9 +2130,10 @@ void CanMonitorWidget::onAttached()
     // The first CAN link to connect starts afresh; a second card connecting keeps what the first one has shown.
     live(connect(context()->hub(), &CommHub::canLinkConnected, this, [this](CanLink *link) {
         if (!receiveRoute().accepts(link ? link->dataSource() : DataSource{})) return;
-        const QList<Link *> connected = context()->hub()->connectedLinks(receiveRoute());
-        const bool others = std::any_of(connected.begin(), connected.end(),
-                                        [link](const Link *other) { return other != link && other->isCan(); });
+        const auto connected = context()->hub()->connectedCanLinks(receiveRoute());
+        const bool others = std::any_of(connected.cbegin(), connected.cend(), [link](const CanLink *other) {
+            return other != link;
+        });
         if (!others) {
             m_model->clear();
         }

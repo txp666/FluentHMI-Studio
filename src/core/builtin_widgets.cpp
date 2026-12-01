@@ -3,6 +3,7 @@
 #include "core/industrial_catalog.h"
 
 #include "core/binding.h"
+#include "core/can_settings.h"
 #include "core/chart_limits.h"
 #include "core/command_encoder.h"
 #include "core/isotp.h"
@@ -733,7 +734,7 @@ QList<WidgetMeta> commWidgets()
                  boolean(QStringLiteral("defaultTls"), QT_TR_NOOP("默认启用 TLS"), false)} +
                  linkParsing(false),
              260, 50),
-        // A CAN channel of a PCAN, ZLG, SocketCAN or slcan adapter, decoding with a DBC file and inline signals.
+        // One or more channels of an adapter, decoding with DBC files and inline signals.
         meta(
             QStringLiteral("CanConfigCard"), QT_TR_NOOP("CAN 配置卡片"), WidgetCategory::Comm, QStringLiteral("car"),
             380, 270,
@@ -753,14 +754,25 @@ QList<WidgetMeta> commWidgets()
                         QStringLiteral("USBCAN-8E-U"), QStringLiteral("USBCANFD-100U-mini"),
                         QStringLiteral("USBCANFD-100U"), QStringLiteral("USBCANFD-200U"),
                         QStringLiteral("USBCANFD-400U"), QStringLiteral("USBCANFD-800U")}),
+                rows(QStringLiteral("canChannels"), QT_TR_NOOP("多通道配置"), {},
+                     {{QStringLiteral("id"), QT_TR_NOOP("子通道")},
+                      {QStringLiteral("name"), QT_TR_NOOP("名称")},
+                      {QStringLiteral("channel"), QT_TR_NOOP("物理通道")},
+                      {QStringLiteral("zlgChannel"), QT_TR_NOOP("ZLG 通道")},
+                      {QStringLiteral("bitrate"), QT_TR_NOOP("波特率")},
+                      {QStringLiteral("canFd"), QT_TR_NOOP("CAN FD")},
+                      {QStringLiteral("dataBitrate"), QT_TR_NOOP("数据域波特率")},
+                      {QStringLiteral("dbcFile"), QT_TR_NOOP("DBC 文件")},
+                      {QStringLiteral("canTransport"), QT_TR_NOOP("多帧协议")},
+                      {QStringLiteral("canLocalAddress"), QT_TR_NOOP("本地节点地址")},
+                      {QStringLiteral("canIsoTpRole"), QT_TR_NOOP("ISO-TP 角色")}})
+                    .withHelp("can.multichannel"),
                 described(integer(QStringLiteral("defaultDeviceIndex"), QT_TR_NOOP("ZLG 设备索引"), 0, 0, 15),
                           QStringLiteral("同型号插了多个时的序号，从 0 开始")), // i18n: ignore
                 described(integer(QStringLiteral("defaultChannel"), QT_TR_NOOP("ZLG 通道"), 0, 0, 7),
                           QStringLiteral("设备上的第几路 CAN，从 0 开始")), // i18n: ignore
                 choice(QStringLiteral("defaultBitrate"), QT_TR_NOOP("默认波特率"), QStringLiteral("500k"),
-                       {QStringLiteral("10k"), QStringLiteral("20k"), QStringLiteral("50k"), QStringLiteral("100k"),
-                        QStringLiteral("125k"), QStringLiteral("250k"), QStringLiteral("500k"), QStringLiteral("800k"),
-                        QStringLiteral("1M")}),
+                       CanAdapter::nominalBitratePresets()),
                 choice(
                     QStringLiteral("defaultSamplePoint"), QT_TR_NOOP("默认采样点"), QStringLiteral("87.5%"),
                     {QStringLiteral("87.5%"), QStringLiteral("81.25%"), QStringLiteral("80%"), QStringLiteral("75%")})
@@ -787,8 +799,7 @@ QList<WidgetMeta> commWidgets()
                               .withHelp("can.multiframe"),
                           QT_TR_NOOP("J1939 的 TP.DT 间隔默认 50 ms，GB/T 27930 默认 10 ms。ISO-TP 的 FC STmin 默认 0 ms，上限 127 ms")),
                 choice(QStringLiteral("defaultDataBitrate"), QT_TR_NOOP("数据域波特率"), QStringLiteral("2M"),
-                       {QStringLiteral("1M"), QStringLiteral("2M"), QStringLiteral("4M"), QStringLiteral("5M"),
-                        QStringLiteral("8M")}),
+                       CanAdapter::dataBitratePresets()),
                 choice(QStringLiteral("defaultDataSamplePoint"), QT_TR_NOOP("数据域采样点"), QStringLiteral("75%"),
                        {QStringLiteral("75%"), QStringLiteral("80%")})
                     .withHelp("can.timing"),
@@ -926,7 +937,7 @@ QList<WidgetMeta> builtinWidgets()
             widget.properties.append(str(QStringLiteral("replyFailureText"), QT_TR_NOOP("失败提示"), QT_TR_NOOP("设置失败")));
         }
         if (QStringList{QStringLiteral("DataTable"), QStringLiteral("DataRecvCard"), QStringLiteral("LogBox"), QStringLiteral("CanMonitor"), QStringLiteral("ModbusSlaveTable")}.contains(widget.typeName)) {
-            if (widget.typeName != QLatin1String("CanMonitor") && widget.typeName != QLatin1String("ModbusSlaveTable"))
+            if (widget.typeName != QLatin1String("ModbusSlaveTable"))
                 widget.properties.prepend(str(QStringLiteral("sourceEndpoint"), QT_TR_NOOP("来源子通道"), QString()));
             widget.properties.prepend(str(QStringLiteral("sourceCardId"), QT_TR_NOOP("来源连接"), QString()).withHelp("data.routing"));
         }

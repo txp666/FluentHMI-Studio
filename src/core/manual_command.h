@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/can_channels.h"
 #include "core/command_encoder.h"
 #include "core/frame_templates.h"
 
@@ -35,6 +36,8 @@ inline CommandResult encode(const QJsonObject &props, const QString &input, cons
     const QString target = props.value(QStringLiteral("commandTargetId")).toString();
     const QString endpoint = props.value(QStringLiteral("commandEndpoint")).toString();
     if (mode == Can) {
+        if (!endpoint.isEmpty() && !isCanChannelId(endpoint))
+            return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
         QString error;
         QString framingNotice;
         const auto settings = FrameTemplates::sendSettings(frameTemplates, props);

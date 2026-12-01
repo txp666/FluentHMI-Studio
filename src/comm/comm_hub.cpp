@@ -142,9 +142,8 @@ bool CommHub::isConnected() const
 QList<CanLink *> CommHub::connectedCanLinks(const DataRoute &route) const
 {
     QList<CanLink *> out;
-    if (!route.endpoint.isEmpty()) return out;
     for (Link *link : connectedLinks(route)) {
-        if (auto *can = qobject_cast<CanLink *>(link)) {
+        if (auto *can = qobject_cast<CanLink *>(link); can && (route.endpoint.isEmpty() || can->canSendTo(route.endpoint))) {
             out.append(can);
         }
     }
@@ -159,8 +158,7 @@ QList<SendTarget> CommHub::sendTargets(const EncodedCommand &command) const
         return targets;
     const bool can = command.kind == Kind::Can || command.kind == Kind::CanFrame;
     for (auto *link : connectedLinks(command.route)) {
-        if (link->isCan() != can || (can && !command.route.endpoint.isEmpty()) ||
-            (command.kind == Kind::Modbus && link->answersModbus()))
+        if (link->isCan() != can || (command.kind == Kind::Modbus && link->answersModbus()))
             continue;
         const auto endpoints = command.route.endpoint.isEmpty() ? link->sendEndpoints() : QStringList{command.route.endpoint};
         for (const auto &endpoint : endpoints) {

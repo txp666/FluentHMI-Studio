@@ -769,7 +769,8 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
 
 RuntimeContext::ReplyChannel RuntimeContext::replyChannel(const SendTarget &target)
 {
-    return {target.link.data(), target.link->addressedModbusReplies() ? target.endpoint : QString()};
+    const bool addressed = target.link->isCan() || target.link->addressedModbusReplies();
+    return {target.link.data(), addressed ? target.endpoint : QString()};
 }
 
 bool RuntimeContext::replyChannelsAvailable(const QList<SendTarget> &targets)
@@ -873,7 +874,7 @@ void RuntimeContext::onReplyCanFrame(const CanFrame &frame, const DataSource &so
     auto *link = qobject_cast<CanLink *>(m_hub->sourceLink(source));
     if (!link || link->isTransportWireFrame(frame))
         return;
-    auto wait = m_replyWaits.find({link, {}});
+    auto wait = m_replyWaits.find({link, source.endpoint});
     if (wait == m_replyWaits.end() || !wait->expectation.canMode || !wait->target.isCurrent() ||
         wait->match != CommandEncoder::ReplyMatch::Pending)
         return;
@@ -887,7 +888,9 @@ void RuntimeContext::onReplyCanFrame(const CanFrame &frame, const DataSource &so
     } else if (wait->sentCanId) {
         // A functional pairing may cover a range of IDs. Match it without expanding the range.
         const auto pairMatch = link->matchesIsoTpReplyId(*wait->sentCanId, id);
-        const bool loopbackEcho = link->settings().adapter == CanAdapter::Virtual && id == *wait->sentCanId;
+        const auto channel = link->settings().channel.trimmed();
+        const bool loopbackEcho = link->settings().adapter == CanAdapter::Virtual && id == *wait->sentCanId &&
+                                  (channel.isEmpty() || channel.compare(QLatin1String("loopback"), Qt::CaseInsensitive) == 0);
         if (!pairMatch.value_or(!loopbackEcho))
             return;
     }

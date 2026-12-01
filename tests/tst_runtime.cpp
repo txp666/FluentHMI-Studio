@@ -6952,6 +6952,211 @@ class TestRuntime : public QObject
         QCOMPARE(btnManual->propertyValue(QStringLiteral("mbBit")).toInt(), 3);
     }
 
+    void canMultiChannelRoutesBindingsCommandsAndUds()
+    {
+        const auto widget = [](const char *id, const char *type, QJsonObject props, QJsonObject binding = {}) {
+            return QJsonObject{{"id", id}, {"type", type}, {"properties", props}, {"binding", binding}};
+        };
+        const auto binding = [](const char *endpoint) {
+            return QJsonObject{{"parseMode", ParseMode::CanSignal}, {"sourceCardId", "can"},
+                               {"sourceEndpoint", endpoint}, {"canId", "100"}, {"canStartBit", 0}, {"canBitLength", 8}};
+        };
+        const QJsonObject read{{"text", "Read VIN"}, {"commandMode", "CAN"}, {"commandTargetId", "can"},
+                               {"commandEndpoint", "CAN0"}, {"canId", "7E0"}, {"command", "22 F1 90"},
+                               {"waitForReply", true}, {"replyTimeoutMs", 3000}, {"replySuccess", "62 F1 90"},
+                               {"replySuccessText", "VIN received"}};
+        Project project;
+        project.widgets = {
+            widget("can", "CanConfigCard", {{"defaultAdapter", CanAdapter::Virtual}, {"canIsoTpPairs", "7E0:7E8"},
+                {"canChannels", QJsonArray{
+                    QJsonObject{{"id", "CAN0"}, {"channel", "vcan0"}, {"name", "Powertrain"}, {"canTransport", "ISO-TP"}},
+                    QJsonObject{{"id", "CAN1"}, {"channel", "vcan1"}, {"canTransport", "ISO-TP"}}}}}),
+            widget("a", "NumericDisplay", {}, binding("CAN0")),
+            widget("b", "NumericDisplay", {}, binding("CAN1")),
+            widget("all", "CanMonitor", {{"sourceCardId", "can"}, {"displayMode", "滚动日志"}}),
+            widget("first", "CanMonitor", {{"sourceCardId", "can"}, {"sourceEndpoint", "CAN0"}, {"displayMode", "滚动日志"}}),
+            widget("read", "PushButton", read)};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "second"}, {"binding", binding("CAN1")}}}}};
+        QString error;
+        QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+        CanSettings ecu;
+        ecu.adapter = CanAdapter::Virtual;
+        ecu.transport = CanTransportMode::IsoTp;
+        ecu.isoTpPairs = QStringLiteral("7E0:7E8");
+        ecu.isoTpRole = IsoTpRole::Ecu;
+        ecu.channel = QStringLiteral("vcan0");
+        CanLink peer0, peer1;
+        QVERIFY2(peer0.open(ecu, {}, {}, {}, &error), qPrintable(error));
+        ecu.channel = QStringLiteral("vcan1");
+        QVERIFY2(peer1.open(ecu, {}, {}, {}, &error), qPrintable(error));
+
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        auto *context = surface.context();
+        const auto widgets = surface.widgets();
+        auto *card = qobject_cast<CanConfigCardWidget *>(widgets.at(0));
+        QVERIFY(card);
+        auto *connectAll = buttonFor(card, QStringLiteral("全部连接"));
+        QVERIFY(connectAll);
+        connectAll->click();
+        const DataRoute route0{"can", "CAN0"}, route1{"can", "CAN1"};
+        const auto canLinks = [&] { return context->hub()->connectedCanLinks({"can", {}}); };
+        QTRY_COMPARE(canLinks().size(), 2);
+        QVERIFY(labelShown(card, QStringLiteral("已连接 2/2")));
+        QCOMPARE(connectAll->text(), QStringLiteral("全部断开"));
+        auto *can0 = context->hub()->connectedCanLinks(route0).value(0);
+        auto *can1 = context->hub()->connectedCanLinks(route1).value(0);
+        QVERIFY(can0 && can1 && can0 != can1);
+        QCOMPARE(can0->settings().channel, QStringLiteral("vcan0"));
+        QCOMPARE(can1->settings().channel, QStringLiteral("vcan1"));
+        QCOMPARE(can0->settings().effectiveTpIntervalMs(), 0);
+        QVERIFY(!can0->hasPeerStreams());
+
+        const auto raw = [](quint32 id, const QByteArray &data) { return CanFrame{id, false, false, false, false, false, data}; };
+        auto *a = widgets.at(1)->findChild<QLabel *>("numericDisplayValue");
+        auto *b = widgets.at(2)->findChild<QLabel *>("numericDisplayValue");
+        auto *viewAll = widgets.at(3)->findChild<QTableView *>("canMessages");
+        auto *view0 = widgets.at(4)->findChild<QTableView *>("canMessages");
+        QVERIFY(a && b && viewAll && view0);
+        QVERIFY2(peer0.sendFrame(raw(0x100, QByteArray(1, 17)), &error), qPrintable(error));
+        QVERIFY2(peer1.sendFrame(raw(0x100, QByteArray(1, 38)), &error), qPrintable(error));
+        QTRY_COMPARE(a->text().toDouble(), 17.0);
+        QTRY_COMPARE(b->text().toDouble(), 38.0);
+        QCOMPARE(context->projectData()->sample("second").source.endpoint, QStringLiteral("CAN1"));
+        const auto *model = viewAll->model();
+        QTRY_COMPARE(model->rowCount(), 2);
+        const QStringList connections{model->index(0, 10).data().toString(), model->index(1, 10).data().toString()};
+        QVERIFY(connections.contains(QStringLiteral("can · CAN0 / 虚拟 CAN vcan0")));
+        QVERIFY(connections.contains(QStringLiteral("can · CAN1 / 虚拟 CAN vcan1")));
+        QTRY_COMPARE(view0->model()->rowCount(), 1);
+        QCOMPARE(view0->model()->index(0, 10).data().toString(), QStringLiteral("can · CAN0 / 虚拟 CAN vcan0"));
+        QTemporaryDir directory;
+        auto *monitor = dynamic_cast<CanMonitorWidget *>(widgets.at(4));
+        const auto path = directory.filePath("can.csv");
+        QVERIFY(directory.isValid() && monitor);
+        QVERIFY2(monitor->saveCsv(path, &error), qPrintable(error));
+        QFile csv(path);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        QVERIFY(csv.readAll().contains(QStringLiteral("\"can\",\"CAN0 · 虚拟 CAN vcan0\"").toUtf8()));
+
+        const QJsonObject tx{{"commandMode", "CAN"}, {"commandTargetId", "can"}, {"canId", "100"},
+                             {"commandEndpoint", "CAN0"}};
+        auto noEndpoint = tx;
+        noEndpoint.remove("commandEndpoint");
+        QVERIFY(!context->send(CommandEncoder::encode(noEndpoint, QStringLiteral("AA"))));
+        QVERIFY(context->send(CommandEncoder::encode(tx, QStringLiteral("AA"))));
+        QTRY_COMPARE(peer0.receivedCount(), 1u);
+        QCOMPARE(peer1.receivedCount(), 0u);
+        QCOMPARE(can1->sentCount(), 0u);
+
+        QSignalSpy notices(context, &RuntimeContext::notificationRequested);
+        auto *readButton = widgets.at(5)->findChild<QPushButton *>();
+        QVERIFY(readButton);
+        readButton->click();
+        QTRY_COMPARE(peer0.receivedCount(), 2u);
+        QCOMPARE(peer1.receivedCount(), 0u);
+        const auto vin = raw(0x7E8, QByteArray::fromHex("62 F1 90") + QByteArrayLiteral("LSVAA4187N2123456"));
+        QSignalSpy wrongChannel(can1, &CanLink::frameDecoded);
+        QVERIFY2(peer1.sendFrame(vin, &error), qPrintable(error));
+        QTRY_COMPARE(wrongChannel.size(), 1);
+        QCOMPARE(wrongChannel.first().first().value<CanFrame>().data, vin.data);
+        QVERIFY(notices.isEmpty()); // CAN1 received the same UDS response while CAN0 still waits.
+        QVERIFY2(peer0.sendFrame(vin, &error), qPrintable(error));
+        QTRY_COMPARE(notices.size(), 1);
+        compareReplyNotice(notices, QStringLiteral("VIN received"), NotifyType::Success);
+
+        connectAll->click();
+        QTRY_VERIFY(!can0->isBusy() && !can1->isBusy());
+        QVERIFY(canLinks().isEmpty());
+        QVERIFY(labelShown(card, QStringLiteral("未连接")));
+    }
+
+    void canChannelManagerEditsAndConnectsSelectedChannels()
+    {
+        const QJsonArray channels{QJsonObject{{"id", "CAN0"}, {"name", "Drive"}, {"channel", "vcan0"}},
+                                  QJsonObject{{"id", "CAN1"}, {"channel", "vcan1"}}};
+        const QJsonObject props{{"defaultAdapter", CanAdapter::Virtual}, {"canChannels", channels}};
+        Project project;
+        project.widgets = {QJsonObject{{"id", "can"}, {"type", "CanConfigCard"}, {"properties", props}}};
+        PlayerWindow player(project);
+        player.resize(1140, 790);
+        player.show();
+        auto *card = qobject_cast<CanConfigCardWidget *>(player.surface()->widgets().first());
+        QVERIFY(card);
+        auto *manage = card->findChild<QPushButton *>("canManageChannels");
+        QVERIFY(manage && manage->isVisible());
+        manage->click();
+        QPointer dialog(player.findChild<AppDialog *>("canChannelsDialog"));
+        QVERIFY(dialog);
+        auto *table = dialog->findChild<QTableWidget *>("canChannelRows");
+        auto *connectSelected = dialog->findChild<QPushButton *>("canConnectSelected");
+        auto *disconnectSelected = dialog->findChild<QPushButton *>("canDisconnectSelected");
+        auto *connectAll = dialog->findChild<QPushButton *>("canConnectAll");
+        auto *edit = dialog->findChild<QPushButton *>("canEditChannel");
+        QVERIFY(table && connectSelected && disconnectSelected && connectAll && edit);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("CAN0 · Drive"));
+        table->setCurrentCell(0, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        connectSelected->click();
+        const auto connected = [&] { return player.surface()->context()->hub()->connectedCanLinks({"can", {}}); };
+        QTRY_COMPARE(connected().size(), 1);
+        QVERIFY(labelShown(card, QStringLiteral("已连接 1/2")));
+        QVERIFY(!edit->isEnabled());
+
+        table->setCurrentCell(1, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        QVERIFY(edit->isEnabled());
+        edit->click();
+        QPointer editor(player.findChild<AppDialog *>("canEditChannelDialog"));
+        QVERIFY(editor);
+        auto *bus = editor->findChild<FluentQt::EditableComboBox *>("canEditPhysicalChannel");
+        auto *rate = editor->findChild<FluentQt::ComboBox *>("canEditBitrate");
+        auto *fd = editor->findChild<FluentQt::ComboBox *>("canEditFd");
+        QVERIFY(bus && rate && fd);
+        bus->setCurrentIndex(bus->findData(QStringLiteral("vcan3")));
+        QVERIFY(selectValue(rate, QStringLiteral("250k")));
+        fd->setCurrentIndex(1);
+        editor->yesButton()->click();
+        QTRY_VERIFY(!editor);
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("vcan3 / 250k/2M FD"));
+        QCOMPARE(card->properties().value("canChannels").toArray(), channels);
+
+        connectAll->click();
+        QTRY_COMPARE(connected().size(), 2);
+        QCOMPARE(card->channelSettings(1).channel, QStringLiteral("vcan3"));
+        QCOMPARE(card->channelSettings(1).bitrate, 250000u);
+        QVERIFY(card->channelSettings(1).fd);
+        QVERIFY(disconnectSelected->isEnabled());
+        disconnectSelected->click();
+        QTRY_COMPARE(table->item(1, 2)->text(), QStringLiteral("未连接"));
+        QVERIFY(edit->isEnabled());
+        QCOMPARE(connected().size(), 1);
+        dialog->yesButton()->click();
+        QTRY_VERIFY(!dialog);
+        card->detach();
+        QCOMPARE(card->channels().at(1).channel, QStringLiteral("vcan1"));
+        QCOMPARE(connected().size(), 0);
+
+        // The legacy Virtual card can retain a hidden physical-channel value from hardware.
+        const auto fields = card->findChildren<FluentQt::EditableComboBox *>();
+        const auto physical = std::find_if(fields.cbegin(), fields.cend(), [](const FluentQt::EditableComboBox *field) {
+            return field->placeholderText() == QStringLiteral("选择或输入通道");
+        });
+        QVERIFY(physical != fields.cend());
+        (*physical)->setCurrentText(QStringLiteral("vcan2"));
+        card->setProperties({{"defaultAdapter", CanAdapter::Virtual}});
+        card->attach(player.surface()->context());
+        auto *single = card->findChild<CanLink *>();
+        auto *connectSingle = buttonFor(card, QStringLiteral("连接"));
+        QVERIFY(single && connectSingle);
+        connectSingle->click();
+        QTRY_VERIFY(single->isConnected());
+        QVERIFY(single->settings().channel.isEmpty());
+        QVERIFY(single->sendFrame(CanFrame{0x100, false, false, false, false, false, QByteArray(1, 1)}, nullptr));
+        QTRY_COMPARE(single->receivedCount(), 1u);
+        card->detach();
+    }
+
     void isoTpUdsDiagnosticsReachBindingsMonitorAndReplyWait()
     {
         const auto widget = [](const char *id, const char *type, const QJsonObject &props,

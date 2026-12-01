@@ -23,6 +23,12 @@ using namespace pcan;
 
 namespace {
 
+QRecursiveMutex &lifecycleMutex()
+{
+    static QRecursiveMutex mutex;
+    return mutex;
+}
+
 // PCAN-USB (classic, SJA1000-compatible): BTR0/BTR1 at a 16 MHz crystal, i.e. 8 MHz in the timing formula; the
 // PCAN_BAUD_* codes of PCANBasic.h are exactly that (PCAN_BAUD_500K = 0x001C, PCAN_BAUD_1M = 0x0014).
 constexpr quint32 kClassicClock = 8000000;
@@ -186,6 +192,7 @@ QList<CanChannel> PcanBackend::channels(QString *error)
 
 bool PcanBackend::open(const CanSettings &settings, QString *error)
 {
+    QMutexLocker lock(&lifecycleMutex());
     close();
     const auto fail = [error](const QString &message) {
         if (error) {
@@ -308,6 +315,7 @@ bool PcanBackend::open(const CanSettings &settings, QString *error)
 
 void PcanBackend::close()
 {
+    QMutexLocker lock(&lifecycleMutex());
     stopWorker();
     if (m_open) {
         api().uninitialize(m_handle);

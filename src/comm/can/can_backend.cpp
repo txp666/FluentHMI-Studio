@@ -10,28 +10,75 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtCore/QHash>
+#include <QtCore/QMutex>
 #include <QtCore/QPointer>
+
+#include <atomic>
 
 namespace fhmi {
 namespace {
 
-class LoopbackCanBackend final : public CanBackend
+class VirtualCanBackend;
+
+struct VirtualCanBus
+{
+    QMutex mutex;
+    // Keep the open generation with each peer so a frame cannot cross a close/reopen.
+    QHash<QString, QHash<VirtualCanBackend *, quint64>> peers;
+};
+
+VirtualCanBus &virtualBuses()
+{
+    static VirtualCanBus buses;
+    return buses;
+}
+
+class VirtualCanBackend final : public CanBackend
 {
   public:
-    bool open(const CanSettings &, QString *) override
+    ~VirtualCanBackend() override { close(); }
+
+    bool open(const CanSettings &settings, QString *) override
     {
+        close();
+        m_busName = settings.channel.trimmed().toCaseFolded();
+        if (m_busName == QLatin1String("loopback"))
+            m_busName.clear();
         m_open = true;
+        if (!m_busName.isEmpty()) {
+            auto &buses = virtualBuses();
+            QMutexLocker lock(&buses.mutex);
+            buses.peers[m_busName].insert(this, ++m_busGeneration);
+        }
         return true;
     }
-    void close() override { m_open = false; }
-    bool isOpen() const override { return m_open; }
+
+    void close() override
+    {
+        m_open = false;
+        if (!m_busName.isEmpty()) {
+            auto &buses = virtualBuses();
+            QMutexLocker lock(&buses.mutex);
+            auto bus = buses.peers.find(m_busName);
+            if (bus != buses.peers.end()) {
+                bus->remove(this);
+                if (bus->isEmpty())
+                    buses.peers.erase(bus);
+            }
+            m_busName.clear();
+        }
+    }
+
+    bool isOpen() const override { return m_open.load(); }
     QString description() const override
     {
-        return QCoreApplication::translate("fhmi", "虚拟 CAN 回环");
+        return m_busName.isEmpty() ? QCoreApplication::translate("fhmi", "虚拟 CAN 回环")
+                                   : QCoreApplication::translate("fhmi", "虚拟 CAN %1").arg(m_busName);
     }
     bool send(const CanFrame &frame, QString *error) override
     {
-        if (!m_open) {
+        if (!m_open.load()) {
             if (error)
                 *error = QCoreApplication::translate("fhmi", "CAN 未连接");
             return false;
@@ -42,55 +89,50 @@ class LoopbackCanBackend final : public CanBackend
         CanFrame received = sent;
         received.submissionId = 0;
         received.tpWireToken = 0;
-        const QPointer<LoopbackCanBackend> alive(this);
+        const QPointer<VirtualCanBackend> alive(this);
+        const bool loopback = m_busName.isEmpty();
+        const auto busGeneration = m_busGeneration.load();
         emit framesSent({sent});
-        if (alive && m_open)
+        if (!alive || !m_open.load())
+            return true;
+        if (loopback) {
             emit framesReceived({received});
+        } else if (!m_busName.isEmpty() && busGeneration == m_busGeneration.load()) {
+            postToPeers(received);
+        }
         return true;
     }
 
   private:
-    bool m_open = false;
+    void postToPeers(const CanFrame &frame)
+    {
+        auto &buses = virtualBuses();
+        QMutexLocker lock(&buses.mutex);
+        const auto bus = buses.peers.constFind(m_busName);
+        if (bus == buses.peers.cend())
+            return;
+        // A peer unregisters under this lock before destruction. The queued call runs on
+        // its owning thread and is discarded by Qt if that receiver is destroyed.
+        for (auto it = bus->cbegin(); it != bus->cend(); ++it) {
+            auto *peer = it.key();
+            if (peer == this)
+                continue;
+            QMetaObject::invokeMethod(peer, [peer, frame, generation = it.value()] {
+                if (peer->isOpen() && peer->m_busGeneration.load() == generation &&
+                    !peer->transmitState()->stopping)
+                    emit peer->framesReceived({frame});
+            }, Qt::QueuedConnection);
+        }
+    }
+
+    QString m_busName;
+    std::atomic<quint64> m_busGeneration{0};
+    std::atomic<bool> m_open{false};
 };
 
 } // namespace
 
 namespace CanAdapter {
-
-CanAdapterCaps caps(const QString &adapter, const QString &zlgModel)
-{
-    CanAdapterCaps caps;
-    if (adapter == Pcan) {
-        caps.autoRecover = true;
-#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
-        caps.supported = false;
-#endif
-        return caps;
-    }
-    if (adapter == Zlg) {
-        return ZlgBackend::caps(zlgModel);
-    }
-    if (adapter == SocketCan || adapter == Virtual) {
-        const bool systemChannel = adapter == SocketCan;
-        caps.channelList = systemChannel;
-        caps.autoRecover = systemChannel;
-#ifndef Q_OS_LINUX
-        caps.supported = !systemChannel;
-#endif
-        caps.bitrate = false;
-        caps.samplePoint = false;
-        caps.dataSamplePoint = false;
-        caps.listenOnly = false;
-        caps.customTiming = false;
-        return caps;
-    }
-    // slcan: S0–S8 only.
-    caps.samplePoint = false;
-    caps.fd = false;
-    caps.dataSamplePoint = false;
-    caps.customTiming = false;
-    return caps;
-}
 
 TimingOverrides timingOverrides(const QString &adapter, const QString &customTiming)
 {
@@ -119,17 +161,6 @@ QList<CanChannel> channels(const QString &adapter, QString *error)
         return SlcanBackend::channels();
     }
     return {};
-}
-
-QString bitrateText(quint32 bitrate)
-{
-    if (bitrate >= 1000000 && bitrate % 100000 == 0) {
-        return QString::number(bitrate / 1e6) + QLatin1Char('M');
-    }
-    if (bitrate >= 1000) {
-        return QString::number(bitrate / 1e3) + QLatin1Char('k');
-    }
-    return QString::number(bitrate);
 }
 
 QString socketCanCommand(const QString &interfaceName, const CanSettings &settings)
@@ -188,7 +219,7 @@ std::unique_ptr<CanBackend> CanBackend::create(const QString &adapter, QString *
         return std::make_unique<SlcanBackend>();
     }
     if (adapter == CanAdapter::Virtual)
-        return std::make_unique<LoopbackCanBackend>();
+        return std::make_unique<VirtualCanBackend>();
     return unsupported(QCoreApplication::translate("fhmi", "未知的 CAN 适配器: %1").arg(adapter));
 }
 

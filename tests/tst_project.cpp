@@ -21,6 +21,107 @@ class TestProject : public QObject
 
   private slots:
 
+    void canChannelsRequireUidp14AndResolveEndpoints()
+    {
+        const auto card = [](const QJsonArray &channels) {
+            return QJsonObject{{"type", "CanConfigCard"}, {"id", "can"},
+                               {"properties", QJsonObject{{"canChannels", channels}}}};
+        };
+        const QJsonArray dual{QJsonObject{{"id", "can0"}}, QJsonObject{{"id", "CAN1"}}};
+        Project project;
+        project.widgets = {card({})};
+        QVERIFY(project.toJson().value("version").toString() != u"1.4");
+        project.widgets = {card(dual)};
+        auto json = project.toJson();
+        QCOMPARE(json.value("version").toString(), QStringLiteral("1.4"));
+        QString error;
+        QVERIFY2(Project::validate(json, &error), qPrintable(error));
+        json.insert("version", "1.3");
+        QVERIFY(!Project::validate(json, &error));
+        QVERIFY(error.contains("UIDP 1.4"));
+
+        const auto resolve = [&](RoutePurpose purpose, const QString &endpoint = {}, const QString &connection = "can") {
+            return resolveProjectRoute(project.widgets, project.parserType(), RouteTransport::Can,
+                                       {connection, endpoint}, purpose, &error);
+        };
+        for (auto purpose : {RoutePurpose::Binding, RoutePurpose::DataPoint, RoutePurpose::Send}) {
+            QVERIFY(!resolve(purpose));
+            QVERIFY(error.contains(QStringLiteral("请选择子通道")));
+            const auto chosen = resolve(purpose, QStringLiteral("CAN1"));
+            QVERIFY(chosen);
+            QCOMPARE(chosen->endpoint, QStringLiteral("CAN1"));
+        }
+        QVERIFY(!resolve(RoutePurpose::Send, {}, {})); // Auto-selection finds the card, with two endpoints.
+        const auto observe = resolve(RoutePurpose::Observe);
+        QVERIFY(observe && observe->endpoint.isEmpty());
+        QVERIFY(!resolve(RoutePurpose::Observe, QStringLiteral("CAN9")));
+        QVERIFY(error.contains("CAN9"));
+        project.widgets = {card({QJsonObject{{"id", "CAN3"}}})};
+        const auto automatic = resolve(RoutePurpose::Send);
+        QVERIFY(automatic);
+        QCOMPARE(automatic->endpoint, QStringLiteral("CAN3"));
+        QVERIFY(resolve(RoutePurpose::Observe)->endpoint.isEmpty());
+
+        project.widgets = {card({})};
+        QVERIFY(!resolve(RoutePurpose::Send, QStringLiteral("CAN0")));
+        QVERIFY(error.contains(QStringLiteral("未启用多通道")));
+        QVERIFY(resolve(RoutePurpose::Send));
+
+        project.widgets = {card({QJsonObject{{"id", "can0"}}, QJsonObject{{"id", "CAN0"}}})};
+        Project loaded;
+        QVERIFY(!Project::fromJson(project.toJson(), &loaded, &error));
+        QVERIFY(error.contains(QStringLiteral("重复的 CAN 子通道")));
+    }
+
+    void projectValidatesCanBindingCommandAndObserverEndpoints()
+    {
+        const QJsonObject card{{"type", "CanConfigCard"}, {"id", "can"},
+            {"properties", QJsonObject{{"canChannels", QJsonArray{QJsonObject(), QJsonObject()}}}}};
+        const auto widget = [](const char *type, const QJsonObject &properties, const QJsonObject &binding = {}) {
+            return QJsonObject{{"type", type}, {"id", "widget"}, {"properties", properties}, {"binding", binding}};
+        };
+        const auto observer = [&](const char *type, const QString &endpoint) {
+            return widget(type, {{"sourceCardId", "can"}, {"sourceEndpoint", endpoint}});
+        };
+        const auto pointBinding = [](const QString &endpoint) {
+            return QJsonObject{{"parseMode", ParseMode::CanSignal}, {"canId", "100"}, {"canStartBit", 0},
+                               {"canBitLength", 8}, {"sourceCardId", "can"}, {"sourceEndpoint", endpoint}};
+        };
+        Project project, loaded;
+        QString error;
+        for (const auto *type : {"CanMonitor", "LogBox", "DataRecvCard", "DataTable"}) {
+            for (const auto &endpoint : {QString(), QStringLiteral("CAN1")}) {
+                project.widgets = {card, observer(type, endpoint)};
+                QVERIFY2(Project::fromJson(project.toJson(), &loaded, &error), qPrintable(error));
+            }
+            project.widgets = {card, observer(type, QStringLiteral("CAN9"))};
+            QVERIFY(!Project::fromJson(project.toJson(), &loaded, &error));
+            QVERIFY(error.contains("CAN9"));
+        }
+        for (const auto &endpoint : {QString(), QStringLiteral("CAN1")}) {
+            const bool valid = !endpoint.isEmpty();
+            project.widgets = {card, widget("NumericDisplay", {}, pointBinding(endpoint))};
+            QCOMPARE(Project::validate(project.toJson(), &error), valid);
+            project.widgets = {card, widget("RealtimeChart", {{"_curve_0_parseMode", ParseMode::CanField},
+                {"_curve_0_key", "Speed"}, {"_curve_0_sourceCardId", "can"}, {"_curve_0_sourceEndpoint", endpoint}})};
+            QCOMPARE(Project::validate(project.toJson(), &error), valid);
+            project.widgets = {card, widget("PushButton", {{"commandMode", "CAN"}, {"command", "01"},
+                {"canId", "100"}, {"commandTargetId", "can"}, {"commandEndpoint", endpoint}})};
+            QCOMPARE(Project::validate(project.toJson(), &error), valid);
+            project.widgets = {card};
+            project.logic = {{"points", QJsonArray{QJsonObject{{"name", "reading"}, {"binding", pointBinding(endpoint)}}}}};
+            QCOMPARE(Project::validate(project.toJson(), &error), valid);
+            project.logic = {};
+        }
+        // The endpoint itself also requires 1.4 in a fragment referencing a card outside the document.
+        project.widgets = {observer("CanMonitor", QStringLiteral("CAN0"))};
+        auto json = project.toJson();
+        QCOMPARE(json.value("version").toString(), QStringLiteral("1.4"));
+        QVERIFY2(Project::fromJson(json, &loaded, &error, true), qPrintable(error));
+        json.insert("version", "1.3");
+        QVERIFY(!Project::fromJson(json, &loaded, &error, true));
+    }
+
     void canMultiFrameRequiresUidp14()
     {
         Project project;

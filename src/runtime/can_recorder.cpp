@@ -24,6 +24,10 @@ QString canCsvType(const CanFrame &frame)
            : frame.fd ? (frame.brs ? QStringLiteral("FD BRS") : QStringLiteral("FD"))
                       : QStringLiteral("Data");
 }
+QString canCsvChannel(const DataSource &source, const QString &channel)
+{
+    return source.endpoint.isEmpty() ? channel : source.endpoint + QStringLiteral(" · ") + channel;
+}
 QByteArray canCsvLine(QStringList fields)
 {
     for (QString &field : fields) {
@@ -59,7 +63,7 @@ class CaptureWriter : public QObject
                             QString::number(frame.data.size()),
                             frame.rtr ? QString() : QString::fromLatin1(frame.data.toHex(' ').toUpper()),
                             signalSet ? signalSet->messageName(id) : QString(), QString::number(frame.timestampMs),
-                            source.connectionId, channel});
+                            source.connectionId, canCsvChannel(source, channel)});
             if (m_file.write(line) != line.size()) {
                 fail(m_file.errorString());
                 return;

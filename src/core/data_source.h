@@ -9,7 +9,7 @@
 namespace fhmi {
 
 // Transport metadata stays outside the device's decoded fields. A stream is renewed on reconnect;
-// TCP clients, UDP senders and MQTT topics each have their own stream within a connection card.
+// TCP clients, UDP senders, MQTT topics and CAN sub-channels have their own streams within a connection card.
 struct DataSource
 {
     QString connectionId;
@@ -81,7 +81,8 @@ inline RouteTransport widgetReceiveTransport(QStringView widgetType)
 
 inline bool allowsRouteEndpoint(RouteTransport transport)
 {
-    return transport == RouteTransport::Any || transport == RouteTransport::Bytes || transport == RouteTransport::Modbus;
+    return transport == RouteTransport::Any || transport == RouteTransport::Bytes || transport == RouteTransport::Modbus ||
+           transport == RouteTransport::Can;
 }
 
 inline bool supportsRouteTransport(QStringView cardType, RouteTransport transport)
@@ -110,7 +111,7 @@ inline bool isConnectionCard(QStringView cardType)
 inline bool supportsRouteEndpoint(QStringView cardType)
 {
     return cardType == QLatin1String("TcpConfigCard") || cardType == QLatin1String("UdpConfigCard") ||
-           cardType == QLatin1String("MqttConfigCard");
+           cardType == QLatin1String("MqttConfigCard") || cardType == QLatin1String("CanConfigCard");
 }
 
 inline QString networkEndpoint(const QString &address, quint16 port)

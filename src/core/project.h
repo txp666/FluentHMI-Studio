@@ -86,7 +86,7 @@ QList<QPair<QString, QString>> routeConnections(const QJsonArray &widgets, const
                                               bool needsEndpoint = false,
                                               const QString &projectParser = QStringLiteral("line"));
 
-enum class RoutePurpose { Send, Binding, DataPoint };
+enum class RoutePurpose { Send, Binding, DataPoint, Observe };
 
 // Resolves a configured route. An empty automatic route can remain unresolved while drafting.
 std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QString &projectParser,

@@ -473,12 +473,6 @@ quint64 deviceKey(UINT type, int index)
     return (quint64(type) << 32) | quint32(index);
 }
 
-const Model *modelNamed(const QString &name)
-{
-    const QByteArray latin = name.toLatin1();
-    return findModel(latin.constData(), latin.size());
-}
-
 } // namespace
 
 ZlgBackend::~ZlgBackend()
@@ -488,35 +482,7 @@ ZlgBackend::~ZlgBackend()
 
 CanAdapterCaps ZlgBackend::caps(const QString &model)
 {
-    CanAdapterCaps caps;
-    caps.channelList = false; // no device listing: the model, device index and channel are chosen
-    const Model *found = modelNamed(model);
-    const Family family = found ? found->family : Family::CanFd;
-    caps.samplePoint = family == Family::Sja1000;
-    caps.dataSamplePoint = false;
-    caps.customTiming = found != nullptr;
-    caps.fd = family == Family::CanFd;
-    caps.autoRecover = true;
-    caps.termination = found && found->termination;
-    if (found) {
-        caps.channelCount = found->channels;
-        const auto options = [](const auto &rates) {
-            QStringList result;
-            for (quint32 rate : rates)
-                result.prepend(CanAdapter::bitrateText(rate));
-            return result;
-        };
-        if (caps.fd) {
-            caps.nominalBitrates = options(kFdArbitrationRates);
-            caps.dataBitrates = options(kFdDataRates);
-        } else {
-            caps.nominalBitrates = options(kClassicRates);
-        }
-    }
-#ifndef Q_OS_WIN
-    caps.supported = false;
-#endif
-    return caps;
+    return CanAdapter::caps(CanAdapter::Zlg, model);
 }
 
 bool ZlgBackend::open(const CanSettings &settings, QString *error)
@@ -539,7 +505,7 @@ bool ZlgBackend::open(const CanSettings &settings, QString *error)
         }
         return false;
     };
-    const Model *model = modelNamed(settings.zlgModel);
+    const Model *model = findModel(settings.zlgModel);
     if (!model) {
         return fail(tr("未知的 ZLG 型号: %1").arg(settings.zlgModel));
     }

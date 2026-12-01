@@ -2,6 +2,7 @@
 
 #include "comm/can/can_initial_state.h"
 #include "core/binding.h"
+#include "core/can_channels.h"
 #include "core/dbc.h"
 #include "core/project.h"
 #include "runtime/app_dialog.h"
@@ -65,9 +66,70 @@ std::shared_ptr<const CanDatabase> designerCanDatabase(const Project *project, c
     return it->database;
 }
 
+QList<CanSignalSource> designerCanSources(const QJsonArray &widgets, const DataRoute &route)
+{
+    QList<CanSignalSource> sources;
+    visitWidgets(widgets, [&](const QJsonObject &widget) {
+        const auto id = widget.value(QStringLiteral("id")).toString();
+        if (widget.value(QStringLiteral("type")).toString() != u"CanConfigCard" || !route.acceptsConnection(id))
+            return true;
+        const auto properties = widget.value(QStringLiteral("properties")).toObject();
+        const auto channels = configuredCanChannels(properties);
+        if (channels.isEmpty() && route.endpoint.isEmpty()) {
+            auto effective = properties;
+            effective.insert(QStringLiteral("canFd"), effectiveCanChannelFd(properties, {}));
+            sources.append(CanSignalSource{{id, {}}, effective, {}});
+        }
+        for (const auto &channel : channels) {
+            if (!route.endpoint.isEmpty() && channel.id != route.endpoint)
+                continue;
+            auto effective = properties;
+            effective.insert(QStringLiteral("dbcFile"), effectiveCanChannelDbc(properties, channel));
+            effective.insert(QStringLiteral("canFd"), effectiveCanChannelFd(properties, channel));
+            if (!channel.canTransport.isEmpty())
+                effective.insert(QStringLiteral("canTransport"), channel.canTransport);
+            sources.append(CanSignalSource{{id, channel.id}, effective, canChannelLabel(channel)});
+        }
+        return true;
+    });
+    return sources;
+}
+
 namespace {
 
 QString tr(const char *source) { return QCoreApplication::translate("fhmi", source); }
+
+QString channelBitFieldProblem(const QJsonObject &binding, const CanSignalSource &source, const CanSignalSet *definitions)
+{
+    if (source.route.endpoint.isEmpty())
+        return {};
+    const auto id = Can::parseId(binding.value(QStringLiteral("canId")).toString());
+    const auto signal = canBitField(binding);
+    if (!id || !signal)
+        return {};
+    const auto &props = source.properties;
+    const auto transport = props.value(QStringLiteral("canTransport")).toString();
+    const auto message = definitions ? definitions->target(Can::idText(*id)) : std::nullopt;
+    const bool fd = props.value(QStringLiteral("canFd")).toBool();
+    int maximum = fd ? 64 : 8;
+    bool multiFrame = false;
+    if (transport == CanTransportMode::IsoTp) {
+        const auto rules = IsoTp::Rules::parse(props.value(QStringLiteral("canIsoTpPairs")).toString(IsoTp::DefaultPairs));
+        multiFrame = rules && rules->managesFrame(*id);
+        if (multiFrame)
+            maximum = IsoTp::MaxPayloadBytes;
+    } else if (id->extended && (transport == CanTransportMode::J1939 || transport == CanTransportMode::Gb27930)) {
+        multiFrame = true;
+        maximum = J1939::MaxTpBytes;
+    }
+    if (message && !message->name.isEmpty()) {
+        if (!multiFrame && message->fd && !fd)
+            return tr("报文 %1 是 CAN FD 报文，请在 CAN 卡片上勾选 CAN FD 后重新连接").arg(message->name);
+        maximum = std::min(maximum, message->length);
+    }
+    return signal->bytesNeeded() > maximum
+        ? tr("%1 的信号位域超出 %2 字节的报文范围").arg(source.channelLabel).arg(maximum) : QString();
+}
 
 QString number(double value) { return QString::number(value, 'g', QLocale::FloatingPointShortest); }
 
@@ -353,39 +415,10 @@ class CanSignalForm final : public QWidget
     BitMapView *m_bits;
 };
 
-struct SignalCard
-{
-    QString id;
-    QString title;
-    QString dbcFile;
-    QString inlineText;
-    bool fd;
-};
-
-SignalCard signalCard(const QJsonObject &props, const QString &id = {})
-{
-    return {id, props.value(QStringLiteral("title")).toString(),
-            props.value(QStringLiteral("dbcFile")).toString(), props.value(QStringLiteral("canSignals")).toString(),
-            props.value(QStringLiteral("canFd")).toBool()};
-}
-
-QList<SignalCard> signalCards(const QJsonArray &widgets, const QString &onlyConnection = {})
-{
-    QList<SignalCard> cards;
-    visitWidgets(widgets, [&](const QJsonObject &widget) {
-        const auto id = widget.value(QStringLiteral("id")).toString();
-        if (widget.value(QStringLiteral("type")).toString() == QLatin1String("CanConfigCard") &&
-            (onlyConnection.isEmpty() || id == onlyConnection))
-            cards.append(signalCard(widget.value(QStringLiteral("properties")).toObject(), id));
-        return true;
-    });
-    return cards;
-}
-
 class CanSignalDialog : public AppDialog
 {
   public:
-    CanSignalDialog(const Project *project, QList<SignalCard> cards, const QString &connection, const QString &key,
+    CanSignalDialog(const Project *project, QList<CanSignalSource> cards, const DataRoute &route, const QString &key,
                     bool editing, QWidget *parent, int capacity = 0, bool framePick = false, const QString &title = {})
         : AppDialog(!title.isEmpty() ? title
                     : editing ? tr("CAN 信号编辑") : framePick ? tr("选择 CAN 报文") : tr("选择 CAN 信号"), parent),
@@ -401,13 +434,20 @@ class CanSignalDialog : public AppDialog
             m_connection = new FluentQt::ComboBox(widget());
             m_connection->setObjectName(QStringLiteral("canSignalConnection"));
             m_connection->setAccessibleName(tr("来源连接"));
+            int selected = -1;
             for (const auto &card : std::as_const(m_cards)) {
-                const auto label = card.title.isEmpty() || card.title == card.id ? card.id
-                                    : QStringLiteral("%1 · %2").arg(card.title, card.id);
-                m_connection->addItem(label, {}, card.id);
+                const auto title = card.properties.value(QStringLiteral("title")).toString();
+                const auto &connection = card.route.connectionId;
+                auto label = title.isEmpty() || title == connection ? connection
+                             : QStringLiteral("%1 · %2").arg(title, connection);
+                if (!card.channelLabel.isEmpty())
+                    label += QStringLiteral(" · ") + card.channelLabel;
+                if (selected < 0 && connection == route.connectionId &&
+                    (route.endpoint.isEmpty() || card.route.endpoint == route.endpoint))
+                    selected = m_connection->count();
+                m_connection->addItem(label, {}, connection);
             }
-            const int index = m_connection->findData(connection);
-            m_connection->setCurrentIndex(index < 0 ? 0 : index);
+            m_connection->setCurrentIndex(selected < 0 ? 0 : selected);
             m_connection->setEnabled(m_cards.size() > 1);
             filter->addWidget(new FluentQt::BodyLabel(tr("来源连接"), widget()));
             filter->addWidget(m_connection, 1);
@@ -569,11 +609,14 @@ class CanSignalDialog : public AppDialog
             return std::nullopt;
         if (m_framePick && m_connection && m_id->currentIndex() >= 0) {
             const auto id = currentId();
-            return CanSignalSelection{m_connection->currentData().toString(), Can::idText(id.id, id.extended),
-                                      m_id->currentText()};
+            const auto &route = m_cards.at(m_connection->currentIndex()).route;
+            return CanSignalSelection{route.connectionId, Can::idText(id.id, id.extended), m_id->currentText(),
+                                      route.endpoint};
         }
-        if (const auto *row = currentRow(); row && m_connection && m_connection->currentIndex() >= 0)
-            return CanSignalSelection{m_connection->currentData().toString(), row->key, row->signal.name};
+        if (const auto *row = currentRow(); row && m_connection && m_connection->currentIndex() >= 0) {
+            const auto &route = m_cards.at(m_connection->currentIndex()).route;
+            return CanSignalSelection{route.connectionId, row->key, row->signal.name, route.endpoint};
+        }
         return std::nullopt;
     }
     QList<CanSignalSelection> selectedSignals() const { return m_selected; }
@@ -604,10 +647,10 @@ class CanSignalDialog : public AppDialog
 
     void loadCard(const QString &key = {})
     {
-        const auto card = m_cards.value(m_connection ? m_connection->currentIndex() : 0);
+        const auto card = m_cards.value(m_connection ? m_connection->currentIndex() : 0).properties;
         m_dbcError.clear();
-        m_dbc = designerCanDatabase(m_project, card.dbcFile, &m_dbcError);
-        setInlineText(card.inlineText, {}, key);
+        m_dbc = designerCanDatabase(m_project, card.value(QStringLiteral("dbcFile")).toString(), &m_dbcError);
+        setInlineText(card.value(QStringLiteral("canSignals")).toString(), {}, key);
     }
 
     void setInlineText(const QString &text, std::optional<CanId> preferred = {}, const QString &key = {})
@@ -843,9 +886,9 @@ class CanSignalDialog : public AppDialog
 
     qsizetype selectedIndex(const QString &key) const
     {
-        const auto connection = m_connection->currentData().toString();
+        const auto &route = m_cards.at(m_connection->currentIndex()).route;
         const auto it = std::find_if(m_selected.cbegin(), m_selected.cend(), [&](const CanSignalSelection &entry) {
-            return entry.connectionId == connection && entry.key == key;
+            return entry.connectionId == route.connectionId && entry.endpoint == route.endpoint && entry.key == key;
         });
         return it == m_selected.cend() ? -1 : it - m_selected.cbegin();
     }
@@ -862,7 +905,8 @@ class CanSignalDialog : public AppDialog
                 item->setCheckState(Qt::Unchecked);
                 return;
             }
-            m_selected.append({m_connection->currentData().toString(), row.key, row.signal.name});
+            const auto &route = m_cards.at(m_connection->currentIndex()).route;
+            m_selected.append({route.connectionId, row.key, row.signal.name, route.endpoint});
         } else if (item->checkState() == Qt::Unchecked && index >= 0) {
             m_selected.removeAt(index);
         }
@@ -885,7 +929,7 @@ class CanSignalDialog : public AppDialog
     }
 
     const Project *m_project;
-    QList<SignalCard> m_cards;
+    QList<CanSignalSource> m_cards;
     bool m_editing;
     std::shared_ptr<const CanDatabase> m_dbc;
     std::optional<CanSignalSet> m_signalSet;
@@ -987,7 +1031,7 @@ void CanSignalDialog::editSignal(int index)
                               {QStringLiteral("canFactor"), signal.factor},
                               {QStringLiteral("canOffset"), signal.offset}};
     auto *form = new CanSignalForm(binding, editor.widget(), m_signalSet ? &*m_signalSet : nullptr,
-                                   m_cards.value(0).fd, &signal);
+                                   m_cards.value(0).properties.value(QStringLiteral("canFd")).toBool(), &signal);
     editor.viewLayout()->addWidget(form, 1);
     form->setSample(m_sampleText);
 
@@ -1028,16 +1072,36 @@ void CanSignalDialog::editSignal(int index)
 std::optional<CanSignalEdit> editCanSignals(const Project *project, const QJsonObject &properties, QWidget *parent,
                                            std::function<bool(const CanSignalEdit &, QWidget *)> approve)
 {
-    CanSignalDialog dialog(project, {signalCard(properties)}, {}, {}, true, parent);
+    CanSignalDialog dialog(project, {{{}, properties, {}}}, {}, {}, true, parent);
     dialog.reviewBeforeSave(std::move(approve));
     if (dialog.exec() == QDialog::Accepted)
         return dialog.edit();
     return std::nullopt;
 }
 
-std::optional<QJsonObject> editCanBitBinding(const Project *project, const QJsonObject &binding,
-                                            const QJsonObject &card, QWidget *parent)
+QString canSignalProblem(const Project *project, const QJsonArray &widgets, const QJsonObject &binding)
 {
+    if (const auto problem = canSignalProblem(binding); !problem.isEmpty())
+        return problem;
+    const DataRoute route{binding.value(QStringLiteral("sourceCardId")).toString(),
+                          binding.value(QStringLiteral("sourceEndpoint")).toString()};
+    const auto sources = designerCanSources(widgets, route);
+    if (sources.size() != 1 || sources.first().route.endpoint.isEmpty())
+        return {};
+
+    const auto &source = sources.first();
+    QString error;
+    const auto dbc = designerCanDatabase(project, source.properties.value(QStringLiteral("dbcFile")).toString(), &error);
+    if (!error.isEmpty())
+        return error;
+    const auto definitions = CanSignalSet::build(dbc, source.properties.value(QStringLiteral("canSignals")).toString(), &error);
+    return definitions ? channelBitFieldProblem(binding, source, &*definitions) : error;
+}
+
+std::optional<QJsonObject> editCanBitBinding(const Project *project, const QJsonObject &binding,
+                                            const CanSignalSource &source, QWidget *parent)
+{
+    const auto &card = source.properties;
     const auto dbc = designerCanDatabase(project, card.value(QStringLiteral("dbcFile")).toString());
     auto signalSet = CanSignalSet::build(dbc, card.value(QStringLiteral("canSignals")).toString());
     if (!signalSet)
@@ -1048,39 +1112,50 @@ std::optional<QJsonObject> editCanBitBinding(const Project *project, const QJson
     auto *form = new CanSignalForm(binding, dialog.widget(), signalSet ? &*signalSet : nullptr,
                                    card.isEmpty() || card.value(QStringLiteral("canFd")).toBool());
     dialog.viewLayout()->addWidget(form, 1);
+    auto *problem = new FluentQt::CaptionLabel(dialog.widget());
+    problem->setWordWrap(true);
+    problem->hide();
+    dialog.viewLayout()->addWidget(problem);
     std::optional<QJsonObject> result;
     dialog.setValidator([&] {
-        if (auto values = form->values())
-            result = std::move(values->binding);
-        return result.has_value();
+        auto values = form->values();
+        if (!values)
+            return false;
+        const auto error = channelBitFieldProblem(values->binding, source, signalSet ? &*signalSet : nullptr);
+        problem->setText(error);
+        problem->setVisible(!error.isEmpty());
+        if (!error.isEmpty())
+            return false;
+        result = std::move(values->binding);
+        return true;
     });
     return dialog.exec() == QDialog::Accepted ? result : std::nullopt;
 }
 
 std::optional<CanSignalSelection> chooseCanSignal(const Project *project, const QJsonArray &widgets,
-                                                  const QString &connection, const QString &key, QWidget *parent,
+                                                  const DataRoute &route, const QString &key, QWidget *parent,
                                                   bool onlyCurrentConnection)
 {
-    CanSignalDialog dialog(project, signalCards(widgets, onlyCurrentConnection ? connection : QString()),
-                           connection, key, false, parent);
+    CanSignalDialog dialog(project, designerCanSources(widgets, onlyCurrentConnection ? route : DataRoute{}),
+                           route, key, false, parent);
     if (dialog.exec() == QDialog::Accepted)
         return dialog.selection();
     return std::nullopt;
 }
 
 QList<CanSignalSelection> chooseCanSignals(const Project *project, const QJsonArray &widgets,
-                                           const QString &connection, int capacity, QWidget *parent)
+                                           const DataRoute &route, int capacity, QWidget *parent)
 {
-    CanSignalDialog dialog(project, signalCards(widgets), connection, {}, false, parent, capacity);
+    CanSignalDialog dialog(project, designerCanSources(widgets), route, {}, false, parent, capacity);
     return dialog.exec() == QDialog::Accepted ? dialog.selectedSignals() : QList<CanSignalSelection>{};
 }
 
 std::optional<CanSignalSelection> chooseCanMessage(const Project *project, const QJsonArray &widgets,
-                                                  const QString &connection, const QString &key, QWidget *parent,
+                                                  const DataRoute &route, const QString &key, QWidget *parent,
                                                   bool onlyCurrentConnection)
 {
-    CanSignalDialog dialog(project, signalCards(widgets, onlyCurrentConnection ? connection : QString()),
-                           connection, key, false, parent, 0, true);
+    CanSignalDialog dialog(project, designerCanSources(widgets, onlyCurrentConnection ? route : DataRoute{}),
+                           route, key, false, parent, 0, true);
     return dialog.exec() == QDialog::Accepted ? dialog.selection() : std::nullopt;
 }
 
@@ -1170,7 +1245,8 @@ std::optional<QString> editCanInitialMapping(const Project *project, const QJson
     }
     const auto pick = [&](bool wholeFrame, int column, const QString &key = {}) -> std::optional<CanSignalSelection> {
         const QString title = table->horizontalHeaderItem(column)->text();
-        CanSignalDialog picker(project, signalCards({card}, id), id, key, false, &dialog, 0, wholeFrame, title);
+        CanSignalDialog picker(project, designerCanSources({card}, {id, {}}), {id, {}}, key, false, &dialog,
+                               0, wholeFrame, title);
         return picker.exec() == QDialog::Accepted ? picker.selection() : std::nullopt;
     };
     const auto append = [&](bool wholeFrame) {
@@ -1224,7 +1300,8 @@ std::optional<QString> editCanReceiveFilter(const Project *project, const QJsonO
              .split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts))
         addPair(table, row.section(u'-', 0, 0), row.section(u'-', 1));
     QObject::connect(pick, &QPushButton::clicked, &dialog, [&] {
-        if (const auto frame = chooseCanMessage(project, {card}, card.value(QStringLiteral("id")).toString(), {}, &dialog, true))
+        if (const auto frame = chooseCanMessage(project, {card}, {card.value(QStringLiteral("id")).toString(), {}},
+                                                {}, &dialog, true))
             addPair(table, frame->key, {});
     });
     QObject::connect(add, &QPushButton::clicked, &dialog, [table] {

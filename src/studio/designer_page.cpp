@@ -354,6 +354,20 @@ QString rebasedPath(const QString &path, const QDir &from, const QDir &to)
     return path.isEmpty() || !QDir::isRelativePath(path) ? path : to.relativeFilePath(from.absoluteFilePath(path));
 }
 
+QJsonArray rebasedChannelDbcs(QJsonArray channels, const QDir &from, const QDir &to)
+{
+    const auto key = QStringLiteral("dbcFile");
+    for (qsizetype row = 0; row < channels.size(); ++row) {
+        auto channel = channels.at(row).toObject();
+        const auto path = channel.value(key).toString();
+        if (!path.isEmpty() && QDir::isRelativePath(path)) {
+            channel.insert(key, rebasedPath(path, from, to));
+            channels[row] = channel;
+        }
+    }
+    return channels;
+}
+
 QJsonArray rebasedAssets(QJsonArray widgets, const QDir &from, const QDir &to)
 {
     for (qsizetype i = 0; i < widgets.size(); ++i) {
@@ -365,10 +379,17 @@ QJsonArray rebasedAssets(QJsonArray widgets, const QDir &from, const QDir &to)
             props.insert(QStringLiteral("imagePath"),
                          rebasedPath(props.value(QStringLiteral("imagePath")).toString(), from, to));
             changed = true;
-        } else if (type == QLatin1String("CanConfigCard") && props.contains(QStringLiteral("dbcFile"))) {
-            props.insert(QStringLiteral("dbcFile"),
-                         rebasedPath(props.value(QStringLiteral("dbcFile")).toString(), from, to));
-            changed = true;
+        } else if (type == u"CanConfigCard") {
+            if (props.contains(QStringLiteral("dbcFile"))) {
+                props.insert(QStringLiteral("dbcFile"),
+                             rebasedPath(props.value(QStringLiteral("dbcFile")).toString(), from, to));
+                changed = true;
+            }
+            const auto channels = props.value(QStringLiteral("canChannels")).toArray();
+            if (!channels.isEmpty()) {
+                props.insert(QStringLiteral("canChannels"), rebasedChannelDbcs(channels, from, to));
+                changed = true;
+            }
         }
         if (changed) {
             widget.insert(QStringLiteral("properties"), props);
@@ -1171,6 +1192,10 @@ bool DesignerPage::saveTo(const QString &path)
                 rebase(QStringLiteral("imagePath"));
             } else if (item->typeName() == QLatin1String("CanConfigCard")) {
                 rebase(QStringLiteral("dbcFile"));
+                const auto channels = item->propertyValue(QStringLiteral("canChannels")).toArray();
+                const auto rebased = rebasedChannelDbcs(channels, oldBase, newBase);
+                if (rebased != channels)
+                    item->setPropertyValue(QStringLiteral("canChannels"), rebased);
             }
         }
     }
