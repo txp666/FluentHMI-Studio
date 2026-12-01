@@ -254,6 +254,7 @@ bool usesV14Features(const QJsonArray &widgets)
         const auto type = widget.value(QStringLiteral("type")).toString();
         return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
                props.value(QStringLiteral("enumTable")).toString().isEmpty() &&
+               !props.value(QStringLiteral("waitForReply")).toBool() &&
                !(type == u"LEDIndicator" && usesMultiStateLed(props)) &&
                !(type == u"TcpConfigCard" && !props.value(QStringLiteral("tcpTargets")).toArray().isEmpty());
     });

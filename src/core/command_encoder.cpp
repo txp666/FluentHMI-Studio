@@ -60,6 +60,77 @@ bool supportsPeriodicInputs(const QJsonObject &props)
     return std::any_of(ids.cbegin(), ids.cend(), [](const QString &id) { return !id.isEmpty(); });
 }
 
+bool supportsReplyWait(QStringView value)
+{
+    const auto mode = commandMode(value);
+    return mode == Mode::Text || mode == Mode::Json || mode == Mode::Hex;
+}
+
+bool supportsReplyWait(const QJsonObject &props)
+{
+    return supportsReplyWait(props.value(QStringLiteral("commandMode")).toString()) && periodicSendInterval(props) == 0;
+}
+
+bool waitsForReply(const QJsonObject &props)
+{
+    return supportsReplyWait(props) && props.value(QStringLiteral("waitForReply")).toBool();
+}
+
+ReplyMatch ReplyExpectation::match(const QByteArray &buffer, const QString &encoding) const
+{
+    if (buffer.isEmpty())
+        return ReplyMatch::Pending;
+    if (hexMode) {
+        if (!failureBytes.isEmpty() && buffer.contains(failureBytes))
+            return ReplyMatch::Failure;
+        if (successBytes.isEmpty() ? failureBytes.isEmpty() : buffer.contains(successBytes))
+            return ReplyMatch::Success;
+    } else {
+        const QString text = LineParser::decode(buffer, encoding);
+        if (!failurePattern.isEmpty() && text.contains(failurePattern))
+            return ReplyMatch::Failure;
+        if (successPattern.isEmpty() ? failurePattern.isEmpty() : text.contains(successPattern))
+            return ReplyMatch::Success;
+    }
+    return ReplyMatch::Pending;
+}
+
+std::optional<ReplyExpectation> replyExpectation(const QJsonObject &props, QString *error)
+{
+    const auto tr = [](const char *source) { return QCoreApplication::translate("fhmi", source); };
+    ReplyExpectation reply;
+    reply.timeoutMs = int(std::clamp(props.value(QStringLiteral("replyTimeoutMs")).toDouble(1000), 10.0, 60000.0));
+    reply.hexMode = commandMode(props.value(QStringLiteral("commandMode")).toString()) == Mode::Hex;
+    const QString success = props.value(QStringLiteral("replySuccess")).toString();
+    const QString failure = props.value(QStringLiteral("replyFailure")).toString();
+    if (reply.hexMode) {
+        const auto successBytes = parseHex(success);
+        if (!successBytes || (successBytes->isEmpty() && !success.trimmed().isEmpty())) {
+            if (error)
+                *error = tr("成功条件不是有效的 HEX 字节");
+            return std::nullopt;
+        }
+        const auto failureBytes = parseHex(failure);
+        if (!failureBytes || (failureBytes->isEmpty() && !failure.trimmed().isEmpty())) {
+            if (error)
+                *error = tr("失败条件不是有效的 HEX 字节");
+            return std::nullopt;
+        }
+        reply.successBytes = *successBytes;
+        reply.failureBytes = *failureBytes;
+    } else {
+        reply.successPattern = success;
+        reply.failurePattern = failure;
+    }
+    reply.successText = props.value(QStringLiteral("replySuccessText")).toString().trimmed();
+    reply.failureText = props.value(QStringLiteral("replyFailureText")).toString().trimmed();
+    if (reply.successText.isEmpty())
+        reply.successText = tr("设置成功");
+    if (reply.failureText.isEmpty())
+        reply.failureText = tr("设置失败");
+    return reply;
+}
+
 QString modbusValueText(const ModbusRequest &request)
 {
     if (request.writesBit()) {

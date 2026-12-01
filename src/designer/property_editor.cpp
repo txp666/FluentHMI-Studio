@@ -213,6 +213,10 @@ const QSet<QString> &modeFields()
     return fields;
 }
 
+const QStringList replyFields{QStringLiteral("waitForReply"), QStringLiteral("replyTimeoutMs"),
+                              QStringLiteral("replySuccess"), QStringLiteral("replyFailure"),
+                              QStringLiteral("replySuccessText"), QStringLiteral("replyFailureText")};
+
 // What the project's CAN cards decode with, for completions: the signal keys a binding can use and the message
 // names a CAN command can name. Each card's DBC is read again only when the file changed.
 struct CanNames
@@ -2553,6 +2557,7 @@ void PropertyEditor::buildItemProperties()
                                      QStringLiteral("confirmBeforeSend"), QStringLiteral("showSendConfirmationDetails")};
     QList<const PropDef *> general;
     QList<const PropDef *> send;
+    QList<const PropDef *> notifications;
     QList<const PropDef *> receive;
     for (const QString &name : firstSendFields) {
         if (const auto *def = meta.prop(name))
@@ -2564,16 +2569,17 @@ void PropertyEditor::buildItemProperties()
         QStringLiteral("offFeedbackValue"), QStringLiteral("currentCurve"), QStringLiteral("curveCount")};
     for (const PropDef &def : meta.properties) {
         const QString &name = def.name;
-        if (firstSendFields.contains(name))
+        if (firstSendFields.contains(name) || replyFields.contains(name))
             continue;
         if (timing && (name == QLatin1String("currentCurve") || name == QLatin1String("curveCount") ||
                        curveFields().contains(name)) && !timingChannels)
             continue;
         if (timingChannels && name == QLatin1String("value"))
             continue;
-        if ((hasCommands && (modeFields().contains(name) || name == QLatin1String("commandInputs") ||
-                             name == QLatin1String("commands") ||
-                             name.startsWith(QLatin1String("notify")))) || name.startsWith(QLatin1String("canTxInitial"))) {
+        if (hasCommands && name.startsWith(QLatin1String("notify"))) {
+            notifications.append(&def);
+        } else if ((hasCommands && (modeFields().contains(name) || name == QLatin1String("commandInputs") ||
+                                    name == QLatin1String("commands"))) || name.startsWith(QLatin1String("canTxInitial"))) {
             send.append(&def);
         } else if (feedbackFields.contains(name) || curveFields().contains(name)) {
             receive.append(&def);
@@ -2581,6 +2587,11 @@ void PropertyEditor::buildItemProperties()
             general.append(&def);
         }
     }
+    for (const QString &name : replyFields) {
+        if (const auto *def = meta.prop(name))
+            send.append(def);
+    }
+    send += notifications;
     if (!general.isEmpty()) {
         auto *form = addSection(tr("常规"));
         addItemProperties(form, general);
@@ -3909,6 +3920,16 @@ void PropertyEditor::updateVisibility()
         if (auto *box = static_cast<ConnectionSourceEdit *>(m_rows.value(QStringLiteral("commandTargetId")).second))
             box->setSources(m_project, m_scene, CommandEncoder::sendRouteFilter(props, meta.typeName), target);
         const bool sends = widgetSendsCommands(meta.typeName, props);
+        const bool canWaitReply = sends && CommandEncoder::supportsReplyWait(props);
+        const bool waitsReply = canWaitReply && m_item->propertyValue(QStringLiteral("waitForReply")).toBool();
+        for (const QString &field : replyFields)
+            setRowVisible(field, field == QLatin1String("waitForReply") ? canWaitReply : waitsReply);
+        const bool hexReply = mode == QLatin1String("HEX");
+        if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(QStringLiteral("replySuccess")).second))
+            edit->setPlaceholderText(hexReply ? tr("如 AA 55 00，留空则收到任意回复即成功")
+                                              : tr("如 OK，留空则收到任意回复即成功"));
+        if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(QStringLiteral("replyFailure")).second))
+            edit->setPlaceholderText(hexReply ? tr("如 AA 55 FF，留空则不判定失败") : tr("如 ERR，留空则不判定失败"));
         setRowVisible(QStringLiteral("canWriteSignal"), sends && mode == u"CAN");
         const bool linked = sends && !writePoint.isEmpty();
         const auto widgets = m_project && (linked || (sends && !pointKey.isEmpty() && m_rows.contains(QStringLiteral("writeDevicePoint"))))

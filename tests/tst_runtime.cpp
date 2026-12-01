@@ -154,10 +154,16 @@ class FakeLink : public Link
     void inject(const QByteArray &bytes) { deliver(defaultParser(), bytes); }
     QList<QByteArray> sent;
     bool busy = false;
+    QByteArray replyOnWrite;
+    bool rejectWrite = false;
 
   protected:
     qint64 writeBytes(const QByteArray &bytes) override
     {
+        if (!replyOnWrite.isEmpty())
+            inject(replyOnWrite);
+        if (rejectWrite)
+            return -1;
         sent.append(bytes);
         return bytes.size();
     }
@@ -352,6 +358,20 @@ bool labelShown(QWidget *root, const QString &text)
         }
     }
     return false;
+}
+
+QJsonObject replyButtonProperties(const QString &target = QStringLiteral("device"))
+{
+    return {{"command", "+++"}, {"commandNewline", "\\r\\n"}, {"commandTargetId", target},
+            {"waitForReply", true}, {"replyTimeoutMs", 50}, {"replySuccess", "OK"}, {"replyFailure", "ERR"}};
+}
+
+void compareReplyNotice(const QSignalSpy &notices, const QString &content, const QString &type)
+{
+    QCOMPARE(notices.size(), 1);
+    QCOMPARE(notices.first().at(0).toString(), QStringLiteral("提示"));
+    QCOMPARE(notices.first().at(1).toString(), content);
+    QCOMPARE(notices.first().at(2).toString(), type);
 }
 
 bool addExistingCommandInput(AppDialog *dialog, const QString &id)
@@ -2937,6 +2957,593 @@ class TestRuntime : public QObject
         QTRY_VERIFY(dialog.isNull());
         QCOMPARE(replacement.sent, QList<QByteArray>{QByteArray("ON")});
         QVERIFY(toggle->isChecked());
+    }
+
+    void commandReplyNotifications_data()
+    {
+        QTest::addColumn<QJsonObject>("settings");
+        QTest::addColumn<QList<QByteArray>>("chunks");
+        QTest::addColumn<QByteArray>("frame");
+        QTest::addColumn<QString>("message");
+        QTest::addColumn<QString>("type");
+        const QByteArray text("+++\r\n");
+        const QString success = QStringLiteral("设置成功");
+        const QString failure = QStringLiteral("设置失败");
+        const QString timeout = QStringLiteral("设备无响应");
+        const QJsonObject any{{"replySuccess", ""}, {"replyFailure", ""}};
+        const QJsonObject hex{{"commandMode", "HEX"}, {"command", "AA 55 01"},
+                              {"replySuccess", "AA 55 00"}, {"replyFailure", "AA 55 FF"}};
+        const QByteArray hexFrame = QByteArray::fromHex("AA5501");
+        QTest::newRow("fragmented") << QJsonObject{} << QList<QByteArray>{"O", "K\r\n"} << text
+                                   << success << NotifyType::Success;
+        QTest::newRow("without-newline") << QJsonObject{} << QList<QByteArray>{"OK"} << text
+                                        << success << NotifyType::Success;
+        QTest::newRow("failure") << QJsonObject{} << QList<QByteArray>{"ERR\r\n"} << text << failure << NotifyType::Error;
+        QTest::newRow("failure-first") << QJsonObject{{"replyFailureText", " Rejected "}}
+                                       << QList<QByteArray>{"ERR_OK"} << text << QStringLiteral("Rejected") << NotifyType::Error;
+        QTest::newRow("json") << QJsonObject{{"commandMode", "JSON"}, {"command", "+++"}, {"replySuccessText", " Applied "}}
+                              << QList<QByteArray>{"{\"status\":\"OK\"}"} << QByteArray("\"+++\"")
+                              << QStringLiteral("Applied") << NotifyType::Success;
+        QTest::newRow("silent") << QJsonObject{} << QList<QByteArray>{} << text << timeout << NotifyType::Warning;
+        QTest::newRow("unmatched") << QJsonObject{} << QList<QByteArray>{"O", "ther\r\n"} << text << timeout << NotifyType::Warning;
+        QTest::newRow("any-reply") << any << QList<QByteArray>{{}, QByteArray(1, '\0')} << text << success << NotifyType::Success;
+        QTest::newRow("any-reply-silent") << any << QList<QByteArray>{} << text << timeout << NotifyType::Warning;
+        QTest::newRow("hex-success") << hex << QList<QByteArray>{QByteArray::fromHex("AA55"), QByteArray(1, '\0')}
+                                    << hexFrame << success << NotifyType::Success;
+        QTest::newRow("hex-failure") << hex << QList<QByteArray>{QByteArray::fromHex("AA55FF")}
+                                    << hexFrame << failure << NotifyType::Error;
+    }
+
+    void commandReplyNotifications()
+    {
+        QFETCH(QJsonObject, settings);
+        QFETCH(QList<QByteArray>, chunks);
+        QFETCH(QByteArray, frame);
+        QFETCH(QString, message);
+        QFETCH(QString, type);
+        auto properties = replyButtonProperties();
+        for (auto it = settings.cbegin(); it != settings.cend(); ++it)
+            properties.insert(it.key(), it.value());
+        FakeLink device;
+        RuntimeContext context;
+        context.hub()->addLink(&device, "device");
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", properties));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        QCOMPARE(device.sent, QList<QByteArray>{frame});
+        QVERIFY(notices.isEmpty());
+        for (qsizetype i = 0; i < chunks.size(); ++i) {
+            device.inject(chunks.at(i));
+            if (i < chunks.size() - 1 || type == NotifyType::Warning)
+                QVERIFY(notices.isEmpty());
+        }
+        if (type == NotifyType::Warning)
+            QTRY_COMPARE(notices.size(), 1);
+        compareReplyNotice(notices, message, type);
+        QTest::qWait(70);
+        QCOMPARE(notices.size(), 1);
+    }
+
+    void commandReplyUsesLinkOrTemplateEncoding_data()
+    {
+        QTest::addColumn<bool>("lineParser");
+        QTest::newRow("line-parser-encoding") << true;
+        QTest::newRow("send-template-encoding") << false;
+    }
+
+    void commandReplyUsesLinkOrTemplateEncoding()
+    {
+        QFETCH(bool, lineParser);
+        Project project;
+        project.frameTemplates.insert("send", FrameTemplates::Entry{"Send", {"line",
+            {{"encoding", lineParser ? "utf-8" : "gbk"}, {"terminator", "\r\n"}}}, {}}.toJson());
+        auto props = replyButtonProperties();
+        props.insert(FrameTemplates::SendId, "send");
+        props.insert("replySuccess", "成功");
+        FakeLink device;
+        if (lineParser)
+            QVERIFY(device.setParser("line", {{"encoding", "gbk"}}));
+        else
+            QVERIFY(device.setParser("hex", jsonObject(kHexConfigA)));
+        RuntimeContext context;
+        context.configureData(project);
+        context.hub()->addLink(&device, "device");
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        QCOMPARE(device.sent, QList<QByteArray>{QByteArray("+++\r\n")});
+        device.inject(QByteArray::fromHex("B3"));
+        QVERIFY(notices.isEmpty());
+        device.inject(QByteArray::fromHex("C9B9A6"));
+        compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
+    }
+
+    void disconnectedReplyCommandKeepsTheSendWarning()
+    {
+        FakeLink device, other;
+        device.setConnected(false);
+        RuntimeContext context;
+        context.hub()->addLink(&device, "device");
+        context.setActive(true);
+        auto props = replyButtonProperties();
+        props.insert("notify", true);
+        props.insert("notifyContent", "Command sent");
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        compareReplyNotice(notices, QStringLiteral("未连接，命令未发送"), NotifyType::Warning);
+        QTest::qWait(70);
+        QCOMPARE(notices.size(), 1);
+        QVERIFY(device.sent.isEmpty());
+
+        context.hub()->addLink(&other, "other");
+        notices.clear();
+        button->click();
+        compareReplyNotice(notices, QStringLiteral("没有链路接收该命令"), NotifyType::Warning);
+        QVERIFY(other.sent.isEmpty());
+
+        props.insert("confirmBeforeSend", true);
+        widget->setProperties(props);
+        notices.clear();
+        button->click();
+        compareReplyNotice(notices, QStringLiteral("没有可发送的目标连接"), NotifyType::Warning);
+        QVERIFY(!widget->findChild<AppDialog *>(QStringLiteral("sendConfirmationDialog")));
+        QTest::qWait(70);
+        QCOMPARE(notices.size(), 1);
+        QVERIFY(device.sent.isEmpty());
+        QVERIFY(other.sent.isEmpty());
+    }
+
+    void replyWaitRejectsInvalidCommandsBeforeSending_data()
+    {
+        QTest::addColumn<QJsonObject>("settings");
+        QTest::addColumn<QString>("message");
+        QTest::addColumn<QString>("type");
+        QTest::newRow("invalid-success") << QJsonObject{{"commandMode", "HEX"}, {"command", "01"}, {"replySuccess", "GG"}}
+                                         << QStringLiteral("成功条件不是有效的 HEX 字节") << NotifyType::Error;
+        QTest::newRow("invalid-failure-with-confirmation") << QJsonObject{{"commandMode", "HEX"}, {"command", "01"},
+            {"replySuccess", "AA"}, {"replyFailure", "ZZ"}, {"confirmBeforeSend", true}}
+            << QStringLiteral("失败条件不是有效的 HEX 字节") << NotifyType::Error;
+        QTest::newRow("broadcast") << QJsonObject{{"commandTargetId", DataRoute::Broadcast}}
+                                    << QStringLiteral("等待设备回复不支持广播发送，请选择具体连接") << NotifyType::Warning;
+    }
+
+    void replyWaitRejectsInvalidCommandsBeforeSending()
+    {
+        QFETCH(QJsonObject, settings);
+        QFETCH(QString, message);
+        QFETCH(QString, type);
+        auto props = replyButtonProperties();
+        for (auto it = settings.cbegin(); it != settings.cend(); ++it)
+            props.insert(it.key(), it.value());
+        FakeLink device;
+        RuntimeContext context;
+        context.hub()->addLink(&device, "device");
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        QVERIFY(device.sent.isEmpty());
+        QVERIFY(!widget->findChild<AppDialog *>(QStringLiteral("sendConfirmationDialog")));
+        compareReplyNotice(notices, message, type);
+        QTest::qWait(70);
+        QCOMPARE(notices.size(), 1);
+    }
+
+    void replyWaitHandlesAReplyDuringTheWrite()
+    {
+        FakeLink device;
+        device.replyOnWrite = "OK";
+        device.rejectWrite = true;
+        RuntimeContext context;
+        context.hub()->addLink(&device, "device");
+        context.setActive(true);
+        auto props = replyButtonProperties();
+        props.insert("notify", true);
+        props.insert("notifyType", NotifyType::Info);
+        props.insert("notifyContent", "Command sent");
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        compareReplyNotice(notices, QStringLiteral("没有链路接收该命令"), NotifyType::Warning);
+        QVERIFY(device.sent.isEmpty());
+
+        notices.clear();
+        device.rejectWrite = false;
+        button->click();
+        QCOMPARE(device.sent, QList<QByteArray>{QByteArray("+++\r\n")});
+        QCOMPARE(notices.size(), 2);
+        QCOMPARE(notices.at(0).at(1).toString(), QStringLiteral("设置成功"));
+        QCOMPARE(notices.at(0).at(2).toString(), NotifyType::Success);
+        QCOMPARE(notices.at(1).at(1).toString(), QStringLiteral("Command sent"));
+        QCOMPARE(notices.at(1).at(2).toString(), NotifyType::Info);
+        QTest::qWait(70);
+        QCOMPARE(notices.size(), 2);
+
+        props.remove("command");
+        widget->setProperties(props);
+        notices.clear();
+        button->click();
+        QCOMPARE(device.sent.size(), 1);
+        QVERIFY(notices.isEmpty());
+    }
+
+    void replyWaitOnlyBlocksOtherWaitingCommandsOnTheSameLink()
+    {
+        const auto button = [](const char *id, const QJsonObject &props) {
+            return QJsonObject{{"id", id}, {"type", "PushButton"}, {"properties", props}};
+        };
+        auto confirmed = replyButtonProperties();
+        confirmed.insert("confirmBeforeSend", true);
+        auto ordinary = replyButtonProperties();
+        ordinary.insert("waitForReply", false);
+        ordinary.insert("command", "STOP");
+        auto second = replyButtonProperties(QStringLiteral("device2"));
+        second.insert("replySuccessText", "Device 2 accepted");
+        Project project;
+        project.widgets = {button("send", replyButtonProperties()), button("confirm", confirmed),
+                           button("stop", ordinary), button("second", second)};
+        FakeLink device, device2;
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        context->hub()->addLink(&device, "device");
+        context->hub()->addLink(&device2, "device2");
+        const auto widgets = surface.widgets();
+        auto *send = widgets.at(0)->findChild<QPushButton *>();
+        auto *confirm = widgets.at(1)->findChild<QPushButton *>();
+        auto *stop = widgets.at(2)->findChild<QPushButton *>();
+        auto *sendSecond = widgets.at(3)->findChild<QPushButton *>();
+        QVERIFY(send && confirm && stop && sendSecond);
+        QSignalSpy notices(context, &RuntimeContext::notificationRequested);
+        const QString busy = QStringLiteral("正在等待设备回复，请稍候");
+
+        send->click();
+        send->click();
+        QCOMPARE(device.sent, QList<QByteArray>{QByteArray("+++\r\n")});
+        compareReplyNotice(notices, busy, NotifyType::Warning);
+        notices.clear();
+        confirm->click();
+        compareReplyNotice(notices, busy, NotifyType::Warning);
+        QVERIFY(!surface.findChild<AppDialog *>(QStringLiteral("sendConfirmationDialog")));
+        notices.clear();
+
+        stop->click();
+        QCOMPARE(device.sent, (QList<QByteArray>{"+++\r\n", "STOP\r\n"}));
+        sendSecond->click();
+        QCOMPARE(device2.sent, QList<QByteArray>{QByteArray("+++\r\n")});
+        QVERIFY(notices.isEmpty());
+        device2.inject("OK");
+        compareReplyNotice(notices, QStringLiteral("Device 2 accepted"), NotifyType::Success);
+        notices.clear();
+        device.inject("OK");
+        compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
+    }
+
+    void replyWaitTracksTcpServerPeersIndependently()
+    {
+        TcpServerLink server;
+        QString error;
+        QVERIFY2(server.listen(QStringLiteral("127.0.0.1"), 0, &error), qPrintable(error));
+        const quint16 port = quint16(server.description().section(u':', -1).toUInt());
+        QTcpSocket first, second;
+        first.connectToHost(QHostAddress::LocalHost, port);
+        second.connectToHost(QHostAddress::LocalHost, port);
+        QTRY_COMPARE(server.clientCount(), 2);
+
+        RuntimeContext context;
+        context.hub()->addLink(&server, "server");
+        context.setActive(true);
+        const auto makeButton = [&context](const QTcpSocket &peer, const QString &message) {
+            auto props = replyButtonProperties(QStringLiteral("server"));
+            props.insert("commandEndpoint", networkEndpoint(QStringLiteral("127.0.0.1"), peer.localPort()));
+            props.insert("replyTimeoutMs", 750);
+            props.insert("replySuccessText", message);
+            std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+            widget->attach(&context);
+            return widget;
+        };
+        auto a = makeButton(first, QStringLiteral("First accepted"));
+        auto b = makeButton(second, QStringLiteral("Second accepted"));
+        auto *sendFirst = a->findChild<QPushButton *>();
+        auto *sendSecond = b->findChild<QPushButton *>();
+        QVERIFY(sendFirst && sendSecond);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        QSignalSpy wire(context.hub(), &CommHub::wireReceived);
+        sendFirst->click();
+        sendSecond->click();
+        const QByteArray command("+++\r\n");
+        QTRY_COMPARE(first.bytesAvailable(), command.size());
+        QTRY_COMPARE(second.bytesAvailable(), command.size());
+        QCOMPARE(first.readAll(), command);
+        QCOMPARE(second.readAll(), command);
+        QCOMPARE(first.write("O"), 1);
+        QCOMPARE(second.write("K"), 1);
+        QTRY_COMPARE(wire.size(), 2);
+        QVERIFY(notices.isEmpty());
+
+        first.disconnectFromHost();
+        QTRY_COMPARE(server.clientCount(), 1);
+        QCOMPARE(second.write("OK"), 2);
+        QTRY_COMPARE(notices.size(), 1);
+        compareReplyNotice(notices, QStringLiteral("Second accepted"), NotifyType::Success);
+        QTest::qWait(800);
+        QCOMPARE(notices.size(), 1);
+    }
+
+    void replyWaitWorksFromOtherCommandControls()
+    {
+        const auto control = [](const char *type, const QJsonObject &settings) {
+            auto props = replyButtonProperties();
+            for (auto it = settings.cbegin(); it != settings.cend(); ++it)
+                props.insert(it.key(), it.value());
+            return QJsonObject{{"type", type}, {"properties", props}};
+        };
+        Project project;
+        project.widgets = {
+            control("ToggleSwitch", {{"onCommand", "ON"}}),
+            control("LineEdit", {{"inputOnly", false}, {"text", "ENTRY"}}),
+            control("ComboBox", {{"sendOnSelect", true}, {"currentIndex", 0}, {"options", QJsonArray{
+                QJsonObject{{"label", "Manual"}, {"value", "10"}}, QJsonObject{{"label", "Auto"}, {"value", "42"}}}}}),
+            control("Slider", {{"sendOnChange", true}, {"value", 0}}),
+            control("SpinBox", {{"sendOnChange", true}, {"value", 0}}),
+        };
+        FakeLink device;
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.context()->hub()->addLink(&device, "device");
+        const auto widgets = surface.widgets();
+        auto *toggle = widgets.at(0)->findChild<FluentQt::SwitchButton *>();
+        auto *entry = widgets.at(1)->findChild<QLineEdit *>();
+        auto *combo = widgets.at(2)->findChild<FluentQt::ComboBox *>();
+        auto *slider = widgets.at(3)->findChild<FluentQt::Slider *>();
+        auto *spin = widgets.at(4)->findChild<QSpinBox *>();
+        QVERIFY(toggle && entry && combo && slider && spin);
+        QSignalSpy notices(surface.context(), &RuntimeContext::notificationRequested);
+        const auto reply = [&](const QByteArray &expected) {
+            QCOMPARE(device.sent, QList<QByteArray>{expected});
+            QVERIFY(notices.isEmpty());
+            device.inject("OK");
+            compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
+            device.sent.clear();
+            notices.clear();
+        };
+        toggle->toggleChecked();
+        reply("ON\r\n");
+        QVERIFY(QMetaObject::invokeMethod(entry, "returnPressed"));
+        reply("ENTRY\r\n");
+        combo->setCurrentIndex(1);
+        reply("42\r\n");
+        slider->setValue(7);
+        reply("7\r\n");
+        spin->setValue(8);
+        reply("8\r\n");
+    }
+
+    void replyTimerStartsOnlyAfterConfirmation()
+    {
+        auto props = replyButtonProperties();
+        props.insert("confirmBeforeSend", true);
+        Project project;
+        project.widgets = {QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", props}}};
+        FakeLink device;
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.context()->hub()->addLink(&device, "device");
+        surface.show();
+        auto *button = surface.widgets().first()->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(surface.context(), &RuntimeContext::notificationRequested);
+        const auto confirmation = [&surface] {
+            return QPointer(surface.findChild<AppDialog *>(QStringLiteral("sendConfirmationDialog")));
+        };
+
+        button->click();
+        auto dialog = confirmation();
+        QVERIFY(dialog && dialog->isVisible());
+        device.inject("OK");
+        QTest::qWait(70);
+        QVERIFY(device.sent.isEmpty() && notices.isEmpty());
+        dialog->cancelButton()->click();
+        QTRY_VERIFY(dialog.isNull());
+        QTest::qWait(70);
+        QVERIFY(device.sent.isEmpty() && notices.isEmpty());
+
+        button->click();
+        dialog = confirmation();
+        QVERIFY(dialog);
+        QTest::qWait(70);
+        QVERIFY(device.sent.isEmpty() && notices.isEmpty());
+        connect(&device, &Link::bytesSent, &surface, [&notices] { QVERIFY(notices.isEmpty()); });
+        dialog->yesButton()->click();
+        QTRY_VERIFY(dialog.isNull());
+        QCOMPARE(device.sent, QList<QByteArray>{QByteArray("+++\r\n")});
+        QTRY_COMPARE(notices.size(), 1);
+        compareReplyNotice(notices, QStringLiteral("设备无响应"), NotifyType::Warning);
+    }
+
+    void replyWaitIsSilentlyCancelled_data()
+    {
+        QTest::addColumn<QString>("event");
+        for (const char *event : {"disconnect", "stream-closed", "links-changed", "inactive", "clear"})
+            QTest::newRow(event) << QString::fromLatin1(event);
+    }
+
+    void replyWaitIsSilentlyCancelled()
+    {
+        QFETCH(QString, event);
+        FakeLink device;
+        RuntimeContext context;
+        context.hub()->addLink(&device, "device");
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", replyButtonProperties()));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        button->click();
+        QCOMPARE(device.sent.size(), 1);
+        device.inject("O");
+        QVERIFY(notices.isEmpty());
+        if (event == QLatin1String("disconnect")) {
+            device.setConnected(false);
+            device.setConnected(true);
+        } else if (event == QLatin1String("stream-closed")) {
+            const auto session = device.sendSession({});
+            QVERIFY(device.setParser("line", {}));
+            QCOMPARE(device.sendSession({}), session); // Only the receive stream changed.
+        } else if (event == QLatin1String("links-changed")) {
+            context.hub()->removeLink(&device);
+            context.hub()->addLink(&device, "device");
+        } else if (event == QLatin1String("inactive")) {
+            context.setActive(false);
+            context.setActive(true);
+        } else {
+            context.clear();
+        }
+        device.inject("K");
+        QTest::qWait(70);
+        QVERIFY(notices.isEmpty());
+
+        button->click();
+        QCOMPARE(device.sent.size(), 2);
+        device.inject("OK");
+        compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
+    }
+
+    void replyWaitFieldsAndSendPreviewFollowTheCommandSettings()
+    {
+        auto props = replyButtonProperties();
+        props.insert("commandMode", "文本");
+        props.insert("waitForReply", false);
+        Project project;
+        project.widgets = {
+            QJsonObject{{"id", "device"}, {"type", "SerialConfigCard"}},
+            QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", props}},
+            QJsonObject{{"id", "manual"}, {"type", "DataSendCard"}},
+            QJsonObject{{"id", "choice"}, {"type", "ComboBox"}, {"properties", QJsonObject{{"waitForReply", true}}}},
+        };
+        DesignScene scene;
+        QString error;
+        QVERIFY2(scene.loadWidgets(project.widgets, &error), qPrintable(error));
+        auto *item = scene.findItem(QStringLiteral("send"));
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.setScene(&scene);
+        editor.showItem(item);
+        editor.show();
+        auto *mode = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("发送模式")));
+        auto *interval = qobject_cast<QSpinBox *>(fieldFor(&editor, QStringLiteral("发送间隔")));
+        auto *wait = qobject_cast<FluentQt::SwitchButton *>(fieldFor(&editor, QStringLiteral("等待设备回复")));
+        auto *timeout = qobject_cast<QSpinBox *>(fieldFor(&editor, QStringLiteral("回复超时(ms)")));
+        auto *success = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("成功条件")));
+        auto *failure = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("失败条件")));
+        auto *successText = fieldFor(&editor, QStringLiteral("成功提示"));
+        auto *failureText = fieldFor(&editor, QStringLiteral("失败提示"));
+        auto *notify = fieldFor(&editor, QStringLiteral("按下通知"));
+        auto *command = fieldFor(&editor, QStringLiteral("发送内容"));
+        auto *preview = editor.findChild<QPushButton *>(QStringLiteral("sendPreview"));
+        QVERIFY(mode && interval && wait && timeout && success && failure && successText && failureText);
+        QVERIFY(notify && command && preview);
+        auto *form = qobject_cast<QFormLayout *>(wait->parentWidget()->layout());
+        QVERIFY(form && labelShown(wait->parentWidget(), QStringLiteral("操作与发送")));
+        QVERIFY(editor.findChild<QToolButton *>(QStringLiteral("propertyHelp_waitForReply")));
+        QVERIFY(fieldHelpTopic(u"command.reply") == FieldHelpTopic::ReplyWait);
+        const QList<QWidget *> detailFields{timeout, success, failure, successText, failureText};
+        QList<QWidget *> ordered{command, wait};
+        ordered += detailFields;
+        ordered.append(notify);
+        int previous = -1;
+        for (auto *field : ordered) {
+            int row = -1;
+            QFormLayout::ItemRole role;
+            form->getWidgetPosition(field, &row, &role);
+            QVERIFY(row > previous);
+            previous = row;
+        }
+        const auto detailsHidden = [&detailFields](bool hidden) {
+            return std::all_of(detailFields.cbegin(), detailFields.cend(),
+                               [hidden](QWidget *field) { return field->isHidden() == hidden; });
+        };
+        QVERIFY(!wait->isHidden() && detailsHidden(true));
+        wait->toggleChecked();
+        QVERIFY(!wait->isHidden() && detailsHidden(false));
+        QCOMPARE(timeout->minimum(), 10);
+        QCOMPARE(timeout->maximum(), 60000);
+        timeout->setValue(350);
+        QCOMPARE(success->placeholderText(), QStringLiteral("如 OK，留空则收到任意回复即成功"));
+        QCOMPARE(failure->placeholderText(), QStringLiteral("如 ERR，留空则不判定失败"));
+        for (const auto &unsupported : {QStringLiteral("Modbus"), QStringLiteral("CAN"), QStringLiteral("S7")}) {
+            mode->setCurrentText(unsupported);
+            QVERIFY(wait->isHidden() && detailsHidden(true));
+        }
+        mode->setCurrentText(QStringLiteral("JSON"));
+        QVERIFY(!wait->isHidden() && detailsHidden(false));
+        QCOMPARE(success->placeholderText(), QStringLiteral("如 OK，留空则收到任意回复即成功"));
+        mode->setCurrentText(QStringLiteral("文本"));
+        interval->setValue(25);
+        QVERIFY(wait->isHidden() && detailsHidden(true));
+        interval->setValue(0);
+        QVERIFY(!wait->isHidden() && detailsHidden(false));
+
+        const auto openPreview = [&] {
+            preview->click();
+            return QPointer(editor.findChild<AppDialog *>(QStringLiteral("commandPreviewDialog")));
+        };
+        auto dialog = openPreview();
+        QVERIFY(dialog);
+        QVERIFY(labelShown(dialog, QStringLiteral("目标连接 device · 等待回复 350 ms")));
+        dialog->reject();
+        QTRY_VERIFY(dialog.isNull());
+
+        item->setPropertyValue(QStringLiteral("commandTargetId"), DataRoute::Broadcast);
+        const auto broadcast = previewCommandTarget(item->properties(), item->typeName(), project);
+        QVERIFY(broadcast.routeInvalid);
+        QCOMPARE(broadcast.error, QStringLiteral("等待设备回复不支持广播发送，请选择具体连接"));
+        dialog = openPreview();
+        QVERIFY(dialog && labelShown(dialog, broadcast.error));
+        dialog->reject();
+        QTRY_VERIFY(dialog.isNull());
+
+        item->setPropertyValue(QStringLiteral("commandTargetId"), QStringLiteral("device"));
+        mode->setCurrentText(QStringLiteral("HEX"));
+        item->setPropertyValue(QStringLiteral("command"), QStringLiteral("AA 55 01"));
+        QVERIFY(!wait->isHidden() && detailsHidden(false));
+        QCOMPARE(success->placeholderText(), QStringLiteral("如 AA 55 00，留空则收到任意回复即成功"));
+        QCOMPARE(failure->placeholderText(), QStringLiteral("如 AA 55 FF，留空则不判定失败"));
+        for (const auto &invalid : {QStringLiteral("成功条件不是有效的 HEX 字节"), QStringLiteral("失败条件不是有效的 HEX 字节")}) {
+            dialog = openPreview();
+            QVERIFY(dialog);
+            auto *output = dialog->findChild<QPlainTextEdit *>(QStringLiteral("commandPreviewOutput"));
+            QVERIFY(output);
+            QCOMPARE(output->toPlainText(), invalid);
+            dialog->reject();
+            QTRY_VERIFY(dialog.isNull());
+            success->setText(QStringLiteral("AA 55 00"));
+        }
+
+        editor.showItem(scene.findItem(QStringLiteral("manual")));
+        QVERIFY(!fieldFor(&editor, QStringLiteral("等待设备回复")));
+        editor.showItem(scene.findItem(QStringLiteral("choice")));
+        auto *inactive = fieldFor(&editor, QStringLiteral("等待设备回复"));
+        QVERIFY(inactive && inactive->isHidden());
     }
 
     void oldInputsKeepReturnSendingDisabled()

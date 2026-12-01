@@ -297,6 +297,17 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("断开后"), QT_TR_NOOP("目标断开或运行结束时停止任务。重新连接后可手动启动。")},
         },
         "uidp/commands.md#周期发送", "guide.en.md#commands-confirmation-and-periodic-tasks"}, // i18n: ignore
+    {FieldHelpTopic::ReplyWait, "command.reply", QT_TR_NOOP("等待设备回复"),
+        QT_TR_NOOP("在文本、JSON 或 HEX 单次发送中开启。选择目标连接，运行时根据设备回复显示结果。"),
+        {
+            {QT_TR_NOOP("成功条件"), "OK"},
+            {QT_TR_NOOP("失败条件"), "ERR"},
+        },
+        {
+            {QT_TR_NOOP("匹配规则"), QT_TR_NOOP("文本和 JSON 匹配子串，HEX 匹配字节序列。先检查失败条件。两个条件均留空时，收到任意非空回复即成功。")},
+            {QT_TR_NOOP("回复超时(ms)"), QT_TR_NOOP("从实际发送后开始计时。超时未匹配时提示「设备无响应」。")},
+        },
+        "uidp/commands.md#等待设备回复", "guide.en.md#commands-confirmation-and-periodic-tasks"}, // i18n: ignore
     {FieldHelpTopic::CanSignalDefinitions, "can.signal-definitions", QT_TR_NOOP("DBC 与 CAN 信号"),
         QT_TR_NOOP("在 CAN 卡选择 DBC 后打开「可视化编辑…」，选报文和信号，用样例数据试解析。"),
         {

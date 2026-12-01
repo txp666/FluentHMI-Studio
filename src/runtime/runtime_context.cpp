@@ -183,7 +183,11 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_steady.start();
     connect(m_hub, &CommHub::unitReceived, this, &RuntimeContext::onUnit);
     connect(m_hub, &CommHub::canFrameDecoded, this, &RuntimeContext::onCanFrame);
-    connect(m_hub, &CommHub::streamClosed, this, [this](const DataSource &source) {
+    connect(m_hub, &CommHub::wireReceived, this, &RuntimeContext::onReplyBytes);
+    connect(m_hub, &CommHub::linksChanged, this, [this] { pruneReplyWaits(); });
+    connect(m_hub, &CommHub::linkDisconnected, this, [this] { pruneReplyWaits(); });
+    connect(m_hub, &CommHub::streamClosed, this, [this](const DataSource &source, Link *link) {
+        pruneReplyWaits(link ? link : m_hub->sourceLink(source), source.endpoint);
         for (BindingEntry &binding : m_bindings) {
             binding.resetStream(source.stream);
             auto sample = m_widgetSamples.find(binding.widgetId);
@@ -387,6 +391,7 @@ void RuntimeContext::configureData(const Project &project)
 
 void RuntimeContext::clear()
 {
+    clearReplyWaits();
     m_periodic->stopAll();
     m_data->configure({});
     m_alarmSound->stop();
@@ -488,6 +493,7 @@ void RuntimeContext::setActive(bool active)
     else
         m_alarmSound->stop();
     if (!active) {
+        clearReplyWaits();
         m_periodic->stopAll();
         if (m_sendConfirmation) {
             m_sendConfirmation->hide();
@@ -625,9 +631,10 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
                                  CommandReader readInputs)
 {
     const bool periodic = intervalMs > 0;
+    const bool waitsReply = sender && intervalMs == 0 && CommandEncoder::waitsForReply(sender->properties());
     if (m_sendConfirmation || (periodic && (!m_active || sender->isPeriodicSending())))
         return;
-    if ((!confirm && !periodic) || !result.command) {
+    if ((!confirm && !periodic && !waitsReply) || !result.command) {
         if (send(result) && onSent)
             onSent();
         return;
@@ -635,20 +642,37 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
 
     auto command = *result.command;
     QString error;
+    std::optional<CommandEncoder::ReplyExpectation> expectation;
+    if (waitsReply) {
+        expectation = CommandEncoder::replyExpectation(sender->properties(), &error);
+        if (!expectation) {
+            notify(tr("提示"), error, NotifyType::Error);
+            return;
+        }
+    }
     const auto target = resolveCommandRoute(command, &error);
     if (!target) {
         notify(tr("提示"), error, NotifyType::Warning);
         return;
     }
+    if (expectation && target->isBroadcast()) {
+        notify(tr("提示"), tr("等待设备回复不支持广播发送，请选择具体连接"), NotifyType::Warning);
+        return;
+    }
     command.route = *target;
     const auto targets = commandTargets(command);
     if (periodic ? targets.links.isEmpty() : targets.size() == 0) {
-        notify(tr("提示"), tr("没有可发送的目标连接"), NotifyType::Warning);
+        if (expectation && !confirm)
+            sendResolved(command, targets);
+        else
+            notify(tr("提示"), tr("没有可发送的目标连接"), NotifyType::Warning);
         return;
     }
+    if (confirm && expectation && !replyChannelsAvailable(targets.links))
+        return;
 
     const bool followsInputs = periodic && bool(readInputs);
-    auto dispatch = [this, source = QPointer<HmiWidget>(sender), command, targets, mode, intervalMs,
+    auto dispatch = [this, source = QPointer<HmiWidget>(sender), command, targets, mode, intervalMs, expectation,
                      readInputs = std::move(readInputs), onSent = std::move(onSent)] {
         if (!source || source->context() != this)
             return;
@@ -681,7 +705,9 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
                 return;
             }
         }
-        if (sendResolved(command, targets) && source && source->context() == this && onSent)
+        const bool sent = expectation ? sendAwaitingReply(command, targets, *expectation)
+                                      : sendResolved(command, targets);
+        if (sent && source && source->context() == this && onSent)
             onSent();
     };
     if (!confirm) {
@@ -737,6 +763,126 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
             });
     dialog->open();
     dialog->cancelButton()->setFocus(Qt::OtherFocusReason);
+}
+
+RuntimeContext::ReplyChannel RuntimeContext::replyChannel(const SendTarget &target)
+{
+    return {target.link.data(), target.link->addressedModbusReplies() ? target.endpoint : QString()};
+}
+
+bool RuntimeContext::replyChannelsAvailable(const QList<SendTarget> &targets)
+{
+    pruneReplyWaits();
+    for (const auto &target : targets) {
+        if (m_replyWaits.contains(replyChannel(target))) {
+            notify(tr("提示"), tr("正在等待设备回复，请稍候"), NotifyType::Warning);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool RuntimeContext::sendAwaitingReply(const EncodedCommand &command, const CommandTargets &targets,
+                                      const CommandEncoder::ReplyExpectation &expectation)
+{
+    if (!replyChannelsAvailable(targets.links))
+        return false;
+
+    // A link can deliver bytes inside its write. Keep the match, but report it only after the write succeeds.
+    QList<QPair<ReplyChannel, QPointer<QTimer>>> armed;
+    for (const auto &target : targets.links) {
+        const auto channel = replyChannel(target);
+        if (m_replyWaits.contains(channel))
+            continue;
+        auto *timer = new QTimer(this);
+        timer->setSingleShot(true);
+        timer->setTimerType(Qt::PreciseTimer);
+        timer->setInterval(expectation.timeoutMs);
+        m_replyWaits.insert(channel, {target, command.textEncoding, expectation, {}, CommandEncoder::ReplyMatch::Pending, timer});
+        armed.append({channel, QPointer(timer)});
+        connect(timer, &QTimer::timeout, this, [this, channel, timer] {
+            const auto wait = m_replyWaits.find(channel);
+            if (wait == m_replyWaits.end() || wait->timer != timer)
+                return;
+            const bool current = wait->target.isCurrent();
+            removeReplyWait(wait);
+            if (current)
+                notify(tr("提示"), tr("设备无响应"), NotifyType::Warning);
+        });
+    }
+
+    const bool sent = sendResolved(command, targets);
+    for (const auto &[channel, timer] : armed) {
+        const auto wait = m_replyWaits.find(channel);
+        if (wait == m_replyWaits.end() || wait->timer != timer)
+            continue;
+        if (!sent || !wait->target.isCurrent())
+            removeReplyWait(wait);
+        else if (wait->match == CommandEncoder::ReplyMatch::Pending)
+            timer->start();
+        else
+            finishReplyWait(wait);
+    }
+    return sent;
+}
+
+void RuntimeContext::onReplyBytes(const QByteArray &bytes, const DataSource &source)
+{
+    if (m_replyWaits.isEmpty() || bytes.isEmpty())
+        return;
+    auto *link = m_hub->sourceLink(source);
+    if (!link)
+        return;
+    auto wait = m_replyWaits.find({link, source.endpoint});
+    if (wait == m_replyWaits.end() && !source.endpoint.isEmpty())
+        wait = m_replyWaits.find({link, {}});
+    if (wait == m_replyWaits.end() || !wait->target.isCurrent() || wait->match != CommandEncoder::ReplyMatch::Pending)
+        return;
+
+    wait->buffer += bytes;
+    if (wait->buffer.size() > 65536)
+        wait->buffer = wait->buffer.right(32768);
+    const auto &encoding = !wait->commandEncoding.isEmpty() && link->parserType() != QLatin1String("line")
+        ? wait->commandEncoding : source.encoding;
+    wait->match = wait->expectation.match(wait->buffer, encoding);
+    if (wait->match != CommandEncoder::ReplyMatch::Pending && wait->timer->isActive())
+        finishReplyWait(wait);
+}
+
+void RuntimeContext::finishReplyWait(ReplyWaits::iterator wait)
+{
+    const bool success = wait->match == CommandEncoder::ReplyMatch::Success;
+    const QString text = success ? wait->expectation.successText : wait->expectation.failureText;
+    removeReplyWait(wait);
+    notify(tr("提示"), text, success ? NotifyType::Success : NotifyType::Error);
+}
+
+RuntimeContext::ReplyWaits::iterator RuntimeContext::removeReplyWait(ReplyWaits::iterator wait)
+{
+    wait->timer->stop();
+    wait->timer->deleteLater();
+    return m_replyWaits.erase(wait);
+}
+
+void RuntimeContext::pruneReplyWaits(Link *closedLink, const QString &endpoint)
+{
+    if (m_replyWaits.isEmpty())
+        return;
+    const auto links = m_hub->connectedLinks();
+    for (auto wait = m_replyWaits.begin(); wait != m_replyWaits.end();) {
+        const auto &[link, waitEndpoint] = wait.key();
+        const bool streamClosed = link == closedLink && (waitEndpoint.isEmpty() || waitEndpoint == endpoint);
+        if (streamClosed || !wait->target.isCurrent() || !links.contains(link))
+            wait = removeReplyWait(wait);
+        else
+            ++wait;
+    }
+}
+
+void RuntimeContext::clearReplyWaits()
+{
+    while (!m_replyWaits.isEmpty())
+        removeReplyWait(m_replyWaits.begin());
 }
 
 bool RuntimeContext::send(const CommandResult &result, QList<QByteArray> *sent)

@@ -130,6 +130,28 @@ bool supportsPeriodicSend(QStringView mode);
 int periodicSendInterval(const QJsonObject &props);
 bool supportsPeriodicInputs(const QJsonObject &props);
 
+bool supportsReplyWait(QStringView mode);
+bool supportsReplyWait(const QJsonObject &props);
+bool waitsForReply(const QJsonObject &props);
+
+enum class ReplyMatch { Pending, Success, Failure };
+
+struct ReplyExpectation
+{
+    int timeoutMs = 1000;
+    bool hexMode = false;
+    QString successPattern;
+    QString failurePattern;
+    QByteArray successBytes;
+    QByteArray failureBytes;
+    QString successText;
+    QString failureText;
+
+    ReplyMatch match(const QByteArray &buffer, const QString &encoding) const;
+};
+
+std::optional<ReplyExpectation> replyExpectation(const QJsonObject &props, QString *error = nullptr);
+
 // Function code of a "03 读保持寄存器" style option; 0x06 when unrecognised.
 int functionCode(const QString &option);
 // The options in that style, in order; only those of `codes` when given.
