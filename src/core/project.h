@@ -56,7 +56,7 @@ class Project
     QJsonObject toJson() const;
 
     // Rejects invalid documents before anything replaces the current project.
-    // A clipboard selection may refer to a connection card outside that selection. Saved projects always require it.
+    // A clipboard selection may refer to a connection card outside that selection.
     static bool validate(const QJsonObject &document, QString *error, bool allowExternalReferences = false,
                          Project *validated = nullptr);
     static bool fromJson(const QJsonObject &document, Project *out, QString *error, bool allowExternalReferences = false);
@@ -67,6 +67,11 @@ class Project
     static bool load(const QString &path, Project *out, QString *error);
     // Atomic: writes a temporary file beside the target, then renames it over.
     bool save(const QString &path, QString *error) const;
+
+    // Editable drafts retain unresolved references. Invalid structure and conflicting identities still fail.
+    static bool fromJsonForEditing(const QJsonObject &document, Project *out, QString *error = nullptr);
+    static bool loadForEditing(const QString &path, Project *out, QString *error = nullptr);
+    bool saveForEditing(const QString &path, QString *error = nullptr) const;
 
     // Directory that relative image paths resolve against.
     QString assetBaseDir() const;

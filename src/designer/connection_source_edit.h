@@ -19,6 +19,17 @@ class DesignScene;
 class Project;
 
 QJsonArray currentWidgets(const Project *project, const DesignScene *scene);
+QString pointChoiceLabel(const QJsonObject &point);
+
+class PointChoiceBox : public FluentQt::ComboBox
+{
+  public:
+    using FluentQt::ComboBox::ComboBox;
+
+  protected:
+    FluentQt::ComboBoxMenu *createComboMenu() override;
+};
+
 void fillWritePointChoices(FluentQt::ComboBox *box, const Project &project, const QJsonArray &widgets,
                            const QJsonObject &properties, QStringView widgetType);
 QString writePointTargetText(const Project &project, const QJsonArray &widgets,

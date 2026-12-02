@@ -1,0 +1,510 @@
+#include "core/project_diagnostics.h"
+
+#include "core/binding.h"
+#include "core/can_channels.h"
+#include "core/command_encoder.h"
+#include "core/expression.h"
+#include "core/frame_templates.h"
+#include "core/project.h"
+#include "core/project_logic.h"
+#include "core/tcp_targets.h"
+#include "core/value_text.h"
+#include "core/widget_meta.h"
+#include "core/widget_rules.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QSet>
+
+#include <algorithm>
+#include <cmath>
+
+namespace fhmi {
+namespace {
+QString tr(const char *source) { return QCoreApplication::translate("fhmi", source); }
+using Owner = ProjectOwnerKind;
+
+QString routeTarget(const DataRoute &route)
+{
+    return route.endpoint.isEmpty() ? route.connectionId : route.endpoint;
+}
+
+// Each field is visited in document order. The references-only query skips route resolution
+// and graph analysis, and uses the same slots as the corresponding diagnostic.
+class Inspector
+{
+  public:
+    Inspector(const Project &project, bool diagnose, const QString &filter = {})
+        : project(project), diagnose(diagnose), filter(filter), parser(project.parserType())
+    {
+        const auto definitions = project.logic.value("points").toArray();
+        for (const auto &entry : definitions)
+            points.insert(entry.toObject().value("name").toString(), entry.toObject());
+        visitWidgets(project.widgets, [&](const QJsonObject &widget) {
+            widgets.insert(widget.value("id").toString(), widget);
+            return true;
+        });
+        for (const auto &entry : definitions)
+            inspectPoint(entry.toObject());
+        if (diagnose)
+            reportCycles(definitions);
+        for (const auto &entry : project.logic.value("alarms").toArray()) {
+            const auto alarm = entry.toObject();
+            owner = Owner::Alarm;
+            key = alarm.value("id").toString();
+            expression("condition", alarm.value("condition").toString(), tr("报警 %1").arg(key));
+            const int level = alarm.value("level").toInt(2);
+            if (level < 1 || level > 3)
+                issue("alarm.level", "level", {}, tr("报警级别必须为 1、2 或 3，3 级最高"));
+        }
+        for (const auto &entry : project.logic.value("rules").toArray())
+            inspectRule(entry.toObject());
+        visitWidgets(project.widgets, [&](const QJsonObject &widget) {
+            inspectWidget(widget);
+            return true;
+        });
+    }
+
+    QList<ProjectReference> references;
+    QList<ProjectIssue> issues;
+
+  private:
+    void issue(const QString &code, const QString &slot, const QString &target, const QString &problem,
+               bool includesOwner = false)
+    {
+        if (!diagnose || problem.isEmpty())
+            return;
+        const QStringList identity{QString::number(int(owner)), key, slot, target, code};
+        if (!seen.contains(identity)) {
+            seen.insert(identity);
+            issues.append({code, owner, key, slot, target, includesOwner ? problem : tr("%1 · %2").arg(key, problem)});
+        }
+    }
+
+    void reference(const QString &slot, const QString &target, const QString &summary, const QString &missingMessage = {})
+    {
+        if (target.isEmpty())
+            return;
+        if (!diagnose) {
+            if (filter.isEmpty() || target == filter)
+                references.append({owner, key, slot, target, summary});
+        } else if (!points.contains(target)) {
+            issue("point.missing", slot, target, missingMessage.isEmpty()
+                ? tr("%1 引用的数据点不存在：%2").arg(summary, target) : missingMessage, true);
+        }
+    }
+
+    QStringList expression(const QString &slot, const QString &text, const QString &summary)
+    {
+        bool valid = false, usesValue = false;
+        const auto refs = Expression::references(text, &valid, &usesValue);
+        if (!valid)
+            issue("expression.syntax", slot, {}, tr("表达式语法无效：%1").arg(text));
+        else if (usesValue)
+            issue("expression.value", slot, {}, tr("工程表达式请用 T[\"名称\"] 引用数据点；value 仅用于单点绑定转换"));
+        for (const auto &ref : refs)
+            reference(slot, ref, summary);
+        return valid && !usesValue ? refs : QStringList{};
+    }
+
+    void inspectPoint(const QJsonObject &point)
+    {
+        owner = Owner::DataPoint;
+        key = point.value("name").toString();
+        const auto timeout = point.value("staleAfterMs");
+        if (!timeout.isUndefined() && (timeout.toInt(-1) < 0 || timeout.toInt() > 86400000))
+            issue("point.staleAfterMs", "staleAfterMs", {}, tr("数据点 %1 的有效时间无效").arg(key), true);
+        if (isProjectParameter(point)) {
+            const auto initial = point.value("initialValue");
+            if ((!initial.isString() && !initial.isBool() && !(initial.isDouble() && std::isfinite(initial.toDouble()))) ||
+                point.contains("binding") || point.contains("expression"))
+                issue("parameter.initialValue", "initialValue", {}, tr("工程参数 %1 的初始值无效").arg(key), true);
+        } else if (point.contains("expression") &&
+                   (!point.contains("binding") || !point.value("expression").toString().trimmed().isEmpty())) {
+            const auto refs = expression("expression", point.value("expression").toString(), tr("计算点 %1").arg(key));
+            if (diagnose)
+                dependencies.insert(key, refs);
+        } else if (diagnose) {
+            const auto binding = point.value("binding").toObject();
+            const DataRoute route{binding.value("sourceCardId").toString(), binding.value("sourceEndpoint").toString()};
+            DataRoute resolved;
+            auto problem = dataPointSourceProblem(binding, project.widgets, parser, ModbusParserChoice::OnConnect, &resolved);
+            if (!route.connectionId.isEmpty() && !route.isBroadcast() && !widgets.contains(route.connectionId))
+                problem = tr("连接引用不存在：%1").arg(route.connectionId);
+            else if (problem.isEmpty() && resolved.connectionId.isEmpty())
+                problem = tr("请选择来源连接");
+            issue("point.source", "binding", routeTarget(route), problem);
+            if (binding.value("parseMode").toString() == ParseMode::CanSignal) {
+                QString prefixProblem;
+                canBindingPrefix(binding, &prefixProblem);
+                issue("binding.canPrefix", "binding.canPrefix", {}, prefixProblem);
+            } else if (binding.value("parseMode").toString() == ParseMode::Modbus) {
+                const QJsonObject source{{"type", "NumericDisplay"}, {"id", key}, {"binding", binding}};
+                issue("binding.modbus", "binding", {}, modbusConfigurationProblem(source), true);
+            }
+            checkConversion(binding, "binding.expression");
+        }
+    }
+
+    // Tarjan's strongly connected components. Missing names and dependents outside a
+    // cyclic component are distinct diagnostics, even when several cycles overlap.
+    void reportCycles(const QJsonArray &definitions)
+    {
+        QHash<QString, int> number, low;
+        QList<QString> stack;
+        QSet<QString> onStack, cyclic;
+        int next = 0;
+        const auto visit = [&](auto &&self, const QString &name) -> void {
+            number.insert(name, next);
+            low.insert(name, next++);
+            stack.append(name);
+            onStack.insert(name);
+            const auto refs = dependencies.value(name);
+            for (const auto &ref : refs) {
+                if (!dependencies.contains(ref))
+                    continue;
+                if (!number.contains(ref)) {
+                    self(self, ref);
+                    low[name] = std::min(low.value(name), low.value(ref));
+                } else if (onStack.contains(ref)) {
+                    low[name] = std::min(low.value(name), number.value(ref));
+                }
+            }
+            if (low.value(name) != number.value(name))
+                return;
+            const bool isCycle = stack.last() != name || refs.contains(name);
+            QString member;
+            do {
+                member = stack.takeLast();
+                onStack.remove(member);
+                if (isCycle)
+                    cyclic.insert(member);
+            } while (member != name);
+        };
+        for (auto it = dependencies.cbegin(); it != dependencies.cend(); ++it)
+            if (!number.contains(it.key()))
+                visit(visit, it.key());
+        for (const auto &entry : definitions) {
+            key = entry.toObject().value("name").toString();
+            if (cyclic.contains(key))
+                issue("point.cycle", "expression", key, tr("数据点表达式存在循环引用"));
+        }
+    }
+
+    void inspectRule(const QJsonObject &rule)
+    {
+        owner = Owner::Rule;
+        key = rule.value("name").toString();
+        const auto summary = tr("联动规则 %1").arg(key);
+        const auto trigger = rule.value("trigger").toString();
+        const auto &triggers = AutomationTrigger::options();
+        if (std::none_of(triggers.begin(), triggers.end(), [&](const auto &entry) { return entry.key == trigger; }))
+            issue("rule.trigger", "trigger", trigger, tr("请选择有效的触发时机"));
+        const auto condition = rule.value("condition").toString();
+        if (!condition.trimmed().isEmpty())
+            expression("condition", condition, summary);
+        else if (AutomationTrigger::isEdge(trigger))
+            issue("rule.condition", "condition", {}, tr("请填写触发条件"));
+        const auto tab = rule.value("tabWidgetId").toString();
+        if (AutomationTrigger::isPage(trigger) || (trigger == AutomationTrigger::Periodic && !tab.isEmpty())) {
+            const auto widget = widgets.value(tab);
+            if (widget.value("type").toString() != u"TabWidget")
+                issue("rule.tab", "tabWidgetId", tab, tr("找不到页签控件 %1").arg(tab));
+            else {
+                const auto pages = tabNames(widget.value("properties").toObject().value("tabNames").toString());
+                const int index = rule.value("tabIndex").toInt(-1);
+                if (index < 0 || index >= pages.size())
+                    issue("rule.tabIndex", "tabIndex", tab, tr("控件 %1 的页签序号超出范围").arg(tab));
+            }
+        }
+        if (trigger == AutomationTrigger::Periodic) {
+            const auto interval = rule.value("intervalMs");
+            if (!interval.isUndefined() && (interval.toInt(-1) < 50 || interval.toInt() > 86400000))
+                issue("rule.interval", "intervalMs", {}, tr("执行周期必须为 50 到 86400000 毫秒的整数"));
+        }
+        const auto actions = rule.value("actions").toArray();
+        if (actions.isEmpty())
+            issue("rule.actions", "actions", {}, tr("请至少添加一个执行动作"));
+        for (qsizetype i = 0; i < actions.size(); ++i) {
+            const auto action = actions.at(i).toObject();
+            const auto kind = action.value("kind").toString();
+            const auto target = action.value("target").toString();
+            const auto slot = QStringLiteral("actions[%1].").arg(i);
+            if (kind == AutomationActionKind::TriggerButton) {
+                if (widgets.value(target).value("type").toString() != u"PushButton")
+                    issue("rule.button", slot + "target", target, tr("找不到按钮控件 %1").arg(target));
+            } else if (kind == AutomationActionKind::SetParameter || kind == AutomationActionKind::WritePoint) {
+                reference(slot + "target", target, summary);
+                if (diagnose && (target.isEmpty() || points.contains(target))) {
+                    const auto point = points.value(target);
+                    if (kind == AutomationActionKind::SetParameter && !isProjectParameter(point))
+                        issue("rule.parameter", slot + "target", target, tr("请选择已有的工程参数"));
+                    if (kind == AutomationActionKind::WritePoint) {
+                        const auto props = automationWriteProperties(point);
+                        QString problem;
+                        if (props.isEmpty())
+                            problem = tr("请选择可写的 Modbus 或 S7 设备数据点");
+                        else
+                            resolvePointWrite(props, project.logic, project.widgets, parser, &problem, u"PushButton",
+                                              ModbusParserChoice::OnConnect);
+                        issue("rule.writePoint", slot + "target", target, problem);
+                    }
+                }
+            } else {
+                issue("rule.actionKind", slot + "kind", kind, tr("请选择有效的动作类型"));
+            }
+            if (kind != AutomationActionKind::TriggerButton || (!diagnose && action.contains("expression")))
+                expression(slot + "expression", action.value("expression").toString(), summary);
+        }
+    }
+
+    void checkRoute(const QString &code, const QString &slot, const RouteFilter &filter, const DataRoute &route,
+                    RoutePurpose purpose)
+    {
+        QString problem;
+        if (!route.connectionId.isEmpty() && !route.isBroadcast() && !widgets.contains(route.connectionId))
+            problem = tr("连接引用不存在：%1").arg(route.connectionId);
+        else {
+            const auto resolved = resolveProjectRoute(project.widgets, parser, filter, route, purpose, &problem,
+                                                      ModbusParserChoice::OnConnect);
+            if (resolved && resolved->connectionId.isEmpty() && purpose != RoutePurpose::Observe)
+                problem = purpose == RoutePurpose::Send ? tr("请选择目标连接") : tr("请选择来源连接");
+        }
+        issue(code, slot, routeTarget(route), problem);
+    }
+
+    void checkConversion(const QJsonObject &binding, const QString &slot)
+    {
+        const auto conversion = binding.value("expression").toString().trimmed();
+        if (conversion.isEmpty())
+            return;
+        bool valid = false;
+        const auto refs = Expression::references(conversion, &valid);
+        if (!valid || !refs.isEmpty())
+            issue("binding.conversion", slot, {}, tr("换算表达式无效"));
+    }
+
+    void inspectBinding(const QJsonObject &binding, int curve = -1)
+    {
+        const auto mode = binding.value("parseMode").toString(ParseMode::KeyValue);
+        const auto slot = curve < 0 ? QStringLiteral("binding") : QStringLiteral("_curve_%1").arg(curve);
+        if (mode == ParseMode::DataPoint) {
+            const auto target = binding.value("key").toString();
+            const auto location = curve < 0 ? key : tr("%1 的曲线 %2").arg(key).arg(curve + 1);
+            const auto summary = curve < 0 ? tr("%1 · 控件绑定").arg(key)
+                : (isTimingChart(widgets.value(key).value("type").toString()) ? tr("%1 · 通道 %2") : tr("%1 · 曲线 %2"))
+                      .arg(key).arg(curve + 1);
+            reference(slot, target, summary, tr("%1 绑定的数据点不存在：%2").arg(location, target));
+            return;
+        }
+        if (!diagnose || mode == ParseMode::None)
+            return;
+        if (mode == ParseMode::CanSignal) {
+            QString problem;
+            canBindingPrefix(binding, &problem);
+            issue("binding.canPrefix", slot + ".canPrefix", {}, problem);
+        }
+        const DataRoute route{binding.value("sourceCardId").toString(), binding.value("sourceEndpoint").toString()};
+        const auto entry = BindingEntry::fromWidget({{"type", "NumericDisplay"}, {"binding", binding}});
+        if (entry || !route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7)
+            checkRoute("widget.bindingRoute", slot, bindingRouteTransport(mode), route, RoutePurpose::Binding);
+        if (!entry && (mode == ParseMode::S7 || mode == ParseMode::CanSignal)) {
+            QString problem;
+            if (mode == ParseMode::S7)
+                S7::point(binding.value("s7").toObject(), &problem);
+            else
+                problem = canSignalProblem(binding);
+            issue("binding.invalid", slot, {}, problem);
+        }
+        checkConversion(binding, slot + ".expression");
+    }
+
+    void inspectInputs(const QJsonObject &props)
+    {
+        const auto input = [&](const QString &id, const QString &slot, qsizetype row) {
+            const auto target = pointNameForInput(id);
+            const auto inputType = widgets.value(widgetIdForInput(id)).value("type").toString();
+            if (isLegacyPointInput(id) && inputType == u"LineEdit" && !points.contains(target))
+                return;
+            if (diagnose && isLegacyPointInput(id) && inputType == u"LineEdit") {
+                issue("widget.inputAmbiguous", slot, id, tr("%1 的发送来源 %2 有歧义，请重新选择").arg(key, id), true);
+            } else if (!target.isEmpty()) {
+                reference(slot, target, tr("%1 · 发送输入第 %2 行").arg(key).arg(row + 1));
+            } else if (inputType != u"LineEdit" && inputType != u"ComboBox") {
+                issue("widget.inputMissing", slot, id, tr("%1 的发送配置第 %2 行来源不存在：%3").arg(key).arg(row + 1).arg(id), true);
+            }
+        };
+        const bool mapped = CommandEncoder::usesFrameSequence(props) || CommandEncoder::usesFrameFields(props);
+        const auto entries = CommandEncoder::commandInputReferences(props);
+        QHash<QString, qsizetype> summaryRows;
+        for (qsizetype i = 0; i < entries.size(); ++i) {
+            const auto &entry = entries.at(i);
+            // Preserve the legacy summary numbering while locating every mapped field.
+            if (mapped && !summaryRows.contains(entry.inputId))
+                summaryRows.insert(entry.inputId, summaryRows.size());
+            input(entry.inputId, entry.slot, mapped ? summaryRows.value(entry.inputId) : i);
+        }
+    }
+
+    void inspectWidget(const QJsonObject &widget)
+    {
+        owner = Owner::Widget;
+        key = widget.value("id").toString();
+        const auto type = widget.value("type").toString();
+        const auto props = widget.value("properties").toObject();
+        if (!diagnose || !(isTimingChart(type) && TimingSource::usesChannels(props)))
+            inspectBinding(widget.value("binding").toObject());
+        for (const auto &field : {S7WritePoint, ModbusWritePoint}) {
+            const auto target = props.value(field).toString();
+            if (target.isEmpty())
+                continue;
+            reference(field, target, tr("%1 · 写入地址").arg(key));
+            if (diagnose && points.contains(target)) {
+                auto command = props;
+                command.insert("commandMode", field == S7WritePoint ? ParseMode::S7 : ParseMode::Modbus);
+                QString problem;
+                resolvePointWrite(command, project.logic, project.widgets, parser, &problem, type, ModbusParserChoice::OnConnect);
+                issue("widget.writePoint", field, target, problem);
+            }
+        }
+        if (usesChartSeries(type, props)) {
+            for (int i = 0; i < chartCurveCount(type, props); ++i)
+                inspectBinding(chartCurveBinding(props, i), i);
+        } else if (type == u"LineEdit") {
+            const auto target = props.value("parameterName").toString();
+            reference("parameterName", target, tr("%1 · 参数输入").arg(key));
+            if (points.contains(target) && !isProjectParameter(points.value(target)))
+                issue("widget.parameter", "parameterName", target, tr("请选择已有的工程参数"));
+        } else if (type == u"PushButton") {
+            inspectInputs(props);
+        } else if (type == u"DataTable" && props.value("recordSource").toString() == u"points") {
+            reference("recordTriggerPoint", props.value("recordTriggerPoint").toString(), tr("%1 · 记录触发点").arg(key));
+            const auto columns = props.value("recordColumns").toArray();
+            for (qsizetype i = 0; i < columns.size(); ++i) {
+                const auto field = columns.at(i).toObject().value("field").toString();
+                if (field != u"@time")
+                    reference(QStringLiteral("recordColumns[%1].field").arg(i), field, tr("%1 · 记录列").arg(key));
+            }
+        }
+        if (!diagnose)
+            return;
+        for (const auto &setting : widgetProtocolIssues(widget, project))
+            issue(setting.code, setting.slot, setting.target, setting.message, true);
+        for (const auto &setting : widgetConfigurationIssues(widget, project.enumTables))
+            issue(setting.code, setting.slot, setting.target, setting.message, true);
+        if (type == u"S7ConfigCard") {
+            QString problem;
+            S7::config(props, &problem);
+            issue("widget.s7Config", "properties", {}, problem);
+        }
+        const DataRoute source{props.value("sourceCardId").toString(), props.value("sourceEndpoint").toString()};
+        if (!source.connectionId.isEmpty() || !source.endpoint.isEmpty())
+            checkRoute("widget.sourceRoute", "sourceCardId", widgetReceiveTransport(type), source, RoutePurpose::Observe);
+        if (widgetSendsCommands(type, props)) {
+            const auto mode = props.value("commandMode").toString();
+            const DataRoute route{props.value("commandTargetId").toString(), props.value("commandEndpoint").toString()};
+            if (props.value(writePointKey(mode)).toString().isEmpty() &&
+                (!route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7 || mode == u"CAN" ||
+                 mode == ParseMode::Modbus || !props.value("command").toString().trimmed().isEmpty() ||
+                 !props.value("commandTemplate").toString().trimmed().isEmpty() ||
+                 !props.value("releaseCommand").toString().trimmed().isEmpty() ||
+                 !props.value("onCommand").toString().trimmed().isEmpty() || !props.value("offCommand").toString().trimmed().isEmpty() ||
+                 !CommandEncoder::commandInputIds(props).isEmpty() || CommandEncoder::usesFrameFields(props) ||
+                 CommandEncoder::usesFrameSequence(props)))
+                checkRoute("widget.sendRoute", "commandTargetId", CommandEncoder::sendRouteFilter(props, type), route, RoutePurpose::Send);
+            if (mode == ParseMode::S7 && props.value(S7WritePoint).toString().isEmpty()) {
+                QString problem;
+                const auto point = S7::point(props.value("s7Command").toObject(), &problem);
+                if (point)
+                    problem = point->address.area == S7::MemoryArea::Input ? tr("S7 输入区 I 只读，请选择 DB、M 或 Q 写入")
+                                                                           : S7::writeValueProblem(props, point->type, type);
+                issue("widget.s7Command", "s7Command", {}, problem);
+            }
+        }
+    }
+
+    const Project &project;
+    bool diagnose;
+    QString filter;
+    QString parser;
+    Owner owner = Owner::DataPoint;
+    QString key;
+    QHash<QString, QJsonObject> points, widgets;
+    QHash<QString, QStringList> dependencies;
+    QSet<QStringList> seen;
+};
+} // namespace
+
+QList<ProjectIssue> widgetConfigurationIssues(const QJsonObject &widget, const QJsonObject &enumTables)
+{
+    QList<ProjectIssue> result;
+    const auto props = widget.value("properties").toObject();
+    const auto type = widget.value("type").toString();
+    const auto id = widget.value("id").toString();
+    const auto add = [&](const QString &code, const QString &slot, const QString &message, const QString &target = {}) {
+        if (!message.isEmpty())
+            result.append({code, Owner::Widget, id, slot, target, message});
+    };
+    const auto local = [&](const QString &code, const QString &slot, const QString &problem) {
+        if (!problem.isEmpty())
+            add(code, slot, tr("%1 · %2").arg(id, problem));
+    };
+    if (props.value("commandMode").toString() == u"CAN" && CommandEncoder::waitsForReply(props)) {
+        QString problem;
+        if (!CommandEncoder::replyExpectation(props, &problem))
+            local("widget.reply", "waitForReply", problem);
+    }
+    if (type == u"TcpConfigCard") {
+        QString problem;
+        parseTcpTargets(props.value("tcpTargets"), &problem);
+        local("widget.tcpTargets", "tcpTargets", problem);
+    } else if (type == u"CanConfigCard") {
+        QString problem;
+        parseCanChannels(props.value("canChannels"), &problem, props);
+        local("widget.canChannels", "canChannels", problem);
+    } else if (type == u"ProgressBar" || type == u"GaugeMeter" || type == u"NumericDisplay") {
+        QString problem;
+        parseColorRanges(props.value("colorRanges"), &problem);
+        local("widget.colorRanges", "colorRanges", problem);
+    }
+    const auto table = props.value("enumTable");
+    if (!table.isUndefined() && (!table.isString() || (!table.toString().isEmpty() && !enumTables.contains(table.toString()))))
+        add("widget.enumTable", "enumTable", tr("枚举表引用无效：%1").arg(table.toString()), table.toString());
+    const bool led = type == u"LEDIndicator";
+    if (led && props.contains("stateMode") && !usesMultiStateLed(props) &&
+        props.value("stateMode").toString() != QStringLiteral("开关量")) // i18n: value
+        add("widget.stateMode", "stateMode", tr("小灯状态模式无效"));
+    if ((led && usesMultiStateLed(props)) || props.value("displayFormat").toString() == QStringLiteral("枚举")) { // i18n: value
+        if (table.toString().isEmpty()) {
+            const auto mapping = props.value("textList");
+            QString problem;
+            if (!mapping.isUndefined() && !mapping.isString())
+                problem = tr("枚举映射必须是文本");
+            else
+                parseValueText(mapping.toString(), &problem);
+            add("widget.enumMapping", "textList", problem);
+        }
+        if (led) {
+            QString problem;
+            parseLedEffects(props.value("ledEffects"), &problem);
+            add("widget.ledEffects", "ledEffects", problem);
+        }
+    }
+    if (props.value("chargeColors").toBool()) {
+        const auto low = props.value("chargeLow").toDouble(20);
+        const auto warning = props.value("chargeWarning").toDouble(40);
+        if (!(low >= 0 && warning <= 100 && low <= warning))
+            add("widget.chargeThreshold", "chargeLow", tr("电量阈值必须满足 0 ≤ 低电量 ≤ 预警 ≤ 100"));
+    }
+    return result;
+}
+
+QList<ProjectReference> collectDataPointReferences(const Project &project, const QString &pointName)
+{
+    return Inspector(project, false, pointName).references;
+}
+
+QList<ProjectIssue> collectProjectIssues(const Project &project)
+{
+    return Inspector(project, true).issues;
+}
+} // namespace fhmi

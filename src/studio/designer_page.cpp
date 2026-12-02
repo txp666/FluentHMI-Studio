@@ -1,4 +1,5 @@
 #include "studio/designer_page.h"
+#include "core/project_diagnostics.h"
 #include "core/project_logic.h"
 #include "studio/ai_assistant_panel.h"
 
@@ -1130,7 +1131,7 @@ bool DesignerPage::openProject(const QString &path)
     }
     Project project;
     QString error;
-    if (!Project::load(file, &project, &error)) {
+    if (!Project::loadForEditing(file, &project, &error)) {
         emit notify(tr("无法打开工程"), error, true);
         return false;
     }
@@ -1176,7 +1177,7 @@ bool DesignerPage::saveTo(const QString &path)
         project.icon = rebasedPath(project.icon, oldBase, newBase);
     }
     QString error;
-    if (!project.save(path, &error)) {
+    if (!project.saveForEditing(path, &error)) {
         emit notify(tr("保存失败"), error, true);
         return false;
     }
@@ -1225,6 +1226,9 @@ bool DesignerPage::saveTo(const QString &path)
     setModified(false);
     rememberProjectPath(m_project.filePath);
     emit notify(tr("已保存"), QFileInfo(path).fileName(), false);
+    const auto issues = collectProjectIssues(project);
+    if (!issues.isEmpty())
+        emit warning(tr("已保存工程，仍有 %1 项配置待完善").arg(issues.size()), issues.first().message);
     return true;
 }
 

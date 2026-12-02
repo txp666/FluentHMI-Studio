@@ -2,6 +2,7 @@
 #include "core/widget_rules.h"
 #include "core/bit_profile.h"
 #include "core/project_logic.h"
+#include "core/project_diagnostics.h"
 #include "core/s7.h"
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
@@ -186,8 +187,173 @@ bool validateTemplateReference(const QJsonValue &value, const QJsonObject &libra
     return fail(error, QCoreApplication::translate("fhmi", "%1 引用的帧格式模板不存在：%2").arg(owner, value.toString()));
 }
 
+// Optional fields keep their historical defaults. Unknown extension keys are opaque.
+bool fieldsHaveType(const QJsonObject &object, QJsonValue::Type type, std::initializer_list<const char *> keys,
+                    const QString &owner, QString *error)
+{
+    for (const auto key : keys) {
+        const auto value = object.value(QLatin1String(key));
+        if (!value.isUndefined() && value.type() != type)
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(owner, QLatin1String(key)));
+    }
+    return true;
+}
+
+bool bindingFieldTypes(const QJsonObject &binding, const QString &owner, QString *error)
+{
+    // PyQt UIDP files use null for an absent single-binding conversion.
+    const auto expression = binding.value(QStringLiteral("expression"));
+    if (!expression.isNull() && !fieldsHaveType(binding, QJsonValue::String, {"expression"}, owner, error))
+        return false;
+    return fieldsHaveType(binding, QJsonValue::String, {"parseMode", "key", "jsonPath", "sourceCardId",
+        "sourceEndpoint", "dataType", "byteOrder", "frameHeader", "frameTail", "mbArea", "mbDataType",
+        "mbRegOrder", "canId", "canPrefix", "canByteOrder", "canValueType"}, owner, error) &&
+        fieldsHaveType(binding, QJsonValue::Double, {"byteOffset", "mbPeriod", "mbBit", "mbRegIndex", "mbSlaveFilter",
+        "mbFcFilter", "canStartBit", "canBitLength", "canFactor", "canOffset"}, owner, error) &&
+        fieldsHaveType(binding, QJsonValue::Bool, {"canSigned"}, owner, error) &&
+        fieldsHaveType(binding, QJsonValue::Object, {"s7"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::String, {"address", "dataType"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::Double, {"period"}, owner, error);
+}
+
+bool objectRows(const QJsonObject &object, const QString &key, std::initializer_list<const char *> textFields,
+                const QString &owner, QString *error)
+{
+    const auto value = object.value(key);
+    if (value.isUndefined())
+        return true;
+    if (!value.isArray())
+        return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(owner, key));
+    for (const auto &row : value.toArray()) {
+        if (!row.isObject())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 必须是对象列表").arg(owner, key));
+        if (!fieldsHaveType(row.toObject(), QJsonValue::String, textFields, owner, error))
+            return false;
+    }
+    return true;
+}
+
+bool editingLogicStructure(const QJsonObject &logic, QString *error)
+{
+    if (!fieldsHaveType(logic, QJsonValue::Array, {"points", "alarms", "rules"}, QStringLiteral("logic"), error) ||
+        !fieldsHaveType(logic, QJsonValue::String, {"id"}, QStringLiteral("logic"), error) ||
+        !fieldsHaveType(logic, QJsonValue::Bool, {"soundEnabled"}, QStringLiteral("logic"), error))
+        return false;
+    for (const auto &key : {QStringLiteral("points"), QStringLiteral("alarms"), QStringLiteral("rules")}) {
+        QSet<QString> names;
+        for (const auto &entry : logic.value(key).toArray()) {
+            const auto obj = entry.toObject();
+            const auto name = obj.value(key == u"alarms" ? QStringLiteral("id") : QStringLiteral("name")).toString();
+            if (name.trimmed().isEmpty() || names.contains(name.trimmed())) {
+                if (key == u"points")
+                    return fail(error, QCoreApplication::translate("fhmi", "数据点名称不能为空或重复"));
+                if (key == u"alarms")
+                    return fail(error, QCoreApplication::translate("fhmi", "报警名称不能为空或重复"));
+                return fail(error, QCoreApplication::translate("fhmi", "联动规则名称不能为空或重复"));
+            }
+            names.insert(name.trimmed());
+            if (key == u"points") {
+                if (obj.contains(QStringLiteral("group")) && !obj.value(QStringLiteral("group")).isString())
+                    return fail(error, QCoreApplication::translate("fhmi", "数据点 %1 的分类 group 必须是字符串").arg(name));
+                if (!fieldsHaveType(obj, QJsonValue::String, {"unit", "expression"}, name, error) ||
+                    !fieldsHaveType(obj, QJsonValue::Object, {"binding"}, name, error) ||
+                    !fieldsHaveType(obj, QJsonValue::Double, {"staleAfterMs"}, name, error) ||
+                    !bindingFieldTypes(obj.value(QStringLiteral("binding")).toObject(), name, error))
+                    return false;
+                const auto initial = obj.value(QStringLiteral("initialValue"));
+                if (!initial.isUndefined() && !initial.isString() && !initial.isBool() &&
+                    !(initial.isDouble() && std::isfinite(initial.toDouble())))
+                    return fail(error, QCoreApplication::translate("fhmi", "工程参数 %1 的初始值无效").arg(name));
+            } else if (key == u"alarms") {
+                if (!fieldsHaveType(obj, QJsonValue::String, {"condition", "text"}, name, error) ||
+                    !fieldsHaveType(obj, QJsonValue::Double, {"level"}, name, error) ||
+                    !fieldsHaveType(obj, QJsonValue::Bool, {"ackRequired"}, name, error))
+                    return false;
+            } else if (!fieldsHaveType(obj, QJsonValue::String, {"id", "trigger", "condition", "tabWidgetId"}, name, error) ||
+                       !fieldsHaveType(obj, QJsonValue::Double, {"tabIndex", "intervalMs"}, name, error) ||
+                       !fieldsHaveType(obj, QJsonValue::Bool, {"enabled"}, name, error) ||
+                       !objectRows(obj, QStringLiteral("actions"), {"kind", "target", "expression"}, name, error)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const QString &id, QString *error)
+{
+    const auto props = item.value(QStringLiteral("properties")).toObject();
+    for (const auto &prop : meta.properties) {
+        const auto value = props.value(prop.name);
+        // Earlier writers emitted these numerical field values as JSON numbers.
+        if (value.isDouble() && (prop.name == u"mbValue" || prop.name == u"onValue" || prop.name == u"offValue" ||
+                                 prop.name == u"decimals" || prop.name == u"value" ||
+                                 (prop.type == PropType::Bool && (value.toDouble() == 0 || value.toDouble() == 1))))
+            continue;
+        if (!value.isUndefined() && !prop.defaultValue.isNull() && !prop.defaultValue.isUndefined() &&
+            value.type() != prop.defaultValue.type())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, prop.name));
+    }
+    if (!fieldsHaveType(props, QJsonValue::Array, {"receiveFrameTemplateIds", "colorRanges"}, id, error))
+        return false;
+    for (const auto &value : props.value(FrameTemplates::ReceiveIds).toArray())
+        if (!value.isString())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, FrameTemplates::ReceiveIds));
+    if (!objectRows(props, QStringLiteral("colorRanges"), {"color"}, id, error))
+        return false;
+    for (const auto &range : props.value(QStringLiteral("colorRanges")).toArray()) {
+        const auto min = range.toObject().value(QStringLiteral("min"));
+        if (!min.isUndefined() && !min.isNull() && !min.isString() && !min.isDouble())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, QStringLiteral("colorRanges.min")));
+    }
+    if (!bindingFieldTypes(item.value(QStringLiteral("binding")).toObject(), id, error) ||
+        !fieldsHaveType(props, QJsonValue::String, {"commandTargetId", "commandEndpoint", "sourceCardId", "sourceEndpoint",
+            "mbWritePoint", "s7WritePoint", "s7InputId", "mbInputId", "parameterName", "recordTriggerPoint",
+            "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("s7Command")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
+        !fieldsHaveType(props, QJsonValue::Object, {"sendConfiguration"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("sendConfiguration")).toObject(), QJsonValue::String,
+                       {"commandMode", "commandTargetId", "commandEndpoint", "onCommand", "offCommand"}, id, error))
+        return false;
+    for (const auto &key : {QStringLiteral("commandInputs"), QStringLiteral("mbWriteInputs"), FrameTemplates::SendBindings})
+        if (!objectRows(props, key, {"inputId", "dataType", "variable"}, id, error))
+            return false;
+    if (!objectRows(props, QStringLiteral("recordColumns"), {"field", "label"}, id, error) ||
+        !objectRows(props, QStringLiteral("tcpTargets"), {"name", "host"}, id, error) ||
+        !objectRows(props, QStringLiteral("canChannels"), {"id", "name", "channel", "bitrate", "dataBitrate",
+            "dbcFile", "canTransport", "canLocalAddress", "canIsoTpRole"}, id, error) ||
+        !objectRows(props, FrameTemplates::SendSequence, {"sendFrameTemplateId"}, id, error))
+        return false;
+    for (const auto &row : props.value(QStringLiteral("tcpTargets")).toArray())
+        if (!fieldsHaveType(row.toObject(), QJsonValue::Double, {"port"}, id, error))
+            return false;
+    QSet<QString> channelIds;
+    for (const auto &row : props.value(QStringLiteral("canChannels")).toArray()) {
+        const auto channel = row.toObject();
+        if (!fieldsHaveType(channel, QJsonValue::Double, {"zlgChannel"}, id, error) ||
+            !fieldsHaveType(channel, QJsonValue::Bool, {"canFd"}, id, error))
+            return false;
+        auto name = channel.value(QStringLiteral("id")).toString().trimmed().toUpper();
+        if (name.isEmpty())
+            name = QStringLiteral("CAN%1").arg(channelIds.size());
+        if (channelIds.contains(name))
+            return fail(error, QCoreApplication::translate("fhmi", "重复的 CAN 子通道 %1").arg(name));
+        channelIds.insert(name);
+    }
+    for (const auto &frame : props.value(FrameTemplates::SendSequence).toArray())
+        if (!objectRows(frame.toObject(), FrameTemplates::SendBindings, {"inputId"}, id, error))
+            return false;
+    if (meta.typeName == u"RealtimeChart" || isTimingChart(meta.typeName)) {
+        const int limit = isTimingChart(meta.typeName) ? MaxTimingChannels : MaxRealtimeCurves;
+        for (int curve = 0; curve < limit; ++curve)
+            if (!bindingFieldTypes(chartCurveBinding(props, curve), id, error))
+                return false;
+    }
+    return true;
+}
+
 bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, const Project &project,
-                     QString *error)
+                     QString *error, bool editing = false)
 {
     if (!items.isArray() || depth > 64) {
         return fail(error, QCoreApplication::translate("fhmi", "无效控件树"));
@@ -198,68 +364,31 @@ bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, con
         }
         const QJsonObject item = value.toObject();
         const QString type = item.value(QStringLiteral("type")).toString();
-        if (!WidgetRegistry::instance().find(type)) {
+        const auto *meta = WidgetRegistry::instance().find(type);
+        if (!meta) {
             return fail(error, QCoreApplication::translate("fhmi", "未知控件类型: %1").arg(type));
         }
         const QJsonValue id = item.value(QStringLiteral("id"));
+        if (editing && id.toString().trimmed().isEmpty())
+            return fail(error, QCoreApplication::translate("fhmi", "控件 ID 无效或重复"));
         if (!id.isUndefined() && !id.isNull()) {
-            if (!id.isString() || id.toString().isEmpty() || id.toString() == DataRoute::Broadcast ||
-                ids.contains(id.toString())) {
+            const QString identity = editing ? id.toString().trimmed() : id.toString();
+            if (!id.isString() || identity.isEmpty() || identity == DataRoute::Broadcast || ids.contains(identity)) {
                 return fail(error, QCoreApplication::translate("fhmi", "控件 ID 无效或重复"));
             }
-            ids.insert(id.toString());
+            ids.insert(identity);
         }
         const QJsonValue props = item.value(QStringLiteral("properties"));
         if (!props.isUndefined() && !props.isObject()) {
             return fail(error, QCoreApplication::translate("fhmi", "控件属性必须是对象"));
         }
-        if(type==QLatin1String("RotaryEncoder")) {
-            const auto ppr=props.toObject().value(QStringLiteral("pulsesPerTurn"));
-            if(!ppr.isUndefined()&&(!isStrictInt(ppr)||ppr.toDouble()<1||ppr.toDouble()>9007199254740991.0))
-                return fail(error,QCoreApplication::translate("fhmi","每圈脉冲必须是正的安全整数"));
-        }
-        const auto properties = props.toObject();
-        if (type == u"PushButton" &&
-            (!validateChoice(properties, QStringLiteral("triggerMode"), ButtonTrigger::options(), id.toString(), error) ||
-             !validateChoice(properties, QStringLiteral("releaseMbBitAction"), CommandEncoder::bitActions(), id.toString(), error)))
-            return false;
-        if (type == u"CanConfigCard") {
-            const auto address = properties.value(QStringLiteral("canLocalAddress"));
-            QString problem;
-            if (!address.isUndefined() && !address.isString())
-                return fail(error, QCoreApplication::translate("fhmi", "本地节点地址必须是十六进制文本"));
-            const auto localAddress = J1939::parseNodeAddress(address.toString(), &problem);
-            if (problem.isEmpty() && properties.value(QStringLiteral("canTransport")).toString() == CanTransportMode::IsoTp) {
-                const auto pairs = properties.value(QStringLiteral("canIsoTpPairs")).toString(IsoTp::DefaultPairs);
-                if (const auto rules = IsoTp::Rules::parse(pairs, &problem))
-                    problem = rules->configurationProblem(
-                        properties.value(QStringLiteral("canIsoTpRole")).toString(IsoTpRole::Tester), localAddress,
-                        properties.value(QStringLiteral("listenOnly")).toBool());
-            }
-            if (!problem.isEmpty())
-                return fail(error, id.toString() + QStringLiteral(" · ") + problem);
-        }
-        for (const auto &key : {FrameTemplates::ReceiveId, FrameTemplates::SendId})
-            if (!validateTemplateReference(properties.value(key), project.frameTemplates, id.toString(), error))
+        if (editing) {
+            if (!editingWidgetFields(item, *meta, id.toString(), error))
                 return false;
-        const auto sequence = properties.value(FrameTemplates::SendSequence);
-        if (!sequence.isUndefined()) {
-            if (type != QLatin1String("PushButton") || !sequence.isArray())
-                return fail(error, QCoreApplication::translate("fhmi", "多模板混发只能配置在按钮上"));
-            for (const auto &value : sequence.toArray()) {
-                const auto frame = value.toObject();
-                const auto entry = FrameTemplates::find(project.frameTemplates, frame.value(FrameTemplates::SendId).toString());
-                if (!entry || entry->format.type != QLatin1String("hex"))
-                    return fail(error, QCoreApplication::translate("fhmi", "%1 的混发序列引用了无效的 HEX 模板").arg(id.toString()));
-                if (frame.contains(FrameTemplates::SendBindings) && !frame.value(FrameTemplates::SendBindings).isArray())
-                    return fail(error, QCoreApplication::translate("fhmi", "混发模板的字段配置必须是数组"));
-            }
-        }
-        if (!validateCardParser(item, project, error)) {
-            return false;
-        }
-        if (!validateModbus(item, error)) {
-            return false;
+        } else {
+            const auto problems = widgetProtocolIssues(item, project);
+            if (!problems.isEmpty())
+                return fail(error, problems.first().message);
         }
         const QJsonValue binding = item.value(QStringLiteral("binding"));
         if (!binding.isUndefined() && !binding.isNull() && !binding.isObject()) {
@@ -287,7 +416,7 @@ bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, con
             return fail(error, QCoreApplication::translate("fhmi", "无效选项卡索引"));
         }
         const QJsonValue children = item.value(QStringLiteral("children"));
-        if (!children.isUndefined() && !validateWidgets(children, depth + 1, ids, project, error)) {
+        if (!children.isUndefined() && !validateWidgets(children, depth + 1, ids, project, error, editing)) {
             return false;
         }
     }
@@ -753,6 +882,81 @@ int chartCurveCount(QStringView type, const QJsonObject &properties)
     return std::clamp(properties.value(QStringLiteral("curveCount")).toInt(1), 1, limit);
 }
 
+QList<ProjectIssue> widgetProtocolIssues(const QJsonObject &item, const Project &project)
+{
+    const auto type = item.value(QStringLiteral("type")).toString();
+    const auto id = item.value(QStringLiteral("id")).toString();
+    const auto props = item.value(QStringLiteral("properties")).toObject();
+    QList<ProjectIssue> result;
+    const auto add = [&](const QString &code, const QString &slot, const QString &problem, const QString &target = {}) {
+        if (!problem.isEmpty())
+            result.append({code, ProjectOwnerKind::Widget, id, slot, target, problem});
+    };
+    const auto tr = [](const char *message) { return QCoreApplication::translate("fhmi", message); };
+    if (type == u"RotaryEncoder") {
+        const auto ppr = props.value(QStringLiteral("pulsesPerTurn"));
+        if (!ppr.isUndefined() && (!isStrictInt(ppr) || ppr.toDouble() < 1 || ppr.toDouble() > 9007199254740991.0))
+            add("widget.pulsesPerTurn", "pulsesPerTurn", tr("每圈脉冲必须是正的安全整数"));
+    }
+    if (type == u"PushButton") {
+        QString problem;
+        if (!validateChoice(props, QStringLiteral("triggerMode"), ButtonTrigger::options(), id, &problem))
+            add("widget.triggerMode", "triggerMode", problem);
+        if (!validateChoice(props, QStringLiteral("releaseMbBitAction"), CommandEncoder::bitActions(), id, &problem))
+            add("widget.releaseBitAction", "releaseMbBitAction", problem);
+    }
+    if (type == u"CanConfigCard") {
+        const auto address = props.value(QStringLiteral("canLocalAddress"));
+        if (!address.isUndefined() && !address.isString())
+            add("widget.canAddress", "canLocalAddress", tr("本地节点地址必须是十六进制文本"));
+        QString problem;
+        const auto local = J1939::parseNodeAddress(address.toString(), &problem);
+        if (!problem.isEmpty()) {
+            add("widget.canAddress", "canLocalAddress", tr("%1 · %2").arg(id, problem));
+        } else if (props.value(QStringLiteral("canTransport")).toString() == CanTransportMode::IsoTp) {
+            const auto pairs = props.value(QStringLiteral("canIsoTpPairs")).toString(IsoTp::DefaultPairs);
+            if (const auto rules = IsoTp::Rules::parse(pairs, &problem))
+                problem = rules->configurationProblem(props.value(QStringLiteral("canIsoTpRole")).toString(IsoTpRole::Tester),
+                                                      local, props.value(QStringLiteral("listenOnly")).toBool());
+            if (!problem.isEmpty())
+                add("widget.isoTp", "canIsoTpPairs", tr("%1 · %2").arg(id, problem));
+        }
+    }
+    for (const auto &key : {FrameTemplates::ReceiveId, FrameTemplates::SendId}) {
+        QString problem;
+        if (!validateTemplateReference(props.value(key), project.frameTemplates, id, &problem))
+            add("widget.template", key, problem, props.value(key).toString());
+    }
+    const auto sequence = props.value(FrameTemplates::SendSequence);
+    if (!sequence.isUndefined()) {
+        if (type != u"PushButton" || !sequence.isArray())
+            add("widget.sendSequence", FrameTemplates::SendSequence, tr("多模板混发只能配置在按钮上"));
+        const auto frames = sequence.toArray();
+        for (qsizetype i = 0; i < frames.size(); ++i) {
+            const auto frame = frames.at(i).toObject();
+            const auto target = frame.value(FrameTemplates::SendId).toString();
+            const auto slot = FrameTemplates::SendSequence + QStringLiteral("[%1].").arg(i);
+            const auto entry = FrameTemplates::find(project.frameTemplates, target);
+            if (!entry || entry->format.type != u"hex")
+                add("widget.template", slot + FrameTemplates::SendId, tr("%1 的混发序列引用了无效的 HEX 模板").arg(id), target);
+            if (frame.contains(FrameTemplates::SendBindings) && !frame.value(FrameTemplates::SendBindings).isArray())
+                add("widget.frameFields", slot + FrameTemplates::SendBindings, tr("混发模板的字段配置必须是数组"));
+        }
+    }
+    QString problem;
+    if (!validateCardParser(item, project, &problem))
+        add("widget.parser", props.contains(FrameTemplates::ReceiveIds) ? FrameTemplates::ReceiveIds : QStringLiteral("parserConfig"), problem);
+    add("widget.modbus", "properties", modbusConfigurationProblem(item));
+    return result;
+}
+
+QString modbusConfigurationProblem(const QJsonObject &widget)
+{
+    QString problem;
+    validateModbus(widget, &problem);
+    return problem;
+}
+
 QList<QPair<QString, QString>> routeConnections(const QJsonArray &widgets, const RouteFilter &filter, bool needsEndpoint,
                                               const QString &projectParser)
 {
@@ -1013,6 +1217,29 @@ QJsonArray projectSendConfiguration(QJsonArray widgets, bool saving)
     return widgets;
 }
 
+QJsonObject normalizedGroups(QJsonObject logic)
+{
+    const auto original = logic.value(QStringLiteral("points")).toArray();
+    auto points = original;
+    for (qsizetype i = 0; i < original.size(); ++i) {
+        auto point = original.at(i).toObject();
+        const auto value = point.value(QStringLiteral("group"));
+        if (!value.isString())
+            continue; // Leave invalid types visible to the validator.
+        const auto group = dataPointGroup(point);
+        if (group.isEmpty())
+            point.remove(QStringLiteral("group"));
+        else if (group != value.toString())
+            point.insert(QStringLiteral("group"), group);
+        else
+            continue;
+        points[i] = point;
+    }
+    if (points != original)
+        logic.insert(QStringLiteral("points"), points);
+    return logic;
+}
+
 } // namespace
 
 QJsonObject Project::toJson() const
@@ -1027,7 +1254,7 @@ QJsonObject Project::toJson() const
         {QStringLiteral("serial"), serial},
     };
     if (!logic.isEmpty())
-        document.insert(QStringLiteral("logic"), logic);
+        document.insert(QStringLiteral("logic"), normalizedGroups(logic));
     if (!frameTemplates.isEmpty())
         document.insert(QStringLiteral("frameTemplates"), frameTemplates);
     if (!enumTables.isEmpty())
@@ -1071,8 +1298,14 @@ QJsonArray migrateLegacyInputIds(QJsonArray widgets, const QSet<QString> &inputW
     return widgets;
 }
 
-bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferences, bool checkUniqueRoutes)
+enum class ValidationMode { Load, Validate, Editing };
+
+bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferences, ValidationMode mode)
 {
+    const bool editing = mode == ValidationMode::Editing;
+    const bool checkUniqueRoutes = mode == ValidationMode::Validate;
+    if (editing && !fieldsHaveType(data, QJsonValue::String, {"version", "icon"}, QStringLiteral("UIDP"), error))
+        return false;
     const QString version = data.value(QStringLiteral("version")).toString(QStringLiteral("1.0"));
     if (version != QLatin1String("1.0") && version != QLatin1String("1.1") && version != QLatin1String("1.2") &&
         version != QLatin1String("1.3") && version != QLatin1String("1.4")) {
@@ -1110,6 +1343,10 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     if (!serialValue.isUndefined() && !serialValue.isObject()) {
         return fail(error, QCoreApplication::translate("fhmi", "串口配置必须是对象"));
     }
+    if (editing && (!fieldsHaveType(serialValue.toObject(), QJsonValue::String, {"parity", "parser"}, QStringLiteral("serial"), error) ||
+                    !fieldsHaveType(serialValue.toObject(), QJsonValue::Double, {"baudRate", "dataBits", "stopBits"}, QStringLiteral("serial"), error) ||
+                    !fieldsHaveType(serialValue.toObject(), QJsonValue::Object, {"parserConfig"}, QStringLiteral("serial"), error)))
+        return false;
     const auto templates = data.value(QStringLiteral("frameTemplates"));
     if (!templates.isUndefined() && !templates.isObject())
         return fail(error, QCoreApplication::translate("fhmi", "帧格式模板列表必须是对象"));
@@ -1130,9 +1367,11 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     }
     QSet<QString> ids;
     QJsonValue widgetList = data.value(QStringLiteral("widgets"));
+    if (editing && !widgetList.isUndefined() && !validateWidgets(widgetList, 0, ids, protocol, error, true))
+        return false;
     if (widgetList.isArray())
         widgetList = projectSendConfiguration(widgetList.toArray(), false);
-    if (!widgetList.isUndefined() && !validateWidgets(widgetList, 0, ids, protocol, error))
+    if (!editing && !widgetList.isUndefined() && !validateWidgets(widgetList, 0, ids, protocol, error))
         return false;
     const bool legacy = version == QLatin1String("1.0") || version == QLatin1String("1.1");
     QSet<QString> otherCards;
@@ -1171,12 +1410,15 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.3 格式"));
     if (beforeV13 && hasNewCanConfiguration(widgets))
         return fail(error, QCoreApplication::translate("fhmi", "CAN 发送初值或 ZLG 自定义时序需要使用 1.3 格式"));
-    const auto logicProblem = projectLogicProblem(logic.toObject());
-    if (!logicProblem.isEmpty())
-        return fail(error, logicProblem);
+    if (editing) {
+        if (!editingLogicStructure(logic.toObject(), error))
+            return false;
+    } else if (const auto problem = projectLogicProblem(logic.toObject()); !problem.isEmpty()) {
+        return fail(error, problem);
+    }
     const auto names = dataPointNames(logic.toObject());
     const QSet<QString> pointNames(names.cbegin(), names.cend());
-    if (!allowExternalReferences) {
+    if (!editing && !allowExternalReferences) {
         for (const auto &entry : logic.toObject().value(QStringLiteral("rules")).toArray()) {
             const auto rule = entry.toObject();
             const auto problem = automationRuleWidgetProblem(rule, logic.toObject(), widgets, parser);
@@ -1184,6 +1426,8 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
                 return fail(error, QCoreApplication::translate("fhmi", "联动规则 %1 · %2")
                                        .arg(rule.value(QStringLiteral("name")).toString(), problem));
         }
+    }
+    if (!allowExternalReferences) {
         // Only text inputs could use a legacy @data: widget ID.
         QSet<QString> inputWidgets;
         visitWidgets(widgets, [&](const QJsonObject &widget) {
@@ -1192,6 +1436,11 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
             return true;
         });
         widgets = migrateLegacyInputIds(widgets, inputWidgets, pointNames);
+    }
+    if (editing) {
+        if (widgets != data.value(QStringLiteral("widgets")).toArray())
+            data.insert(QStringLiteral("widgets"), widgets);
+        return true;
     }
     QJsonArray withPoints = widgets;
     const auto checkCanPrefix = [error](const QJsonObject &binding, const QString &location) {
@@ -1225,57 +1474,9 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
             const auto props = widget.value(QStringLiteral("properties")).toObject();
             const auto type = widget.value(QStringLiteral("type")).toString();
             const QString widgetId = widget.value(QStringLiteral("id")).toString();
-            if (props.value(QStringLiteral("commandMode")).toString() == u"CAN" && CommandEncoder::waitsForReply(props)) {
-                QString problem;
-                if (!CommandEncoder::replyExpectation(props, &problem))
-                    return fail(error, widgetId + QStringLiteral(" · ") + problem);
-            }
-            if (type == u"TcpConfigCard") {
-                QString problem;
-                parseTcpTargets(props.value(QStringLiteral("tcpTargets")), &problem);
-                if (!problem.isEmpty())
-                    return fail(error, widget.value(QStringLiteral("id")).toString() + QStringLiteral(" · ") + problem);
-            }
-            if (type == u"CanConfigCard") {
-                QString problem;
-                parseCanChannels(props.value(QStringLiteral("canChannels")), &problem, props);
-                if (!problem.isEmpty())
-                    return fail(error, widgetId + QStringLiteral(" · ") + problem);
-            }
-            if (type == u"ProgressBar" || type == u"GaugeMeter" || type == u"NumericDisplay") {
-                QString problem;
-                parseColorRanges(props.value(QStringLiteral("colorRanges")), &problem);
-                if (!problem.isEmpty())
-                    return fail(error, widget.value(QStringLiteral("id")).toString() + QStringLiteral(" · ") + problem);
-            }
-            const auto table = props.value(QStringLiteral("enumTable"));
-            if (!table.isUndefined() &&
-                (!table.isString() || (!table.toString().isEmpty() && !tables.contains(table.toString()))))
-                return fail(error, QCoreApplication::translate("fhmi", "枚举表引用无效：%1").arg(table.toString()));
-            const bool led = widget.value(QStringLiteral("type")).toString() == u"LEDIndicator";
-            if (led && props.contains(QStringLiteral("stateMode")) && !usesMultiStateLed(props) &&
-                props.value(QStringLiteral("stateMode")).toString() != QStringLiteral("开关量")) // i18n: value
-                return fail(error, QCoreApplication::translate("fhmi", "小灯状态模式无效"));
-            if ((led && usesMultiStateLed(props)) ||
-                props.value(QStringLiteral("displayFormat")).toString() == QStringLiteral("枚举")) { // i18n: value
-                QString problem;
-                if (table.toString().isEmpty()) {
-                    const auto mapping = props.value(QStringLiteral("textList"));
-                    if (!mapping.isUndefined() && !mapping.isString())
-                        return fail(error, QCoreApplication::translate("fhmi", "枚举映射必须是文本"));
-                    parseValueText(mapping.toString(), &problem);
-                }
-                if (led && problem.isEmpty())
-                    parseLedEffects(props.value(QStringLiteral("ledEffects")), &problem);
-                if (!problem.isEmpty())
-                    return fail(error, problem);
-            }
-            if (props.value(QStringLiteral("chargeColors")).toBool() &&
-                !(props.value(QStringLiteral("chargeLow")).toDouble(20) >= 0 &&
-                  props.value(QStringLiteral("chargeWarning")).toDouble(40) <= 100 &&
-                  props.value(QStringLiteral("chargeLow")).toDouble(20) <=
-                      props.value(QStringLiteral("chargeWarning")).toDouble(40)))
-                return fail(error, QCoreApplication::translate("fhmi", "电量阈值必须满足 0 ≤ 低电量 ≤ 预警 ≤ 100"));
+            const auto settings = widgetConfigurationIssues(widget, tables);
+            if (!settings.isEmpty())
+                return fail(error, settings.first().message);
             const auto checkPoint = [&](const QJsonObject &binding, int curve = -1) {
                 if (!checkCanPrefix(binding, widgetId))
                     return false;
@@ -1310,7 +1511,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
 bool Project::validate(const QJsonObject &document, QString *error, bool allowExternalReferences, Project *validated)
 {
     auto data = document;
-    if (!prepareProject(data, error, allowExternalReferences, true))
+    if (!prepareProject(data, error, allowExternalReferences, ValidationMode::Validate))
         return false;
     if (validated)
         *validated = fromTrustedJson(data);
@@ -1320,9 +1521,19 @@ bool Project::validate(const QJsonObject &document, QString *error, bool allowEx
 bool Project::fromJson(const QJsonObject &document, Project *out, QString *error, bool allowExternalReferences)
 {
     auto data = document;
-    if (!prepareProject(data, error, allowExternalReferences, false))
+    if (!prepareProject(data, error, allowExternalReferences, ValidationMode::Load))
         return false;
     *out = fromTrustedJson(data);
+    return true;
+}
+
+bool Project::fromJsonForEditing(const QJsonObject &document, Project *out, QString *error)
+{
+    auto data = document;
+    if (!prepareProject(data, error, false, ValidationMode::Editing))
+        return false;
+    if (out)
+        *out = fromTrustedJson(data);
     return true;
 }
 
@@ -1336,7 +1547,7 @@ Project Project::fromTrustedJson(const QJsonObject &data)
     project.canvasHeight = canvas.value(QStringLiteral("height")).toInt(800);
     project.gridSize = canvas.value(QStringLiteral("gridSize")).toInt(10);
     project.widgets = projectSendConfiguration(data.value(QStringLiteral("widgets")).toArray(), false);
-    project.logic = data.value(QStringLiteral("logic")).toObject();
+    project.logic = normalizedGroups(data.value(QStringLiteral("logic")).toObject());
     project.bitProfiles = data.value(QStringLiteral("bitProfiles")).toObject();
     project.frameTemplates = data.value(QStringLiteral("frameTemplates")).toObject();
     project.enumTables = data.value(QStringLiteral("enumTables")).toObject();
@@ -1347,7 +1558,8 @@ Project Project::fromTrustedJson(const QJsonObject &data)
     return project;
 }
 
-bool Project::load(const QString &path, Project *out, QString *error)
+namespace {
+bool readProject(const QString &path, Project *out, QString *error, bool editing)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -1363,7 +1575,7 @@ bool Project::load(const QString &path, Project *out, QString *error)
         return fail(error, QCoreApplication::translate("fhmi", "项目根节点必须是对象"));
     }
     Project project;
-    if (!fromJson(doc.object(), &project, error)) {
+    if (!(editing ? Project::fromJsonForEditing(doc.object(), &project, error) : Project::fromJson(doc.object(), &project, error))) {
         return false;
     }
     project.filePath = QFileInfo(path).absoluteFilePath();
@@ -1371,22 +1583,42 @@ bool Project::load(const QString &path, Project *out, QString *error)
     return true;
 }
 
-bool Project::save(const QString &path, QString *error) const
+bool writeProject(const QString &path, const QJsonObject &document, QString *error)
 {
-    const QJsonObject document = toJson();
-    if (!validate(document, error)) {
-        return false;
-    }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return fail(error, QCoreApplication::translate("fhmi", "无法写入 %1: %2")
                                .arg(QDir::toNativeSeparators(path), file.errorString()));
     }
-    file.write(QJsonDocument(document).toJson(QJsonDocument::Indented));
-    if (!file.commit()) {
+    const auto bytes = QJsonDocument(document).toJson(QJsonDocument::Indented);
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
         return fail(error, QCoreApplication::translate("fhmi", "保存失败: %1").arg(file.errorString()));
     }
     return true;
+}
+
+} // namespace
+
+bool Project::load(const QString &path, Project *out, QString *error)
+{
+    return readProject(path, out, error, false);
+}
+
+bool Project::loadForEditing(const QString &path, Project *out, QString *error)
+{
+    return readProject(path, out, error, true);
+}
+
+bool Project::save(const QString &path, QString *error) const
+{
+    const auto document = toJson();
+    return validate(document, error) && writeProject(path, document, error);
+}
+
+bool Project::saveForEditing(const QString &path, QString *error) const
+{
+    const auto document = toJson();
+    return fromJsonForEditing(document, nullptr, error) && writeProject(path, document, error);
 }
 
 QString Project::assetBaseDir() const

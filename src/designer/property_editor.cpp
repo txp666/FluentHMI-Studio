@@ -53,6 +53,8 @@
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringListModel>
+#include <QtGui/QActionEvent>
+#include <QtGui/QStandardItemModel>
 #include <QtGui/QPainter>
 #include <QtGui/QAction>
 #include <QtGui/QFocusEvent>
@@ -134,6 +136,7 @@ class BindingKeyEdit : public FluentQt::EditableComboBox
     explicit BindingKeyEdit(QWidget *parent) : FluentQt::EditableComboBox(parent), m_names(this)
     {
         auto *suggestions = new QCompleter(&m_names, this);
+        suggestions->setCompletionRole(Qt::UserRole);
         suggestions->setCaseSensitivity(Qt::CaseInsensitive);
         suggestions->setFilterMode(Qt::MatchContains);
         suggestions->setMaxVisibleItems(12);
@@ -141,28 +144,77 @@ class BindingKeyEdit : public FluentQt::EditableComboBox
         setMaxVisibleItems(12);
     }
 
-    void setNames(const QStringList &names, const QString &placeholder)
+    void setNames(const QStringList &names, const QString &placeholder, const QHash<QString, QString> &labels = {})
     {
         setPlaceholderText(placeholder);
-        if (names == m_names.stringList())
+        if (names == m_keys && labels == m_labels)
             return;
         const QSignalBlocker blocker(this);
         const QString current = text();
         clear();
-        addItems(names);
-        m_names.setStringList(names);
+        m_names.clear();
+        m_keys = names;
+        m_labels = labels;
+        for (const auto &name : names) {
+            addItem(name);
+            auto *item = new QStandardItem(name);
+            item->setData(labels.value(name, name), Qt::UserRole);
+            m_names.appendRow(item);
+        }
         setCurrentText(current);
     }
 
+  protected:
+    FluentQt::ComboBoxMenu *createComboMenu() override
+    {
+        auto *menu = FluentQt::EditableComboBox::createComboMenu();
+        menu->installEventFilter(this);
+        return menu;
+    }
+
+    FluentQt::CompleterMenu *createCompleterMenu() override
+    {
+        auto *menu = FluentQt::EditableComboBox::createCompleterMenu();
+        menu->installEventFilter(this);
+        return menu;
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        // Both Fluent menus select by their original row. Decorate only the visible action,
+        // so even a point whose literal name resembles another row's label stays unambiguous.
+        if (event->type() == QEvent::ActionAdded && qobject_cast<FluentQt::RoundMenu *>(watched)) {
+            auto *action = static_cast<QActionEvent *>(event)->action();
+            const auto label = m_labels.constFind(action->text());
+            if (label != m_labels.cend())
+                action->setText(*label);
+        }
+        return FluentQt::EditableComboBox::eventFilter(watched, event);
+    }
+
   private:
-    QStringListModel m_names;
+    QStandardItemModel m_names;
+    QStringList m_keys;
+    QHash<QString, QString> m_labels;
 };
+
+QHash<QString, QString> pointChoiceLabels(const Project *project)
+{
+    QHash<QString, QString> labels;
+    if (project) {
+        for (const auto &entry : project->logic.value(QStringLiteral("points")).toArray()) {
+            const auto point = entry.toObject();
+            labels.insert(point.value(QStringLiteral("name")).toString(), pointChoiceLabel(point));
+        }
+    }
+    return labels;
+}
 
 class RecordFieldDelegate : public FluentQt::TableItemDelegate
 {
   public:
-    RecordFieldDelegate(QStringList names, FluentQt::TableWidget *table)
-        : FluentQt::TableItemDelegate(table), m_names(std::move(names)), m_rowDelegate(table->fluentItemDelegate()) {}
+    RecordFieldDelegate(QStringList names, QHash<QString, QString> labels, FluentQt::TableWidget *table)
+        : FluentQt::TableItemDelegate(table), m_names(std::move(names)), m_labels(std::move(labels)), m_rowDelegate(table->fluentItemDelegate()) {}
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
@@ -173,7 +225,7 @@ class RecordFieldDelegate : public FluentQt::TableItemDelegate
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &) const override
     {
         auto *edit = new BindingKeyEdit(parent);
-        edit->setNames(m_names, {});
+        edit->setNames(m_names, {}, m_labels);
         return edit;
     }
 
@@ -189,6 +241,7 @@ class RecordFieldDelegate : public FluentQt::TableItemDelegate
 
   private:
     QStringList m_names;
+    QHash<QString, QString> m_labels;
     FluentQt::TableItemDelegate *m_rowDelegate;
 };
 
@@ -1190,10 +1243,15 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
     }
     if (def.name == QLatin1String("parameterName") || def.name == QLatin1String("recordTriggerPoint")) {
         const bool parameter = def.name == QLatin1String("parameterName");
-        auto *box = new FluentQt::ComboBox(m_content);
-        const auto names = m_project ? fhmi::dataPointNames(m_project->logic, parameter) : QStringList{};
+        auto *box = new PointChoiceBox(m_content);
         box->addItem(parameter ? tr("独立输入") : tr("任一记录点收到有效值"), {}, QString());
-        addValueItems(box, names);
+        if (m_project) {
+            for (const auto &entry : m_project->logic.value(QStringLiteral("points")).toArray()) {
+                const auto point = entry.toObject();
+                if (!parameter || isProjectParameter(point))
+                    box->addItem(pointChoiceLabel(point), {}, point.value(QStringLiteral("name")).toString());
+            }
+        }
         if (!selectValue(box, value.toString())) {
             box->addItem(value.toString(), {}, value.toString());
             box->setCurrentIndex(box->count() - 1);
@@ -2737,7 +2795,7 @@ void PropertyEditor::buildItemProperties()
         }
         if (m_project && (meta.prop(QStringLiteral("mbSlave")) || meta.prop(QStringLiteral("s7Command")))) {
             if (!meta.prop(QStringLiteral("commandInputs"))) {
-                auto *point = new FluentQt::ComboBox(m_content);
+                auto *point = new PointChoiceBox(m_content);
                 point->setObjectName(QStringLiteral("writeDevicePoint"));
                 addRow(form, QStringLiteral("writeDevicePoint"), tr("写入对象"), point);
                 connect(point, &FluentQt::ComboBox::currentIndexChanged, this, [this, point] {
@@ -3542,7 +3600,7 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
                                item->propertyValue(QStringLiteral("sourceEndpoint")).toString()};
         const auto fields = pointColumns ? pointFields :
             receivedFieldNames(m_project, currentWidgets(m_project, m_scene), source) + QStringList{QStringLiteral("@time")};
-        table->setItemDelegateForColumn(0, new RecordFieldDelegate(fields, table));
+        table->setItemDelegateForColumn(0, new RecordFieldDelegate(fields, pointChoiceLabels(pointColumns ? m_project : nullptr), table));
     }
     table->setHorizontalHeaderLabels(labels);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -4488,7 +4546,7 @@ void PropertyEditor::updateVisibility()
         if (auto *box = static_cast<ConnectionSourceEdit *>(m_rows.value(QStringLiteral("curveSourceCardId")).second))
             box->setSources(m_project, m_scene, bindingRouteTransport(mode), source.connectionId);
         if (mode == ParseMode::DataPoint)
-            key->setNames(dataPointNames(m_project), tr("选择或搜索工程数据点"));
+            key->setNames(dataPointNames(m_project), tr("选择或搜索工程数据点"), pointChoiceLabels(m_project));
         else if (mode == ParseMode::KeyValue)
             key->setNames(receivedFieldNames(m_project, widgets, source), tr("字段名 (如 temperature)"));
         else if (mode == ParseMode::JsonPath)
@@ -4555,9 +4613,10 @@ void PropertyEditor::updateVisibility()
             path->setNames(receivedFieldNames(m_project, widgets, route, true),
                            tr("路径 (如 data.sensors.0.temp)"));
         }
-        key->setNames(mode == ParseMode::DataPoint ? dataPointNames(m_project)
-                                                 : receivedFieldNames(m_project, widgets, route),
-                      mode == ParseMode::DataPoint ? tr("选择或搜索工程数据点") : tr("字段名 (如 temperature)"));
+        if (mode == ParseMode::DataPoint)
+            key->setNames(dataPointNames(m_project), tr("选择或搜索工程数据点"), pointChoiceLabels(m_project));
+        else
+            key->setNames(receivedFieldNames(m_project, widgets, route), tr("字段名 (如 temperature)"));
         const bool usesSource = mode != ParseMode::None && mode != ParseMode::DataPoint;
         updateRouteEndpoint(QStringLiteral("binding.sourceCardId"), QStringLiteral("binding.sourceEndpoint"), usesSource);
         for(const char *field:{"s7Address","s7DataType","s7Period"})

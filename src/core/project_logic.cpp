@@ -6,6 +6,7 @@
 #include "core/frame_templates.h"
 #include "core/i18n.h"
 #include "core/project.h"
+#include "core/project_diagnostics.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QJsonArray>
 #include <QtCore/QSet>
@@ -245,6 +246,46 @@ QJsonObject findDataPoint(const QJsonObject &logic, const QString &name)
     return {};
 }
 
+QString dataPointGroup(const QJsonObject &point)
+{
+    return point.value(QStringLiteral("group")).toString().trimmed();
+}
+
+QStringList dataPointGroups(const QJsonObject &logic)
+{
+    QStringList groups;
+    QSet<QString> seen;
+    for (const auto &entry : logic.value(QStringLiteral("points")).toArray()) {
+        const auto group = dataPointGroup(entry.toObject());
+        if (!group.isEmpty() && !seen.contains(group)) {
+            groups.append(group);
+            seen.insert(group);
+        }
+    }
+    return groups;
+}
+
+void renameDataPointGroup(Project *project, const QString &previous, const QString &current)
+{
+    if (!project || !project->logic.value(QStringLiteral("points")).isArray())
+        return;
+    const auto from = previous.trimmed();
+    const auto to = current.trimmed();
+    auto points = project->logic.value(QStringLiteral("points")).toArray();
+    for (auto entry : points) {
+        auto point = entry.toObject();
+        const auto group = point.value(QStringLiteral("group"));
+        if (!entry.isObject() || (!group.isUndefined() && !group.isString()) || dataPointGroup(point) != from)
+            continue;
+        if (to.isEmpty())
+            point.remove(QStringLiteral("group"));
+        else
+            point.insert(QStringLiteral("group"), to);
+        entry = point;
+    }
+    project->logic.insert(QStringLiteral("points"), points);
+}
+
 QString writePointKey(QStringView mode)
 {
     if (mode == QLatin1String("S7"))
@@ -416,15 +457,17 @@ QString widgetIdForInput(const QString &id)
 }
 
 QString dataPointSourceProblem(const QJsonObject &binding, const QJsonArray &widgets, const QString &projectParser,
-                              ModbusParserChoice parserChoice)
+                              ModbusParserChoice parserChoice, DataRoute *resolved)
 {
     const auto entry = BindingEntry::fromWidget(
         {{QStringLiteral("type"), QStringLiteral("NumericDisplay")}, {QStringLiteral("binding"), binding}});
     if (!entry || entry->parseMode == ParseMode::DataPoint)
         return tr("来源绑定不完整");
     QString problem;
-    resolveProjectRoute(widgets, projectParser, bindingRouteTransport(entry->parseMode), entry->route(),
-                        RoutePurpose::DataPoint, &problem, parserChoice);
+    const auto route = resolveProjectRoute(widgets, projectParser, bindingRouteTransport(entry->parseMode), entry->route(),
+                                           RoutePurpose::DataPoint, &problem, parserChoice);
+    if (route && resolved)
+        *resolved = *route;
     return problem;
 }
 
@@ -468,63 +511,11 @@ QString dataPointSourceText(const QJsonObject &binding)
 QStringList dataPointReferences(const Project &project, const QString &name)
 {
     QStringList references;
-    for (const auto &entry : project.logic.value(QStringLiteral("points")).toArray()) {
-        const auto point = entry.toObject();
-        if (Expression::references(point.value(QStringLiteral("expression")).toString()).contains(name))
-            references.append(tr("计算点 %1").arg(point.value(QStringLiteral("name")).toString()));
+    if (!name.isEmpty()) {
+        for (const auto &reference : collectDataPointReferences(project, name))
+            references.append(reference.summary);
+        references.removeDuplicates(); // The original view lists one entry per rule or record table.
     }
-    for (const auto &entry : project.logic.value(QStringLiteral("alarms")).toArray()) {
-        const auto alarm = entry.toObject();
-        if (Expression::references(alarm.value(QStringLiteral("condition")).toString()).contains(name))
-            references.append(tr("报警 %1").arg(alarm.value(QStringLiteral("id")).toString()));
-    }
-    for (const auto &entry : project.logic.value(QStringLiteral("rules")).toArray()) {
-        const auto rule = entry.toObject();
-        const auto actions = rule.value(QStringLiteral("actions")).toArray();
-        const bool used = std::any_of(actions.begin(), actions.end(), [&](const QJsonValue &row) {
-            const auto action = row.toObject();
-            return (targetsPoint(action) && action.value(QStringLiteral("target")).toString() == name) ||
-                   Expression::references(action.value(QStringLiteral("expression")).toString()).contains(name);
-        });
-        if (used || Expression::references(rule.value(QStringLiteral("condition")).toString()).contains(name))
-            references.append(tr("联动规则 %1").arg(rule.value(QStringLiteral("name")).toString()));
-    }
-    const auto boundToPoint = [&](const QJsonObject &binding) {
-        return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::DataPoint &&
-               binding.value(QStringLiteral("key")).toString() == name;
-    };
-    visitWidgets(project.widgets, [&](const QJsonObject &widget) {
-        const auto type = widget.value(QStringLiteral("type")).toString();
-        const auto props = widget.value(QStringLiteral("properties")).toObject();
-        const auto id = widget.value(QStringLiteral("id")).toString();
-        if (boundToPoint(widget.value(QStringLiteral("binding")).toObject()))
-            references.append(tr("%1 · 控件绑定").arg(id));
-        if (props.value(S7WritePoint).toString() == name || props.value(ModbusWritePoint).toString() == name)
-            references.append(tr("%1 · 写入地址").arg(id));
-        if (usesChartSeries(type, props)) {
-            for (int curve = 0; curve < chartCurveCount(type, props); ++curve)
-                if (boundToPoint(chartCurveBinding(props, curve)))
-                    references.append((isTimingChart(type) ? tr("%1 · 通道 %2") : tr("%1 · 曲线 %2"))
-                                          .arg(id).arg(curve + 1));
-        } else if (type == QLatin1String("LineEdit") && props.value(QStringLiteral("parameterName")).toString() == name) {
-            references.append(tr("%1 · 参数输入").arg(id));
-        } else if (type == QLatin1String("PushButton")) {
-            const auto inputs = CommandEncoder::commandInputIds(props);
-            for (qsizetype row = 0; row < inputs.size(); ++row)
-                if (pointNameForInput(inputs.at(row)) == name)
-                    references.append(tr("%1 · 发送输入第 %2 行").arg(id).arg(row + 1));
-        } else if (type == QLatin1String("DataTable") && props.value(QStringLiteral("recordSource")).toString() == QLatin1String("points")) {
-            if (props.value(QStringLiteral("recordTriggerPoint")).toString() == name)
-                references.append(tr("%1 · 记录触发点").arg(id));
-            for (const auto &entry : props.value(QStringLiteral("recordColumns")).toArray()) {
-                if (entry.toObject().value(QStringLiteral("field")).toString() == name) {
-                    references.append(tr("%1 · 记录列").arg(id));
-                    break;
-                }
-            }
-        }
-        return true;
-    });
     return references;
 }
 
@@ -605,6 +596,8 @@ QString projectLogicProblem(const QJsonObject &logic)
         const auto name = point.value(QStringLiteral("name")).toString().trimmed();
         if (name.isEmpty() || names.contains(name))
             return tr("数据点名称不能为空或重复");
+        if (point.contains(QStringLiteral("group")) && !point.value(QStringLiteral("group")).isString())
+            return tr("数据点 %1 的分类 group 必须是字符串").arg(name);
         names.insert(name);
         const auto timeout = point.value(QStringLiteral("staleAfterMs"));
         if (!timeout.isUndefined() && (!timeout.isDouble() || timeout.toDouble() != timeout.toInt() ||

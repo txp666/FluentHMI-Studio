@@ -17,8 +17,11 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtNetwork/QHostAddress>
+
+#include <algorithm>
 
 namespace fhmi {
 namespace {
@@ -29,6 +32,38 @@ QJsonArray currentWidgets(const Project *project, const DesignScene *scene)
 {
     // New and edited connections come from the live design before the project is saved.
     return scene ? scene->widgetsJson() : project ? project->widgets : QJsonArray();
+}
+
+QString pointChoiceLabel(const QJsonObject &point)
+{
+    auto label = point.value(QStringLiteral("name")).toString();
+    const auto group = dataPointGroup(point);
+    const auto unit = point.value(QStringLiteral("unit")).toString().trimmed();
+    if (!group.isEmpty())
+        label += QStringLiteral("  ·  ") + group;
+    if (!unit.isEmpty())
+        label += QStringLiteral(" (%1)").arg(unit);
+    return label;
+}
+
+FluentQt::ComboBoxMenu *PointChoiceBox::createComboMenu()
+{
+    auto *menu = FluentQt::ComboBox::createComboMenu();
+    auto *search = new FluentQt::LineEdit(menu);
+    search->setPlaceholderText(tr("搜索点名或分类"));
+    search->resize(std::max(width(), search->sizeHint().width()), search->sizeHint().height());
+    menu->addWidget(search);
+    connect(search, &QLineEdit::textChanged, menu, [menu](const QString &query) {
+        auto *view = menu->view();
+        for (int row = 1; row < view->count(); ++row)
+            view->setRowHidden(row, !view->item(row)->text().contains(query.trimmed(), Qt::CaseInsensitive));
+    });
+    QTimer::singleShot(0, menu, [this, menu, search] {
+        if (currentIndex() >= 0)
+            menu->setDefaultAction(menu->menuActions().value(currentIndex() + 1));
+        search->setFocus();
+    });
+    return menu;
 }
 
 void fillWritePointChoices(FluentQt::ComboBox *box, const Project &project, const QJsonArray &widgets,
@@ -43,11 +78,13 @@ void fillWritePointChoices(FluentQt::ComboBox *box, const Project &project, cons
     const auto configured = properties.value(key).toString();
     auto candidate = properties;
     candidate.remove(QStringLiteral("commandInputs")); // The FC16 list may be edited after selecting its address.
-    for (const auto &name : dataPointNames(project.logic)) {
+    for (const auto &entry : project.logic.value(QStringLiteral("points")).toArray()) {
+        const auto point = entry.toObject();
+        const auto name = point.value(QStringLiteral("name")).toString();
         candidate.insert(key, name);
         if (resolvePointWrite(candidate, project.logic, widgets, project.parserType(), nullptr, widgetType,
                               ModbusParserChoice::OnConnect))
-            box->addItem(name, {}, name);
+            box->addItem(pointChoiceLabel(point), {}, name);
     }
     if (!configured.isEmpty() && box->findData(configured) < 0)
         box->addItem(tr("%1（当前模式不可用）").arg(configured), {}, configured);

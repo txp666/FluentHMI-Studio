@@ -696,7 +696,7 @@ class FrameTemplateEditor : public AppDialog
     {
         const bool isS7 = m_mode == InputListMode::S7Value;
         const auto key = writePointKey(m_properties.value(QStringLiteral("commandMode")).toString());
-        auto *point = new FluentQt::ComboBox(this);
+        auto *point = new PointChoiceBox(this);
         point->setObjectName(QStringLiteral("writeDevicePoint"));
         fillWritePointChoices(point, m_project, m_project.widgets, m_properties, u"PushButton");
         if (point->count() > 1) {
