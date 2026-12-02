@@ -37,6 +37,9 @@ class PropertyEditor : public FluentQt::ScrollArea
     void setScene(DesignScene *scene) { m_scene = scene; }
     void setProject(Project *project);
     void editProjectLogic();
+    void applyProjectDraft(const Project &draft);
+    void refreshForm();
+    void focusBindingField(const QString &field);
     void addDataPoint(QJsonObject binding, const QString &suggestedName, CanvasItem *boundItem = nullptr);
     void showItem(CanvasItem *item);
     void showBinding(CanvasItem *item)
@@ -49,6 +52,7 @@ class PropertyEditor : public FluentQt::ScrollArea
     void refreshGeometry();
 
   signals:
+    void workspaceRequested(const QString &tab, const QString &id);
     // A design change. Changes with the same key in a row (typing in one field, a spin box's arrows) are one
     // undo step; an empty key always starts a new one.
     void projectSettingsChanged(const QString &mergeKey);
@@ -108,7 +112,6 @@ class PropertyEditor : public FluentQt::ScrollArea
     FrameSource receiveSource(ReceiveTarget target) const;
     void bindReceiveField(ReceiveTarget target, const ReceivedField &field, const QString &sourceId);
     void openReceiveEditor(ReceiveTarget target, QWidget *anchor);
-    void applyProjectDraft(const Project &draft);
     void setFrameRowsVisible(const QString &prefix, const QString &mode);
     // The frame format a link card's rows show: its own, or the project's while its own is
     // empty and the modes match, as the card frames at run time.

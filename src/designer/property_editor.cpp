@@ -50,6 +50,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QLocale>
 #include <QtCore/QMap>
+#include <QtCore/QMetaMethod>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringListModel>
@@ -925,6 +926,39 @@ void PropertyEditor::showItem(CanvasItem *item)
     rebuild();
 }
 
+void PropertyEditor::focusBindingField(const QString &field)
+{
+    QWidget *control = m_bindingEditors.value(field);
+    if (!control || !control->isVisible())
+        control = m_bindingEditors.value("parseMode");
+    if (control) {
+        ensureWidgetVisible(control);
+        control->setFocus();
+    }
+}
+
+void PropertyEditor::refreshForm()
+{
+    // Preserve a binding editor's caret when undo or an edit in the other window changes its choices.
+    QWidget *focus = QApplication::focusWidget();
+    QString field;
+    for (auto it = m_bindingEditors.cbegin(); focus && it != m_bindingEditors.cend(); ++it)
+        if (it.value() == focus || it.value()->isAncestorOf(focus)) {
+            field = it.key();
+            break;
+        }
+    auto *line = qobject_cast<QLineEdit *>(focus);
+    const int cursor = line ? line->cursorPosition() : -1;
+    const int scroll = verticalScrollBar()->value();
+    rebuild();
+    if (!field.isEmpty()) {
+        focusBindingField(field);
+        if (auto *replacement = qobject_cast<QLineEdit *>(QApplication::focusWidget()); replacement && cursor >= 0)
+            replacement->setCursorPosition(cursor);
+    }
+    verticalScrollBar()->setValue(scroll);
+}
+
 void PropertyEditor::clearContent()
 {
     m_rows.clear();
@@ -1692,24 +1726,17 @@ void PropertyEditor::buildProjectForm()
 
 void PropertyEditor::editProjectLogic()
 {
-    if (!m_project)
-        return;
-    Project draft = *m_project;
-    draft.widgets = currentWidgets(m_project, m_scene);
-    if (fhmi::editProjectLogic(&draft, this)) {
-        applyProjectDraft(draft);
-        emit projectSettingsChanged(QString()); // each accepted dialog is one independent undo step
-        QMetaObject::invokeMethod(this, [this] { rebuild(); }, Qt::QueuedConnection);
-    }
+    emit workspaceRequested({}, {});
 }
 
 void PropertyEditor::applyProjectDraft(const Project &draft)
 {
+    const bool syncWidgets = m_scene && draft.widgets != m_scene->widgetsJson();
     m_project->logic = draft.logic;
     m_project->serial = draft.serial;
     m_project->widgets = draft.widgets;
     m_project->frameTemplates = draft.frameTemplates;
-    if (!m_scene)
+    if (!syncWidgets)
         return;
     const QSignalBlocker blocker(m_scene);
     visitWidgets(draft.widgets, [this](const QJsonObject &widget) {
@@ -1718,8 +1745,12 @@ void PropertyEditor::applyProjectDraft(const Project &draft)
             if (item->binding() != binding)
                 item->setBinding(binding);
             const auto props = widget.value(QStringLiteral("properties")).toObject();
+            const auto old = item->properties();
+            for (auto it = old.begin(); it != old.end(); ++it)
+                if (!props.contains(it.key()))
+                    item->setPropertyValue(it.key(), QJsonValue::Undefined);
             for (auto it = props.begin(); it != props.end(); ++it)
-                if (item->propertyValue(it.key()) != it.value())
+                if (old.value(it.key()) != it.value())
                     item->setPropertyValue(it.key(), it.value());
         }
         return true;
@@ -1881,6 +1912,7 @@ void PropertyEditor::addTemplateChoiceRow(QFormLayout *form, const QString &key,
     choice->setAccessibleName(label);
     choice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     auto *button = new FluentQt::PushButton(tr("管理…"), row);
+    button->setObjectName(key + QStringLiteral(".manage"));
     auto *layout = new QHBoxLayout;
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
@@ -1922,6 +1954,10 @@ FrameSource PropertyEditor::receiveSource(ReceiveTarget target) const
 
 void PropertyEditor::manageFrameTemplates(const LinkParser::Format &seed, const QString &selected)
 {
+    if (isSignalConnected(QMetaMethod::fromSignal(&PropertyEditor::workspaceRequested))) {
+        emit workspaceRequested(QStringLiteral("frames"), selected);
+        return;
+    }
     Project draft = *m_project;
     draft.widgets = currentWidgets(m_project, m_scene);
     if (!editFrameTemplateLibrary(&draft, window(), seed, selected))

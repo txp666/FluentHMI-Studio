@@ -161,8 +161,8 @@ class TestZlgTiming : public QObject
         QTest::newRow("2EU-register") << QByteArray("USBCAN-2E-U") << QStringLiteral("1.0Mbps(72%),(004B0001)");
         QTest::newRow("4EU-decimal-bps") << QByteArray("USBCAN-4E-U") << QStringLiteral("200000");
         QTest::newRow("8EU-two-bytes") << QByteArray("USBCAN-8E-U") << QStringLiteral("1.0Mbps(62%),(00,23)");
-        for (const QByteArray name : {QByteArray("USBCANFD-100U-mini"), QByteArray("USBCANFD-100U"),
-                                      QByteArray("USBCANFD-200U"), QByteArray("USBCANFD-400U")}) {
+        for (const QByteArray &name : {QByteArray("USBCANFD-100U-mini"), QByteArray("USBCANFD-100U"),
+                                       QByteArray("USBCANFD-200U"), QByteArray("USBCANFD-400U")}) {
             QTest::newRow(name.constData())
                 << name << QStringLiteral("1.0Mbps(75%),5.0Mbps(75%),(60,0080040D,00800001)");
         }

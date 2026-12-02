@@ -6,6 +6,7 @@ namespace fhmi {
 
 class DesignerPage;
 class PreviewPage;
+class ProjectDataPage;
 class SettingsPage;
 class UpdateController;
 
@@ -15,6 +16,7 @@ class MainWindow : public FluentQt::FluentWindow
 
   public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
     DesignerPage *designer() const { return m_designer; }
     PreviewPage *preview() const { return m_preview; }
@@ -30,6 +32,7 @@ class MainWindow : public FluentQt::FluentWindow
     void updateTitle();
 
     DesignerPage *m_designer = nullptr;
+    ProjectDataPage *m_data = nullptr;
     PreviewPage *m_preview = nullptr;
     SettingsPage *m_settings = nullptr;
     UpdateController *m_updates = nullptr;

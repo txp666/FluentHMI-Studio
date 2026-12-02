@@ -37,20 +37,6 @@ namespace fhmi {
 namespace {
 QString tr(const char *s) { return QCoreApplication::translate("fhmi", s); }
 
-class LibraryPage : public QWidget
-{
-  public:
-    using QWidget::QWidget;
-    std::function<void()> refresh;
-
-  protected:
-    void showEvent(QShowEvent *event) override
-    {
-        QWidget::showEvent(event);
-        refresh();
-    }
-};
-
 QString formatLabel(QStringView parser)
 {
     return parser == QLatin1String("hex") ? QStringLiteral("HEX") : tr("文本 / JSON");
@@ -901,10 +887,10 @@ std::optional<ReceiveFrameEdit> editProjectFrameTemplate(Project &draft, const Q
     return edited;
 }
 
-QWidget *createFrameTemplateLibrary(Project *draft, QWidget *parent, LinkParser::Format seed, const QString &selected,
-                                   std::function<void()> onSaved)
+FrameTemplateLibrary::FrameTemplateLibrary(ProjectEdits edits, QWidget *parent, const LinkParser::Format &seed)
+    : QWidget(parent)
 {
-    auto *page = new LibraryPage(parent);
+    auto *page = this;
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     auto *table = new FluentQt::TableWidget(page);
@@ -921,6 +907,8 @@ QWidget *createFrameTemplateLibrary(Project *draft, QWidget *parent, LinkParser:
     add->setObjectName(QStringLiteral("addProjectFrameTemplate"));
     auto *edit = new FluentQt::PushButton(tr("编辑所选"), page);
     auto *remove = new FluentQt::PushButton(tr("删除所选"), page);
+    edit->setObjectName("editProjectFrameTemplate");
+    remove->setObjectName("removeProjectFrameTemplate");
     for (auto *action : {add, edit, remove})
         bar->addWidget(action);
     auto *message = new FluentQt::CaptionLabel(page);
@@ -937,49 +925,60 @@ QWidget *createFrameTemplateLibrary(Project *draft, QWidget *parent, LinkParser:
         remove->setEnabled(selected);
         message->clear();
     };
-    const auto fill = [draft, table, sync](const QString &current) {
+    const auto fill = [edits, table, sync](const QString &current) {
+        const auto library = edits.read().frameTemplates;
         const QSignalBlocker blocker(table);
-        table->setRowCount(0);
-        for (const auto &id : sortedIds(draft->frameTemplates)) {
-            const auto entry = *FrameTemplates::find(draft->frameTemplates, id);
-            const int row = table->rowCount();
-            table->insertRow(row);
-            auto *name = new QTableWidgetItem(entry.name);
+        const auto ids = sortedIds(library);
+        table->setRowCount(ids.size());
+        for (int row = 0; row < ids.size(); ++row) {
+            const auto &id = ids.at(row);
+            const auto entry = *FrameTemplates::find(library, id);
+            if (!table->item(row, 0)) {
+                table->setItem(row, 0, new QTableWidgetItem);
+                table->setItem(row, 1, new QTableWidgetItem);
+            }
+            auto *name = table->item(row, 0);
+            name->setText(entry.name);
             name->setData(Qt::UserRole, id);
-            table->setItem(row, 0, name);
-            table->setItem(row, 1, new QTableWidgetItem(formatLabel(entry.format.type)));
-            if (id == current)
-                table->setCurrentCell(row, 0);
+            table->item(row, 1)->setText(formatLabel(entry.format.type));
         }
+        table->setCurrentCell(ids.indexOf(current), 0);
         sync();
     };
-    const auto editTemplate = [draft, page, fill, seed = std::move(seed), onSaved = std::move(onSaved)](QString id) {
+    const auto editTemplate = [edits, page, fill, seed](QString id) {
         if (id.isEmpty())
             id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         auto *host = QApplication::activeModalWidget();
-        if (!editProjectFrameTemplate(*draft, id, seed, tr("引用此模板的接收和发送共用这份定义。"),
+        const auto before = edits.read();
+        auto draft = before;
+        if (!editProjectFrameTemplate(draft, id, seed, tr("引用此模板的接收和发送共用这份定义。"),
                 std::nullopt, host ? host : page->window()))
             return;
-        if (onSaved)
-            onSaved();
+        edits.change([&](Project &latest) { applyFormatChanges(latest, before, draft); });
         fill(id);
     };
     QObject::connect(table, &QTableWidget::itemSelectionChanged, page, sync);
     QObject::connect(table, &QTableWidget::cellDoubleClicked, page, [editTemplate, selectedId] { editTemplate(selectedId()); });
     QObject::connect(add, &QPushButton::clicked, page, [editTemplate] { editTemplate({}); });
     QObject::connect(edit, &QPushButton::clicked, page, [editTemplate, selectedId] { editTemplate(selectedId()); });
-    QObject::connect(remove, &QPushButton::clicked, page, [draft, selectedId, fill, message] {
+    QObject::connect(remove, &QPushButton::clicked, page, [edits, selectedId, fill, message] {
         const QString id = selectedId();
-        if (usesTemplate(*draft, id)) {
+        if (usesTemplate(edits.read(), id)) {
             message->setText(tr("此模板正在使用，请先更改引用它的设置。"));
             return;
         }
-        draft->frameTemplates.remove(id);
+        edits.change([&](Project &latest) { latest.frameTemplates.remove(id); });
         fill({});
     });
-    page->refresh = [fill, selectedId] { fill(selectedId()); };
-    fill(selected);
-    return page;
+    m_refresh = [fill, selectedId](const QString &id) { fill(id.isEmpty() ? selectedId() : id); };
+    refresh();
+}
+
+void FrameTemplateLibrary::refresh(const QString &selected) { m_refresh(selected); }
+
+FrameTemplateLibrary *createFrameTemplateLibrary(ProjectEdits edits, QWidget *parent, const LinkParser::Format &seed)
+{
+    return new FrameTemplateLibrary(std::move(edits), parent, seed);
 }
 
 bool editFrameTemplateLibrary(Project *project, QWidget *parent, const LinkParser::Format &seed, const QString &selected)
@@ -988,9 +987,12 @@ bool editFrameTemplateLibrary(Project *project, QWidget *parent, const LinkParse
     AppDialog dialog(tr("工程帧格式模板"), parent);
     dialog.setObjectName(QStringLiteral("projectFrameTemplateLibrary"));
     dialog.setPreferredSize(QSize(670, 510));
-    dialog.viewLayout()->addWidget(createFrameTemplateLibrary(&draft, &dialog, seed, selected), 1);
+    auto *page = createFrameTemplateLibrary({[&] { return draft; },
+        [&](const ProjectEdits::Mutation &edit, const QString &) { edit(draft); }}, &dialog, seed);
+    page->refresh(selected);
+    dialog.viewLayout()->addWidget(page, 1);
     if (dialog.exec() != QDialog::Accepted ||
-        (draft.frameTemplates == project->frameTemplates && draft.widgets == project->widgets && draft.logic == project->logic))
+        (draft.frameTemplates == project->frameTemplates && draft.widgets == project->widgets && draft.logic == project->logic && draft.serial == project->serial))
         return false;
     *project = std::move(draft);
     return true;

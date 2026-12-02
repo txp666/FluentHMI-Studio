@@ -1,26 +1,31 @@
 #pragma once
-
+#include "designer/project_edits.h"
 #include <QtWidgets/QWidget>
-#include <functional>
 
+class QFormLayout;
+class QLabel;
+class QPushButton;
 namespace FluentQt {
+class LineEdit;
 class TableWidget;
 }
-
 namespace fhmi {
-class Project;
-
-// The project logic dialog owns the draft. An accepted rule edits that draft in place.
 class AutomationRulesPage : public QWidget
 {
   public:
-    AutomationRulesPage(Project *draft, std::function<void()> syncDraft, QWidget *parent);
+    AutomationRulesPage(ProjectEdits edits, QWidget *parent);
     void refresh();
-
+    void selectRule(const QString &nameOrId, const QString &slot = {});
   private:
-    void edit(int row);
-    Project *m_draft;
-    std::function<void()> m_syncDraft;
+    void edit(const QString &key, const QString &slot = {});
+    void move(int delta);
+    QString selectedKey() const;
+    void showDetails();
+    ProjectEdits m_edits;
+    FluentQt::LineEdit *m_search;
     FluentQt::TableWidget *m_table;
+    QFormLayout *m_fields;
+    QLabel *m_heading, *m_trigger, *m_scope, *m_actions, *m_problem;
+    QPushButton *m_configure;
 };
 } // namespace fhmi

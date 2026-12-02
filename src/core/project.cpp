@@ -1219,6 +1219,13 @@ QJsonArray projectSendConfiguration(QJsonArray widgets, bool saving)
 
 QJsonObject normalizedGroups(QJsonObject logic)
 {
+    if (logic.value("dataPointGroups").isArray()) {
+        auto groups = logic.value("dataPointGroups").toArray();
+        for (auto group : groups)
+            if (group.isString())
+                group = group.toString().trimmed();
+        logic.insert("dataPointGroups", groups);
+    }
     const auto original = logic.value(QStringLiteral("points")).toArray();
     auto points = original;
     for (qsizetype i = 0; i < original.size(); ++i) {
@@ -1410,6 +1417,18 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.3 格式"));
     if (beforeV13 && hasNewCanConfiguration(widgets))
         return fail(error, QCoreApplication::translate("fhmi", "CAN 发送初值或 ZLG 自定义时序需要使用 1.3 格式"));
+    const auto groups = logic.toObject().value("dataPointGroups");
+    if (!groups.isUndefined()) {
+        if (!groups.isArray())
+            return fail(error, QCoreApplication::translate("fhmi", "工程分类名单必须是字符串列表"));
+        QSet<QString> seen;
+        for (const auto &group : groups.toArray()) {
+            const auto name = group.toString().trimmed();
+            if (name.isEmpty() || seen.contains(name))
+                return fail(error, QCoreApplication::translate("fhmi", "分类名称不能为空或重复"));
+            seen.insert(name);
+        }
+    }
     if (editing) {
         if (!editingLogicStructure(logic.toObject(), error))
             return false;

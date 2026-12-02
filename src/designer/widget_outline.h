@@ -27,6 +27,7 @@ class WidgetOutline : public QWidget
     void setScene(DesignScene *scene);
     void rebuild();
     void syncSelection();
+    static void revealItem(CanvasItem *item);
 
   signals:
     void itemContextMenuRequested(fhmi::CanvasItem *item, const QPoint &globalPos);
@@ -36,7 +37,6 @@ class WidgetOutline : public QWidget
     void filter(const QString &text);
     void updateActionButtons();
     CanvasItem *selectedOutlineItem() const;
-    void revealItem(CanvasItem *item);
     void moveSelectedBy(int delta);
     void moveSelectedOut();
 

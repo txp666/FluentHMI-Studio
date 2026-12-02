@@ -12,10 +12,14 @@
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
+#include <FluentQtWidgets/Widgets/ScrollArea.h>
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QPersistentModelIndex>
+#include <QtCore/QTimer>
+#include <QtWidgets/QSplitter>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QUuid>
@@ -263,6 +267,7 @@ void RuleDialog::addAction(const QJsonObject &action)
     m_actions->insertRow(row);
     auto *kind = new FluentQt::ComboBox(m_actions);
     kind->setAccessibleName(tr("动作类型"));
+    kind->setProperty("originalAction", action);
     QString defaultKind;
     for (const auto &option : AutomationActionKind::options()) {
         kind->addItem(tr(option.label), {}, option.key);
@@ -330,10 +335,14 @@ QJsonObject RuleDialog::definition() const
             static_cast<FluentQt::ComboBox *>(editorTableCell(m_actions, row, 0))->currentData().toString();
         const auto target =
             static_cast<FluentQt::ComboBox *>(editorTableCell(m_actions, row, 1))->currentData().toString();
-        QJsonObject action{{QStringLiteral("kind"), kind}, {QStringLiteral("target"), target}};
+        auto action = editorTableCell(m_actions, row, 0)->property("originalAction").toJsonObject();
+        action.insert("kind", kind);
+        action.insert("target", target);
         if (kind != AutomationActionKind::TriggerButton)
             action.insert(QStringLiteral("expression"),
                           static_cast<QLineEdit *>(editorTableCell(m_actions, row, 2))->text().trimmed());
+        else
+            action.remove("expression");
         actions.append(action);
     }
     rule.insert(QStringLiteral("actions"), actions);
@@ -357,11 +366,16 @@ bool RuleDialog::validateRule()
 }
 } // namespace
 
-AutomationRulesPage::AutomationRulesPage(Project *draft, std::function<void()> syncDraft, QWidget *parent)
-    : QWidget(parent), m_draft(draft), m_syncDraft(std::move(syncDraft)), m_table(new FluentQt::TableWidget(this))
+AutomationRulesPage::AutomationRulesPage(ProjectEdits edits, QWidget *parent)
+    : QWidget(parent), m_edits(std::move(edits)), m_table(new FluentQt::TableWidget(this))
 {
     auto *box = new QVBoxLayout(this);
     box->setContentsMargins(0, 0, 0, 0);
+    m_search = new FluentQt::LineEdit(this);
+    m_search->setObjectName("ruleSearch");
+    m_search->setPlaceholderText(tr("搜索联动规则"));
+    m_search->setClearButtonEnabled(true);
+    box->addWidget(m_search);
     m_table->setObjectName(QStringLiteral("projectAutomationRules"));
     m_table->setColumnCount(6);
     m_table->setHorizontalHeaderLabels(
@@ -372,50 +386,130 @@ AutomationRulesPage::AutomationRulesPage(Project *draft, std::function<void()> s
     header->setSectionResizeMode(QHeaderView::Interactive);
     header->setSectionResizeMode(4, QHeaderView::Stretch);
     header->resizeSection(0, 62);
-    header->resizeSection(1, 136);
+    header->resizeSection(1, 156);
     header->resizeSection(2, 118);
     header->resizeSection(3, 250);
     header->resizeSection(5, 92);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    box->addWidget(m_table, 1);
+    auto *split = new QSplitter(this);
+    split->addWidget(m_table);
+    auto *scroll = new FluentQt::ScrollArea(split);
+    scroll->enableTransparentBackground();
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    auto *detail = new QWidget(scroll);
+    scroll->setWidget(detail);
+    auto *side = new QVBoxLayout(detail);
+    side->setContentsMargins(14, 6, 6, 6);
+    side->setSpacing(12);
+    m_heading = new FluentQt::SubtitleLabel(detail);
+    m_heading->setWordWrap(true);
+    m_heading->setTextFormat(Qt::PlainText);
+    side->addWidget(m_heading);
+    m_fields = new QFormLayout;
+    m_fields->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    m_fields->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    m_fields->setVerticalSpacing(8);
+    const auto field = [&](const QString &title) {
+        auto *label = new FluentQt::StrongBodyLabel(title, detail);
+        auto *value = new FluentQt::BodyLabel(detail);
+        value->setWordWrap(true);
+        value->setTextFormat(Qt::PlainText);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        value->setAccessibleName(title);
+        m_fields->addRow(label, value);
+        return value;
+    };
+    m_trigger = field(tr("触发时机"));
+    m_scope = field(tr("触发条件 / 范围"));
+    m_actions = field(tr("执行动作"));
+    m_problem = field(tr("待处理异常"));
+    side->addLayout(m_fields);
+    m_configure = new FluentQt::PushButton(tr("编辑规则…"), detail);
+    side->addWidget(m_configure);
+    side->addStretch();
+    split->addWidget(scroll);
+    split->setSizes({720, 275});
+    box->addWidget(split, 1);
+    connect(m_configure, &QPushButton::clicked, this, [this] { if (!selectedKey().isEmpty()) edit(selectedKey()); });
+    connect(m_table, &QTableWidget::itemSelectionChanged, this, &AutomationRulesPage::showDetails);
     auto *bar = new QHBoxLayout;
     auto *add = barButton(bar, tr("添加规则"), QStringLiteral("addAutomationRule"));
     auto *remove = barButton(bar, tr("删除规则"), QStringLiteral("removeAutomationRule"));
+    auto *up = barButton(bar, tr("上移"), "moveRuleUp");
+    auto *down = barButton(bar, tr("下移"), "moveRuleDown");
     bar->addStretch();
     box->addLayout(bar);
-    connect(add, &QPushButton::clicked, this, [this] { edit(-1); });
+    connect(up, &QPushButton::clicked, this, [this] { move(-1); });
+    connect(down, &QPushButton::clicked, this, [this] { move(1); });
+    connect(add, &QPushButton::clicked, this, [this] { edit({}); });
     connect(remove, &QPushButton::clicked, this, [this] {
-        const int row = m_table->currentRow();
-        if (row < 0)
-            return;
-        auto rules = m_draft->logic.value(QStringLiteral("rules")).toArray();
-        rules.removeAt(row);
-        m_draft->logic.insert(QStringLiteral("rules"), rules);
-        refresh();
+        const auto key = selectedKey();
+        m_edits.change([&](Project &p) {
+            auto rules = p.logic.value("rules").toArray();
+            const int row = logicRow(rules, "name", key);
+            if (row >= 0) {
+                rules.removeAt(row);
+                p.logic.insert("rules", rules);
+            }
+        });
     });
+    connect(m_search, &QLineEdit::textChanged, this, &AutomationRulesPage::refresh);
     refresh();
+}
+
+QString AutomationRulesPage::selectedKey() const
+{
+    auto *item = m_table->item(m_table->currentRow(), 1);
+    return item && item->isSelected() ? item->data(Qt::UserRole).toString() : QString();
+}
+
+void AutomationRulesPage::showDetails()
+{
+    const int row = m_table->currentRow();
+    const auto *name = m_table->item(row, 1);
+    const bool selected = name && name->isSelected();
+    m_heading->setText(selected ? name->text() : tr("选择联动规则以查看详情"));
+    for (auto *value : {m_trigger, m_scope, m_actions})
+        m_fields->setRowVisible(value, selected);
+    const auto problem = selected ? name->data(Qt::UserRole + 2).toString() : QString();
+    m_fields->setRowVisible(m_problem, !problem.isEmpty());
+    m_configure->setVisible(selected);
+    if (!selected)
+        return;
+    m_trigger->setText(m_table->item(row, 2)->text());
+    const auto scope = m_table->item(row, 3)->toolTip();
+    m_scope->setText(scope.isEmpty() ? tr("无附加条件") : scope);
+    const auto actions = m_table->item(row, 4)->toolTip();
+    m_actions->setText(actions.isEmpty() ? tr("未设置") : actions);
+    m_problem->setText(problem);
+}
+
+void AutomationRulesPage::move(int delta)
+{
+    const auto key = selectedKey();
+    m_edits.change([&](Project &p) {
+        auto rules = p.logic.value("rules").toArray();
+        const int row = logicRow(rules, "name", key);
+        if (row >= 0 && row + delta >= 0 && row + delta < rules.size()) {
+            rules.insert(row + delta, rules.takeAt(row));
+            p.logic.insert("rules", rules);
+        }
+    });
 }
 
 void AutomationRulesPage::refresh()
 {
-    const auto rules = m_draft->logic.value(QStringLiteral("rules")).toArray();
-    const auto pages = pageChoices(*m_draft);
-    m_table->setRowCount(0);
-    m_table->setRowCount(rules.size());
-    for (int row = 0; row < rules.size(); ++row) {
-        const auto rule = rules.at(row).toObject();
-        const auto trigger = rule.value(QStringLiteral("trigger")).toString();
-        auto *enabled = new FluentQt::CheckBox(m_table);
-        enabled->setAccessibleName(tr("启用"));
-        enabled->setChecked(rule.value(QStringLiteral("enabled")).toBool(true));
-        setEditorTableCell(m_table, row, 0, enabled, Qt::AlignCenter);
-        connect(enabled, &QCheckBox::toggled, this, [this, row](bool checked) {
-            auto rules = m_draft->logic.value(QStringLiteral("rules")).toArray();
-            auto rule = rules.at(row).toObject();
-            rule.insert(QStringLiteral("enabled"), checked);
-            rules[row] = rule;
-            m_draft->logic.insert(QStringLiteral("rules"), rules);
-        });
+    const auto previous = selectedKey();
+    const QSignalBlocker tableBlock(m_table);
+    const auto project = m_edits.read();
+    const auto rules = project.logic.value("rules").toArray();
+    const auto pages = pageChoices(project);
+    int row = 0;
+    for (const auto &entry : rules) {
+        const auto rule = entry.toObject();
+        const auto key = rule.value("name").toString(); // UIDP guarantees a unique name, including in legacy rules without IDs.
+        const auto trigger = rule.value("trigger").toString();
         QStringList scope;
         if (trigger == AutomationTrigger::Periodic)
             scope << tr("%1 ms").arg(rule.value(QStringLiteral("intervalMs")).toInt(1000));
@@ -430,49 +524,138 @@ void AutomationRulesPage::refresh()
         const auto condition = rule.value(QStringLiteral("condition")).toString();
         if (!condition.isEmpty())
             scope << condition;
-        QStringList actions;
+        QStringList actions, steps;
         for (const auto &entry : rule.value(QStringLiteral("actions")).toArray()) {
             const auto action = entry.toObject();
-            actions << optionLabel(AutomationActionKind::options(), action.value(QStringLiteral("kind")).toString()) +
-                           u' ' + action.value(QStringLiteral("target")).toString();
+            const auto kind = action.value(QStringLiteral("kind")).toString();
+            const auto actionText = optionLabel(AutomationActionKind::options(), kind) + u' ' +
+                                    action.value(QStringLiteral("target")).toString();
+            actions << actionText;
+            auto step = QStringLiteral("%1. %2").arg(actions.size()).arg(actionText);
+            const auto expression = action.value(QStringLiteral("expression")).toString();
+            if (kind != AutomationActionKind::TriggerButton && !expression.isEmpty())
+                step += QStringLiteral(" ← ") + expression;
+            steps << step;
         }
         const QStringList cells{rule.value(QStringLiteral("name")).toString(),
                                 optionLabel(AutomationTrigger::options(), trigger), scope.join(QStringLiteral(" · ")),
                                 actions.join(QStringLiteral(" → "))};
+        const auto searchable = cells.join(u'\n') + QString::fromUtf8(QJsonDocument(rule).toJson(QJsonDocument::Compact));
+        if (!searchable.contains(m_search->text(), Qt::CaseInsensitive))
+            continue;
+        if (m_table->rowCount() == row)
+            m_table->insertRow(row);
+        const auto old = m_table->item(row, 1);
+        if (!old || old->data(Qt::UserRole).toString() != key) {
+            auto *enabled = new FluentQt::CheckBox(m_table);
+            enabled->setAccessibleName(tr("启用"));
+            setEditorTableCell(m_table, row, 0, enabled, Qt::AlignCenter);
+            connect(enabled, &QCheckBox::toggled, this, [this, key](bool checked) {
+                m_edits.change([&](Project &p) {
+                    editLogicEntry(p, "rules", "name", key, [&](QJsonObject &rule) { rule.insert("enabled", checked); });
+                });
+            });
+            auto *configure = new FluentQt::PushButton(tr("配置…"), m_table);
+            setEditorTableCell(m_table, row, 5, configure);
+            connect(configure, &QPushButton::clicked, this, [this, key] { edit(key); });
+        }
+        auto *enabled = static_cast<QCheckBox *>(editorTableCell(m_table, row, 0));
+        const QSignalBlocker block(enabled);
+        enabled->setChecked(rule.value("enabled").toBool(true));
         for (int i = 0; i < cells.size(); ++i) {
-            auto *item = new QTableWidgetItem(cells.at(i));
+            auto *item = m_table->item(row, i + 1);
+            if (!item) {
+                item = new QTableWidgetItem;
+                m_table->setItem(row, i + 1, item);
+            }
+            item->setText(cells.at(i));
             item->setToolTip(item->text());
-            m_table->setItem(row, i + 1, item);
         }
-        auto problem = automationRuleProblem(rule, m_draft->logic);
+        auto problem = automationRuleProblem(rule, project.logic);
         if (problem.isEmpty())
-            problem = automationRuleWidgetProblem(rule, m_draft->logic, m_draft->widgets, m_draft->parserType());
-        if (!problem.isEmpty()) {
-            auto *name = m_table->item(row, 1);
-            name->setIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning));
+            problem = automationRuleWidgetProblem(rule, project.logic, project.widgets, project.parserType());
+        auto *name = m_table->item(row, 1);
+        m_table->item(row, 3)->setToolTip(scope.join(u'\n'));
+        m_table->item(row, 4)->setToolTip(steps.join(u'\n'));
+        name->setIcon(problem.isEmpty() ? QIcon{} : style()->standardIcon(QStyle::SP_MessageBoxWarning));
+        if (!problem.isEmpty())
             name->setToolTip(problem);
+        name->setData(Qt::UserRole, key);
+        name->setData(Qt::UserRole + 1, rule.value("id").toString());
+        name->setData(Qt::UserRole + 2, problem);
+        ++row;
+    }
+    m_table->setRowCount(row);
+    int selected = -1;
+    for (int i = 0; i < row; ++i)
+        if (m_table->item(i, 1)->data(Qt::UserRole).toString() == previous)
+            selected = i;
+    m_table->setCurrentCell(selected, 1);
+    showDetails();
+}
+
+void AutomationRulesPage::selectRule(const QString &nameOrId, const QString &slot)
+{
+    const auto find = [&] {
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            const auto *item = m_table->item(row, 1);
+            if (item->text() == nameOrId || item->data(Qt::UserRole + 1).toString() == nameOrId)
+                return row;
         }
-        auto *configure = new FluentQt::PushButton(tr("配置…"), m_table);
-        setEditorTableCell(m_table, row, 5, configure);
-        connect(configure, &QPushButton::clicked, this, [this, row] { edit(row); });
+        return -1;
+    };
+    int row = find();
+    if (row < 0 && !m_search->text().isEmpty()) {
+        m_search->clear();
+        row = find();
+    }
+    if (row >= 0) {
+        m_table->setCurrentCell(row, 1);
+        if (!slot.isEmpty())
+            edit(selectedKey(), slot);
     }
 }
 
-void AutomationRulesPage::edit(int row)
+void AutomationRulesPage::edit(const QString &key, const QString &slot)
 {
-    m_syncDraft();
-    RuleDialog dialog(*m_draft, row, this);
+    const auto snapshot = m_edits.read();
+    const int row = logicRow(snapshot.logic.value("rules").toArray(), "name", key);
+    if (!key.isEmpty() && row < 0)
+        return;
+    RuleDialog dialog(snapshot, row, this);
+    const auto initialForm = dialog.definition();
+    if (!slot.isEmpty()) {
+        const auto field = slot == u"condition" ? "automationRuleCondition" : slot == u"trigger" ? "automationRuleTrigger" :
+            slot.startsWith(u"tab") ? "automationRuleScope" : slot == u"intervalMs" ? "automationRuleInterval" : "automationRuleActions";
+        QTimer::singleShot(0, &dialog, [&dialog, field, slot] {
+            auto *control = dialog.findChild<QWidget *>(field);
+            if (auto *table = qobject_cast<QTableWidget *>(control); table && slot.startsWith(u"actions[")) {
+                int row = slot.section(u'[', 1).section(u']', 0, 0).toInt();
+                const int column = slot.endsWith(u"target") ? 1 : slot.endsWith(u"expression") ? 2 : 0;
+                if (row >= 0 && row < table->rowCount()) {
+                    table->setCurrentCell(row, column);
+                    control = editorTableCell(static_cast<FluentQt::TableWidget *>(table), row, column);
+                }
+            }
+            if (control)
+                control->setFocus();
+        });
+    }
     if (dialog.exec() != QDialog::Accepted)
         return;
-    auto rules = m_draft->logic.value(QStringLiteral("rules")).toArray();
-    if (row < 0) {
-        row = rules.size();
-        rules.append(dialog.definition());
-    } else {
-        rules[row] = dialog.definition();
-    }
-    m_draft->logic.insert(QStringLiteral("rules"), rules);
-    refresh();
-    m_table->setCurrentCell(row, 1);
+    const auto definition = dialog.definition();
+    m_edits.change([&](Project &p) {
+        auto rules = p.logic.value("rules").toArray();
+        const int index = logicRow(rules, "name", key);
+        if (key.isEmpty())
+            rules.append(definition);
+        else if (index >= 0) {
+            const auto current = rules.at(index).toObject();
+            const auto original = snapshot.logic.value("rules").toArray().at(row).toObject();
+            rules[index] = current == original ? definition : applyFieldChanges(current, initialForm, definition);
+        }
+        p.logic.insert("rules", rules);
+    });
+    selectRule(definition.value("name").toString());
 }
 } // namespace fhmi

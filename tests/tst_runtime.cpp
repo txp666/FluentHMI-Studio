@@ -25,6 +25,7 @@
 #include "designer/property_editor.h"
 #include "designer/widget_palette.h"
 #include "designer/project_logic_dialog.h"
+#include "designer/project_logic_workspace.h"
 #include "player/player_window.h"
 #include "runtime/app_dialog.h"
 #include "runtime/appearance.h"
@@ -816,109 +817,114 @@ class TestRuntime : public QObject
                 {"properties", QJsonObject{{"text", "Notify"}, {"command", "NOTIFY"}}}}})};
         project.logic = {{"points", QJsonArray{parameter("hb"), modbusPoint("out", "plc", 0),
                                                modbusPoint("readOnly", "plc", 1, "输入寄存器")}}};
-        QWidget host;
+        QTemporaryDir dir;
+        const auto path = dir.filePath("rules.uidp");
+        QString error;
+        QVERIFY2(project.save(path, &error), qPrintable(error));
+        DesignerPage host;
+        QVERIFY(host.openProject(path));
         host.resize(1100, 800);
         host.show();
+        host.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *dialog = host.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(dialog);
         for (int pass = 0; pass < 2; ++pass) {
-            QTimer::singleShot(0, &host, [&, pass] {
-                auto *dialog = host.findChild<AppDialog *>("projectLogicDialog");
-                QVERIFY(dialog);
-                const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
-                auto *segments = dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs");
-                auto *rules = dialog->findChild<FluentQt::TableWidget *>("projectAutomationRules");
-                QVERIFY(segments && rules);
-                segments->setCurrentItem("rules");
-                QVERIFY(rules->isVisible());
-                QCOMPARE(rules->rowCount(), pass);
-                QTimer::singleShot(0, dialog, [&, pass] {
-                    auto *editor = host.findChild<AppDialog *>("automationRuleDialog");
-                    QVERIFY(editor);
-                    const auto closeEditor = qScopeGuard([editor] { if (editor->isVisible()) editor->reject(); });
-                    auto *actions = editor->findChild<FluentQt::TableWidget *>("automationRuleActions");
-                    auto *name = editor->findChild<QLineEdit *>("automationRuleName");
-                    auto *trigger = editor->findChild<FluentQt::ComboBox *>("automationRuleTrigger");
-                    auto *scope = editor->findChild<FluentQt::ComboBox *>("automationRuleScope");
-                    auto *interval = editor->findChild<QSpinBox *>("automationRuleInterval");
-                    auto *condition = editor->findChild<QLineEdit *>("automationRuleCondition");
-                    auto *problem = editor->findChild<QLabel *>("automationRuleProblem");
-                    auto *add = editor->findChild<QPushButton *>("addRuleAction");
-                    auto *remove = editor->findChild<QPushButton *>("removeRuleAction");
-                    QVERIFY(actions && name && trigger && scope && interval && condition && problem && add && remove);
-                    QCOMPARE(trigger->count(), 7);
-                    const auto choice = [actions](int row, int column) {
-                        return qobject_cast<FluentQt::ComboBox *>(editorTableCell(actions, row, column));
-                    };
-                    const auto expression = [actions](int row) {
-                        return qobject_cast<QLineEdit *>(editorTableCell(actions, row, 2));
-                    };
-                    if (pass == 0) {
-                        QCOMPARE(actions->rowCount(), 1);
-                        QVERIFY(!scope->isVisible() && !interval->isVisible());
-                        name->setText("Heartbeat");
-                        trigger->setCurrentIndex(trigger->findData("conditionRising"));
-                        QVERIFY(!editor->yesButton()->isEnabled());
-                        QVERIFY(!problem->text().isEmpty());
-                        trigger->setCurrentIndex(trigger->findData("pageEnter"));
-                        QVERIFY(scope->isVisible() && !interval->isVisible());
-                        QCOMPARE(scope->count(), 2);
-                        trigger->setCurrentIndex(trigger->findData("periodic"));
-                        QVERIFY(interval->isVisible());
-                        QCOMPARE(interval->minimum(), 50);
-                        QCOMPARE(interval->maximum(), 86400000);
-                        QCOMPARE(interval->value(), 1000);
-                        QCOMPARE(scope->count(), 3);
-                        QVERIFY(scope->itemData(0).toJsonObject().isEmpty());
-                        scope->setCurrentIndex(2);
-                        QVERIFY(scope->currentText().contains("Auto"));
-                        interval->setValue(80);
-                        condition->setText("T['missing']");
-                        QVERIFY(!editor->yesButton()->isEnabled());
-                        condition->setText("T['hb'] < 100");
-                        QCOMPARE(choice(0, 1)->count(), 1);
-                        QCOMPARE(choice(0, 1)->currentData().toString(), QStringLiteral("hb"));
-                        expression(0)->setText("value");
-                        QVERIFY(!editor->yesButton()->isEnabled());
-                        expression(0)->setText("(T['hb'] + 1) % 100");
-                        add->click();
-                        choice(1, 0)->setCurrentIndex(choice(1, 0)->findData("writePoint"));
-                        QCOMPARE(choice(1, 1)->count(), 1);
-                        QCOMPARE(choice(1, 1)->currentData().toString(), QStringLiteral("out"));
-                        expression(1)->setText("T['hb']");
-                        add->click();
-                        choice(2, 0)->setCurrentIndex(choice(2, 0)->findData("triggerButton"));
-                        QCOMPARE(choice(2, 1)->currentData().toString(), QStringLiteral("send"));
-                        QVERIFY(choice(2, 1)->currentText().contains("Notify"));
-                        QVERIFY(!expression(2)->isEnabled());
-                    } else {
-                        QCOMPARE(name->text(), QStringLiteral("Heartbeat"));
-                        QCOMPARE(actions->rowCount(), 3);
-                        QCOMPARE(scope->currentData().toJsonObject().value("tabIndex").toInt(), 1);
-                        QCOMPARE(interval->value(), 80);
-                        QCOMPARE(expression(0)->text(), QStringLiteral("(T['hb'] + 1) % 100"));
-                        QCOMPARE(choice(1, 0)->currentData().toString(), QStringLiteral("writePoint"));
-                        name->setText("Counter");
-                        actions->setCurrentCell(1, 0);
-                        remove->click();
-                        QCOMPARE(actions->rowCount(), 2);
-                    }
-                    QVERIFY2(editor->yesButton()->isEnabled(), qPrintable(problem->text()));
-                    editor->yesButton()->click();
-                });
-                if (pass == 0)
-                    dialog->findChild<QPushButton *>("addAutomationRule")->click();
-                else
-                    static_cast<QPushButton *>(editorTableCell(rules, 0, 5))->click();
-                QCOMPARE(rules->rowCount(), 1);
-                if (pass == 1) {
-                    static_cast<QCheckBox *>(editorTableCell(rules, 0, 0))->setChecked(false);
-                    segments->setCurrentItem("points");
-                    dialog->findChild<QTableWidget *>("projectDataPoints")->item(0, 0)->setText("beat");
-                    segments->setCurrentItem("rules");
-                    QVERIFY(rules->item(0, 3)->text().contains("beat"));
+            auto *segments = dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs");
+            auto *rules = dialog->findChild<FluentQt::TableWidget *>("projectAutomationRules");
+            QVERIFY(segments && rules);
+            segments->setCurrentItem("rules");
+            QVERIFY(rules->isVisible());
+            QCOMPARE(rules->rowCount(), pass);
+            QTimer::singleShot(0, dialog, [&, pass] {
+                auto *editor = host.findChild<AppDialog *>("automationRuleDialog");
+                QVERIFY(editor);
+                const auto closeEditor = qScopeGuard([editor] { if (editor->isVisible()) editor->reject(); });
+                auto *actions = editor->findChild<FluentQt::TableWidget *>("automationRuleActions");
+                auto *name = editor->findChild<QLineEdit *>("automationRuleName");
+                auto *trigger = editor->findChild<FluentQt::ComboBox *>("automationRuleTrigger");
+                auto *scope = editor->findChild<FluentQt::ComboBox *>("automationRuleScope");
+                auto *interval = editor->findChild<QSpinBox *>("automationRuleInterval");
+                auto *condition = editor->findChild<QLineEdit *>("automationRuleCondition");
+                auto *problem = editor->findChild<QLabel *>("automationRuleProblem");
+                auto *add = editor->findChild<QPushButton *>("addRuleAction");
+                auto *remove = editor->findChild<QPushButton *>("removeRuleAction");
+                QVERIFY(actions && name && trigger && scope && interval && condition && problem && add && remove);
+                QCOMPARE(trigger->count(), 7);
+                const auto choice = [actions](int row, int column) {
+                    return qobject_cast<FluentQt::ComboBox *>(editorTableCell(actions, row, column));
+                };
+                const auto expression = [actions](int row) {
+                    return qobject_cast<QLineEdit *>(editorTableCell(actions, row, 2));
+                };
+                if (pass == 0) {
+                    QCOMPARE(actions->rowCount(), 1);
+                    QVERIFY(!scope->isVisible() && !interval->isVisible());
+                    name->setText("Heartbeat");
+                    trigger->setCurrentIndex(trigger->findData("conditionRising"));
+                    QVERIFY(!editor->yesButton()->isEnabled());
+                    QVERIFY(!problem->text().isEmpty());
+                    trigger->setCurrentIndex(trigger->findData("pageEnter"));
+                    QVERIFY(scope->isVisible() && !interval->isVisible());
+                    QCOMPARE(scope->count(), 2);
+                    trigger->setCurrentIndex(trigger->findData("periodic"));
+                    QVERIFY(interval->isVisible());
+                    QCOMPARE(interval->minimum(), 50);
+                    QCOMPARE(interval->maximum(), 86400000);
+                    QCOMPARE(interval->value(), 1000);
+                    QCOMPARE(scope->count(), 3);
+                    QVERIFY(scope->itemData(0).toJsonObject().isEmpty());
+                    scope->setCurrentIndex(2);
+                    QVERIFY(scope->currentText().contains("Auto"));
+                    interval->setValue(80);
+                    condition->setText("T['missing']");
+                    QVERIFY(!editor->yesButton()->isEnabled());
+                    condition->setText("T['hb'] < 100");
+                    QCOMPARE(choice(0, 1)->count(), 1);
+                    QCOMPARE(choice(0, 1)->currentData().toString(), QStringLiteral("hb"));
+                    expression(0)->setText("value");
+                    QVERIFY(!editor->yesButton()->isEnabled());
+                    expression(0)->setText("(T['hb'] + 1) % 100");
+                    add->click();
+                    choice(1, 0)->setCurrentIndex(choice(1, 0)->findData("writePoint"));
+                    QCOMPARE(choice(1, 1)->count(), 1);
+                    QCOMPARE(choice(1, 1)->currentData().toString(), QStringLiteral("out"));
+                    expression(1)->setText("T['hb']");
+                    add->click();
+                    choice(2, 0)->setCurrentIndex(choice(2, 0)->findData("triggerButton"));
+                    QCOMPARE(choice(2, 1)->currentData().toString(), QStringLiteral("send"));
+                    QVERIFY(choice(2, 1)->currentText().contains("Notify"));
+                    QVERIFY(!expression(2)->isEnabled());
+                } else {
+                    QCOMPARE(name->text(), QStringLiteral("Heartbeat"));
+                    QCOMPARE(actions->rowCount(), 3);
+                    QCOMPARE(scope->currentData().toJsonObject().value("tabIndex").toInt(), 1);
+                    QCOMPARE(interval->value(), 80);
+                    QCOMPARE(expression(0)->text(), QStringLiteral("(T['hb'] + 1) % 100"));
+                    QCOMPARE(choice(1, 0)->currentData().toString(), QStringLiteral("writePoint"));
+                    name->setText("Counter");
+                    actions->setCurrentCell(1, 0);
+                    remove->click();
+                    QCOMPARE(actions->rowCount(), 2);
                 }
-                dialog->yesButton()->click();
+                QVERIFY2(editor->yesButton()->isEnabled(), qPrintable(problem->text()));
+                editor->yesButton()->click();
             });
-            QVERIFY(editProjectLogic(&project, &host));
+            if (pass == 0)
+                dialog->findChild<QPushButton *>("addAutomationRule")->click();
+            else
+                static_cast<QPushButton *>(editorTableCell(rules, 0, 5))->click();
+            QCOMPARE(rules->rowCount(), 1);
+            if (pass == 1) {
+                static_cast<QCheckBox *>(editorTableCell(rules, 0, 0))->setChecked(false);
+                segments->setCurrentItem("points");
+                dialog->open("points", "hb");
+                auto *name = dialog->findChild<QLineEdit *>("pointName");
+                name->setText("beat");
+                emit name->editingFinished();
+                segments->setCurrentItem("rules");
+                QVERIFY(rules->item(0, 3)->text().contains("beat"));
+            }
+            project = host.snapshot();
             QString error;
             Project saved;
             QVERIFY2(Project::fromJson(project.toJson(), &saved, &error), qPrintable(error));
@@ -934,18 +940,11 @@ class TestRuntime : public QObject
         QCOMPARE(stored.value("actions").toArray().first().toObject().value("target").toString(), QStringLiteral("beat"));
         QVERIFY(stored.value("actions").toArray().first().toObject().value("expression").toString().contains("beat"));
         QVERIFY(!stored.value("actions").toArray().last().toObject().contains("expression"));
-        // Removing a rule in the outer draft can be canceled without losing it.
-        QTimer::singleShot(0, &host, [&] {
-            auto *dialog = host.findChild<AppDialog *>("projectLogicDialog");
-            QVERIFY(dialog);
-            const auto close = qScopeGuard([dialog] { dialog->reject(); });
-            dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs")->setCurrentItem("rules");
-            auto *table = dialog->findChild<QTableWidget *>("projectAutomationRules");
-            table->setCurrentCell(0, 1);
-            dialog->findChild<QPushButton *>("removeAutomationRule")->click();
-            QCOMPARE(table->rowCount(), 0);
-        });
-        QVERIFY(!editProjectLogic(&project, &host));
+        dialog->open("rules", "Counter");
+        dialog->findChild<QPushButton *>("removeAutomationRule")->click();
+        QCOMPARE(dialog->findChild<QTableWidget *>("projectAutomationRules")->rowCount(), 0);
+        host.undo();
+        project = host.snapshot();
         QCOMPARE(project.logic.value("rules").toArray(), rules);
     }
 
@@ -997,14 +996,12 @@ class TestRuntime : public QObject
         QVERIFY(!Project::validate(designer.snapshot().toJson(), &error));
         designer.undo();
         QVERIFY2(Project::validate(designer.snapshot().toJson(), &error), qPrintable(error));
-        // A button-only rule also survives accepting the dialog with no data points or alarms.
-        QTimer::singleShot(0, &designer, [&] {
-            auto *dialog = designer.findChild<AppDialog *>("projectLogicDialog");
-            QVERIFY(dialog);
-            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
-            dialog->yesButton()->click();
-        });
+        // A button-only rule survives opening the non-modal workspace with no points or alarms.
         editor->editProjectLogic();
+        auto *workspace = designer.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(workspace);
+        workspace->open("rules");
+        QCOMPARE(workspace->findChild<QTableWidget *>("projectAutomationRules")->rowCount(), 1);
         QCOMPARE(designer.snapshot().logic.value("rules").toArray().size(), 1);
     }
 
@@ -1042,7 +1039,7 @@ class TestRuntime : public QObject
                                               nullptr, nullptr, nullptr, &error));
     }
 
-    void dataPointDialogRenamesAtomicallyAndSupportsUndo()
+    void dataPointWorkspaceRenamesAtomicallyAndSupportsUndo()
     {
         QTemporaryDir directory;
         Project project;
@@ -1065,46 +1062,37 @@ class TestRuntime : public QObject
         page.show();
         auto *editor = page.findChild<PropertyEditor *>();
         const auto before = page.snapshot().toJson();
-        QTimer::singleShot(0, &page, [&] {
-            auto *dialog = page.findChild<AppDialog *>(QStringLiteral("projectLogicDialog"));
-            QVERIFY(dialog);
-            const auto close = qScopeGuard([dialog] { dialog->reject(); });
-            auto *table = dialog->findChild<QTableWidget *>("projectDataPoints");
-            QVERIFY(table);
-            table->setCurrentCell(table->rowCount() - 1, 0);
-            for (auto *button : dialog->findChildren<QPushButton *>())
-                if (button->isVisible() && button->text() == QStringLiteral("删除所选"))
-                    button->click();
-            dialog->yesButton()->click();
-            const auto labels = dialog->findChildren<QLabel *>();
-            QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [](const QLabel *label) {
-                return label->text().contains(QStringLiteral("standaloneDisplay"));
-            }));
-        });
         editor->editProjectLogic();
-        QCOMPARE(page.snapshot().toJson(), before);
-        const auto edit = [&](bool accept) {
-            QTimer::singleShot(0, &page, [&, accept] {
-                auto *dialog = page.findChild<AppDialog *>(QStringLiteral("projectLogicDialog"));
-                QVERIFY(dialog);
-                const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
-                auto *points = dialog->findChild<QTableWidget *>("projectDataPoints");
-                auto *alarms = dialog->findChild<QTableWidget *>("projectAlarms");
-                QVERIFY(points && alarms);
-                points->item(0, 0)->setText("L2");
-                QCOMPARE(points->item(0, 0)->text(), QStringLiteral("L1")); // collision is rejected before rewriting references
-                points->item(0, 0)->setText("设备A故障");
-                QVERIFY(points->item(3, 2)->text().contains(QStringLiteral("T[\"设备A故障\"]")));
-                points->item(3, 0)->setText("汇总故障");
-                QVERIFY(alarms->item(0, 1)->text().contains(QStringLiteral("T[\"汇总故障\"]")));
-                (accept ? dialog->yesButton() : dialog->cancelButton())->click();
-            });
-            editor->editProjectLogic();
-        };
-        edit(false);
+        auto *workspace = page.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(workspace);
+        workspace->open("points", "Standalone");
+        QTimer::singleShot(0, workspace, [&] {
+            auto *impact = workspace->window()->findChild<AppDialog *>("pointDeletionImpact");
+            QVERIFY(impact);
+            const auto close = qScopeGuard([impact] { impact->reject(); });
+            auto *refs = impact->findChild<QTableWidget *>("pointDeletionImpactReferences");
+            QVERIFY(refs && refs->rowCount() == 1);
+            QVERIFY(refs->item(0, 2)->text().contains("standaloneDisplay"));
+        });
+        workspace->findChild<QPushButton *>("deletePoints")->click();
         QCOMPARE(page.snapshot().toJson(), before);
         QVERIFY(!page.canUndo());
-        edit(true);
+        auto *name = workspace->findChild<QLineEdit *>("pointName");
+        const auto rename = [&](const QString &from, const QString &to) {
+            workspace->open("points", from);
+            name->setText(to);
+            emit name->editingFinished();
+        };
+        rename("L1", "L2");
+        QCOMPARE(name->text(), QStringLiteral("L1"));
+        QCOMPARE(page.snapshot().toJson(), before);
+        const auto sum = before.value("logic").toObject().value("points").toArray().at(3).toObject().value("name").toString();
+        rename("L1", "设备A故障");
+        workspace->open("points", sum);
+        QVERIFY(workspace->findChild<QLineEdit *>("pointExpression")->text().contains(QStringLiteral("T[\"设备A故障\"]")));
+        rename(sum, "汇总故障");
+        auto *alarms = workspace->findChild<QTableWidget *>("projectAlarms");
+        QVERIFY(alarms->item(0, 1)->text().contains(QStringLiteral("T[\"汇总故障\"]")));
         auto *scene = page.findChild<DesignScene *>();
         QCOMPARE(scene->findItem("status")->binding().value("key").toString(), QStringLiteral("汇总故障"));
         QCOMPARE(scene->findItem("trend")->propertyValue("_curve_0_key").toString(), QStringLiteral("设备A故障"));
@@ -1112,27 +1100,26 @@ class TestRuntime : public QObject
         QVERIFY2(Project::validate(after, &error), qPrintable(error));
         QVERIFY(page.canUndo());
         page.undo();
+        QVERIFY(page.snapshot().toJson() != before); // Each atomic rename has its own step.
+        page.undo();
         QCOMPARE(page.snapshot().toJson(), before);
         QVERIFY(!page.canUndo());
+        page.redo();
         page.redo();
         QCOMPARE(page.snapshot().toJson(), after);
     }
 
     void browsingEmptyLogicKeepsOriginalVersion()
     {
-        Project project;
-        const auto before = project.toJson();
-        QWidget host;
-        QTimer::singleShot(0, &host, [&host] {
-            auto *dialog = host.findChild<AppDialog *>("projectLogicDialog");
-            QVERIFY(dialog);
-            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
-            dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs")->setCurrentItem("rules");
-            dialog->yesButton()->click();
-        });
-        QVERIFY(editProjectLogic(&project, &host));
-        QCOMPARE(project.toJson(), before);
-        QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.0"));
+        DesignerPage designer;
+        const auto before = designer.snapshot().toJson();
+        designer.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *workspace = designer.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(workspace);
+        workspace->open("rules");
+        QCOMPARE(designer.snapshot().toJson(), before);
+        QCOMPARE(before.value("version").toString(), QStringLiteral("1.0"));
+        QVERIFY(!designer.canUndo());
     }
 
     void saveDataPointEditsWithDanglingCanvasBinding()
@@ -1154,24 +1141,19 @@ class TestRuntime : public QObject
         QVERIFY(page.openProject(path));
         auto *editor = page.findChild<PropertyEditor *>();
         QVERIFY(editor);
-        QTimer::singleShot(0, &page, [&] {
-            auto *dialog = page.findChild<AppDialog *>("projectLogicDialog");
-            QVERIFY(dialog);
-            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
-            auto *table = dialog->findChild<FluentQt::TableWidget *>("projectDataPoints");
-            QVERIFY(table);
-            const auto mode = [table](int row) {
-                return static_cast<FluentQt::ComboBox *>(editorTableCell(table, row, 1));
-            };
-            mode(0)->setCurrentIndex(1);
-            table->item(0, 2)->setText("2 + 3");
-            mode(1)->setCurrentIndex(2);
-            mode(2)->setCurrentIndex(0);
-            table->item(2, 3)->setText("rpm");
-            dialog->yesButton()->click();
-            QCOMPARE(dialog->result(), int(QDialog::Accepted));
-        });
         editor->editProjectLogic();
+        auto *workspace = page.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(workspace);
+        auto *mode = workspace->findChild<FluentQt::ComboBox *>("pointMode");
+        QVERIFY(mode);
+        workspace->open("points", "device");
+        mode->setCurrentIndex(1);
+        workspace->findChild<QLineEdit *>("pointExpression")->setText("2 + 3");
+        workspace->open("points", "formula");
+        mode->setCurrentIndex(2);
+        workspace->open("points", "parameter");
+        mode->setCurrentIndex(0);
+        workspace->findChild<QLineEdit *>("pointUnit")->setText("rpm");
         const auto design = page.snapshot();
         const auto formula = findDataPoint(design.logic, "device");
         QCOMPARE(formula.value("expression").toString(), QStringLiteral("2 + 3"));
@@ -1936,7 +1918,7 @@ class TestRuntime : public QObject
         raw.projectData()->configure(rawProject.logic);
         raw.setActive(true);
         QSignalSpy rawRaised(raw.projectData(), &ProjectData::alarmRaised);
-        emit raw.hub()->unitReceived(QByteArray::fromHex("AA0155AA0055"), {}, DataSource{"A", 1});
+        emit raw.hub()->unitReceived(QByteArray::fromHex("AA0155AA0055"), {}, DataSource{"A", 1, {}});
         QCOMPARE(rawRaised.size(), 1);
         QVERIFY(!raw.projectData()->alarms().first().active);
         QVERIFY(raw.projectData()->alarms().first().outstanding());
@@ -2404,9 +2386,10 @@ class TestRuntime : public QObject
         auto *recorder=monitor->findChild<CanRecorder *>();
         QSignalSpy finished(recorder,&CanRecorder::finished);
         CanFrame frame; frame.id=0x123; frame.data=QByteArray::fromHex("11"); frame.timestampMs=1700000000000LL;
-        emit context.hub()->canFrames(nullptr,{frame,frame},false,{"A",11});
+        const DataSource sourceA{"A", 11, {}}, sourceB{"B", 22, {}};
+        emit context.hub()->canFrames(nullptr,{frame,frame},false,sourceA);
         frame.data=QByteArray::fromHex("22");
-        emit context.hub()->canFrames(nullptr,{frame,frame,frame},false,{"B",22});
+        emit context.hub()->canFrames(nullptr,{frame,frame,frame},false,sourceB);
         auto *view=monitor->findChild<QTableView *>("canMessages");
         QTRY_COMPARE(view->model()->rowCount(),2); // identical IDs stay separate
         QHash<QString,QString> counts;
@@ -2414,7 +2397,7 @@ class TestRuntime : public QObject
         QCOMPARE(counts.value("A"),QStringLiteral("2")); QCOMPARE(counts.value("B"),QStringLiteral("3"));
         monitor->findChild<QSpinBox *>("canMaxMessages")->setValue(1);
         QTRY_COMPARE(view->model()->rowCount(),1);
-        emit context.hub()->canFrames(nullptr,{frame,frame,frame},false,{"B",22});
+        emit context.hub()->canFrames(nullptr,{frame,frame,frame},false,sourceB);
         monitor->detach();
         QTRY_COMPARE(finished.size(),1);
         const auto files=QDir(directory.path()).entryList({"*.csv"},QDir::Files,QDir::Name);
@@ -2432,11 +2415,11 @@ class TestRuntime : public QObject
         QVERIFY(records.at(0).contains("\"A\"")); QVERIFY(records.at(4).contains("\"B\""));
         QFile blocked(directory.filePath("not-a-directory")); QVERIFY(blocked.open(QIODevice::WriteOnly)); blocked.close();
         QSignalSpy failed(recorder,&CanRecorder::failed);
-        recorder->start(blocked.fileName(),3); recorder->append({frame},false,{"A",11},"CAN0",nullptr);
+        recorder->start(blocked.fileName(),3); recorder->append({frame},false,sourceA,"CAN0",nullptr);
         QTRY_COMPARE(failed.size(),1); QVERIFY(!recorder->isRecording());
         QVERIFY(failed.at(0).at(2).toBool());
         recorder->start(blocked.fileName(), 3);
-        recorder->append({frame}, false, {"A", 11}, "CAN0", nullptr);
+        recorder->append({frame}, false, sourceA, "CAN0", nullptr);
         recorder->start(directory.path(), 3);
         QTRY_COMPARE(failed.size(), 2);
         QVERIFY(!failed.at(1).at(2).toBool());

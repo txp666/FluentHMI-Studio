@@ -3,6 +3,7 @@
 #include "runtime/field_help.h"
 #include "runtime/runtime_context.h"
 #include "studio/designer_page.h"
+#include "studio/project_data_page.h"
 #include "studio/export_service.h"
 #include "studio/preview_page.h"
 #include "studio/settings_page.h"
@@ -110,10 +111,15 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
     setWindowIcon(QIcon(QStringLiteral(":/fluenthmi/logo.png")));
     setAcceptDrops(true);
     m_designer = new DesignerPage(this);
+    m_data = new ProjectDataPage(m_designer, this);
     m_preview = new PreviewPage(this);
     m_settings = new SettingsPage(this);
 
     addSubInterface(m_designer, FluentQt::icon(FluentQt::FluentIcon::Edit), tr("界面设计"), QStringLiteral("design"));
+    addSubInterface(m_data, FluentQt::icon(FluentQt::FluentIcon::Library), tr("工程数据"), QStringLiteral("data"));
+    connect(m_designer, &DesignerPage::workspaceRequested, m_data, &ProjectDataPage::open);
+    connect(m_data, &ProjectDataPage::showDesignRequested, this, [this] { switchTo("design"); });
+    connect(m_data, &ProjectDataPage::showDataRequested, this, [this] { switchTo("data"); });
     addSubInterface(m_preview, FluentQt::icon(FluentQt::FluentIcon::Play), tr("预览运行"), QStringLiteral("preview"));
     if (auto *recentNav = navigationInterface()->addItem(QStringLiteral("recent"),
                                                          FluentQt::icon(FluentQt::FluentIcon::History),
@@ -197,6 +203,12 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
     setMinimumSize(QSize(1000, 640).boundedTo(size()));
     m_preview->setProject(m_designer->snapshot());
     updateTitle();
+}
+
+MainWindow::~MainWindow()
+{
+    // Tear down editors (including a detached window) while their transaction owner is still alive.
+    delete m_data;
 }
 
 void MainWindow::openProject(const QString &path)
@@ -323,6 +335,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     m_preview->invalidate();
     FluentQt::FluentWindow::closeEvent(event);
+    if (event->isAccepted()) m_data->shutdown();
 }
 
 } // namespace fhmi
