@@ -1028,6 +1028,13 @@ class TestRuntime : public QObject
         QCOMPARE(rules.first(), base.logic.value("rules").toArray().first());
         QCOMPARE(rules.last().toObject().value("actions"), heartbeat.value("actions"));
         QCOMPARE(rules.last().toObject().value("intervalMs").toInt(), 150);
+        const auto topLevelReply = QStringLiteral(
+            "```json\n{\"rules\":[{\"name\":\"init\",\"trigger\":\"startup\",\"actions\":[{\"kind\":\"setParameter\",\"target\":\"hb\",\"expression\":\"1\"}]}]}\n```");
+        const auto extracted = AiService::extractPatch(topLevelReply, updated);
+        QVERIFY2(extracted.valid, qPrintable(extracted.error));
+        const auto initRule = extracted.patchedProject.logic.value("rules").toArray().last().toObject();
+        QCOMPARE(initRule.value("name").toString(), QStringLiteral("init"));
+        QVERIFY(initRule.value("id").toString().startsWith(QStringLiteral("rule_")));
         QVERIFY(!AiService::applyPatchObject(updated, patch({{"name", "beat"}, {"intervalMs", 1}}),
                                               nullptr, nullptr, nullptr, &error));
     }
