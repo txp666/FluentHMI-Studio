@@ -120,7 +120,7 @@ Studio 的「布局容器 → 分页容器」仍保存为 `TabWidget`。点击�
 - 数据表格的旧 `columns` 可在「逐行记录 → 记录列」中重新填写。新版用 `recordColumns` 为每列指定来源字段和标题。[记录列示例](uidp/data.md#数据表格)
 - 数据发送卡片原先用于输入 CAN 原始报文时，在设计器把「数据格式」设为「CAN」。使用多张连接卡的工程可显式指定收发连接和子通道。需要向所有匹配目标发送时选择「广播」。[CAN 手工发送](uidp/can.md#发送与监视) · [连接与子通道](uidp/data.md#连接与子通道)
 
-使用新版 Studio 重新导出既有应用，可更新随包运行器。多目标 TCP 卡需 Studio 0.10.1 或更新版本；等待设备回复、CAN 多帧协议、`canPrefix` 前缀绑定及多通道 CAN 卡同样保存为 UIDP 1.4，搭建或部署这些功能需 Studio 0.10.2 或更新版本。
+使用新版 Studio 重新导出既有应用，可更新随包运行器。多目标 TCP 卡需 Studio 0.10.1 或更新版本；等待设备回复、CAN 多帧协议、`canPrefix` 前缀绑定及多通道 CAN 卡需 Studio 0.10.2 或更新版本；联动规则、按钮触发方式、自锁按钮样式、条件表达式及 64 位 Modbus 类型同样保存为 UIDP 1.4，搭建或部署这些功能需 Studio 0.10.3 或更新版本。
 
 引用 `ModbusConfigCard` 的早期工程会报告未知控件类型，例如 v0.2.0-rc.1 的温控仪监控和 PLC 恒压供水示例。新版通过串口或 TCP 等连接卡设置 Modbus 解析和轮询。[Modbus 连接配置](uidp/connections.md#modbus-主站与从站)
 

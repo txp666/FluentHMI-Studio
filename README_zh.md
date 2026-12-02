@@ -9,7 +9,7 @@
 
 ## 第一次运行
 
-[v0.10.2 更新说明](docs/release-notes/v0.10.2.md)
+[v0.10.3 更新说明](docs/release-notes/v0.10.3.md)
 
 选择 Windows x64、macOS 通用版或 Linux x64/arm64 安装包。示例工程随包提供。[安装与平台要求](docs/build.zh.md#安装)
 

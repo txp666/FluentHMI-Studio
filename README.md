@@ -9,7 +9,7 @@ Drag a display onto the canvas, bind it to a device reading, and add a button to
 
 ## Get started
 
-[v0.10.2 release notes](docs/release-notes/v0.10.2.md#english)
+[v0.10.3 release notes](docs/release-notes/v0.10.3.md#english)
 
 Install Studio for Windows x64, macOS universal, or Linux x64/arm64. The package includes the examples. [Installation](docs/build.en.md#install)
 
