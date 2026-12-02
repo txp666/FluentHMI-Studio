@@ -18,6 +18,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QSettings>
+#include <QtCore/QUuid>
 #include <QtGui/QImage>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
@@ -1671,7 +1672,9 @@ bool AiService::applyPatchObject(const Project &currentProject, const QJsonObjec
         logic.insert(QStringLiteral("alarms"), alarms);
     }
 
-    const auto rulePatch = patch.value(QStringLiteral("logic")).toObject().value(QStringLiteral("rules"));
+    const auto rulePatch = !patch.value(QStringLiteral("rules")).isUndefined()
+                               ? patch.value(QStringLiteral("rules"))
+                               : patch.value(QStringLiteral("logic")).toObject().value(QStringLiteral("rules"));
     if (!rulePatch.isUndefined()) {
         if (!rulePatch.isArray()) {
             if (error)
@@ -1680,14 +1683,19 @@ bool AiService::applyPatchObject(const Project &currentProject, const QJsonObjec
         }
         auto rules = logic.value(QStringLiteral("rules")).toArray();
         for (const auto &entry : rulePatch.toArray()) {
-            const auto rule = entry.toObject();
+            if (!entry.isObject())
+                continue;
+            auto rule = entry.toObject();
             const auto name = rule.value(QStringLiteral("name")).toString().trimmed();
             auto match = std::find_if(rules.begin(), rules.end(), [&](const QJsonValue &existing) {
                 return existing.toObject().value(QStringLiteral("name")).toString().trimmed() == name;
             });
-            if (match == rules.end())
-                rules.append(entry);
-            else
+            if (match == rules.end()) {
+                if (rule.value(QStringLiteral("id")).toString().trimmed().isEmpty())
+                    rule.insert(QStringLiteral("id"),
+                                QStringLiteral("rule_") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+                rules.append(rule);
+            } else
                 *match = mergeJsonObjects((*match).toObject(), rule);
             summaries.append(tr("联动规则 %1").arg(name));
         }
@@ -1765,8 +1773,8 @@ AiPatchProposal AiService::extractPatch(const QString &responseText, const Proje
                 const QJsonObject obj = doc.object();
                 if (obj.contains(QStringLiteral("upsertWidgets")) || obj.contains(QStringLiteral("removeWidgetIds")) ||
                     obj.contains(QStringLiteral("frameTemplates")) || obj.contains(QStringLiteral("points")) ||
-                    obj.contains(QStringLiteral("alarms")) || obj.value(QStringLiteral("logic")).isObject() ||
-                    obj.contains(QStringLiteral("enumTables"))) {
+                    obj.contains(QStringLiteral("alarms")) || obj.contains(QStringLiteral("rules")) ||
+                    obj.value(QStringLiteral("logic")).isObject() || obj.contains(QStringLiteral("enumTables"))) {
                     match = candidate;
                 }
             }
