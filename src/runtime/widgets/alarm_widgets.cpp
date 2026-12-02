@@ -218,7 +218,7 @@ AlarmListWidget::AlarmListWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->verticalHeader()->hide();
-    m_table->verticalHeader()->setDefaultSectionSize(36);
+    enableTableWordWrap(m_table, 36);
     auto *header = m_table->horizontalHeader();
     header->setMinimumSectionSize(48);
     header->setStretchLastSection(true);
@@ -482,8 +482,8 @@ void AlarmListWidget::initColumnWidths()
     const auto advance = [&](const QString &text) {
         return std::max(item.horizontalAdvance(text), own.horizontalAdvance(text));
     };
-    const int cellPad = 36;
-    const int headPad = 30;
+    const int cellPad = 48;
+    const int headPad = 34;
     const auto fit = [&](int column, int contentWidth) {
         const QString title = m_table->horizontalHeaderItem(column) ? m_table->horizontalHeaderItem(column)->text() : QString();
         const int titleWidth = std::max(head.horizontalAdvance(title), item.horizontalAdvance(title));
@@ -571,9 +571,9 @@ void AlarmListWidget::refresh()
     if (m_table->rowCount() > 0) {
         m_updatingColumns = true;
         if (!m_userResizedColumns[2])
-            m_table->setColumnWidth(2, std::max(m_table->columnWidth(2), std::min(280, widestName + 36)));
+            m_table->setColumnWidth(2, std::max(m_table->columnWidth(2), std::min(280, widestName + 48)));
         if (!m_userResizedColumns[3])
-            m_table->setColumnWidth(3, std::max(m_table->columnWidth(3), std::min(260, widestState + 36)));
+            m_table->setColumnWidth(3, std::max(m_table->columnWidth(3), std::min(260, widestState + 48)));
         m_updatingColumns = false;
     }
     m_table->clearSelection();

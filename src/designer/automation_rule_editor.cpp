@@ -368,9 +368,14 @@ AutomationRulesPage::AutomationRulesPage(Project *draft, std::function<void()> s
         {tr("启用"), tr("名称"), tr("触发时机"), tr("触发条件 / 范围"), tr("执行动作"), tr("配置")});
     configureTablePanel(m_table, 42);
     auto *header = m_table->horizontalHeader();
-    header->setSectionResizeMode(QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(3, QHeaderView::Stretch);
+    header->setMinimumSectionSize(56);
+    header->setSectionResizeMode(QHeaderView::Interactive);
     header->setSectionResizeMode(4, QHeaderView::Stretch);
+    header->resizeSection(0, 62);
+    header->resizeSection(1, 136);
+    header->resizeSection(2, 118);
+    header->resizeSection(3, 250);
+    header->resizeSection(5, 92);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     box->addWidget(m_table, 1);
     auto *bar = new QHBoxLayout;

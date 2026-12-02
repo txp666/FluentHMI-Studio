@@ -1071,6 +1071,7 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_table = new FluentQt::TableWidget(this);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    enableTableWordWrap(m_table, 34);
     enableHorizontalWheelScroll(m_table);
     layout->addWidget(m_table, 1);
     m_recordHint = new FluentQt::BodyLabel(tr("请在设计器配置逐行记录的源字段和列标题"), this);
@@ -1125,9 +1126,18 @@ void DataTableWidget::apply()
     m_table->setHorizontalHeaderLabels(headers);
     m_table->verticalHeader()->setVisible(!records);
     QHeaderView *header = m_table->horizontalHeader();
-    for (int c = 0; c < headers.size(); ++c) {
-        header->setSectionResizeMode(c, records && c < headers.size() - 1 ? QHeaderView::ResizeToContents
-                                                                         : QHeaderView::Stretch);
+    header->setMinimumSectionSize(56);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setStretchLastSection(true);
+    if (!headers.isEmpty()) {
+        if (records) {
+            for (int c = 0; c + 1 < headers.size(); ++c) {
+                const bool isTime = m_recordFields.value(c) == kTimeField;
+                header->resizeSection(c, isTime ? 124 : 136);
+            }
+        } else {
+            header->resizeSection(0, 170);
+        }
     }
 }
 
@@ -1284,8 +1294,11 @@ ModbusSlaveTableWidget::ModbusSlaveTableWidget(const WidgetMeta &meta, QWidget *
     m_table->setColumnCount(2);
     m_table->setHorizontalHeaderLabels({tr("地址"), tr("值")});
     m_table->verticalHeader()->setVisible(false);
-    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    enableTableWordWrap(m_table, 32);
+    m_table->horizontalHeader()->setMinimumSectionSize(56);
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    m_table->horizontalHeader()->setStretchLastSection(true);
+    m_table->horizontalHeader()->resizeSection(0, 84);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     layout->addWidget(m_table);
     connect(m_table, &QTableWidget::itemChanged, this, &ModbusSlaveTableWidget::edited);

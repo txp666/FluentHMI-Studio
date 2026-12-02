@@ -3,6 +3,8 @@
 #include "core/can_channels.h"
 #include "runtime/widgets/link_cards.h"
 
+#include <array>
+
 class QFileDialog;
 class QVBoxLayout;
 class QTimer;
@@ -159,6 +161,7 @@ class CanMonitorWidget : public HmiWidget
 
   protected:
     void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void apply() override;
     void onAttached() override;
     void onDetached() override;
@@ -198,6 +201,8 @@ class CanMonitorWidget : public HmiWidget
     bool m_paused = false;
     bool m_viewLayoutPending = false;
     bool m_viewLayoutRunning = false;
+    bool m_updatingColumns = false;
+    std::array<bool, 12> m_userResizedColumns{};
     bool m_followLogTail = true;
     QTimer *m_refresh = nullptr;
 };

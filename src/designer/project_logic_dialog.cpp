@@ -321,11 +321,19 @@ bool editProjectLogic(Project *project, QWidget *parent)
     alarms->setHorizontalHeaderLabels({tr("名称"), tr("触发条件"), tr("级别"), tr("需要确认"), tr("报警文字")});
     for (auto *table : {points, alarms}) {
         configureTablePanel(table, 42);
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setMinimumSectionSize(56);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     }
     points->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    points->horizontalHeader()->resizeSection(0, 145);
+    points->horizontalHeader()->resizeSection(1, 132);
+    points->horizontalHeader()->resizeSection(3, 78);
+    points->horizontalHeader()->resizeSection(4, 92);
     alarms->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    alarms->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    alarms->horizontalHeader()->resizeSection(0, 145);
+    alarms->horizontalHeader()->resizeSection(2, 86);
+    alarms->horizontalHeader()->resizeSection(3, 88);
+    alarms->horizontalHeader()->resizeSection(4, 240);
     auto *sound = new FluentQt::CheckBox(tr("活动报警声音提醒（确认或消音后停止）"), &dialog);
     sound->setChecked(project->logic.value(QStringLiteral("soundEnabled")).toBool());
     const auto readLogic = [&] {

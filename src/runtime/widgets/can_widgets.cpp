@@ -1107,7 +1107,7 @@ class CanMonitorModel : public QAbstractTableModel
     static constexpr int SortRole = Qt::UserRole;
     static constexpr int LinesRole = Qt::UserRole + 1;
     static constexpr int BytesPerLine = 8;
-    static constexpr int MaxDataLines = 8;
+    static constexpr int MaxDataLines = 12;
     // The type choices of the filter row; FD takes FD BRS frames too.
     enum class TypeFilter
     {
@@ -1419,8 +1419,12 @@ class CanMonitorModel : public QAbstractTableModel
         if (role == LinesRole) {
             return row.lines();
         }
-        if (role == Qt::ToolTipRole && index.column() == Data && row.frame.data.size() > BytesPerLine * MaxDataLines)
-            return CanLink::tr("双击查看完整报文（%1 字节）").arg(row.frame.data.size());
+        if (role == Qt::ToolTipRole) {
+            if (index.column() == Data && row.frame.data.size() > BytesPerLine * MaxDataLines)
+                return CanLink::tr("双击查看完整报文（%1 字节）").arg(row.frame.data.size());
+            if (index.column() == Signals && !row.signalText.isEmpty())
+                return row.signalText;
+        }
         if (role == SortRole) {
             switch (index.column()) {
             case Sequence:
@@ -1693,8 +1697,13 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_view->verticalHeader()->setVisible(false);
     m_view->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_view->setWordWrap(true);
+    installWrappingTableDelegate(m_view);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_view->horizontalHeader(), &QHeaderView::sectionResized, this, [this](int column, int, int) {
+        if (!m_updatingColumns && column >= 0 && column < int(m_userResizedColumns.size()))
+            m_userResizedColumns[size_t(column)] = true;
+        scheduleViewLayout();
+    });
     enableHorizontalWheelScroll(m_view);
     layout->addWidget(m_view, 1);
 
@@ -1975,6 +1984,12 @@ void CanMonitorWidget::showEvent(QShowEvent *event)
     scheduleViewLayout();
 }
 
+void CanMonitorWidget::resizeEvent(QResizeEvent *event)
+{
+    HmiWidget::resizeEvent(event);
+    scheduleViewLayout();
+}
+
 void CanMonitorWidget::refreshRows()
 {
     const bool reading = m_view->isVisible() && m_displayMode->currentIndex() == 1 &&
@@ -2035,21 +2050,44 @@ bool CanMonitorWidget::fitRowHeights()
     QFont itemFont;
     itemFont.setFamilies(FluentQt::FluentConfig::instance()->fontFamilies());
     itemFont.setPixelSize(13);
-    const int lineHeight = QFontMetrics(itemFont).lineSpacing();
+    const QFontMetrics itemMetrics(itemFont);
+    const int lineHeight = itemMetrics.lineSpacing();
+    const int maxHeight = base + (CanMonitorModel::MaxDataLines - 1) * lineHeight;
     const int first = std::max(0, m_view->rowAt(0));
     const int bottom = m_view->rowAt(m_view->viewport()->height() - 1);
     const int last = bottom >= 0 ? bottom
                                  : std::min(m_sorted->rowCount() - 1,
                                             first + m_view->viewport()->height() / std::max(1, base) + 1);
+    QStyleOptionViewItem opt;
+    opt.initFrom(m_view);
+    opt.widget = m_view;
+    opt.features |= QStyleOptionViewItem::WrapText;
+    opt.textElideMode = Qt::ElideNone;
+    const int wrapColumns[] = {CanMonitorModel::Data, CanMonitorModel::Name, CanMonitorModel::Connection,
+                               CanMonitorModel::Signals};
     bool resized = false;
     for (int row = first; row <= last; ++row) {
         const int lines = m_sorted->index(row, 0).data(CanMonitorModel::LinesRole).toInt();
-        // sizeHintForIndex() can omit multiline text when no cell width is supplied by the view.
-        const int height =
-            lines > 1
-                ? std::max(base + (lines - 1) * lineHeight,
-                           m_view->sizeHintForIndex(m_sorted->index(row, CanMonitorModel::Data)).height())
-                : base;
+        int height = lines > 1 ? base + (lines - 1) * lineHeight : base;
+        for (const int col : wrapColumns) {
+            if (col >= m_sorted->columnCount() || m_view->isColumnHidden(col))
+                continue;
+            const int colWidth = m_view->columnWidth(col);
+            if (colWidth <= 0)
+                continue;
+            const QModelIndex idx = m_sorted->index(row, col);
+            const QString cellText = idx.data(Qt::DisplayRole).toString();
+            if (cellText.isEmpty())
+                continue;
+            opt.rect = QRect(0, 0, colWidth, base);
+            const int delegateHeight = m_view->itemDelegateForIndex(idx)->sizeHint(opt, idx).height();
+            const int textWidth = std::max(20, colWidth - 36);
+            const int metricsHeight =
+                itemMetrics.boundingRect(QRect(0, 0, textWidth, 10000),
+                                         Qt::TextWordWrap | Qt::TextWrapAnywhere, cellText).height() + 18;
+            height = std::max({height, delegateHeight, metricsHeight});
+        }
+        height = std::min(height, maxHeight);
         if (header->sectionSize(row) != height) {
             header->resizeSection(row, height);
             resized = true;
@@ -2110,16 +2148,22 @@ void CanMonitorWidget::apply()
         fit(CanMonitorModel::Direction, advance(QStringLiteral("00"))),
         fit(CanMonitorModel::Type, advance(QStringLiteral("TP (255)"))),
         fit(CanMonitorModel::Length, advance(QStringLiteral("00000"))),
-        fit(CanMonitorModel::Data, advance(QStringLiteral("DD DD DD DD DD DD DD DD DD DD DD DD"))),
+        fit(CanMonitorModel::Data, advance(QStringLiteral("DD DD DD DD DD DD DD DD"))),
         fit(CanMonitorModel::Period, advance(QStringLiteral("0000.0"))),
         fit(CanMonitorModel::Count, advance(QStringLiteral("0,000,000"))),
         fit(CanMonitorModel::Name, advance(QStringLiteral("MessageName_00"))),
         fit(CanMonitorModel::Connection, advance(QStringLiteral("CAN_1 / USB CAN0"))),
     };
+    m_updatingColumns = true;
     for (int column = 0; column < int(std::size(widths)) && column < m_model->columnCount(); ++column) {
         header->setSectionResizeMode(column, QHeaderView::Interactive);
-        header->resizeSection(column, widths[column]);
+        if (!m_userResizedColumns[size_t(column)])
+            header->resizeSection(column, widths[column]);
     }
+    if (CanMonitorModel::Signals < m_model->columnCount())
+        header->setSectionResizeMode(CanMonitorModel::Signals, QHeaderView::Interactive);
+    m_updatingColumns = false;
+    scheduleViewLayout();
 }
 
 void CanMonitorWidget::onAttached()
