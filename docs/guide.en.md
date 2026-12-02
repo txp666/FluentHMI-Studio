@@ -86,7 +86,7 @@ For several HEX layouts on one connection, select multiple receive templates wit
 
 ## Project data and alarms
 
-Open **Project data** between **Design** and **Preview** in the sidebar, or use **Data and alarms** on the design toolbar. Choose **Open in separate window** to move the workspace to another screen while the main window returns to the canvas. Closing the separate window or choosing **Dock in main window** preserves your tab, filters, and selection. Both windows share Save, Undo, and Redo.
+Open **Project data** between **Design** and **Preview** in the sidebar, or use **Data and alarms** on the design toolbar. Choose **Open in separate window** to move the workspace to another screen while the main window returns to the canvas. Closing the separate window or choosing **Dock in main window** preserves your tab, filters, and selection. Both windows share Save, Undo, and Redo. [Project data workspace](images/v0.10.4/project-data-workspace-en.png)
 
 - Browse by group or connection in the left pane. Drag selected rows onto a group to assign them. Empty groups persist when you save. Search the point table by address, connection, formula, or unit. Select multiple rows to change their group, unit, or device-data expiry in one step.
 - Edit the selected point’s source, initial value, or formula in the right pane. Enter sample values to evaluate a formula. Follow an upstream or downstream reference to its widget, point, alarm, or rule. Renaming a point updates its references. Before deleting referenced points, review the affected objects and choose a replacement or keep the references for repair.

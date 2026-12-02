@@ -9,6 +9,7 @@
 #include "designer/reference_impact_dialog.h"
 #include "runtime/app_dialog.h"
 #include "runtime/ui_helpers.h"
+#include <FluentQtWidgets/StyleSheet.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Layout/FlowLayout.h>
 #include <FluentQtWidgets/Widgets/Menu.h>
@@ -288,6 +289,8 @@ QWidget *DataPointsPage::buildTable()
     m_search->setClearButtonEnabled(true);
     m_onlyIssues = new FluentQt::CheckBox(tr("仅看异常"), pane);
     m_onlyIssues->setObjectName("pointsOnlyIssues");
+    const auto padding = QStringLiteral("QCheckBox { padding-right: 10px; }");
+    FluentQt::FluentStyleSheet::setCustomStyleSheet(m_onlyIssues, padding, padding);
     filter->addWidget(m_search, 1);
     filter->addWidget(m_onlyIssues);
     box->addLayout(filter);
