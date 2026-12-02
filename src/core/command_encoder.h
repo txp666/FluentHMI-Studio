@@ -128,6 +128,8 @@ namespace CommandEncoder {
 
 enum class Mode { Text, Json, Hex, Can, Modbus, S7, Unknown };
 Mode commandMode(QStringView value);
+// For an active sender, include interactive values as well as stored commands and explicit destinations.
+bool hasConfiguredSendRoute(const QJsonObject &properties, QStringView widgetType);
 RouteFilter sendRouteFilter(const QJsonObject &properties, QStringView widgetType);
 RouteFilter sendRouteFilter(const EncodedCommand &command);
 

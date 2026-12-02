@@ -215,6 +215,10 @@ QWidget *PointDetails::batchPanel()
     auto *apply = new FluentQt::PushButton(tr("应用到所选数据点"), panel);
     apply->setObjectName("applyPointBatch");
     box->addWidget(apply);
+    m_batchRoute = new FluentQt::PushButton(tr("修改来源连接 / 子通道…"), panel);
+    m_batchRoute->setObjectName("batchPointRoutes");
+    box->addWidget(m_batchRoute);
+    connect(m_batchRoute, &QPushButton::clicked, this, &PointDetails::migrateRequested);
     box->addStretch();
     connect(apply, &QPushButton::clicked, this, &PointDetails::applyBatch);
     connect(m_batchGroup, &FluentQt::EditableComboBox::currentTextChanged, this, [this] {
@@ -335,6 +339,7 @@ void PointDetails::display(const Project &project, const QStringList &names, con
             m_batchUnit->setText(units.size() == 1 ? *units.begin() : QString());
             m_batchUnit->setPlaceholderText(units.size() > 1 ? tr("混合值") : QString());
         }
+        m_batchRoute->setVisible(!periods.isEmpty());
         m_batchStale->setEnabled(!periods.isEmpty());
         m_applyStale->setEnabled(!periods.isEmpty());
         if (!m_applyStale->isChecked())

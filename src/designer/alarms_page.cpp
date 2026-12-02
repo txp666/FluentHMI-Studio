@@ -4,6 +4,7 @@
 #include "designer/expression_trial.h"
 #include "designer/project_logic_dialog.h"
 #include "runtime/ui_helpers.h"
+#include <FluentQtWidgets/StyleSheet.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
@@ -36,6 +37,8 @@ AlarmsPage::AlarmsPage(ProjectEdits edits, QWidget *parent) : QWidget(parent), m
     m_filterAck->addItems({tr("全部确认方式"), tr("需要确认"), tr("无需确认")});
     m_filterIssues = new FluentQt::CheckBox(tr("仅看异常"), this);
     m_filterIssues->setObjectName("alarmsOnlyIssues");
+    const auto padding = QStringLiteral("QCheckBox { padding-right: 10px; }");
+    FluentQt::FluentStyleSheet::setCustomStyleSheet(m_filterIssues, padding, padding);
     bar->addWidget(m_search, 1);
     bar->addWidget(m_filterLevel);
     bar->addWidget(m_filterAck);

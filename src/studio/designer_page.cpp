@@ -441,6 +441,8 @@ void DesignerPage::buildUi()
     m_outline->setScene(m_scene);
     m_properties = new PropertyEditor(this);
     m_properties->setScene(m_scene);
+    m_properties->setRouteEdits({[this] { return snapshot(); },
+        [this](const ProjectEdits::Mutation &edit, const QString &key) { applyProjectEdit(edit, key); }});
     m_aiAssistant = new AiAssistantPanel(this);
     m_aiAssistant->setProjectProvider([this]() { return snapshot(); });
 

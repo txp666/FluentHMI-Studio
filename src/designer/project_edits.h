@@ -14,6 +14,9 @@ struct ProjectEdits
     void change(const Mutation &mutation, const QString &mergeKey = {}) const { apply(mutation, mergeKey); }
 };
 
+// Compare and replace a single property on a card, including cards inside containers.
+bool replaceCardProperty(QJsonArray &widgets, const QString &id, const QString &type, const QString &field,
+                         const QJsonValue &expected, const QJsonValue &replacement);
 int logicRow(const QJsonArray &entries, const QString &field, const QString &key);
 void editLogicEntry(Project &project, const QString &collection, const QString &field, const QString &key,
                     const std::function<void(QJsonObject &)> &edit);

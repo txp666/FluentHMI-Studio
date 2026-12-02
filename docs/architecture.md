@@ -41,11 +41,11 @@ flowchart LR
 
 | 路径 / Path | 职责 / Responsibility |
 | --- | --- |
-| `src/core` | UIDP、控件注册表、帧解析、字段绑定、编码与 CAN 信号 / UIDP, widget registry, parsing, binding, encoding |
+| `src/core` | UIDP、控件注册表、帧解析、字段绑定、编码与 CAN 信号。收集结构化工程诊断，生成并应用连接与子通道的路由迁移方案 / UIDP, widget registry, frame parsing, field binding, encoding, and CAN signals. Collects structured project diagnostics and plans and applies route migrations across connections and endpoints. |
 | `src/comm` | 连接、对端、Modbus、MQTT、经典 S7、CAN 会话和适配器 / Transports, endpoints, protocol clients, CAN sessions |
 | `src/runtime` | 运行界面、共用数据、报警、周期任务与记录 / Runtime surface, project data, alarms, periodic jobs, recording |
-| `src/designer` | 画布、属性区、可视化协议和发送编辑器 / Canvas, properties, frame and command editing |
-| `src/studio` | 设计、预览、设置、导出与更新 / Studio UI, export, update |
+| `src/designer` | 画布、属性区、帧与发送编辑器、工程逻辑工作台（三栏数据点管理）、路由迁移预览与 DBC 批量建点 / Canvas, properties, frame and command editors, the three-pane data point view in the project logic workspace, route migration previews, and batch DBC point import |
+| `src/studio` | 设计、预览、设置、导出与更新。`ProjectDataPage` 承载侧栏「工程数据」页，支持弹出和收回，并与设计器共用保存、撤销和重做 / Design, preview, settings, export, and updates. `ProjectDataPage` hosts the sidebar workspace, detaches and docks it, and shares Save, Undo, and Redo with the designer. |
 | `src/player` | 已导出应用的入口和窗口 / Standalone application entry and window |
 | `tools/uidp_reference.cpp` | 从注册表生成控件属性参考 / Generates the widget reference and index |
 

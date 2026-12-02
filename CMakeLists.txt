@@ -109,6 +109,8 @@ add_library(fhmi_core STATIC
     src/core/project_logic.cpp
     src/core/project_logic.h
     src/core/project_diagnostics.cpp
+    src/core/project_route_migration.cpp
+    src/core/project_route_migration.h
     src/core/project_diagnostics.h
     src/core/expression.cpp
     src/core/expression.h
@@ -297,6 +299,10 @@ add_library(fhmi_designer STATIC
     src/designer/project_logic_workspace.h
     src/designer/data_points_page.cpp
     src/designer/data_points_page.h
+    src/designer/dbc_point_import_dialog.h
+    src/designer/dbc_point_import_dialog.cpp
+    src/designer/route_migration_dialog.h
+    src/designer/route_migration_dialog.cpp
     src/designer/point_table_model.cpp
     src/designer/point_table_model.h
     src/designer/point_details.cpp

@@ -23,6 +23,7 @@
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
+#include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 
 #include <QtCore/QDir>
@@ -955,6 +956,440 @@ class TestStudio : public QObject
         QVERIFY(text && text->toPlainText().contains(QStringLiteral("请在 CAN 卡片上勾选 CAN FD")));
         dialog->yesButton()->click();
         QTRY_VERIFY(!dialog);
+    }
+
+    void cardMigrationPreset_data()
+    {
+        QTest::addColumn<QString>("action");
+        QTest::newRow("migrate") << QStringLiteral("appDialogAccept");
+        QTest::newRow("defer") << QStringLiteral("applyCardOnly");
+        QTest::newRow("cancel") << QStringLiteral("appDialogCancel");
+    }
+
+    void cardMigrationPreset()
+    {
+        QFETCH(QString, action);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("card.uidp");
+        Project p;
+        p.widgets = {card({{"defaultAdapter", CanAdapter::Virtual}}),
+            QJsonObject{{"id", "chart"}, {"type", "RealtimeChart"}, {"properties", QJsonObject{
+                {"_curve_0_parseMode", ParseMode::CanField}, {"_curve_0_key", "Drive.Speed"}, {"_curve_0_sourceCardId", "can"}}}},
+            QJsonObject{{"id", "button"}, {"type", "PushButton"}, {"properties", QJsonObject{
+                {"commandMode", "CAN"}, {"canId", "100"}, {"command", "01"}, {"commandTargetId", "can"}}}},
+            QJsonObject{{"id", "all"}, {"type", "CanMonitor"}, {"properties", QJsonObject{{"sourceCardId", "can"}}}}};
+        p.logic = {{"points", QJsonArray{QJsonObject{{"name", "Speed"}, {"binding", QJsonObject{{"parseMode", ParseMode::CanField},
+            {"sourceCardId", "can"}, {"key", "Drive.Speed"}}}}}}};
+        QString error;
+        QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1300, 800);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.revealCanvasItem("can");
+        const auto original = designer.snapshot().toJson();
+        auto *editor = designer.findChild<PropertyEditor *>();
+        auto preset = [&] { return editor->widget()->findChild<FluentQt::ComboBox *>("canChannelPreset"); };
+        QVERIFY(preset());
+        bool reviewed = false;
+        QTimer::singleShot(0, &designer, [&] {
+            auto *dlg = designer.findChild<AppDialog *>("cardRouteMigrationDialog");
+            QVERIFY(dlg);
+            auto close = qScopeGuard([dlg] { dlg->reject(); });
+            auto *table = dlg->findChild<QTableWidget *>("routeMigrationPreview");
+            auto *endpoint = dlg->findChild<FluentQt::ComboBox *>("routeTargetEndpoint");
+            QVERIFY(table && endpoint);
+            QCOMPARE(table->rowCount(), 3);
+            QCOMPARE(selectedValue(endpoint), "CAN0");
+            QVERIFY(selectValue(endpoint, "CAN1"));
+            QCOMPARE(designer.snapshot().toJson(), original);
+            QVERIFY(dlg->yesButton()->isEnabled());
+            reviewed = true;
+            close.dismiss();
+            dlg->findChild<QPushButton *>(action)->click();
+        });
+        QVERIFY(selectValue(preset(), "2"));
+        QVERIFY(reviewed);
+        if (action == u"appDialogCancel") {
+            QCOMPARE(designer.snapshot().toJson(), original);
+            QCOMPARE(selectedValue(preset()), "0");
+            QVERIFY(!designer.canUndo());
+            return;
+        }
+        const auto item = [&](const char *id) { return designer.findChild<DesignScene *>()->findItem(id); };
+        QCOMPARE(configuredCanChannels(item("can")->properties()).size(), 2);
+        const auto migrated = designer.snapshot();
+        const auto point = findDataPoint(migrated.logic, "Speed").value("binding").toObject();
+        if (action == u"applyCardOnly") {
+            QVERIFY(point.value("sourceEndpoint").toString().isEmpty());
+            const auto issues = collectProjectIssues(migrated);
+            QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const auto &i) { return i.ownerKey == u"Speed" && i.code == u"point.source"; }));
+        } else {
+            QCOMPARE(point.value("sourceEndpoint").toString(), "CAN1");
+            QCOMPARE(item("button")->propertyValue("commandEndpoint").toString(), "CAN1");
+            QCOMPARE(item("chart")->propertyValue("_curve_0_sourceEndpoint").toString(), "CAN1");
+            QVERIFY(item("all")->propertyValue("sourceEndpoint").toString().isEmpty());
+            // Reverting the card clears both flattened canvas properties in the scene and in the saved file.
+            QTimer::singleShot(0, &designer, [&] {
+                auto *dlg = designer.findChild<AppDialog *>("cardRouteMigrationDialog");
+                QVERIFY(dlg);
+                dlg->yesButton()->click();
+            });
+            QVERIFY(selectValue(preset(), "0"));
+            QVERIFY(!item("button")->properties().contains("commandEndpoint"));
+            QVERIFY(!item("chart")->properties().contains("_curve_0_sourceEndpoint"));
+            QVERIFY(designer.save());
+            Project reopened;
+            QVERIFY2(Project::loadForEditing(path, &reopened, &error), qPrintable(error));
+            QVERIFY(visitWidgets(reopened.widgets, [&](const QJsonObject &w) {
+                const auto props = w.value("properties").toObject();
+                return !props.contains("commandEndpoint") && !props.contains("_curve_0_sourceEndpoint");
+            }));
+            designer.undo();
+            QCOMPARE(designer.snapshot().toJson(), migrated.toJson());
+        }
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), original);
+        QVERIFY(!designer.canUndo());
+    }
+
+    void workspaceImportsDbcAndMigratesSelection()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("import.uidp");
+        const auto dbc = dir.filePath("drive.dbc");
+        QVERIFY(writeFixture(dbc, QByteArray(classicDbc) +
+            "BO_ 257 Motor: 8 ECU\n SG_ Temp : 0|8@1+ (1,0) [0|255] \"degC\" ECU\n"));
+        Project p;
+        p.widgets = {card({{"defaultAdapter", CanAdapter::Virtual}, {"dbcFile", "drive.dbc"},
+            {"canChannels", QJsonArray{QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}}}}}),
+            QJsonObject{{"id", "meter"}, {"type", "NumericDisplay"}, {"binding", QJsonObject{
+                {"parseMode", ParseMode::CanField}, {"sourceCardId", "can"}, {"sourceEndpoint", "CAN0"}, {"key", "Motor.Temp"}}}},
+            QJsonObject{{"id", "tcp"}, {"type", "TcpConfigCard"}}};
+        p.logic = {{"points", QJsonArray{
+            QJsonObject{{"name", "Existing"}, {"binding", QJsonObject{{"parseMode", ParseMode::CanField}, {"sourceCardId", "can"},
+                {"sourceEndpoint", "CAN0"}, {"key", "Drive.Speed"}}}},
+            QJsonObject{{"name", "Temp"}, {"initialValue", 10}}}}};
+        QString error;
+        QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1340, 840);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        const auto original = designer.snapshot().toJson();
+        designer.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *w = designer.findChild<ProjectLogicWorkspace *>();
+        auto *view = w->findChild<QTableView *>("projectDataPoints");
+        auto *import = w->findChild<QPushButton *>("importDbcPoints");
+        auto *migrate = w->findChild<QPushButton *>("migratePointRoutes");
+        QVERIFY(view && import && migrate);
+
+        const auto inDialog = [&](const QString &id, std::function<void(AppDialog *)> run) {
+            QTimer::singleShot(0, &designer, [&, id, run] {
+                auto *dlg = w->window()->findChild<AppDialog *>(id);
+                QVERIFY(dlg);
+                QTimer::singleShot(3500, dlg, &QDialog::reject);
+                run(dlg);
+            });
+        };
+        inDialog("dbcPointImportDialog", [&](AppDialog *dlg) {
+            auto *table = dlg->findChild<QTableWidget *>("dbcImportSignals");
+            QCOMPARE(table->rowCount(), 2);
+            QCOMPARE(table->item(0, 0)->checkState(), Qt::Unchecked);
+            QVERIFY(!table->item(0, 0)->flags().testFlag(Qt::ItemIsUserCheckable));
+            QCOMPARE(table->item(1, 0)->checkState(), Qt::Checked);
+            QCOMPARE(table->item(1, 5)->text(), "Motor_Temp");
+            const auto rect = table->visualItemRect(table->item(1, 0));
+            const QPoint check(rect.left() + 24, rect.center().y());
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, check);
+            QCOMPARE(table->item(1, 0)->checkState(), Qt::Unchecked);
+            QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, check);
+            QCOMPARE(table->item(1, 0)->checkState(), Qt::Checked);
+            dlg->yesButton()->click();
+        });
+        import->click();
+        const auto imported = findDataPoint(designer.snapshot().logic, "Motor_Temp");
+        QCOMPARE(imported.value("group").toString(), "Motor");
+        QCOMPARE(imported.value("unit").toString(), "degC");
+        QCOMPARE(imported.value("binding").toObject().value("key").toString(), "Motor.Temp");
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 1);
+        QCOMPARE(view->selectionModel()->selectedRows().first().data(Qt::UserRole).toString(), "Motor_Temp");
+        const auto first = designer.snapshot().toJson();
+
+        inDialog("dbcPointImportDialog", [&](AppDialog *dlg) {
+            QVERIFY(!dlg->yesButton()->isEnabled());
+            QVERIFY(selectValue(dlg->findChild<FluentQt::ComboBox *>("dbcImportEndpoint"), "CAN1"));
+            QVERIFY(dlg->yesButton()->isEnabled());
+            auto *table = dlg->findChild<QTableWidget *>("dbcImportSignals");
+            QCOMPARE(table->item(0, 0)->checkState(), Qt::Checked);
+            auto *autoGroup = dlg->findChild<QCheckBox *>("dbcAutoGroup");
+            autoGroup->setChecked(false);
+            dlg->findChild<FluentQt::EditableComboBox *>("dbcImportGroup")->setCurrentText("Service");
+            dlg->findChild<QPushButton *>("dbcClearSelection")->click();
+            QVERIFY(selectValue(dlg->findChild<FluentQt::ComboBox *>("dbcMessageFilter"), "Drive"));
+            dlg->findChild<QPushButton *>("dbcSelectVisible")->click();
+            QVERIFY(table->isRowHidden(1));
+            dlg->yesButton()->click();
+        });
+        import->click();
+        const auto speed = findDataPoint(designer.snapshot().logic, "Speed");
+        QCOMPARE(speed.value("group").toString(), "Service");
+        QCOMPARE(speed.value("binding").toObject().value("sourceEndpoint").toString(), "CAN1");
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), first);
+        w->open("points", "Motor_Temp");
+        inDialog("routeMigrationDialog", [&](AppDialog *dlg) {
+            QCOMPARE(dlg->findChild<FluentQt::ComboBox *>("routeMatchMode")->currentIndex(), 0);
+            dlg->findChild<QCheckBox *>("routeIncludeCanvas")->setChecked(true);
+            auto *target = dlg->findChild<FluentQt::ComboBox *>("routeTargetCard");
+            QVERIFY(selectValue(target, "tcp"));
+            QVERIFY(!dlg->yesButton()->isEnabled());
+            QVERIFY(dlg->findChild<QTableWidget *>("routeMigrationPreview")->item(0, 4)->text().contains(tr("不兼容")));
+            QVERIFY(selectValue(target, "can"));
+            QVERIFY(selectValue(dlg->findChild<FluentQt::ComboBox *>("routeTargetEndpoint"), "CAN1"));
+            QCOMPARE(dlg->findChild<QTableWidget *>("routeMigrationPreview")->rowCount(), 2);
+            dlg->yesButton()->click();
+        });
+        migrate->click();
+        QCOMPARE(findDataPoint(designer.snapshot().logic, "Motor_Temp").value("binding").toObject().value("sourceEndpoint").toString(), "CAN1");
+        QCOMPARE(designer.findChild<DesignScene *>()->findItem("meter")->binding().value("sourceEndpoint").toString(), "CAN1");
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), first);
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), original);
+        QVERIFY(!designer.canUndo());
+    }
+
+    void topologyAndBatchMigrationEntries_data()
+    {
+        QTest::addColumn<QString>("entry");
+        for (const auto *source : {"menu", "pointDrop", "channelDrop", "batch"})
+            QTest::newRow(source) << QString::fromLatin1(source);
+    }
+
+    void topologyAndBatchMigrationEntries()
+    {
+        QFETCH(QString, entry);
+        QTemporaryDir dir;
+        Project p;
+        p.widgets = {card({{"defaultAdapter", CanAdapter::Virtual}, {"canChannels", QJsonArray{
+            QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}}}}}),
+            QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", QJsonObject{
+                {"commandMode", "CAN"}, {"commandTargetId", "can"}, {"commandEndpoint", "CAN0"}}}}};
+        const QJsonObject binding{{"parseMode", ParseMode::CanField}, {"sourceCardId", "can"},
+                                  {"sourceEndpoint", "CAN0"}, {"key", "Drive.Speed"}};
+        p.logic = {{"points", QJsonArray{QJsonObject{{"name", "A"}, {"binding", binding}},
+                                         QJsonObject{{"name", "B"}, {"binding", binding}}}}};
+        const auto path = dir.filePath("routes.uidp");
+        QString error;
+        QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1280, 800);
+        designer.show();
+        QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&designer);)
+        QVERIFY(designer.openProject(path));
+        const auto before = designer.snapshot().toJson();
+        designer.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *w = designer.findChild<ProjectLogicWorkspace *>();
+        w->findChild<FluentQt::ComboBox *>("pointNavigationMode")->setCurrentIndex(1);
+        auto *tree = w->findChild<QTreeWidget *>("pointGroups");
+        auto *view = w->findChild<QTableView *>("projectDataPoints");
+        auto *root = tree->topLevelItem(1);
+        auto *from = root->child(0);
+        auto *to = root->child(1);
+        QCOMPARE(to->data(0, Qt::UserRole).toStringList(), QStringList({"card", "can", "CAN1"}));
+        tree->setCurrentItem(from);
+        view->selectRow(0);
+        if (entry == u"batch")
+            view->selectAll();
+        bool reviewed = false;
+        QTimer::singleShot(0, &designer, [&] {
+            auto *dlg = w->window()->findChild<AppDialog *>("routeMigrationDialog");
+            QVERIFY(dlg);
+            auto close = qScopeGuard([dlg] { dlg->reject(); });
+            const bool selected = entry == u"batch" || entry == u"pointDrop";
+            QCOMPARE(dlg->findChild<FluentQt::ComboBox *>("routeMatchMode")->currentIndex(), selected ? 0 : 1);
+            auto *target = dlg->findChild<FluentQt::ComboBox *>("routeTargetEndpoint");
+            if (entry.endsWith("Drop"))
+                QCOMPARE(selectedValue(target), "CAN1");
+            else
+                QVERIFY(selectValue(target, "CAN1"));
+            QCOMPARE(dlg->findChild<QTableWidget *>("routeMigrationPreview")->rowCount(), selected ? (entry == u"batch" ? 2 : 1) : 3);
+            reviewed = true;
+            close.dismiss();
+            dlg->yesButton()->click();
+        });
+        if (entry == u"batch") {
+            w->findChild<QPushButton *>("batchPointRoutes")->click();
+        } else if (entry == u"menu") {
+            emit tree->customContextMenuRequested(tree->visualItemRect(root).center());
+            auto *menu = tree->findChild<FluentQt::RoundMenu *>("topologyRouteMenu");
+            QVERIFY(menu && menu->isVisible());
+            auto *action = menu->menuActions().first();
+            menu->hide();
+            action->trigger();
+        } else {
+            std::unique_ptr<QMimeData> mime(entry == u"pointDrop"
+                ? view->model()->mimeData(view->selectionModel()->selectedIndexes())
+                : tree->model()->mimeData(tree->selectionModel()->selectedIndexes()));
+            QVERIFY(mime);
+            const auto position = tree->visualItemRect(to).center();
+            QDragEnterEvent enter(QPointF(position), Qt::CopyAction, mime.get(), Qt::LeftButton, {});
+            QApplication::sendEvent(tree->viewport(), &enter);
+            QVERIFY(enter.isAccepted());
+            QDropEvent drop(position, Qt::CopyAction, mime.get(), Qt::LeftButton, {});
+            QApplication::sendEvent(tree->viewport(), &drop);
+            QVERIFY(drop.isAccepted());
+        }
+        QVERIFY(reviewed);
+        const auto migrated = designer.snapshot();
+        QCOMPARE(findDataPoint(migrated.logic, "A").value("binding").toObject().value("sourceEndpoint").toString(), "CAN1");
+        QCOMPARE(findDataPoint(migrated.logic, "B").value("binding").toObject().value("sourceEndpoint").toString(),
+                 entry == u"pointDrop" ? "CAN0" : "CAN1");
+        const auto send = designer.findChild<DesignScene *>()->findItem("send")->properties();
+        QCOMPARE(send.value("commandEndpoint").toString(), entry == u"menu" || entry == u"channelDrop" ? "CAN1" : "CAN0");
+        QTest::keyClick(view, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(designer.snapshot().toJson(), before);
+        QVERIFY(!designer.canUndo());
+    }
+
+    void channelAndTcpRowEditorsMigrateRemovedEndpoints_data()
+    {
+        QTest::addColumn<bool>("tcp");
+        QTest::newRow("remove-CAN1") << false;
+        QTest::newRow("change-IPv6-peer") << true;
+    }
+
+    void channelAndTcpRowEditorsMigrateRemovedEndpoints()
+    {
+        QFETCH(bool, tcp);
+        QTemporaryDir dir;
+        Project p;
+        const auto id = tcp ? "plc" : "can";
+        const auto old = tcp ? "[2001:db8::1]:502" : "CAN1";
+        const auto next = tcp ? "[2001:db8::5]:502" : "CAN0";
+        const QJsonObject network{{"id", id}, {"type", "TcpConfigCard"}, {"properties", QJsonObject{
+            {"tcpTargets", QJsonArray{QJsonObject{{"host", "2001:db8::1"}, {"port", 502}}}}}}};
+        p.widgets = {tcp ? network : card({{"defaultAdapter", CanAdapter::Virtual}, {"canChannels",
+            QJsonArray{QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}}}}})};
+        p.logic = {{"points", QJsonArray{QJsonObject{{"name", "Speed"}, {"binding", QJsonObject{
+            {"sourceCardId", id}, {"sourceEndpoint", old}, {"key", "speed"}}}}}}};
+        QString error;
+        const auto path = dir.filePath("editor.uidp");
+        QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1240, 850);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.revealCanvasItem(id);
+        auto *editor = designer.findChild<PropertyEditor *>();
+        const auto before = designer.snapshot().toJson();
+        auto *button = editor->widget()->findChild<QPushButton *>(tcp ? "editTcpTargets" : "editCanChannelsButton");
+        QVERIFY(button);
+        bool accepted = false;
+        QTimer review;
+        review.setInterval(15);
+        connect(&review, &QTimer::timeout, &designer, [&] {
+            auto *dlg = designer.findChild<AppDialog *>("cardRouteMigrationDialog");
+            if (!dlg || !dlg->isVisible())
+                return;
+            review.stop();
+            auto close = qScopeGuard([dlg] { dlg->reject(); });
+            QCOMPARE(selectedValue(dlg->findChild<FluentQt::ComboBox *>("routeTargetEndpoint")), next);
+            QCOMPARE(designer.snapshot().toJson(), before);
+            accepted = true;
+            close.dismiss();
+            dlg->yesButton()->click();
+        });
+        QTimer::singleShot(0, &designer, [&] {
+            auto *rows = designer.findChild<QTableWidget *>(tcp ? "tcpTargetsRows" : "canChannelConfigurationRows");
+            QVERIFY(rows);
+            AppDialog *dlg = nullptr;
+            for (auto *parent = rows->parentWidget(); parent && !dlg; parent = parent->parentWidget())
+                dlg = qobject_cast<AppDialog *>(parent);
+            QVERIFY(dlg);
+            if (tcp)
+                rows->item(0, 1)->setText("2001:0db8::5");
+            else {
+                rows->setCurrentCell(1, 0);
+                dlg->findChild<QPushButton *>("removeCanChannel")->click();
+            }
+            review.start();
+            dlg->yesButton()->click();
+        });
+        button->click();
+        QTRY_VERIFY(accepted);
+        QTRY_COMPARE(findDataPoint(designer.snapshot().logic, "Speed").value("binding").toObject().value("sourceEndpoint").toString(), next);
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), before);
+        QVERIFY(!designer.canUndo());
+    }
+
+    void browsedDbcAndImportedPointsShareUndo_data()
+    {
+        QTest::addColumn<bool>("multi");
+        QTest::newRow("card-file") << false;
+        QTest::newRow("channel-override") << true;
+    }
+
+    void browsedDbcAndImportedPointsShareUndo()
+    {
+        QFETCH(bool, multi);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("browse.uidp");
+        QVERIFY(writeFixture(dir.filePath("old.dbc"), classicDbc));
+        QVERIFY(writeFixture(dir.filePath("next.dbc"), fdDbc));
+        Project p;
+        QJsonObject props{{"dbcFile", "old.dbc"}, {"defaultAdapter", CanAdapter::Virtual}, {"canFd", true}};
+        if (multi)
+            props.insert("canChannels", QJsonArray{QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}, {"name", "B"}}});
+        p.widgets = {card(props)};
+        QString error;
+        QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1240, 850);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *w = designer.findChild<ProjectLogicWorkspace *>();
+        const auto original = designer.snapshot().toJson();
+        auto *button = w->findChild<QPushButton *>("importDbcPoints");
+        for (bool accept : {false, true}) {
+            QTimer::singleShot(0, w, [&, accept] {
+                auto *dlg = w->window()->findChild<AppDialog *>("dbcPointImportDialog");
+                QVERIFY(dlg);
+                QTimer::singleShot(6000, dlg, &QDialog::reject);
+                if (multi)
+                    QVERIFY(selectValue(dlg->findChild<FluentQt::ComboBox *>("dbcImportEndpoint"), "CAN1"));
+                QTimer::singleShot(0, dlg, [&] {
+                    auto *file = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                    QVERIFY(file);
+                    QTimer::singleShot(4000, file, &QDialog::reject);
+                    file->setDirectory(dir.path());
+                    file->selectFile(QStringLiteral("next.dbc"));
+                    QVERIFY(QMetaObject::invokeMethod(file, "accept", Qt::QueuedConnection));
+                });
+                dlg->findChild<QPushButton *>("browseImportDbc")->click();
+                QCOMPARE(dlg->findChild<QTableWidget *>("dbcImportSignals")->item(0, 2)->text(), "Diagnostics.Code");
+                QCOMPARE(designer.snapshot().toJson(), original);
+                (accept ? dlg->yesButton() : dlg->cancelButton())->click();
+            });
+            button->click();
+            if (!accept) {
+                QCOMPARE(designer.snapshot().toJson(), original);
+                QVERIFY(!designer.canUndo());
+            }
+        }
+        const auto imported = designer.snapshot();
+        const auto sources = designerCanSources(imported.widgets);
+        QCOMPARE(sources.last().properties.value("dbcFile").toString(), "next.dbc");
+        if (multi)
+            QCOMPARE(sources.first().properties.value("dbcFile").toString(), "old.dbc");
+        QCOMPARE(findDataPoint(imported.logic, "Code").value("binding").toObject().value("sourceEndpoint").toString(),
+                 multi ? QStringLiteral("CAN1") : QString());
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), original);
+        QVERIFY(!designer.canUndo());
     }
 
     void designerPresetsAndChannelDialogPersistOverrides()

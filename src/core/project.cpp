@@ -1060,7 +1060,7 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
             if (type != u"TcpConfigCard")
                 return false;
             const auto targets = clientTcpTargets(props);
-            if (targets.isEmpty() ||
+            if (targets.isEmpty() || (purpose == RoutePurpose::Observe && route.endpoint.isEmpty()) ||
                 (transport == RouteTransport::Modbus && route.endpoint.isEmpty() &&
                  routeCardSupports(widget, RouteTransport::ModbusSlave, false, projectParser)))
                 return false;

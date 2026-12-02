@@ -8,6 +8,7 @@
 #include "core/i18n.h"
 #include "core/project_logic.h"
 #include "core/protocol_parser.h"
+#include "core/widget_meta.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QHash>
@@ -1159,6 +1160,20 @@ CommandResult modbusSwitchFromProperties(const QJsonObject &props, bool checked)
     }
     write.remove(QStringLiteral("mbBitAction"));
     return modbusFromProperties(write, QString::number(checked ? 1 : 0));
+}
+
+bool hasConfiguredSendRoute(const QJsonObject &props, QStringView widgetType)
+{
+    if (widgetType == u"DataSendCard" || !commandActivationProperty(widgetType).isEmpty())
+        return true;
+    const auto mode = props.value("commandMode").toString();
+    if (mode == ParseMode::S7 || mode == u"CAN" || mode == ParseMode::Modbus ||
+        !props.value("commandTargetId").toString().isEmpty() || !props.value("commandEndpoint").toString().isEmpty())
+        return true;
+    for (const auto *field : {"command", "commandTemplate", "releaseCommand", "onCommand", "offCommand"})
+        if (!props.value(field).toString().trimmed().isEmpty())
+            return true;
+    return !commandInputIds(props).isEmpty() || usesFrameFields(props) || usesFrameSequence(props);
 }
 
 RouteFilter sendRouteFilter(const QJsonObject &props, QStringView widgetType)

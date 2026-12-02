@@ -1,4 +1,5 @@
 #include "designer/property_editor.h"
+#include "designer/route_migration_dialog.h"
 #include "designer/can_signal_editor.h"
 #include "designer/command_preview.h"
 #include "designer/connection_source_edit.h"
@@ -3206,6 +3207,8 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
         } else if (!def->columns.isEmpty()) {
             const auto rows = itemValue(*def).toArray();
             auto *edit = new FluentQt::PushButton(tr("编辑（%1 项）").arg(rows.size()), m_content);
+            if (name == u"tcpTargets")
+                edit->setObjectName("editTcpTargets");
             addRow(form, name, translated(def->label), edit, def->helpKey);
             connect(edit, &QPushButton::clicked, this, [this, def] { editPropertyRows(*def); });
         } else if (def->type == PropType::Object) {
@@ -3464,8 +3467,53 @@ void PropertyEditor::addCanChannelsRow(QFormLayout *form, const PropDef &def)
             updateVisibility();
             return;
         }
-        commitProperty(QStringLiteral("canChannels"), toJson(channels));
+        commitCardRoutes(QStringLiteral("canChannels"), toJson(channels), properties.value("canChannels"));
     });
+}
+
+void PropertyEditor::commitCardRoutes(const QString &field, const QJsonArray &rows, const QJsonValue &expected)
+{
+    if (m_loading || !m_item)
+        return;
+    if (m_item->properties().value(field) != expected) {
+        FluentQt::InfoBar::warning(tr("批量迁移连接与子通道"), tr("连接配置已变化，请重新预览"), Qt::Horizontal, true,
+                                   4000, FluentQt::InfoBarPosition::TopRight, window());
+        updateVisibility();
+        return;
+    }
+    const auto card = m_item->toJson();
+    if (m_routeEdits.apply) {
+        editCardRoutes(m_routeEdits, card, field, rows, window());
+    } else if (m_project) {
+        // The property panel is also usable with a standalone CanvasItem outside DesignerPage.
+        const auto read = [this, card] {
+            Project snapshot = *m_project;
+            snapshot.widgets = currentWidgets(m_project, m_scene);
+            const auto id = card.value("id");
+            bool found = false;
+            visitWidgets(snapshot.widgets, [&](const QJsonObject &w) {
+                found = w.value("id") == id;
+                return !found;
+            });
+            if (!found)
+                snapshot.widgets.append(card);
+            return snapshot;
+        };
+        const ProjectEdits edits{read, [&](const ProjectEdits::Mutation &mutation, const QString &) {
+            const auto original = read();
+            auto candidate = original;
+            mutation(candidate);
+            if (candidate.widgets == original.widgets && candidate.logic == original.logic)
+                return;
+            applyProjectDraft(candidate);
+            m_item->setPropertyValue(field, rows);
+            emit modified({});
+        }};
+        editCardRoutes(edits, card, field, rows, window());
+    } else {
+        commitProperty(field, rows);
+    }
+    updateVisibility();
 }
 
 void PropertyEditor::editCanChannels()
@@ -3501,7 +3549,11 @@ void PropertyEditor::editCanChannels()
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setColumnCount(4);
     table->setHorizontalHeaderLabels({tr("通道"), tr("物理通道"), tr("波特率"), tr("DBC 文件")});
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    table->setColumnWidth(0, 154);
+    table->setColumnWidth(1, 144);
+    table->setColumnWidth(2, 100);
     dialog.viewLayout()->addWidget(table, 1);
     auto *problem = newProblemLabel(dialog.widget());
     problem->hide();
@@ -3554,6 +3606,7 @@ void PropertyEditor::editCanChannels()
         parameters.setObjectName(QStringLiteral("canChannelParametersEditor"));
         parameters.setPreferredSize({530, 570});
         auto *area = new FluentQt::ScrollArea(parameters.widget());
+        area->enableTransparentBackground();
         area->setWidgetResizable(true);
         area->setFrameShape(QFrame::NoFrame);
         auto *content = new QWidget;
@@ -3593,7 +3646,7 @@ void PropertyEditor::editCanChannels()
         return error.isEmpty();
     });
     if (dialog.exec() == QDialog::Accepted && item && item == m_item)
-        commitProperty(QStringLiteral("canChannels"), toJson(channels));
+        commitCardRoutes(QStringLiteral("canChannels"), toJson(channels), properties.value("canChannels"));
 }
 
 void PropertyEditor::editPropertyRows(const PropDef &def)
@@ -3639,7 +3692,12 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         table->setItemDelegateForColumn(0, new RecordFieldDelegate(fields, pointChoiceLabels(pointColumns ? m_project : nullptr), table));
     }
     table->setHorizontalHeaderLabels(labels);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(tcpTargets ? QHeaderView::Interactive : QHeaderView::Stretch);
+    if (tcpTargets) {
+        table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        table->setColumnWidth(0, 160);
+        table->setColumnWidth(2, 90);
+    }
     const auto add = [table, columns = def.columns](const QJsonObject &values, int originalIndex) {
         const int row = table->rowCount();
         table->insertRow(row);
@@ -3822,7 +3880,8 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         }
         return true;
     });
-    connect(dialog, &QDialog::accepted, this, [this, item, table, def, previousIndex, editingOptions, readRows] {
+    const auto originalRows = item->properties().value(def.name);
+    connect(dialog, &QDialog::accepted, this, [this, item, table, def, previousIndex, editingOptions, readRows, originalRows] {
         if (!item || item != m_item)
             return;
         int selected = -1;
@@ -3833,6 +3892,15 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         if (editingOptions)
             item->setPropertyValue(QStringLiteral("currentIndex"), std::max(0, selected));
         const auto rows = readRows();
+        if (def.name == u"tcpTargets") {
+            // The Fluent dialog emits accepted from its final animation tick. Open the next
+            // modal after that tick returns so its own accept/cancel animations can finish.
+            QMetaObject::invokeMethod(this, [this, item, rows, originalRows] {
+                if (item && item == m_item)
+                    commitCardRoutes(QStringLiteral("tcpTargets"), rows, originalRows);
+            }, Qt::QueuedConnection);
+            return;
+        }
         if (auto *edit = qobject_cast<QPushButton *>(m_rows.value(def.name).second))
             edit->setText(tr("编辑（%1 项）").arg(rows.size()));
         commitProperty(def.name, rows);

@@ -1,14 +1,18 @@
 #include "designer/data_points_page.h"
 #include "core/binding.h"
-#include "core/can_channels.h"
 #include "core/project_logic.h"
-#include "core/tcp_targets.h"
+#include "core/project_route_migration.h"
 #include "designer/point_details.h"
+#include "designer/dbc_point_import_dialog.h"
+#include "designer/route_migration_dialog.h"
 #include "designer/point_table_model.h"
 #include "designer/reference_impact_dialog.h"
 #include "runtime/app_dialog.h"
 #include "runtime/ui_helpers.h"
+#include <FluentQtWidgets/StyleSheet.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
+#include <FluentQtWidgets/Layout/FlowLayout.h>
+#include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/InfoBadge.h>
@@ -27,7 +31,7 @@
 
 namespace fhmi {
 namespace {
-QPushButton *button(QHBoxLayout *bar, const QString &text, const QString &name)
+QPushButton *button(QLayout *bar, const QString &text, const QString &name)
 {
     auto *b = new FluentQt::PushButton(text);
     b->setObjectName(name);
@@ -40,17 +44,32 @@ class GroupTree : public FluentQt::TreeWidget
     using TreeWidget::TreeWidget;
     std::function<void(const QStringList &, const QString &)> assign;
 
+    std::function<void(const QStringList &, const QStringList &, const QStringList &)> migrate;
+    static constexpr auto ChannelMime = "application/x-fluenthmi-topology-channel";
+
   protected:
+    QStringList mimeTypes() const override { return {ChannelMime, PointTableModel::MimeType}; }
+    QMimeData *mimeData(const QList<QTreeWidgetItem *> &items) const override
+    {
+        const auto node = items.isEmpty() ? QStringList{} : items.first()->data(0, Qt::UserRole).toStringList();
+        if (node.size() != 3 || node.first() != u"card")
+            return nullptr;
+        auto *mime = new QMimeData;
+        mime->setData(ChannelMime, QJsonDocument(QJsonArray::fromStringList(node)).toJson(QJsonDocument::Compact));
+        return mime;
+    }
+    Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
     void dragEnterEvent(QDragEnterEvent *e) override
     {
-        if (e->mimeData()->hasFormat(PointTableModel::MimeType))
+        if (e->mimeData()->hasFormat(PointTableModel::MimeType) || e->mimeData()->hasFormat(ChannelMime))
             e->acceptProposedAction();
     }
     void dragMoveEvent(QDragMoveEvent *e) override
     {
         auto *item = itemAt(e->position().toPoint());
-        if (item && item->data(0, Qt::UserRole).toStringList().value(0) == u"group" &&
-            e->mimeData()->hasFormat(PointTableModel::MimeType))
+        const auto kind = item ? item->data(0, Qt::UserRole).toStringList().value(0) : QString();
+        if ((kind == u"group" && e->mimeData()->hasFormat(PointTableModel::MimeType)) ||
+            (kind == u"card" && (e->mimeData()->hasFormat(PointTableModel::MimeType) || e->mimeData()->hasFormat(ChannelMime))))
             e->acceptProposedAction();
         else
             e->ignore();
@@ -59,15 +78,23 @@ class GroupTree : public FluentQt::TreeWidget
     {
         auto *item = itemAt(e->position().toPoint());
         const auto node = item ? item->data(0, Qt::UserRole).toStringList() : QStringList{};
-        if (node.value(0) != u"group" || !e->mimeData()->hasFormat(PointTableModel::MimeType))
+        const auto *mime = e->mimeData();
+        const bool points = mime->hasFormat(PointTableModel::MimeType);
+        if ((!points && !mime->hasFormat(ChannelMime)) || (node.value(0) != u"card" && !(points && node.value(0) == u"group")))
             return;
-        const auto names =
-            QJsonDocument::fromJson(e->mimeData()->data(PointTableModel::MimeType)).array().toVariantList();
+        const auto payload = QJsonDocument::fromJson(mime->data(points ? PointTableModel::MimeType : ChannelMime)).array();
         QStringList ids;
-        for (const auto &name : names)
-            ids << name.toString();
-        assign(ids, node.value(1));
+        for (const auto &value : payload)
+            ids.append(value.toString());
+        if (ids.isEmpty())
+            return;
         e->acceptProposedAction();
+        if (node.first() == u"group")
+            assign(ids, node.value(1));
+        else if (points)
+            migrate(ids, {}, node);
+        else if (ids.size() == 3 && ids.first() == u"card" && ids != node)
+            migrate({}, ids, node);
     }
 };
 std::optional<QString> requestGroup(QWidget *parent, const QString &title, const QStringList &groups,
@@ -117,6 +144,9 @@ DataPointsPage::DataPointsPage(ProjectEdits edits, QWidget *parent)
     split->setStretchFactor(1, 1);
     split->setSizes({240, 836, 330});
     box->addWidget(split, 1);
+    connect(m_details, &PointDetails::migrateRequested, this, [this] {
+        migratePointRoutes(m_edits, selection(), {}, {}, window());
+    });
     connect(m_details, &PointDetails::navigate, this, &DataPointsPage::navigate);
     connect(m_details, &PointDetails::workspaceRequested, this, &DataPointsPage::workspaceRequested);
     connect(m_details, &PointDetails::renamed, this, [this](const QString &name) { selectNames({name}, true); });
@@ -188,8 +218,34 @@ QWidget *DataPointsPage::buildNavigation()
     m_tree = tree;
     tree->setObjectName("pointGroups");
     tree->setHeaderHidden(true);
+    tree->header()->setStretchLastSection(false);
+    tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    tree->setTextElideMode(Qt::ElideNone);
+    tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     tree->setAcceptDrops(true);
-    tree->setDragDropMode(QAbstractItemView::DropOnly);
+    tree->setDragDropMode(QAbstractItemView::DragDrop);
+    tree->setDefaultDropAction(Qt::CopyAction);
+    tree->migrate = [this](const QStringList &names, const QStringList &from, const QStringList &to) {
+        if (!names.isEmpty() && std::none_of(names.cbegin(), names.cend(), [&](const auto &name) {
+                return isDeviceDataPoint(findDataPoint(m_view.logic, name));
+            }))
+            return;
+        migratePointRoutes(m_edits, names, from, to, window());
+    };
+    tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tree, &QWidget::customContextMenuRequested, this, [this, tree](const QPoint &pos) {
+        auto *item = tree->itemAt(pos);
+        const auto node = item ? item->data(0, Qt::UserRole).toStringList() : QStringList{};
+        if (node.value(0) != u"card")
+            return;
+        tree->setCurrentItem(item);
+        auto *menu = new FluentQt::RoundMenu(tree);
+        menu->setObjectName("topologyRouteMenu");
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        auto *action = menu->addAction(tr("整组迁移连接/子通道…"));
+        connect(action, &QAction::triggered, this, [this, node] { migratePointRoutes(m_edits, {}, node, {}, window()); });
+        menu->exec(tree->viewport()->mapToGlobal(pos), true);
+    });
     tree->assign = [this](const QStringList &names, const QString &group) { assignGroup(names, group); };
     box->addWidget(tree, 1);
     m_groupActions = new QWidget(pane);
@@ -233,6 +289,8 @@ QWidget *DataPointsPage::buildTable()
     m_search->setClearButtonEnabled(true);
     m_onlyIssues = new FluentQt::CheckBox(tr("仅看异常"), pane);
     m_onlyIssues->setObjectName("pointsOnlyIssues");
+    const auto padding = QStringLiteral("QCheckBox { padding-right: 10px; }");
+    FluentQt::FluentStyleSheet::setCustomStyleSheet(m_onlyIssues, padding, padding);
     filter->addWidget(m_search, 1);
     filter->addWidget(m_onlyIssues);
     box->addLayout(filter);
@@ -254,24 +312,35 @@ QWidget *DataPointsPage::buildTable()
     header->setSectionResizeMode(QHeaderView::Interactive);
     header->setSectionResizeMode(PointTableModel::Source, QHeaderView::Stretch);
     table->setColumnWidth(PointTableModel::Status, 68);
-    table->setColumnWidth(PointTableModel::Name, 108);
-    table->setColumnWidth(PointTableModel::Group, 96);
+    table->setColumnWidth(PointTableModel::Name, 114);
+    table->setColumnWidth(PointTableModel::Group, 74);
     table->setColumnWidth(PointTableModel::Mode, 112);
-    table->setColumnWidth(PointTableModel::Route, 124);
+    table->setColumnWidth(PointTableModel::Route, 132);
     table->setColumnWidth(PointTableModel::Unit, 58);
     table->setColumnWidth(PointTableModel::References, 64);
     enableTableWordWrap(table, 32);
     box->addWidget(table, 1);
     m_count = new FluentQt::CaptionLabel(pane);
     box->addWidget(m_count);
-    auto *bar = new QHBoxLayout;
+    auto *bar = new FluentQt::FlowLayout(0, 6, 4);
     bar->setObjectName("pointActions");
     auto *add = button(bar, tr("添加"), "addPoint");
     m_clone = button(bar, tr("复制所选"), "clonePoints");
     m_delete = button(bar, tr("删除所选"), "deletePoints");
     m_regroup = button(bar, tr("批量改分类…"), "assignPointGroup");
-    // Route migration and DBC import can join the same selection toolbar before its stretch.
-    bar->addStretch();
+    auto *migrate = button(bar, tr("批量迁移通道…"), "migratePointRoutes");
+    auto *import = button(bar, tr("从 DBC 批量导入…"), "importDbcPoints");
+    connect(migrate, &QPushButton::clicked, this, [this] {
+        const auto names = selection();
+        const auto from = names.isEmpty() && m_node.value(0) == u"card" ? m_node : QStringList{};
+        migratePointRoutes(m_edits, names, from, {}, window());
+    });
+    connect(import, &QPushButton::clicked, this, [this] {
+        const auto preferred = m_node.value(0) == u"card" ? DataRoute{m_node.value(1), m_node.value(2)} : DataRoute{};
+        const auto created = importDbcPoints(m_edits, preferred, window());
+        if (!created.isEmpty())
+            selectNames(created, true);
+    });
     box->addLayout(bar);
     connect(add, &QPushButton::clicked, this, [this] { addPoint(); });
     connect(m_clone, &QPushButton::clicked, this, &DataPointsPage::clonePoints);
@@ -354,17 +423,21 @@ void DataPointsPage::updateTree()
             if (!isConnectionCard(type))
                 return true;
             const auto id = widget.value("id").toString();
-            const auto props = widget.value("properties").toObject();
             auto *card = add({"card", id}, widgetLabel(widget));
-            if (type == u"CanConfigCard")
-                for (const auto &channel : configuredCanChannels(props))
-                    add({"card", id, channel.id}, canChannelLabel(channel), card);
-            if (type == u"TcpConfigCard")
-                for (const auto &target : clientTcpTargets(props))
-                    add({"card", id, target.endpoint()},
-                        target.name.isEmpty() ? target.endpoint()
-                                              : target.name + QStringLiteral(" · ") + target.endpoint(),
-                        card);
+            QHash<QString, QString> labels;
+            for (const auto &endpoint : cardRouteEndpoints(widget, &labels))
+                add({"card", id, endpoint}, labels.value(endpoint), card);
+            // Keep unassigned and deleted endpoints reachable for a later group repair.
+            for (auto it = counts.lowerBound({"card", id, {}}); it != counts.end(); ++it) {
+                const auto &node = it.key();
+                if (node.size() != 3 || node.at(1) != id || node.first() != u"card")
+                    break;
+                bool found = false;
+                for (int i = 0; i < nextIndex.value(card); ++i)
+                    found |= card->child(i)->data(0, Qt::UserRole).toStringList() == node;
+                if (!found)
+                    add(node, node.last().isEmpty() ? tr("未指定子通道") : node.last(), card);
+            }
             return true;
         });
         add({"automatic"}, tr("自动匹配连接"));
