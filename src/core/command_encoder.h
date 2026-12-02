@@ -246,6 +246,12 @@ QString singleInputProperty(InputListMode mode);
 QList<CommandInput> commandInputs(const QJsonObject &props);
 bool usesFrameFields(const QJsonObject &props);
 bool usesFrameSequence(const QJsonObject &props);
+struct CommandInputReference
+{
+    QString inputId;
+    QString slot;
+};
+QList<CommandInputReference> commandInputReferences(const QJsonObject &props);
 QStringList commandInputIds(const QJsonObject &props);
 void mapInputIds(QJsonObject &properties, const std::function<QString(const QString &)> &map);
 QString frameFieldConfigurationProblem(const QJsonObject &props, const QJsonObject &frameTemplates);

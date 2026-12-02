@@ -108,6 +108,8 @@ add_library(fhmi_core STATIC
     src/core/widget_rules.h
     src/core/project_logic.cpp
     src/core/project_logic.h
+    src/core/project_diagnostics.cpp
+    src/core/project_diagnostics.h
     src/core/expression.cpp
     src/core/expression.h
     src/core/gbk_table.cpp

@@ -12,6 +12,7 @@
 #include "core/frame_templates.h"
 #include "core/i18n.h"
 #include "core/project_logic.h"
+#include "core/project_diagnostics.h"
 #include "designer/canvas_item.h"
 #include "designer/can_signal_editor.h"
 #include "designer/command_preview.h"
@@ -506,6 +507,8 @@ QPushButton *buttonFor(QWidget *root, const QString &text)
 class TestRuntime : public QObject
 {
     Q_OBJECT
+
+    QTemporaryDir m_settingsDir;
 
   private slots:
 
@@ -1115,10 +1118,139 @@ class TestRuntime : public QObject
         QCOMPARE(page.snapshot().toJson(), after);
     }
 
+    void browsingEmptyLogicKeepsOriginalVersion()
+    {
+        Project project;
+        const auto before = project.toJson();
+        QWidget host;
+        QTimer::singleShot(0, &host, [&host] {
+            auto *dialog = host.findChild<AppDialog *>("projectLogicDialog");
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+            dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs")->setCurrentItem("rules");
+            dialog->yesButton()->click();
+        });
+        QVERIFY(editProjectLogic(&project, &host));
+        QCOMPARE(project.toJson(), before);
+        QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.0"));
+    }
+
+    void saveDataPointEditsWithDanglingCanvasBinding()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("field-service.uidp");
+        const QJsonObject binding{{"parseMode", ParseMode::DataPoint}, {"key", "HMI.B4b4"}};
+        Project project;
+        project.widgets = {QJsonObject{{"type", "ToggleSwitch"}, {"id", "toggleSwitch1"}, {"binding", binding}}};
+        const QJsonObject extension{{"station", 2}};
+        project.logic = {{"points", QJsonArray{
+            QJsonObject{{"name", "device"}, {"group", "BMS电芯"}, {"unit", "V"}, {"extension", extension},
+                        {"binding", QJsonObject{{"key", "raw"}}}, {"staleAfterMs", 150}},
+            QJsonObject{{"name", "formula"}, {"group", "BMS电芯"}, {"unit", "V"}, {"expression", "1"}},
+            QJsonObject{{"name", "parameter"}, {"initialValue", 7}, {"group", "PLC"}, {"extension", extension}}}}};
+        QString error;
+        QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage page;
+        QVERIFY(page.openProject(path));
+        auto *editor = page.findChild<PropertyEditor *>();
+        QVERIFY(editor);
+        QTimer::singleShot(0, &page, [&] {
+            auto *dialog = page.findChild<AppDialog *>("projectLogicDialog");
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+            auto *table = dialog->findChild<FluentQt::TableWidget *>("projectDataPoints");
+            QVERIFY(table);
+            const auto mode = [table](int row) {
+                return static_cast<FluentQt::ComboBox *>(editorTableCell(table, row, 1));
+            };
+            mode(0)->setCurrentIndex(1);
+            table->item(0, 2)->setText("2 + 3");
+            mode(1)->setCurrentIndex(2);
+            mode(2)->setCurrentIndex(0);
+            table->item(2, 3)->setText("rpm");
+            dialog->yesButton()->click();
+            QCOMPARE(dialog->result(), int(QDialog::Accepted));
+        });
+        editor->editProjectLogic();
+        const auto design = page.snapshot();
+        const auto formula = findDataPoint(design.logic, "device");
+        QCOMPARE(formula.value("expression").toString(), QStringLiteral("2 + 3"));
+        QVERIFY(!formula.contains("staleAfterMs") && !formula.contains("binding") && !formula.contains("initialValue"));
+        QCOMPARE(formula.value("unit").toString(), QStringLiteral("V"));
+        QCOMPARE(formula.value("extension").toObject(), extension);
+        QCOMPARE(dataPointGroup(formula), QStringLiteral("BMS电芯"));
+        const auto parameter = findDataPoint(design.logic, "formula");
+        QCOMPARE(parameter.value("initialValue").toInt(-1), 0);
+        QVERIFY(!parameter.contains("expression") && !parameter.contains("binding"));
+        const auto device = findDataPoint(design.logic, "parameter");
+        QVERIFY(device.value("binding").isObject() && !device.contains("initialValue"));
+        QCOMPARE(device.value("unit").toString(), QStringLiteral("rpm"));
+        QCOMPARE(device.value("extension").toObject(), extension);
+        QSignalSpy warnings(&page, &DesignerPage::warning);
+        QVERIFY(page.save()); // Uses DesignerPage::saveTo on the opened file.
+        QCOMPARE(warnings.size(), 1);
+        const auto issues = collectProjectIssues(design);
+        QVERIFY(warnings.first().first().toString().contains(QString::number(issues.size())));
+        Project restored;
+        QVERIFY2(Project::loadForEditing(path, &restored, &error), qPrintable(error));
+        QCOMPARE(restored.toJson(), design.toJson());
+        QVERIFY(!restored.save(path, &error)); // Failed validation must leave the draft intact.
+        QVERIFY2(Project::loadForEditing(path, &restored, &error), qPrintable(error));
+        QCOMPARE(restored.toJson(), design.toJson());
+        // Resolve the unfinished device point and isolate the original field failure.
+        auto definitions = restored.logic.value("points").toArray();
+        auto complete = definitions.last().toObject();
+        complete.insert("binding", QJsonObject{{"key", "rpm"}});
+        definitions[definitions.size() - 1] = complete;
+        restored.logic.insert("points", definitions);
+        restored.widgets.append(QJsonObject{{"type", "SerialConfigCard"}, {"id", "port"}});
+        QVERIFY(!Project::validate(restored.toJson(), &error));
+        QVERIFY2(error.contains("toggleSwitch1") && error.contains("HMI.B4b4"), qPrintable(error));
+        QVERIFY(!restored.save(path, &error));
+        QVERIFY(!Project::fromJson(restored.toJson(), &project, &error));
+        DesignerPage reopened;
+        QVERIFY(reopened.openProject(path));
+        QCOMPARE(reopened.snapshot().logic, design.logic);
+    }
+
+    void aiPointGroupMergesByName()
+    {
+        const auto patch = [](QJsonObject point, bool nested) {
+            const QJsonObject points{{"points", QJsonArray{point}}};
+            return nested ? QJsonObject{{"logic", points}} : points;
+        };
+        Project project, result;
+        QString error;
+        const auto apply = [&](QJsonObject p, bool nested, const Project *base = nullptr) {
+            return AiService::applyPatchObject(project, patch(p, nested), &result, nullptr, nullptr, &error, base);
+        };
+        QVERIFY(apply({{"name", "cell"}, {"group", " BMS "}, {"initialValue", 0}}, false));
+        QCOMPARE(dataPointGroup(findDataPoint(result.logic, "cell")), QStringLiteral("BMS"));
+        const Project base = result;
+        project = result;
+        QVERIFY(apply({{"name", "cell"}, {"group", "bank 2"}}, true));
+        project = result;
+        QVERIFY(!apply({{"name", "cell"}, {"group", QJsonValue::Null}}, false, &base));
+        QVERIFY(apply({{"name", "cell"}, {"unit", "V"}}, true, &base));
+        QCOMPARE(dataPointGroup(findDataPoint(result.logic, "cell")), QStringLiteral("bank 2"));
+        QVERIFY(apply({{"name", "other"}, {"initialValue", 1}, {"group", "other"}}, false, &base));
+        QCOMPARE(dataPointGroup(findDataPoint(result.logic, "cell")), QStringLiteral("bank 2"));
+        for (bool nested : {false, true}) {
+            for (const auto &clear : QJsonArray{"  ", QJsonValue::Null}) {
+                QVERIFY(apply({{"name", "cell"}, {"group", clear}}, nested));
+                QVERIFY(!findDataPoint(result.logic, "cell").contains("group"));
+            }
+            QVERIFY(!apply({{"name", "cell"}, {"group", 7}}, nested));
+            QVERIFY(error.contains("cell") && error.contains("group"));
+        }
+        QVERIFY(AiService::buildSystemPrompt(project, {}).contains(QStringLiteral("\"group\"")));
+    }
+
     void dataPointSelectorsShareChoicesAndKeepTypedBindings()
     {
         Project project;
-        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "temperature"}}, QJsonObject{{"name", "fault"}}}}};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "temperature"}, {"group", "Sensors"}},
+            QJsonObject{{"name", "fault"}, {"group", "BMS电芯"}, {"unit", "mV"}}}}};
         CanvasItem display("NumericDisplay", {}, "display");
         display.setBinding({{"parseMode", ParseMode::DataPoint}, {"key", "old-name"}});
         CanvasItem chart("RealtimeChart", {{"_curve_0_parseMode", ParseMode::DataPoint},
@@ -1137,7 +1269,15 @@ class TestRuntime : public QObject
         QVERIFY(key->dropMenu()->isVisible());
         QCOMPARE(key->dropMenu()->menuActions().size(), 2);
         key->dropMenu()->close();
-        key->setCurrentIndex(1);
+        key->selectAll();
+        QTest::keyClicks(key, "bms");
+        QTRY_VERIFY(key->completerMenu() && key->completerMenu()->isVisible());
+        const auto matches = key->completerMenu()->menuActions();
+        QCOMPARE(matches.size(), 1);
+        QVERIFY(matches.first()->text().contains("fault") && matches.first()->text().contains("BMS电芯") &&
+                matches.first()->text().contains("mV"));
+        matches.first()->trigger();
+        QCOMPARE(key->text(), QStringLiteral("fault"));
         QCOMPARE(display.binding().value("key").toString(), QStringLiteral("fault"));
         key->setText("typed-name");
         QCOMPARE(display.binding().value("key").toString(), QStringLiteral("typed-name"));
@@ -1149,6 +1289,53 @@ class TestRuntime : public QObject
         key->setCurrentIndex(1);
         QCOMPARE(chart.propertyValue("_curve_0_key").toString(), QStringLiteral("fault"));
         QCOMPARE(display.binding().value("key").toString(), QStringLiteral("typed-name"));
+    }
+
+    void parameterAndWritePointChoicesSearchGroup()
+    {
+        Project project;
+        project.widgets = {QJsonObject{{"type", "TcpConfigCard"}, {"id", "plc"},
+            {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}}};
+        project.logic = {{"points", QJsonArray{
+            QJsonObject{{"name", "limit"}, {"initialValue", 5}, {"unit", "A"}, {"group", "BMS"}},
+            QJsonObject{{"name", "relay"}, {"group", "BMS"}, {"binding", QJsonObject{
+                {"parseMode", "Modbus"}, {"sourceCardId", "plc"}, {"mbArea", "线圈"}}}},
+            QJsonObject{{"name", "elsewhere"}, {"initialValue", 0}, {"group", "PLC"}}}}};
+        CanvasItem input("LineEdit", {{"parameterName", "oldParameter"}}, "input");
+        CanvasItem toggle("ToggleSwitch", {{"commandMode", "Modbus"}}, "toggle");
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.resize(440, 900);
+        editor.show();
+        const auto choose = [&](FluentQt::ComboBox *box, const QString &id) {
+            QVERIFY(box);
+            const int index = box->findData(id);
+            QVERIFY(index >= 0);
+            QTest::mouseClick(box, Qt::LeftButton);
+            auto *menu = box->dropMenu();
+            QVERIFY(menu);
+            auto *search = menu->findChild<QLineEdit *>();
+            QVERIFY(search);
+            QTest::keyClicks(search, "bms");
+            const auto actions = menu->menuActions();
+            QVERIFY(!menu->view()->isRowHidden(index + 1));
+            QVERIFY(menu->view()->isRowHidden(1)); // The independent/manual choice is also filtered.
+            QVERIFY(actions.at(index + 1)->text().contains("BMS"));
+            actions.at(index + 1)->trigger();
+            menu->close();
+        };
+        editor.showItem(&input);
+        auto *parameter = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("工程参数")));
+        QVERIFY(parameter);
+        QCOMPARE(parameter->currentData().toString(), QStringLiteral("oldParameter"));
+        QVERIFY(parameter->findData("relay") < 0);
+        choose(parameter, "limit");
+        QCOMPARE(input.propertyValue("parameterName").toString(), QStringLiteral("limit"));
+        editor.showItem(&toggle);
+        auto *writable = editor.findChild<FluentQt::ComboBox *>("writeDevicePoint");
+        QVERIFY(writable && writable->findData("limit") < 0);
+        choose(writable, "relay");
+        QCOMPARE(toggle.propertyValue("mbWritePoint").toString(), QStringLiteral("relay"));
     }
 
     void pointFrameEditorStagesTheSharedParserAndBindingTogether()
@@ -1938,6 +2125,9 @@ class TestRuntime : public QObject
     void initTestCase()
     {
         QCoreApplication::setOrganizationName(QStringLiteral("FluentHMI Tests"));
+        QVERIFY(m_settingsDir.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
         Q_INIT_RESOURCE(fluentqtwidgets);
     }
 
@@ -9414,6 +9604,13 @@ class TestRuntime : public QObject
         const QDir root(QStringLiteral(FHMI_EXAMPLES_DIR));
         QVERIFY2(Project::load(root.filePath(QStringLiteral("tutorials/14-工程数据与报警.uidp")), &proj, &err),
                  qPrintable(err));
+        auto points = proj.logic.value("points").toArray();
+        auto soc = points.at(2).toObject();
+        soc.insert("group", "BMS电芯");
+        soc.insert("unit", "mAh");
+        points[2] = soc;
+        points.append(QJsonObject{{"name", "limit"}, {"initialValue", 80}, {"group", "Settings"}});
+        proj.logic.insert("points", points);
         PlayerWindow player(proj, nullptr, true);
         player.show();
         QApplication::processEvents();
@@ -9446,15 +9643,47 @@ class TestRuntime : public QObject
         QCOMPARE(count, 1);
         QCOMPARE(findMonitor(), first.data());
 
+        auto *table = first->findChild<QTableWidget *>("projectDataReadings");
+        auto *group = first->findChild<FluentQt::ComboBox *>("projectDataGroupFilter");
+        auto *search = first->findChild<QLineEdit *>("projectDataSearchEdit");
+        auto *edit = first->findChild<QPushButton *>("projectDataEditParameter");
+        QVERIFY(table && group && search && edit);
+        QCOMPARE(table->columnCount(), 7);
+        QCOMPARE(table->item(2, 6)->text(), QStringLiteral("BMS电芯"));
+        QCOMPARE(group->count(), 4);
+        QCOMPARE(group->itemText(1), QStringLiteral("未分类"));
+        table->setCurrentCell(4, 0);
+        QVERIFY(edit->isEnabled());
+        group->setCurrentIndex(group->findData("BMS电芯"));
+        QVERIFY(table->isRowHidden(4) && !edit->isEnabled());
+        QVERIFY(!table->isRowHidden(2) && table->isRowHidden(0));
+        for (const auto &needle : {"bms", "电量", "plc_a", "MAH"}) {
+            search->setText(QString::fromUtf8(needle));
+            QVERIFY(!table->isRowHidden(2));
+        }
+        search->setText("unmatched");
+        QVERIFY(table->isRowHidden(2));
+
+        QSignalSpy changes(table, &QTableWidget::cellChanged);
         // Rapid updates are coalesced and shown after the 150ms flush interval.
         auto *data = player.surface()->context()->projectData();
         for (int i = 1; i <= 50; ++i) {
             data->setSample(QStringLiteral("电量"), i, {}, DataQuality::Current, QDateTime::currentDateTimeUtc());
             data->evaluate();
         }
-        auto *table = first->findChild<QTableWidget *>(QStringLiteral("projectDataReadings"));
-        QVERIFY(table);
+        QVERIFY(table->item(2, 1)->text() != QStringLiteral("50"));
         QTRY_COMPARE_WITH_TIMEOUT(table->item(2, 1)->text(), QStringLiteral("50"), 1000);
+
+        QCOMPARE(std::count_if(changes.cbegin(), changes.cend(), [](const auto &args) {
+            return args.at(0).toInt() == 2 && args.at(1).toInt() == 1;
+        }), 1);
+        QVERIFY(table->isRowHidden(2));
+        search->clear();
+        QVERIFY(!table->isRowHidden(2));
+        group->setCurrentIndex(1);
+        QVERIFY(table->isRowHidden(2) && !table->isRowHidden(0));
+        group->setCurrentIndex(0);
+        QVERIFY(!table->isRowHidden(4));
 
         // Closing PlayerWindow automatically closes the monitor window.
         player.close();

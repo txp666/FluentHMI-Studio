@@ -41,9 +41,12 @@ void renameAutomationWidget(QJsonObject &logic, const QString &previous, const Q
 QString projectLogicProblem(const QJsonObject &logic);
 QStringList dataPointOrder(const QJsonObject &logic);
 QStringList dataPointNames(const QJsonObject &logic, bool parametersOnly = false);
+QString dataPointGroup(const QJsonObject &point);
+QStringList dataPointGroups(const QJsonObject &logic);
+void renameDataPointGroup(Project *project, const QString &previous, const QString &current);
 QJsonObject findDataPoint(const QJsonObject &logic, const QString &name);
 QString dataPointSourceProblem(const QJsonObject &binding, const QJsonArray &widgets, const QString &projectParser,
-                              ModbusParserChoice parserChoice = ModbusParserChoice::Project);
+                              ModbusParserChoice parserChoice = ModbusParserChoice::Project, DataRoute *resolved = nullptr);
 QString dataPointSourceText(const QJsonObject &binding);
 QStringList dataPointReferences(const Project &project, const QString &name);
 bool isProjectParameter(const QJsonObject &point);

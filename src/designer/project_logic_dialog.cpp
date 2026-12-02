@@ -339,21 +339,27 @@ bool editProjectLogic(Project *project, QWidget *parent)
     const auto readLogic = [&] {
         QJsonArray pointDefs, alarmDefs;
         for (int row = 0; row < points->rowCount(); ++row) {
-            QJsonObject p{{QStringLiteral("name"), points->item(row, 0)->text().trimmed()}};
-            const auto stored = points->item(row, 2)->data(Qt::UserRole).toJsonObject();
-            const auto unit = points->item(row, 3)->text().trimmed();
-            if (!unit.isEmpty())
-                p.insert(QStringLiteral("unit"), unit);
+            auto p = points->item(row, 2)->data(Qt::UserRole).toJsonObject();
+            p.insert(QStringLiteral("name"), points->item(row, 0)->text().trimmed());
+            const auto unit = points->item(row, 3)->text();
+            if (unit != p.value(QStringLiteral("unit")).toString())
+                p.insert(QStringLiteral("unit"), unit.trimmed().isEmpty() ? QJsonValue(QJsonValue::Undefined)
+                                                                          : QJsonValue(unit.trimmed()));
             const int mode = static_cast<FluentQt::ComboBox *>(editorTableCell(points, row, 1))->currentIndex();
+            if (mode != 0) {
+                p.remove(QStringLiteral("binding"));
+                p.remove(QStringLiteral("staleAfterMs"));
+            }
+            if (mode != 1)
+                p.remove(QStringLiteral("expression"));
+            if (mode != 2)
+                p.remove(QStringLiteral("initialValue"));
             if (mode == 1) {
                 p.insert(QStringLiteral("expression"), points->item(row, 2)->text().trimmed());
-            } else if (mode == 2) {
-                const auto initial = stored.value(QStringLiteral("initialValue"));
-                p.insert(QStringLiteral("initialValue"), initial.isUndefined() ? QJsonValue(0) : initial);
-            } else {
-                p.insert(QStringLiteral("binding"), stored.value(QStringLiteral("binding")).toObject());
-                if (stored.contains(QStringLiteral("staleAfterMs")))
-                    p.insert(QStringLiteral("staleAfterMs"), stored.value(QStringLiteral("staleAfterMs")));
+            } else if (mode == 2 && !p.contains(QStringLiteral("initialValue"))) {
+                p.insert(QStringLiteral("initialValue"), 0);
+            } else if (mode == 0 && !p.contains(QStringLiteral("binding"))) {
+                p.insert(QStringLiteral("binding"), QJsonObject{});
             }
             pointDefs.append(p);
         }
@@ -398,7 +404,8 @@ bool editProjectLogic(Project *project, QWidget *parent)
         mode->addItems({tr("设备数据"), tr("计算表达式"), tr("工程参数")});
         mode->setAccessibleName(tr("取值方式"));
         const auto expression = point.value(QStringLiteral("expression")).toString();
-        mode->setCurrentIndex(isProjectParameter(point) ? 2 : expression.isEmpty() ? 0 : 1);
+        const bool calculated = point.contains(QStringLiteral("expression")) && !isDeviceDataPoint(point);
+        mode->setCurrentIndex(isProjectParameter(point) ? 2 : calculated ? 1 : 0);
         setEditorTableCell(points, row, 1, mode);
         auto *definition = item(expression);
         definition->setData(Qt::UserRole, point);
@@ -467,6 +474,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
         addPoint(p.toObject());
     for (const auto &a : project->logic.value(QStringLiteral("alarms")).toArray())
         addAlarm(a.toObject());
+    auto *problem = new FluentQt::BodyLabel(&dialog);
     const auto page = [&](QWidget *host, QTableWidget *table, const std::function<void()> &add) {
         auto *box = new QVBoxLayout(host);
         box->setContentsMargins(0, 0, 0, 0);
@@ -483,9 +491,19 @@ bool editProjectLogic(Project *project, QWidget *parent)
             table->setCurrentCell(table->rowCount() - 1, 0);
             table->scrollToBottom();
         });
-        QObject::connect(minus, &QPushButton::clicked, &dialog, [table] {
-            if (table->currentRow() >= 0)
-                table->removeRow(table->currentRow());
+        QObject::connect(minus, &QPushButton::clicked, &dialog, [&, table] {
+            const int row = table->currentRow();
+            if (row < 0)
+                return;
+            if (table == points) {
+                draft.logic = readLogic();
+                const auto refs = dataPointReferences(draft, points->item(row, 0)->text());
+                if (!refs.isEmpty()) {
+                    problem->setText(tr("请先移除数据点引用：%1").arg(refs.join(tr("、"))));
+                    return;
+                }
+            }
+            table->removeRow(row);
         });
         return bar;
     };
@@ -507,7 +525,6 @@ bool editProjectLogic(Project *project, QWidget *parent)
             : key == QLatin1String("alarms") ? alarmsPage : pointsPage);
     });
     tabs->setCurrentItem(QStringLiteral("points"));
-    auto *problem = new FluentQt::BodyLabel(&dialog);
     problem->setWordWrap(true);
     layout->addWidget(problem);
     const auto action = [&dialog](QHBoxLayout *bar, QTableWidget *table, const QString &label, const auto &perform) {
@@ -575,7 +592,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
         if (points->rowCount() == 0 && alarms->rowCount() == 0 && draft.logic.value(QStringLiteral("rules")).toArray().isEmpty())
             draft.logic = {};
         QString error;
-        if (!Project::validate(draft.toJson(), &error)) {
+        if (!Project::fromJsonForEditing(draft.toJson(), nullptr, &error)) {
             problem->setText(error);
             return false;
         }

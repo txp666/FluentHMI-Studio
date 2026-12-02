@@ -1305,25 +1305,42 @@ bool usesFrameSequence(const QJsonObject &props)
            !props.value(FrameTemplates::SendSequence).toArray().isEmpty();
 }
 
-QStringList commandInputIds(const QJsonObject &props)
+QList<CommandInputReference> commandInputReferences(const QJsonObject &props)
 {
-    QStringList ids;
-    const auto addBindings = [&ids](const QJsonObject &frame) {
-        for (const auto &entry : frame.value(FrameTemplates::SendBindings).toArray()) {
-            const QString id = entry.toObject().value(QStringLiteral("inputId")).toString();
-            if (!id.isEmpty() && !ids.contains(id))
-                ids.append(id);
+    QList<CommandInputReference> inputs;
+    const auto frameFields = [&](const QJsonObject &frame, const QString &prefix) {
+        const auto fields = frame.value(FrameTemplates::SendBindings).toArray();
+        for (qsizetype i = 0; i < fields.size(); ++i) {
+            const auto id = fields.at(i).toObject().value(QStringLiteral("inputId")).toString();
+            if (!id.isEmpty())
+                inputs.append({id, prefix + FrameTemplates::SendBindings + QStringLiteral("[%1].inputId").arg(i)});
         }
     };
     if (usesFrameSequence(props)) {
-        for (const auto &frame : props.value(FrameTemplates::SendSequence).toArray())
-            addBindings(frame.toObject());
+        const auto frames = props.value(FrameTemplates::SendSequence).toArray();
+        for (qsizetype i = 0; i < frames.size(); ++i)
+            frameFields(frames.at(i).toObject(), FrameTemplates::SendSequence + QStringLiteral("[%1].").arg(i));
     } else if (usesFrameFields(props)) {
-        addBindings(props);
+        frameFields(props, {});
     } else {
-        for (const auto &input : commandInputs(props))
-            ids.append(input.inputId);
+        const auto mode = inputListMode(props);
+        const auto single = singleInputProperty(mode);
+        const auto list = mode == InputListMode::Registers && !props.contains(QStringLiteral("commandInputs"))
+            ? QStringLiteral("mbWriteInputs") : QStringLiteral("commandInputs");
+        const auto rows = commandInputs(props);
+        for (qsizetype i = 0; i < rows.size(); ++i)
+            inputs.append({rows.at(i).inputId, single.isEmpty() ? list + QStringLiteral("[%1].inputId").arg(i) : single});
     }
+    return inputs;
+}
+
+QStringList commandInputIds(const QJsonObject &props)
+{
+    QStringList ids;
+    for (const auto &input : commandInputReferences(props))
+        ids.append(input.inputId);
+    if (usesFrameFields(props) || usesFrameSequence(props))
+        ids.removeDuplicates();
     return ids;
 }
 

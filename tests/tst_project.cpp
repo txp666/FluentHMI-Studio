@@ -1,5 +1,6 @@
 #include "core/binding.h"
 #include "core/project.h"
+#include "core/project_diagnostics.h"
 #include "core/command_encoder.h"
 #include "core/project_logic.h"
 #include "core/expression.h"
@@ -54,6 +55,232 @@ class TestProject : public QObject
     Q_OBJECT
 
   private slots:
+
+    void pointGroupRoundTripAndRename()
+    {
+        Project source;
+        source.widgets = {QJsonObject{{"id", "port"}, {"type", "SerialConfigCard"}}};
+        source.logic = {{"points", QJsonArray{
+            QJsonObject{{"name", "V"}, {"group", "  BMS  "}, {"binding", QJsonObject{{"key", "V"}}}},
+            QJsonObject{{"name", "sum"}, {"group", "calculated"}, {"expression", "T['V']"}},
+            QJsonObject{{"name", "limit"}, {"group", "BMS"}, {"initialValue", 3.7}},
+            QJsonObject{{"name", "old"}, {"initialValue", true}},
+            QJsonObject{{"name", "blank"}, {"group", "  "}, {"initialValue", ""}}}}};
+        const auto raw = source.logic;
+        auto doc = source.toJson();
+        QCOMPARE(doc.value("version").toString(), QStringLiteral("1.3"));
+        QVERIFY(!findDataPoint(doc.value("logic").toObject(), "blank").contains("group"));
+        doc.insert("logic", raw); // Exercise input normalization independently of toJson().
+        Project loaded;
+        QString error;
+        QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+        QCOMPARE(findDataPoint(loaded.logic, "V").value("group").toString(), QStringLiteral("BMS"));
+        QVERIFY(!findDataPoint(loaded.logic, "blank").contains("group"));
+        QVERIFY(!findDataPoint(loaded.logic, "old").contains("group"));
+        QCOMPARE(loaded.toJson(), source.toJson());
+        QCOMPARE(dataPointGroups(loaded.logic), QStringList({"BMS", "calculated"}));
+        renameDataPointGroup(&loaded, " bms ", "other");
+        QCOMPARE(dataPointGroups(loaded.logic), QStringList({"BMS", "calculated"}));
+        renameDataPointGroup(&loaded, " BMS", " battery ");
+        QCOMPARE(dataPointGroup(findDataPoint(loaded.logic, "limit")), QStringLiteral("battery"));
+        renameDataPointGroup(&loaded, "calculated", "battery");
+        QCOMPARE(dataPointGroups(loaded.logic), QStringList({"battery"}));
+        renameDataPointGroup(&loaded, "battery", " ");
+        for (const auto &point : loaded.logic.value("points").toArray())
+            QVERIFY(!point.toObject().contains("group"));
+        source.logic.insert("rules", QJsonArray{automationRule()});
+        QCOMPARE(source.toJson().value("version").toString(), QStringLiteral("1.4"));
+        Project empty;
+        renameDataPointGroup(&empty, "", "test");
+        QVERIFY(dataPointGroups(empty.logic).isEmpty());
+        QCOMPARE(empty.toJson().value("version").toString(), QStringLiteral("1.0"));
+    }
+
+    void invalidPointGroupIsAStructuralError()
+    {
+        for (const auto &invalid : QJsonArray{3, false, QJsonArray{}, QJsonObject{}, QJsonValue::Null}) {
+            Project p, loaded;
+            p.logic = {{"points", QJsonArray{QJsonObject{{"name", "Cell.A"}, {"initialValue", 3}, {"group", invalid}}}}};
+            const auto document = p.toJson();
+            QString error;
+            QVERIFY(!Project::validate(document, &error));
+            QVERIFY(error.contains("Cell.A") && error.contains("group"));
+            QVERIFY(!Project::fromJson(document, &loaded, &error));
+            QVERIFY(!Project::fromJsonForEditing(document, &loaded, &error));
+            QVERIFY(error.contains("Cell.A") && error.contains("group"));
+        }
+    }
+
+    void diagnosticsLocateIndependentIssues()
+    {
+        Project project;
+        const QJsonObject binding{{"parseMode", ParseMode::DataPoint}, {"key", "HMI.B4b4"}};
+        const QJsonObject channel{{"parseMode", ParseMode::CanField}, {"key", "m.x"}, {"sourceCardId", "can"}};
+        const QJsonArray channels{QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}}};
+        project.widgets = {
+            QJsonObject{{"type", "CanConfigCard"}, {"id", "can"}, {"properties", QJsonObject{{"canChannels", channels}}}},
+            QJsonObject{{"type", "TabWidget"}, {"id", "tabs"}, {"children", QJsonArray{
+                QJsonObject{{"type", "ToggleSwitch"}, {"id", "toggleSwitch1"}, {"binding", binding}}}}},
+            QJsonObject{{"type", "RealtimeChart"}, {"id", "plot"}, {"properties", QJsonObject{
+                {"curveCount", 1}, {"_curve_0_parseMode", ParseMode::DataPoint}, {"_curve_0_key", "HMI.B4b4"},
+                {"_curve_1_parseMode", ParseMode::DataPoint}, {"_curve_1_key", "inactive"}}}},
+            QJsonObject{{"type", "PushButton"}, {"id", "send"}, {"properties", QJsonObject{
+                {"commandMode", "HEX"}, {"commandTargetId", "removedPort"},
+                {"commandInputs", QJsonArray{QJsonObject{{"inputId", "@point:HMI.B4b4"}}}}}}},
+            QJsonObject{{"type", "LineEdit"}, {"id", "edit"}, {"properties", QJsonObject{{"parameterName", "raw"}}}},
+            QJsonObject{{"type", "DataTable"}, {"id", "log"}, {"properties", QJsonObject{{"recordSource", "points"},
+                {"recordTriggerPoint", "HMI.B4b4"}, {"recordColumns", QJsonArray{QJsonObject{{"field", "@time"}},
+                    QJsonObject{{"field", "HMI.B4b4"}}, QJsonObject{{"field", "HMI.B4b4"}}}}}}},
+            QJsonObject{{"type", "PushButton"}, {"id", "write"}, {"properties", QJsonObject{
+                {"commandMode", "S7"}, {"s7WritePoint", "raw"}}}},
+            QJsonObject{{"type", "NumericDisplay"}, {"id", "direct"}, {"binding", channel}}};
+        auto converted = channel;
+        converted.insert("expression", "T['raw']");
+        project.logic = {{"points", QJsonArray{
+            QJsonObject{{"name", "raw"}, {"binding", converted}, {"staleAfterMs", -1}},
+            QJsonObject{{"name", "formula"}, {"expression", "T['missing1'] + T['missing2']"}},
+            QJsonObject{{"name", "A"}, {"expression", "T['B']"}},
+            QJsonObject{{"name", "B"}, {"expression", "T['A'] + T['missing3']"}},
+            QJsonObject{{"name", "downstream"}, {"expression", "T['A']"}},
+            QJsonObject{{"name", "self"}, {"expression", "T['self']"}},
+            QJsonObject{{"name", "syntax"}, {"expression", "T["}},
+            QJsonObject{{"name", "unbound"}, {"binding", QJsonObject{}}}}},
+            {"alarms", QJsonArray{QJsonObject{{"id", "alarm"}, {"condition", "T['missing1']"}}}},
+            {"rules", QJsonArray{QJsonObject{{"name", "rule"}, {"trigger", "pageEnter"}, {"tabWidgetId", "tabs"},
+                {"tabIndex", 99}, {"condition", "T['missing2']"}, {"actions", QJsonArray{
+                    automationAction("triggerButton", "deleted"), automationAction("setParameter", "absent", "T['missing2']"),
+                    automationAction("writePoint", "raw", "T[")}}}}}};
+        QString error;
+        Project restored;
+        QVERIFY2(Project::fromJsonForEditing(project.toJson(), &restored, &error), qPrintable(error));
+        QVERIFY(!Project::validate(restored.toJson(), &error));
+        const auto issues = collectProjectIssues(restored);
+        QSet<QStringList> found;
+        for (const auto &issue : issues) {
+            QVERIFY(!issue.message.isEmpty());
+            const QStringList identity{QString::number(int(issue.ownerKind)), issue.ownerKey, issue.code, issue.slot, issue.target};
+            QVERIFY(!found.contains(identity));
+            found.insert(identity);
+        }
+        const auto has = [&](ProjectOwnerKind kind, const QString &key, const QString &code, const QString &slot, const QString &target) {
+            return found.contains({QString::number(int(kind)), key, code, slot, target});
+        };
+        using K = ProjectOwnerKind;
+        QVERIFY(has(K::Widget, "toggleSwitch1", "point.missing", "binding", "HMI.B4b4"));
+        QVERIFY(has(K::Widget, "plot", "point.missing", "_curve_0", "HMI.B4b4"));
+        QVERIFY(has(K::Widget, "log", "point.missing", "recordColumns[2].field", "HMI.B4b4"));
+        QVERIFY(has(K::Widget, "edit", "widget.parameter", "parameterName", "raw"));
+        QVERIFY(has(K::Widget, "write", "widget.writePoint", "s7WritePoint", "raw"));
+        QVERIFY(has(K::Widget, "direct", "widget.bindingRoute", "binding", "can"));
+        QVERIFY(has(K::Widget, "send", "widget.sendRoute", "commandTargetId", "removedPort"));
+        QVERIFY(has(K::DataPoint, "raw", "point.source", "binding", "can"));
+        QVERIFY(has(K::DataPoint, "raw", "binding.conversion", "binding.expression", {}));
+        QVERIFY(has(K::DataPoint, "raw", "point.staleAfterMs", "staleAfterMs", {}));
+        QVERIFY(has(K::DataPoint, "unbound", "point.source", "binding", {}));
+        QVERIFY(has(K::DataPoint, "syntax", "expression.syntax", "expression", {}));
+        for (const auto &missing : {"missing1", "missing2"})
+            QVERIFY(has(K::DataPoint, "formula", "point.missing", "expression", missing));
+        for (const auto &member : {"A", "B", "self"})
+            QVERIFY(has(K::DataPoint, member, "point.cycle", "expression", member));
+        QCOMPARE(std::count_if(issues.cbegin(), issues.cend(), [](const auto &i) { return i.code == "point.cycle"; }), 3);
+        QVERIFY(has(K::Alarm, "alarm", "point.missing", "condition", "missing1"));
+        QVERIFY(has(K::Rule, "rule", "rule.tabIndex", "tabIndex", "tabs"));
+        QVERIFY(has(K::Rule, "rule", "rule.button", "actions[0].target", "deleted"));
+        QVERIFY(has(K::Rule, "rule", "point.missing", "actions[1].target", "absent"));
+        QVERIFY(has(K::Rule, "rule", "rule.writePoint", "actions[2].target", "raw"));
+        QVERIFY(has(K::Rule, "rule", "expression.syntax", "actions[2].expression", {}));
+
+        const auto references = collectDataPointReferences(restored, "HMI.B4b4");
+        QCOMPARE(references.size(), 6);
+        QCOMPARE(references.first().ownerKind, K::Widget);
+        QCOMPARE(references.first().ownerKey, QStringLiteral("toggleSwitch1"));
+        QCOMPARE(references.first().summary, QStringLiteral("toggleSwitch1 · 控件绑定"));
+        for (const auto &ref : references)
+            QVERIFY(has(ref.ownerKind, ref.ownerKey, "point.missing", ref.slot, ref.target));
+        QVERIFY(collectDataPointReferences(restored, "@time").isEmpty());
+        QVERIFY(collectDataPointReferences(restored, "inactive").isEmpty());
+        QVERIFY(collectDataPointReferences(restored).size() > references.size());
+    }
+
+    void mappedSendReferencesKeepTheirFrameAndRow()
+    {
+        Project p;
+        const QJsonObject field{{"inputId", "@point:absent"}};
+        const QJsonObject first{{FrameTemplates::SendBindings, QJsonArray{QJsonObject{{"value", 1}}, field}}};
+        const QJsonObject second{{FrameTemplates::SendBindings, QJsonArray{field}}};
+        const QJsonObject props{{"commandMode", "HEX"}, {FrameTemplates::SendSequence, QJsonArray{first, second}}};
+        p.widgets = {QJsonObject{{"type", "PushButton"}, {"id", "send"}, {"properties", props}}};
+        const auto refs = collectDataPointReferences(p, "absent");
+        QCOMPARE(refs.size(), 2);
+        QCOMPARE(refs.at(0).slot, QStringLiteral("sendFrameSequence[0].sendFrameFieldBindings[1].inputId"));
+        QCOMPARE(refs.at(1).slot, QStringLiteral("sendFrameSequence[1].sendFrameFieldBindings[0].inputId"));
+        QCOMPARE(dataPointReferences(p, "absent"), QStringList({refs.first().summary}));
+        const auto issues = collectProjectIssues(p);
+        for (const auto &ref : refs)
+            QVERIFY(std::any_of(issues.begin(), issues.end(), [&](const auto &i) {
+                return i.slot == ref.slot && i.ownerKey == ref.ownerKey && i.target == ref.target;
+            }));
+    }
+
+    void editingRejectsCorruptStructuresWithoutReplacingProject()
+    {
+        Project loaded;
+        loaded.appName = "keep";
+        QString error;
+        const auto rejects = [&](const QJsonObject &doc) {
+            return !Project::fromJsonForEditing(doc, &loaded, &error) && !error.isEmpty() && loaded.appName == "keep";
+        };
+        QVERIFY(rejects({{"version", "2.0"}}));
+        const auto widget = [](QJsonValue id) { return QJsonObject{{"type", "Label"}, {"id", id}}; };
+        for (const auto &id : QJsonArray{"", "  ", QJsonValue::Null, 42})
+            QVERIFY(rejects({{"widgets", QJsonArray{widget(id)}}}));
+        QVERIFY(rejects({{"widgets", QJsonArray{widget("duplicate"), widget("duplicate")}}}));
+        QVERIFY(rejects({{"widgets", QJsonArray{QJsonObject{{"type", "bad"}, {"id", "a"}}}}}));
+        auto tree = widget("leaf");
+        for (int i = 0; i < 66; ++i)
+            tree = {{"type", "GroupBox"}, {"id", QString::number(i)}, {"children", QJsonArray{tree}}};
+        QVERIFY(rejects({{"widgets", QJsonArray{tree}}}));
+        for (const auto &field : {"points", "alarms", "rules"}) {
+            const QString nameKey = QString(field) == "alarms" ? "id" : "name";
+            for (const auto &entries : {QJsonArray{QJsonObject{{nameKey, ""}}},
+                                       QJsonArray{QJsonObject{{nameKey, "same"}}, QJsonObject{{nameKey, " same "}}}})
+                QVERIFY(rejects({{"version", "1.4"}, {"logic", QJsonObject{{field, entries}}}}));
+        }
+        for (const auto &bad : {QJsonObject{{"expression", 7}}, QJsonObject{{"staleAfterMs", "50"}},
+                 QJsonObject{{"binding", QJsonObject{{"sourceEndpoint", 3}}}}}) {
+            auto point = bad;
+            point.insert("name", "p");
+            QVERIFY(rejects({{"version", "1.4"}, {"logic", QJsonObject{{"points", QJsonArray{point}}}}}));
+        }
+        QTemporaryDir dir;
+        const auto path = dir.filePath("draft.uidp");
+        for (const auto &bytes : {QByteArray("["), QByteArray("[]")}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(file.write(bytes), bytes.size());
+            file.close();
+            QVERIFY(!Project::loadForEditing(path, &loaded, &error));
+            QCOMPARE(loaded.appName, QStringLiteral("keep"));
+        }
+    }
+
+    void editingSavePreservesExistingFileOnStructuralError()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("untouched.uidp");
+        Project p;
+        p.logic = {{"points", QJsonArray{QJsonObject{{"name", "p"}, {"initialValue", 7}, {"group", "A"}}}}};
+        QString error;
+        QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
+        const auto before = p.toJson();
+        p.logic.insert("points", QJsonArray{QJsonObject{{"name", "p"}, {"initialValue", 7}, {"group", QJsonValue::Null}}});
+        QVERIFY(!p.saveForEditing(path, &error));
+        QVERIFY(error.contains("p") && error.contains("group"));
+        Project loaded;
+        QVERIFY2(Project::loadForEditing(path, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.toJson(), before);
+        QVERIFY(collectProjectIssues(loaded).isEmpty());
+    }
 
     void automationRulesValidateAndRoundTrip()
     {
@@ -837,6 +1064,9 @@ class TestProject : public QObject
         QString error;
         QVERIFY2(Project::load(path, &project, &error), qPrintable(error));
         QVERIFY(!project.widgets.isEmpty());
+        Project editable;
+        QVERIFY2(Project::loadForEditing(path, &editable, &error), qPrintable(error));
+        QCOMPARE(editable.toJson(), project.toJson());
 
         QTemporaryDir dir;
         const QString copy = dir.filePath("copy.uidp");

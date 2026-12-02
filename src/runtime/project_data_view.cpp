@@ -10,6 +10,7 @@
 #include <FluentQtWidgets/Theme.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
+#include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
@@ -71,6 +72,7 @@ struct RowMeta
 {
     QString name;
     QString unit;
+    QString group;
     QString formula;
     QJsonObject baseBinding;
     bool isParameter = false;
@@ -137,13 +139,26 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
     root->setContentsMargins(20, window->titleBar()->height() + 12, 20, 20);
     root->setSpacing(12);
 
+    auto *filters = new QHBoxLayout;
+    auto *groupFilter = new FluentQt::ComboBox(window);
+    groupFilter->setObjectName(QStringLiteral("projectDataGroupFilter"));
+    groupFilter->setAccessibleName(tr("分类"));
+    groupFilter->addItem(tr("全部分类"));
+    auto *search = new FluentQt::LineEdit(window);
+    search->setObjectName(QStringLiteral("projectDataSearchEdit"));
+    search->setPlaceholderText(tr("搜索点名、分类、来源或单位"));
+    search->setClearButtonEnabled(true);
+    filters->addWidget(groupFilter);
+    filters->addWidget(search, 1);
+    root->addLayout(filters);
+
     auto *table = new FluentQt::TableWidget(window);
     table->setObjectName(QStringLiteral("projectDataReadings"));
     configureTablePanel(table, 36);
     enableHorizontalWheelScroll(table);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setColumnCount(6);
-    table->setHorizontalHeaderLabels({tr("数据点"), tr("最近有效值"), tr("单位"), tr("数据质量"), tr("来源"), tr("最近采样")});
+    table->setColumnCount(7);
+    table->setHorizontalHeaderLabels({tr("数据点"), tr("最近有效值"), tr("单位"), tr("数据质量"), tr("来源"), tr("最近采样"), tr("分类")});
 
     const auto points = logic.value(QStringLiteral("points")).toArray();
     auto rows = std::make_shared<QList<RowMeta>>();
@@ -155,6 +170,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
         RowMeta meta;
         meta.name = point.value(QStringLiteral("name")).toString();
         meta.unit = point.value(QStringLiteral("unit")).toString();
+        meta.group = dataPointGroup(point);
         meta.formula = point.value(QStringLiteral("expression")).toString();
         meta.baseBinding = point.value(QStringLiteral("binding")).toObject();
         meta.isParameter = isProjectParameter(point);
@@ -164,6 +180,14 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
             table->setItem(int(row), column, new QTableWidgetItem);
         }
     }
+    const auto groups = dataPointGroups(logic);
+    if (!groups.isEmpty() && std::any_of(rows->cbegin(), rows->cend(), [](const RowMeta &row) { return row.group.isEmpty(); }))
+        groupFilter->addItem(tr("未分类"), {}, QString());
+    for (const auto &group : groups)
+        groupFilter->addItem(group, {}, group);
+    groupFilter->setCurrentIndex(0);
+    groupFilter->setVisible(!groups.isEmpty());
+    table->setColumnHidden(6, groups.isEmpty());
     root->addWidget(table, 1);
 
     auto *details = new FluentQt::CaptionLabel(window);
@@ -176,6 +200,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
     footer->setContentsMargins(0, 0, 0, 0);
     footer->setSpacing(8);
     auto *edit = new FluentQt::PushButton(tr("修改工程参数…"), window);
+    edit->setObjectName(QStringLiteral("projectDataEditParameter"));
     edit->setEnabled(false);
     auto *closeBtn = new FluentQt::PrimaryPushButton(tr("关闭"), window);
     closeBtn->setObjectName(QStringLiteral("appDialogAccept"));
@@ -186,7 +211,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
 
     const auto selection = [table, data, rows, details, edit]() {
         const int row = table->currentRow();
-        if (row < 0 || row >= rows->size()) {
+        if (row < 0 || row >= rows->size() || table->isRowHidden(row)) {
             details->clear();
             details->hide();
             edit->setEnabled(false);
@@ -201,7 +226,24 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
         edit->setEnabled(meta.isParameter);
     };
 
-    const auto applyRow = [table, data, rows](int row, bool dark) {
+    const auto filterRow = [rows, table, groupFilter, search](int row) {
+        const auto &meta = rows->at(row);
+        const auto term = search->text().trimmed();
+        const bool groupMatches = groupFilter->currentIndex() == 0 || meta.group == groupFilter->currentData().toString();
+        const bool textMatches = term.isEmpty() || meta.name.contains(term, Qt::CaseInsensitive) ||
+            meta.group.contains(term, Qt::CaseInsensitive) || meta.unit.contains(term, Qt::CaseInsensitive) ||
+            table->item(row, 4)->text().contains(term, Qt::CaseInsensitive);
+        table->setRowHidden(row, !(groupMatches && textMatches));
+    };
+    const auto filterAll = [rows, filterRow, selection] {
+        for (int row = 0; row < rows->size(); ++row)
+            filterRow(row);
+        selection();
+    };
+    QObject::connect(groupFilter, &FluentQt::ComboBox::currentIndexChanged, window, filterAll);
+    QObject::connect(search, &QLineEdit::textChanged, window, filterAll);
+
+    const auto applyRow = [table, data, rows, filterRow](int row, bool dark) {
         RowMeta &meta = (*rows)[row];
         const auto sample = data->sample(meta.name);
         QString source;
@@ -221,19 +263,23 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
             }
             source = dataPointSourceText(binding);
         }
-        const QString cells[6] = {
+        const QString cells[] = {
             meta.name,
             sample.value.isValid() ? displayString(sample.value) : QString(),
             meta.unit,
             dataQualityText(sample.quality),
             source,
             sample.timestamp.isValid() ? sample.timestamp.toLocalTime().toString(QStringLiteral("HH:mm:ss.zzz"))
-                                       : QString()};
-        for (int column = 0; column < 6; ++column) {
+                                       : QString(),
+            meta.group};
+        const bool sourceChanged = table->item(row, 4)->text() != source;
+        for (int column = 0; column < table->columnCount(); ++column) {
             if (auto *item = table->item(row, column); item && item->text() != cells[column]) {
                 item->setText(cells[column]);
             }
         }
+        if (sourceChanged)
+            filterRow(row);
         const bool warning = sample.quality != DataQuality::Current && sample.quality != DataQuality::Waiting;
         if (!meta.warningInitialized || meta.lastWarning != warning) {
             meta.warningInitialized = true;
@@ -292,7 +338,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
     QObject::connect(table, &QTableWidget::itemSelectionChanged, window, selection);
     QObject::connect(edit, &QPushButton::clicked, window, [table, data, rows, window]() {
         const int row = table->currentRow();
-        if (row >= 0 && row < rows->size()) {
+        if (row >= 0 && row < rows->size() && !table->isRowHidden(row)) {
             editParameterValue(data, rows->at(row).name, window);
         }
     });

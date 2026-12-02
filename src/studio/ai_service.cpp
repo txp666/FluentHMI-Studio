@@ -318,6 +318,11 @@ QJsonObject mergePointObject(const QJsonObject &existing, QJsonObject pt)
         }
         pt.insert(QStringLiteral("binding"), binding);
     }
+    const auto group = pt.value(QStringLiteral("group"));
+    if (group.isString()) {
+        const auto trimmed = group.toString().trimmed();
+        pt.insert(QStringLiteral("group"), trimmed.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(trimmed));
+    }
     return mergeJsonObjects(existing, pt);
 }
 
@@ -1455,7 +1460,7 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
                "  \"frameTemplates\": {},\n" // i18n: ignore
                "  \"enumTables\": {},\n"
                "  \"points\": [\n" // i18n: ignore
-               "    {\"name\": \"总电流\", \"binding\": {\"parseMode\": \"键值匹配\", \"key\": \"current\"}}\n" // i18n: ignore
+               "    {\"name\": \"总电流\", \"group\": \"电池包\", \"binding\": {\"parseMode\": \"键值匹配\", \"key\": \"current\"}}\n" // i18n: ignore
                "  ],\n" // i18n: ignore
                "  \"alarms\": [\n" // i18n: ignore
                "    {\"id\": \"过流报警\", \"condition\": \"T[\\\"总电流\\\"] > 1500\", \"level\": 3, \"ackRequired\": true, \"text\": \"总电流超过 1500A\"}\n" // i18n: ignore
@@ -1465,7 +1470,7 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
                "4. 修改已有控件时，在 `upsertWidgets` 中指定该控件的 `id`，只填写需要修改的 `properties`、`geometry` 或 `binding` 字段即可（系统会自动与现有属性合并）。新增控件时必须指定 `type`（来自下方控件目录）与合理的 `geometry`（避免与已有控件重叠，坐标对齐 10px 网格）。将控件放入容器（GroupBox/CardContainer/TabWidget）可附加 `\"parentId\": \"容器id\"`。\n" // i18n: ignore
                "5. 绑定字段 `binding.parseMode` 严格使用以下枚举值：`\"键值匹配\"`（配 `key`）、`\"JSON路径\"`（配 `jsonPath`）、`\"HEX字节提取\"`（配 `byteOffset`、`dataType`、`byteOrder`、`frameHeader`、`frameTail`）、`\"Modbus\"`（配 `mbArea`、`mbRegIndex`、`mbDataType`、`mbRegOrder`、`mbBit`、`mbPeriod`）、`\"S7\"`（配嵌套的 `\"s7\":{\"address\":\"DB1.DBD0\",\"dataType\":\"REAL\"}`）、`\"工程数据点\"`（配 `key` 指向工程数据点 `name`）、`\"CAN信号\"`（配 `canId`、`canStartBit`、`canBitLength`、`canByteOrder` 取 `Intel`/`Motorola MSB`/`Motorola LSB`、`canSigned`、`canFactor`、`canOffset`）、`\"CAN 信号名称\"`（配 `key` 如 `Msg.Sig`）。单点绑定换算公式 `binding.expression` 中用 `value` 表示原始值（例如 `\"value * 0.1\"`）。\n" // i18n: ignore
                "6. `RealtimeChart` 多条曲线在 `properties` 中配置：`\"curveCount\": 2`、`\"_curve_0_name\": \"电压\"`、`\"_curve_0_parseMode\": \"键值匹配\"`、`\"_curve_0_key\": \"voltage\"`、`\"_curve_1_name\": \"电流\"`、`\"_curve_1_parseMode\": \"键值匹配\"`、`\"_curve_1_key\": \"current\"`。\n" // i18n: ignore
-               "7. 工程数据点 `points` 每项格式：设备采集点为 `{\"name\": \"点名\", \"binding\": {\"parseMode\": \"键值匹配\", \"key\": \"字段名\"}}`；计算点为 `{\"name\": \"点名\", \"expression\": \"T[\\\"其他点名\\\"] * 2\"}`；工程参数为 `{\"name\": \"参数名\", \"initialValue\": 100}`。报警 `alarms` 每项格式：`{\"id\": \"报警名称\", \"condition\": \"T[\\\"点名\\\"] > 1500\", \"level\": 3, \"ackRequired\": true, \"text\": \"报警文本\"}`（`level` 取整数 1、2 或 3，3 为最高紧急级别；条件表达式必须用 `T[\"点名\"]` 引用工程数据点）。\n" // i18n: ignore
+               "7. 工程数据点 `points` 每项格式：设备采集点为 `{\"name\": \"点名\", \"binding\": {\"parseMode\": \"键值匹配\", \"key\": \"字段名\"}}`；计算点为 `{\"name\": \"点名\", \"expression\": \"T[\\\"其他点名\\\"] * 2\"}`；工程参数为 `{\"name\": \"参数名\", \"initialValue\": 100}`。顶层 points 和 logic.points 均按点名更新，可选字段 \"group\" 表示分类。省略会保留已有分类，传 null 或空白字符串可清除分类。报警 `alarms` 每项格式：`{\"id\": \"报警名称\", \"condition\": \"T[\\\"点名\\\"] > 1500\", \"level\": 3, \"ackRequired\": true, \"text\": \"报警文本\"}`（`level` 取整数 1、2 或 3，3 为最高紧急级别；条件表达式必须用 `T[\"点名\"]` 引用工程数据点）。\n" // i18n: ignore
                "\n" // i18n: ignore
                "8. 多状态灯和枚举徽标应绑定同一个完整数值。多控件共用时，用补丁顶层 enumTables 定义命名枚举，值是按换行分隔的字符串，如 {\"泵状态\":\"0=停止|#808080\\n1=运行|#008040\\n2=预警|#e0a000\\n3=故障|#d13438\"}。两控件 properties.enumTable 填同一个名称。LEDIndicator 设置 stateMode=\"多状态\"，ledEffects 是本灯按数值键配置的对象，如 {\"0\":\"off\",\"1\":\"steady\",\"2\":\"slow\",\"3\":\"fast\"}。慢闪和快闪整周期为 1 秒和 0.5 秒。NumericDisplay 设置 displayFormat=\"枚举\"、displayStyle=\"状态徽标\"。单控件也可只写本地 textList（同样的字符串格式）。\n" // i18n: ignore
                "9. NumericDisplay、GaugeMeter 和 ProgressBar 的 properties.colorRanges 均为按下限升序排列的数组，例如 [{\"color\":\"#008040\"},{\"min\":8,\"color\":\"#E0A000\"},{\"min\":10,\"color\":\"#D13438\"}]。下限含本值，首项可省 min，按换算后、显示舍入前的数值选色。数值卡要显示带单位的温度等连续数值时，用 displayFormat=\"自动\"。枚举格式使用枚举映射色。ComboBox 的 enumTable 引用工程枚举，顺序同表，选中发送和回读均使用枚举数值。sendOnSelect 开启后，文本模式 commandTemplate 可用 MODE={value}。行尾使用 commandNewline。\n" // i18n: ignore
