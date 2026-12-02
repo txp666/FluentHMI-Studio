@@ -1,4 +1,5 @@
 #include "runtime/app_dialog.h"
+#include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/Label.h>
@@ -67,6 +68,9 @@ void AppDialog::showEvent(QShowEvent *event)
     }
     FluentQt::MessageBoxBase::showEvent(event);
     updatePanelSize();
+    // An embedded Fluent dialog takes keyboard focus in its host window.
+    if (QGuiApplication::platformName() == u"offscreen")
+        requestWindowActivation(window());
 }
 
 void AppDialog::resizeEvent(QResizeEvent *event)

@@ -31,7 +31,7 @@ class ProjectDataPage : public QWidget
   private:
     void showFloating();
     void moveWorkspace(QWidget *host);
-    DesignerPage *m_designer;
+    QPointer<DesignerPage> m_designer;
     QPointer<FluentQt::FluentWidget> m_floating;
     QStackedLayout *m_layout;
     ProjectLogicWorkspace *m_workspace;

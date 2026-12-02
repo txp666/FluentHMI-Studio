@@ -207,8 +207,12 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
 
 MainWindow::~MainWindow()
 {
-    // Tear down editors (including a detached window) while their transaction owner is still alive.
-    delete m_data;
+    // FluentWindow destroys the stacked pages together.
+    disconnect(m_designer, nullptr, this, nullptr);
+    if (m_data) {
+        disconnect(m_data, nullptr, this, nullptr);
+        m_data->shutdown();
+    }
 }
 
 void MainWindow::openProject(const QString &path)

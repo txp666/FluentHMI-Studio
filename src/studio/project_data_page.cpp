@@ -1,5 +1,6 @@
 #include "studio/project_data_page.h"
 #include "designer/project_logic_workspace.h"
+#include "runtime/ui_helpers.h"
 #include "studio/designer_page.h"
 #include <FluentQtWidgets/Config.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -7,7 +8,6 @@
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
 #include <FluentQtWidgets/Window/FluentWindow.h>
 #include <QtCore/QEvent>
-#include <QtWidgets/QApplication>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QStackedLayout>
 #include <QtWidgets/QVBoxLayout>
@@ -16,11 +16,12 @@ namespace fhmi {
 ProjectDataPage::ProjectDataPage(DesignerPage *designer, QWidget *parent) : QWidget(parent), m_designer(designer)
 {
     m_layout = new QStackedLayout(this);
-    m_workspace = new ProjectLogicWorkspace({[designer] { return designer->snapshot(); },
-                                             [designer](const ProjectEdits::Mutation &mutation, const QString &key) {
-                                                 designer->applyProjectEdit(mutation, key);
-                                             }},
-                                            this);
+    const QPointer<DesignerPage> owner = m_designer;
+    m_workspace = new ProjectLogicWorkspace({[owner] { return owner ? owner->snapshot() : Project{}; },
+                                             [owner](const ProjectEdits::Mutation &mutation, const QString &key) {
+                                                 if (owner)
+                                                     owner->applyProjectEdit(mutation, key);
+                                             }}, this);
     m_layout->addWidget(m_workspace);
     m_placeholder = new QWidget(this);
     auto *box = new QVBoxLayout(m_placeholder);
@@ -41,19 +42,23 @@ ProjectDataPage::ProjectDataPage(DesignerPage *designer, QWidget *parent) : QWid
     box->addLayout(actions);
     box->addStretch();
     m_layout->addWidget(m_placeholder);
-    designer->shareProjectActions(this);
+    if (designer) {
+        designer->shareProjectActions(this);
+        connect(designer, &DesignerPage::projectRevised, m_workspace, &ProjectLogicWorkspace::refresh);
+        connect(designer, &DesignerPage::finishProjectField, m_workspace, &ProjectLogicWorkspace::commitPendingField);
+    }
     connect(show, &QPushButton::clicked, this, &ProjectDataPage::showFloating);
     connect(back, &QPushButton::clicked, this, &ProjectDataPage::dock);
     connect(m_workspace, &ProjectLogicWorkspace::floatRequested, this, [this] { m_floating ? dock() : detach(); });
-    connect(designer, &DesignerPage::projectRevised, m_workspace, &ProjectLogicWorkspace::refresh);
-    connect(designer, &DesignerPage::finishProjectField, m_workspace, &ProjectLogicWorkspace::commitPendingField);
     connect(m_workspace, &ProjectLogicWorkspace::canvasRequested, this, [this](const QString &id) {
+        if (!m_designer)
+            return;
         emit showDesignRequested();
         auto *main = m_designer->window();
         if (main->isMinimized())
             main->setWindowState(main->windowState() & ~Qt::WindowMinimized);
         main->raise();
-        main->activateWindow();
+        requestWindowActivation(main);
         m_designer->revealCanvasItem(id);
     });
 }
@@ -74,7 +79,7 @@ void ProjectDataPage::showFloating()
     m_floating->setWindowState(m_floating->windowState() & ~Qt::WindowMinimized);
     m_floating->show();
     m_floating->raise();
-    m_floating->activateWindow();
+    requestWindowActivation(m_floating);
 }
 void ProjectDataPage::moveWorkspace(QWidget *host)
 {
@@ -83,7 +88,8 @@ void ProjectDataPage::moveWorkspace(QWidget *host)
     for (auto *bar : m_workspace->findChildren<QScrollBar *>())
         if (bar->value())
             positions.append({bar, bar->value()});
-    m_designer->endEditSequence();
+    if (m_designer)
+        m_designer->endEditSequence();
     m_workspace->setParent(host);
     host->layout()->addWidget(m_workspace);
     if (host == this)
@@ -96,6 +102,8 @@ void ProjectDataPage::moveWorkspace(QWidget *host)
 }
 void ProjectDataPage::detach()
 {
+    if (!m_designer)
+        return;
     if (m_floating) {
         showFloating();
         return;
@@ -135,17 +143,21 @@ bool ProjectDataPage::eventFilter(QObject *watched, QEvent *event)
         if (window()->isMinimized())
             window()->setWindowState(window()->windowState() & ~Qt::WindowMinimized);
         window()->raise();
-        window()->activateWindow();
+        requestWindowActivation(window());
     }
     return QWidget::eventFilter(watched, event);
 }
 void ProjectDataPage::shutdown()
 {
     if (m_floating) {
-        m_floating->removeEventFilter(this);
-        moveWorkspace(this);
+        auto *floating = m_floating.data();
+        m_floating.clear();
+        floating->removeEventFilter(this);
+        m_workspace->setParent(this);
+        m_layout->addWidget(m_workspace);
+        m_layout->setCurrentWidget(m_workspace);
         m_workspace->setFloating(false);
-        delete m_floating.data();
+        delete floating;
     }
 }
 } // namespace fhmi

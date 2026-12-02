@@ -10,6 +10,7 @@
 #include "designer/widget_outline.h"
 #include "designer/widget_palette.h"
 #include "runtime/hmi_widget.h"
+#include "runtime/ui_helpers.h"
 #include "studio/ai_assistant_panel.h"
 #include "studio/project_data_page.h"
 
@@ -424,7 +425,12 @@ DesignerPage::DesignerPage(QWidget *parent) : QWidget(parent)
 DesignerPage::~DesignerPage()
 {
     qApp->removeEventFilter(this);
-    delete m_standaloneData.data();
+    // QWidget clears child focus after the edit history members have been destroyed.
+    disconnect(qApp, nullptr, this, nullptr);
+    if (m_standaloneData) {
+        m_standaloneData->shutdown();
+        delete m_standaloneData.data();
+    }
 }
 
 void DesignerPage::buildUi()
@@ -577,7 +583,7 @@ void DesignerPage::buildUi()
             connect(m_standaloneData, &ProjectDataPage::showDataRequested, m_standaloneData, [this] {
                 m_standaloneData->show();
                 m_standaloneData->raise();
-                m_standaloneData->activateWindow();
+                requestWindowActivation(m_standaloneData);
             });
             connect(m_standaloneData, &ProjectDataPage::showDesignRequested, m_standaloneData, &QWidget::hide);
         }

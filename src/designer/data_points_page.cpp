@@ -115,7 +115,7 @@ DataPointsPage::DataPointsPage(ProjectEdits edits, QWidget *parent)
     m_details = new PointDetails(m_edits, split);
     split->addWidget(m_details);
     split->setStretchFactor(1, 1);
-    split->setSizes({210, 830, 340});
+    split->setSizes({240, 836, 330});
     box->addWidget(split, 1);
     connect(m_details, &PointDetails::navigate, this, &DataPointsPage::navigate);
     connect(m_details, &PointDetails::workspaceRequested, this, &DataPointsPage::workspaceRequested);
@@ -254,10 +254,10 @@ QWidget *DataPointsPage::buildTable()
     header->setSectionResizeMode(QHeaderView::Interactive);
     header->setSectionResizeMode(PointTableModel::Source, QHeaderView::Stretch);
     table->setColumnWidth(PointTableModel::Status, 68);
-    table->setColumnWidth(PointTableModel::Name, 135);
+    table->setColumnWidth(PointTableModel::Name, 108);
     table->setColumnWidth(PointTableModel::Group, 96);
     table->setColumnWidth(PointTableModel::Mode, 112);
-    table->setColumnWidth(PointTableModel::Route, 145);
+    table->setColumnWidth(PointTableModel::Route, 124);
     table->setColumnWidth(PointTableModel::Unit, 58);
     table->setColumnWidth(PointTableModel::References, 64);
     enableTableWordWrap(table, 32);

@@ -10,6 +10,7 @@
 #include "designer/point_table_model.h"
 #include "designer/project_logic_workspace.h"
 #include "designer/property_editor.h"
+#include "designer/widget_palette.h"
 #include "runtime/app_dialog.h"
 #include "runtime/ui_helpers.h"
 #include "studio/ai_assistant_panel.h"
@@ -40,6 +41,7 @@
 #include <QtGui/QDropEvent>
 #include <QtTest/QAbstractItemModelTester>
 #include <QtTest/QtTest>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHeaderView>
@@ -53,6 +55,9 @@
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTableWidget>
 #include <QtWidgets/QTreeWidget>
+
+#include <cstdio>
+#include <memory>
 
 using namespace fhmi;
 
@@ -89,9 +94,23 @@ class TestStudio : public QObject
 
     QTemporaryDir m_settings;
 
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        // Arm the timeout before a test callback looks up the dialog. A failed lookup
+        // must also unwind exec(), including for Fluent dialogs embedded in a window.
+        if (event->type() == QEvent::ShowToParent) {
+            if (auto *dialog = qobject_cast<QDialog *>(watched); dialog && dialog->isModal())
+                QTimer::singleShot(15000, dialog, &QDialog::reject);
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
   private slots:
     void initTestCase()
     {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
+        qApp->installEventFilter(this);
         QCoreApplication::setOrganizationName(QStringLiteral("FluentHMI Tests"));
         QVERIFY(m_settings.isValid());
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -124,7 +143,7 @@ class TestStudio : public QObject
         QString error;
         QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
         MainWindow main;
-        main.resize(1440, 900);
+        main.resize(1500, 900);
         main.show();
         main.openProject(path);
         auto *designer = main.designer();
@@ -144,9 +163,7 @@ class TestStudio : public QObject
         auto *table = workspace->findChild<FluentQt::TableView *>("projectDataPoints");
         QCOMPARE(table->horizontalHeader()->sectionResizeMode(PointTableModel::Source), QHeaderView::Stretch);
         QCOMPARE(table->columnWidth(PointTableModel::Mode), 112);
-        QTRY_VERIFY(table->columnWidth(PointTableModel::Source) >=
-                    table->horizontalHeader()->sectionSizeHint(PointTableModel::Source));
-        QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
+        QTRY_VERIFY(table->columnWidth(PointTableModel::Source) >= 120 && table->horizontalScrollBar()->maximum() == 0);
         QAbstractItemModelTester source(static_cast<QSortFilterProxyModel *>(table->model())->sourceModel(),
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         QAbstractItemModelTester proxy(table->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
@@ -175,6 +192,7 @@ class TestStudio : public QObject
         data->findChild<QPushButton *>("showProjectLogicWindow")->click();
         QCOMPARE(workspace->window(), floating.data());
         QCOMPARE(table->selectionModel()->selectedRows().first().data(Qt::UserRole).toString(), "IO.1");
+        QTRY_COMPARE(QApplication::activeWindow(), floating.data());
         unit->setFocus();
         QTRY_VERIFY(unit->hasFocus());
         unit->selectAll();
@@ -211,6 +229,7 @@ class TestStudio : public QObject
         QCOMPARE(data->workspace(), workspace);
         QVERIFY(data->isAncestorOf(workspace));
         QTRY_COMPARE(main.currentRouteKey(), "data");
+        QTRY_COMPARE(QApplication::activeWindow(), &main);
         QCOMPARE(table->selectionModel()->selectedRows(), selected);
         QCOMPARE(table->verticalScrollBar()->value(), scroll);
         QCOMPARE(search->text(), "IO.");
@@ -234,6 +253,7 @@ class TestStudio : public QObject
         QVERIFY(issues->currentItem()->text(1).contains("HMI.B4b4"));
         workspace->findChild<QPushButton *>("revealIssueWidget")->click();
         QTRY_COMPARE(main.currentRouteKey(), "design");
+        QTRY_COMPARE(QApplication::activeWindow(), &main);
         auto *scene = designer->findChild<DesignScene *>();
         QCOMPARE(scene->selectedCanvasItems().size(), 1);
         QCOMPARE(scene->selectedCanvasItems().first()->widgetId(), "toggleSwitch1");
@@ -261,6 +281,7 @@ class TestStudio : public QObject
         workspace->open("points", "HMI.B4b4");
         auto *group = workspace->findChild<FluentQt::EditableComboBox *>("pointGroup");
         QVERIFY(group);
+        QTRY_COMPARE(QApplication::activeWindow(), floating.data());
         group->setFocus();
         QTRY_VERIFY(group->hasFocus());
         group->selectAll();
@@ -270,6 +291,39 @@ class TestStudio : public QObject
         QCOMPARE(dataPointGroup(findDataPoint(reloaded.logic, "HMI.B4b4")), QStringLiteral("Maintenance"));
         QVERIFY(main.close());
         QVERIFY(floating.isNull());
+    }
+
+    void teardownWithFocusedDesignerAndDetachedWorkspace()
+    {
+        auto designer = std::make_unique<DesignerPage>();
+        ProjectDataPage data(designer.get(), nullptr);
+        data.detach();
+        auto *workspace = data.workspace();
+        QPointer<QWidget> floating = workspace->window();
+        QVERIFY(floating != &data);
+
+        designer->show();
+        QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(designer.get());)
+        auto *field = designer->findChild<WidgetPalette *>()->findChild<QLineEdit *>();
+        QVERIFY(field);
+        field->setFocus();
+        designer->applyProjectEdit([](Project &project) {
+            project.logic.insert("points", QJsonArray{QJsonObject{{"name", "Speed"}, {"initialValue", 0}}});
+        }, "point.Speed");
+        auto *table = workspace->findChild<QTableView *>("projectDataPoints");
+        QCOMPARE(table->model()->rowCount(), 1);
+        QTRY_VERIFY(field->hasFocus());
+        designer.reset();
+
+        workspace->refresh();
+        QCOMPARE(table->model()->rowCount(), 0);
+        workspace->findChild<QPushButton *>("addPoint")->click();
+        QCOMPARE(table->model()->rowCount(), 0);
+        QSignalSpy showData(&data, &ProjectDataPage::showDataRequested);
+        data.shutdown();
+        QVERIFY(floating.isNull());
+        QCOMPARE(workspace->parentWidget(), &data);
+        QCOMPARE(showData.count(), 0);
     }
 
     void pointGroupsBatchAndReferenceDeletion()
@@ -403,6 +457,9 @@ class TestStudio : public QObject
         QString error;
         QVERIFY2(p.saveForEditing(path, &error), qPrintable(error));
         DesignerPage designer;
+        designer.resize(1360, 840);
+        designer.show();
+        QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&designer);)
         QVERIFY(designer.openProject(path));
         designer.findChild<QPushButton *>("projectLogicButton")->click();
         auto *w = designer.findChild<ProjectLogicWorkspace *>();
@@ -637,6 +694,9 @@ class TestStudio : public QObject
         const auto path = dir.filePath("issues.uidp");
         QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
         DesignerPage designer;
+        designer.resize(1360, 840);
+        designer.show();
+        QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&designer);)
         QVERIFY(designer.openProject(path));
         designer.findChild<QPushButton *>("projectLogicButton")->click();
         auto *w = designer.findChild<ProjectLogicWorkspace *>();
@@ -727,6 +787,7 @@ class TestStudio : public QObject
         QString error;
         QVERIFY2(project.save(path, &error), qPrintable(error));
         MainWindow main;
+        main.resize(1280, 800);
         main.show();
         auto *designer = main.designer();
         main.openProject(path);
@@ -740,6 +801,7 @@ class TestStudio : public QObject
         QTimer::singleShot(0, &main, [&] {
             auto *dialog = main.findChild<AppDialog *>("projectDataSourceDialog");
             QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
             dialog->yesButton()->click();
         });
         auto *table = w->findChild<QTableView *>("projectDataPoints");
@@ -750,8 +812,10 @@ class TestStudio : public QObject
         QTimer::singleShot(0, &main, [&] {
             auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
-            dialog->selectFile(next);
-            QMetaObject::invokeMethod(dialog, "accept");
+            QTimer::singleShot(4000, dialog, &QDialog::reject);
+            dialog->setDirectory(QFileInfo(next).dir());
+            dialog->selectFile(QFileInfo(next).fileName());
+            QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
         });
         QVERIFY(designer->saveAs());
         QVERIFY(revisions.size() >= 1);
@@ -909,14 +973,6 @@ class TestStudio : public QObject
         QVERIFY(selectValue(preset, QStringLiteral("2")));
         QCOMPARE(configuredCanChannels(item->properties()).size(), 2);
 
-        QTimer watchdog;
-        connect(&watchdog, &QTimer::timeout, &editor, [&] {
-            if (auto *details = editor.findChild<AppDialog *>("canChannelParametersEditor"))
-                details->reject();
-            if (auto *channels = editor.findChild<AppDialog *>("canChannelsEditor"))
-                channels->reject();
-        });
-        watchdog.start(3000);
         QTimer::singleShot(0, &editor, [&] {
             auto *channels = editor.findChild<AppDialog *>("canChannelsEditor");
             QVERIFY(channels);
@@ -944,7 +1000,6 @@ class TestStudio : public QObject
             channels->yesButton()->click();
         });
         configure->click();
-        watchdog.stop();
         const auto channels = configuredCanChannels(item->properties());
         QCOMPARE(channels.size(), 3);
         QCOMPARE(channels.last().id, QStringLiteral("CAN2"));
