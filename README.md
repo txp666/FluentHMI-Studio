@@ -9,7 +9,7 @@ Drag a display onto the canvas, bind it to a device reading, and add a button to
 
 ## Get started
 
-[v0.10.3 release notes](docs/release-notes/v0.10.3.md#english)
+[v0.10.4 release notes](docs/release-notes/v0.10.4.md#english)
 
 Install Studio for Windows x64, macOS universal, or Linux x64/arm64. The package includes the examples. [Installation](docs/build.en.md#install)
 
@@ -28,7 +28,7 @@ Open **Help** in Studio's sidebar or press **F1**. [Help window](docs/images/v0.
 | Design my first screen and connect a device | [Start a blank project](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Choose a connection](docs/guide.en.md#connections-and-routing) |
 | Connect several TCP devices or multiple CAN channels | [Set up a multi-device TCP card](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) · [Multi-channel CAN](docs/uidp/can.md#can-multichannel) |
 | Display a reading, wait for a reply, or share state codes | [Bind a reading](docs/guide.en.md#bind-a-device-reading) · [Send from controls](docs/guide.en.md#commands-confirmation-and-periodic-tasks) · [Colors and indicators](docs/guide.en.md#pages-and-widget-appearance) |
-| Set alarms, automate rules, or find a missing reading | [Data and alarms](docs/guide.en.md#project-data-and-alarms) · [Automation rules](docs/guide.en.md#automation-rules) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
+| Organize data points, set alarms, automate rules, or find a missing reading | [Project data and alarms](docs/guide.en.md#project-data-and-alarms) · [Automation rules](docs/guide.en.md#automation-rules) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
 | Practice on a simulator or use a real adapter | [All examples](examples/tutorials/README.md) · [Frames and Modbus labs](docs/tutorials/17-frame-io.en.md) · [S7 tutorial](docs/tutorials/13-s7-plc.en.md) · [CAN signals](docs/tutorials/can-bit-map.en.md) · [Lesson 18 multi-frame & UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [Lesson 19 jog & rules](examples/tutorials/19-点动自锁与联动规则.uidp) · [Adapter drivers](docs/build.en.md#can-adapters) |
 | Export for another computer or update Studio | [Deployment guide](docs/build.en.md) · [Release notes](https://github.com/txp666/FluentHMI-Studio/releases) |
 | Edit the project JSON or build Studio | [UIDP format](docs/uidp-format.md) · [Widget properties](docs/uidp-widgets.md) · [Architecture](docs/architecture.md) |
