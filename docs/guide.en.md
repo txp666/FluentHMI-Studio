@@ -78,7 +78,7 @@ For a maintained on/off state, search the palette for **latch** and drag in a sw
 
 ## Shared frame templates
 
-1. In **Data and alarms → Frame templates**, create a template and paste a complete example message from the device. Verify a known reading, such as a speed of `1500`, in the field preview.
+1. In **Project data → Frame templates**, create a template and paste a complete example message from the device. Verify a known reading, such as a speed of `1500`, in the field preview.
 2. Select it as the connection card's **Receive frame template**. On a display or chart, choose that connection and the template field to read.
 3. To send the same format, choose the template in a button's **Edit send configuration**. Assign an input or fixed value to each field you want to send. Check the completed frame in **Send preview**.
 
@@ -86,17 +86,24 @@ For several HEX layouts on one connection, select multiple receive templates wit
 
 ## Project data and alarms
 
-Use **Data and alarms → Data points** for device readings, operator parameters, and calculated points. A line edit bound to a parameter commits on Enter or when focus leaves the field. A calculation can refer to an existing point as `T["OutletTemp"]`.
+Open **Project data** between **Design** and **Preview** in the sidebar, or use **Data and alarms** on the design toolbar. Choose **Open in separate window** to move the workspace to another screen while the main window returns to the canvas. Closing the separate window or choosing **Dock in main window** preserves your tab, filters, and selection. Both windows share Save, Undo, and Redo.
+
+- Browse by group or connection in the left pane. Drag selected rows onto a group to assign them. Empty groups persist when you save. Search the point table by address, connection, formula, or unit. Select multiple rows to change their group, unit, or device-data expiry in one step.
+- Edit the selected point’s source, initial value, or formula in the right pane. Enter sample values to evaluate a formula. Follow an upstream or downstream reference to its widget, point, alarm, or rule. Renaming a point updates its references. Before deleting referenced points, review the affected objects and choose a replacement or keep the references for repair.
+- Open **Issues** to review project diagnostics. Select a missing canvas binding to reveal its widget inside nested design tabs or create the missing point by name. The issue count updates as you repair the project.
+- Filter alarms by severity, acknowledgment, or issue status and test their conditions in place. Edit shared frame templates with field migration, or search, enable, disable, and reorder automation rules. Each operation uses the design history.
+
+Use **Project data → Data points** for device readings, operator parameters, and calculated points. A line edit bound to a parameter commits on Enter or when focus leaves the field. A calculation can refer to an existing point as `T["OutletTemp"]`.
 
 Bindings, chart transforms, calculated points, and alarms accept conditional expressions. For example, `100 / value if value != 0 else 0` returns zero for a zero reading. The equivalent function form is `ifelse(value != 0, 100 / value, 0)`. Conditional expressions, the two press-triggered modes, and the latching button styles use UIDP 1.4.
 
-1. Under **Data and alarms → Alarms**, add a row and click **Build threshold condition**. Choose `OutletTemp`, greater than, and `30`, then enter an alarm name and message.
+1. Under **Project data → Alarms**, add a row and click **Build threshold condition**. Choose `OutletTemp`, greater than, and `30`, then enter an alarm name and message.
 2. Place an alarm list on the canvas. In Preview, raise the reading to `31` to trigger the alarm, acknowledge it, then lower it to `25` to record recovery. With the tenths-of-a-degree conversion above, send raw values `310` and `250`.
 3. Open **History**, filter by severity, event, or time, and export either the filtered results or the full history. [Two-device alarm exercise](../examples/tutorials/14-工程数据与报警.uidp) · [v0.8 illustrated walkthrough](tutorials/v0.8-guide.en.md#project-data-and-alarms)
 
 ## Automation rules
 
-Open **Data and alarms → Automation rules → Add rule**. To start a fan when a temperature reaches 55, choose **Condition becomes true** and use **Build from threshold…** to select the temperature point and threshold. Add a **Write device data point** action, choose the fan coil and enter `1`. Add a **Condition recovers** rule with the same condition and a value of `0` to stop the fan. A sustained high reading sends one command. A gap in readings preserves the last known state.
+Open **Project data → Automation rules → Add rule**. To start a fan when a temperature reaches 55, choose **Condition becomes true** and use **Build from threshold…** to select the temperature point and threshold. Add a **Write device data point** action, choose the fan coil and enter `1`. Add a **Condition recovers** rule with the same condition and a value of `0` to stop the fan. A sustained high reading sends one command. A gap in readings preserves the last known state.
 
 For a heartbeat, create a numeric project parameter named `hb` with an initial value of 0. Add a **Periodic** rule, choose **Set project parameter**, select `hb` and enter `(T["hb"] + 1) % 100`. Choose **All pages** to run throughout the session, or select a tab page to pause the timer whenever that page or an ancestor page is inactive. Rules can also run at project startup, on page entry or exit, and at shutdown. Actions run in table order. **Trigger button command** sends the selected button’s press command once, including from a background tab. [Automation rules dialog](images/v0.10.3/automation-rules-en.png) · [Lesson 19 preview](images/v0.10.3/19-preview-en.png) · [Lesson 19 example](../examples/tutorials/19-点动自锁与联动规则.uidp) · [Rule reference in Chinese](uidp/alarms.md#联动规则)
 

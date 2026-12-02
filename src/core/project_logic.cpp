@@ -168,7 +168,7 @@ void renameAutomationWidget(QJsonObject &logic, const QString &previous, const Q
     renameRuleReferences(logic, previous, current, false);
 }
 
-void renameDataPoint(Project *project, const QString &previous, const QString &current)
+void replaceDataPointReferences(Project *project, const QString &previous, const QString &current)
 {
     if (previous == current)
         return;
@@ -176,8 +176,6 @@ void renameDataPoint(Project *project, const QString &previous, const QString &c
     auto points = project->logic.value(QStringLiteral("points")).toArray();
     for (qsizetype i = 0; i < points.size(); ++i) {
         auto point = points[i].toObject();
-        if (point.value(QStringLiteral("name")).toString() == previous)
-            point.insert(QStringLiteral("name"), current);
         if (point.contains(QStringLiteral("expression")))
             point.insert(QStringLiteral("expression"),
                          Expression::renameReference(point.value(QStringLiteral("expression")).toString(), previous, current));
@@ -200,6 +198,23 @@ void renameDataPoint(Project *project, const QString &previous, const QString &c
     });
     project->widgets = renameWidgetReferences(project->widgets, previous, current, ambiguousLegacyInput);
 }
+void renameDataPoint(Project *project, const QString &previous, const QString &current)
+{
+    if (previous == current)
+        return;
+    replaceDataPointReferences(project, previous, current);
+    auto points = project->logic.value("points").toArray();
+    for (auto entry : points) {
+        auto point = entry.toObject();
+        if (point.value("name").toString() == previous) {
+            point.insert("name", current);
+            entry = point;
+            break;
+        }
+    }
+    project->logic.insert("points", points);
+}
+
 QStringList dataPointOrder(const QJsonObject &logic)
 {
     const auto points = pointsByName(logic);
@@ -255,6 +270,13 @@ QStringList dataPointGroups(const QJsonObject &logic)
 {
     QStringList groups;
     QSet<QString> seen;
+    for (const auto &value : logic.value("dataPointGroups").toArray()) {
+        const auto group = value.toString().trimmed();
+        if (!group.isEmpty() && !seen.contains(group)) {
+            groups.append(group);
+            seen.insert(group);
+        }
+    }
     for (const auto &entry : logic.value(QStringLiteral("points")).toArray()) {
         const auto group = dataPointGroup(entry.toObject());
         if (!group.isEmpty() && !seen.contains(group)) {
@@ -265,12 +287,37 @@ QStringList dataPointGroups(const QJsonObject &logic)
     return groups;
 }
 
+void addDataPointGroup(Project &p, const QString &group)
+{
+    const auto name = group.trimmed();
+    if (name.isEmpty())
+        return;
+    auto groups = p.logic.value("dataPointGroups").toArray();
+    if (!groups.contains(name)) {
+        groups.append(name);
+        p.logic.insert("dataPointGroups", groups);
+    }
+}
+
 void renameDataPointGroup(Project *project, const QString &previous, const QString &current)
 {
-    if (!project || !project->logic.value(QStringLiteral("points")).isArray())
+    if (!project)
         return;
     const auto from = previous.trimmed();
     const auto to = current.trimmed();
+    if (project->logic.contains("dataPointGroups")) {
+        auto groups = project->logic.value("dataPointGroups").toArray().toVariantList();
+        const int index = groups.indexOf(from);
+        if (index >= 0) {
+            groups.removeAt(index);
+            if (!to.isEmpty() && !groups.contains(to))
+                groups.insert(index, to);
+            project->logic.insert("dataPointGroups", groups.isEmpty() ? QJsonValue(QJsonValue::Undefined)
+                                                                     : QJsonValue(QJsonArray::fromVariantList(groups)));
+        }
+    }
+    if (!project->logic.contains("points"))
+        return;
     auto points = project->logic.value(QStringLiteral("points")).toArray();
     for (auto entry : points) {
         auto point = entry.toObject();

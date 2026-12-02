@@ -43,6 +43,7 @@ QStringList dataPointOrder(const QJsonObject &logic);
 QStringList dataPointNames(const QJsonObject &logic, bool parametersOnly = false);
 QString dataPointGroup(const QJsonObject &point);
 QStringList dataPointGroups(const QJsonObject &logic);
+void addDataPointGroup(Project &project, const QString &name);
 void renameDataPointGroup(Project *project, const QString &previous, const QString &current);
 QJsonObject findDataPoint(const QJsonObject &logic, const QString &name);
 QString dataPointSourceProblem(const QJsonObject &binding, const QJsonArray &widgets, const QString &projectParser,
@@ -63,6 +64,7 @@ QString writePointKey(QStringView mode);
 std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJsonObject &logic,
     const QJsonArray &widgets, const QString &projectParser, QString *error = nullptr, QStringView widgetType = u"PushButton",
     ModbusParserChoice parserChoice = ModbusParserChoice::Project);
+void replaceDataPointReferences(Project *project, const QString &previous, const QString &current);
 // The editor validates the new name before applying this project-wide rename.
 void renameDataPoint(Project *project, const QString &previous, const QString &current);
 } // namespace fhmi

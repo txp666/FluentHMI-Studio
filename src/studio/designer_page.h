@@ -1,6 +1,7 @@
 #pragma once
 
-#include "core/project.h"
+#include "designer/project_edits.h"
+#include <QtCore/QPointer>
 
 #include <QtCore/QHash>
 #include <QtCore/QJsonObject>
@@ -15,6 +16,7 @@ namespace fhmi {
 class AiAssistantPanel;
 class CanvasItem;
 class DesignScene;
+class ProjectDataPage;
 class PropertyEditor;
 class WidgetOutline;
 class WidgetPalette;
@@ -25,9 +27,15 @@ class DesignerPage : public QWidget
 
   public:
     explicit DesignerPage(QWidget *parent = nullptr);
+    ~DesignerPage() override;
 
     // The project with the canvas contents written into it.
     Project snapshot() const;
+    // Transaction for logic, shared formats and widget binding/property references.
+    void applyProjectEdit(const ProjectEdits::Mutation &mutation, const QString &mergeKey = {});
+    void endEditSequence() { m_lastMergeKey.clear(); }
+    void shareProjectActions(QWidget *host);
+    void revealCanvasItem(const QString &id);
     void rememberEndpoint(const QString &connectionId, const QString &endpoint);
     void rememberTextSample(const QString &connectionId, const Message &message);
     void addPointFromPreview(const QJsonObject &binding, const QString &name);
@@ -55,9 +63,15 @@ class DesignerPage : public QWidget
     // Anything about the design changed; when `keepPreview` is true (e.g. saving a data point from
     // a running preview), active hardware connections remain open until the user stops preview.
     void projectChanged(bool keepPreview = false);
+    void projectRevised();
+    void finishProjectField();
+    void workspaceRequested(const QString &tab, const QString &key);
     void titleChanged(const QString &title);
     void notify(const QString &title, const QString &content, bool error);
     void warning(const QString &title, const QString &content);
+
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     void buildUi();
@@ -95,6 +109,8 @@ class DesignerPage : public QWidget
     QByteArray m_pasteContent;
     QString m_pasteTarget;
     int m_pasteCount = 0;
+    QPointer<ProjectDataPage> m_standaloneData;
+    QAction *m_saveAction = nullptr;
     QAction *m_undoAction = nullptr;
     QAction *m_redoAction = nullptr;
     QAction *m_copyAction = nullptr;

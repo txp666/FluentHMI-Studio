@@ -180,16 +180,18 @@ const HelpContent topics[] = {
         {{QT_TR_NOOP("条件变化"), QT_TR_NOOP("首次为真或从假变真时触发「条件成立」。已知为真再变假时触发「条件恢复」。数据暂时无效时保留上次状态。")},
          {QT_TR_NOOP("页签范围"), QT_TR_NOOP("只有所选页及其所有上级页签都在显示时，页内的定时循环才运行。工程停止时先执行离开页签，再执行工程停止规则。")}},
         "uidp/alarms.md#联动规则", "guide.en.md#automation-rules"}, // i18n: ignore
-    {FieldHelpTopic::ProjectLogic, "project.logic", QT_TR_NOOP("工程数据与报警"),
-        QT_TR_NOOP("打开设计器的「数据与报警」。从设备读值用数据点，供操作员输入的设定值用工程参数。"),
+    {FieldHelpTopic::ProjectLogic, "project.logic", QT_TR_NOOP("工程数据"),
+        QT_TR_NOOP("在左侧打开「工程数据」，按分类或通信拓扑浏览数据点。选中一行编辑来源或试算公式，多选可批量修改。"),
         {
             {QT_TR_NOOP("温度报警条件，数据点名称为 temperature"), "T[\"temperature\"] > 80"},
         },
         {
+            {QT_TR_NOOP("待处理异常"), QT_TR_NOOP("点击异常定位到字段或画布控件。缺少数据点时可按原名补建。")},
+            {QT_TR_NOOP("独立窗口打开"), QT_TR_NOOP("把工作台移到第二块屏幕，两个窗口共用保存、撤销和重做。关闭浮窗即可收回。")},
             {QT_TR_NOOP("共用读数"), QT_TR_NOOP("建好数据点后，多个显示和曲线可绑定同一个点。检查「工程数据监视」中的来源和质量。")},
             {QT_TR_NOOP("报警生命周期"), QT_TR_NOOP("条件为真时触发，为假时恢复。确认用于处理报警，消音用于停止本次声音。")},
         },
-        "uidp/alarms.md#数据点", "guide.en.md#project-data-and-alarms"}, // i18n: ignore
+        "guide.zh.md#工程数据与报警", "guide.en.md#project-data-and-alarms"}, // i18n: ignore
     {FieldHelpTopic::IndustrialTextLayout, "industrial.text-layout", QT_TR_NOOP("工业组件文字定位"),
         QT_TR_NOOP("分别选择是否显示标题和读值。需要把读值放在图形中间时，选择「中心偏移」。"),
         {},

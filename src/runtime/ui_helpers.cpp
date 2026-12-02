@@ -153,6 +153,15 @@ QWidget *visibleWindow(QWidget *widget)
     return host;
 }
 
+void requestWindowActivation(QWidget *window)
+{
+    window->activateWindow();
+    // The offscreen plugin can leave keyboard focus on the previous top-level widget.
+    if (QGuiApplication::platformName() == u"offscreen") {
+        QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(window);)
+    }
+}
+
 void enableHorizontalWheelScroll(QAbstractScrollArea *area)
 {
     if (area && area->viewport()) {

@@ -1,9 +1,8 @@
 #include "studio/designer_page.h"
+#include "core/frame_templates.h"
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
-#include "studio/ai_assistant_panel.h"
-
-#include "core/frame_templates.h"
+#include "core/s7.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
 #include "designer/property_editor.h"
@@ -11,7 +10,9 @@
 #include "designer/widget_outline.h"
 #include "designer/widget_palette.h"
 #include "runtime/hmi_widget.h"
-#include "core/s7.h"
+#include "runtime/ui_helpers.h"
+#include "studio/ai_assistant_panel.h"
+#include "studio/project_data_page.h"
 
 #include <FluentQtWidgets/Dialogs/Dialog.h>
 #include <FluentQtWidgets/FluentIcon.h>
@@ -25,22 +26,29 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QMetaMethod>
 #include <QtCore/QMimeData>
 #include <QtCore/QSet>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
+#include <QtCore/QUuid>
 #include <QtGui/QAction>
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIconEngine>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QContextMenuEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QWheelEvent>
+#include <QtWidgets/QAbstractSpinBox>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QGraphicsView>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
@@ -414,6 +422,17 @@ DesignerPage::DesignerPage(QWidget *parent) : QWidget(parent)
     load(blankProject());
 }
 
+DesignerPage::~DesignerPage()
+{
+    qApp->removeEventFilter(this);
+    // QWidget clears child focus after the edit history members have been destroyed.
+    disconnect(qApp, nullptr, this, nullptr);
+    if (m_standaloneData) {
+        m_standaloneData->shutdown();
+        delete m_standaloneData.data();
+    }
+}
+
 void DesignerPage::buildUi()
 {
     m_scene = new DesignScene(this);
@@ -527,18 +546,49 @@ void DesignerPage::buildUi()
     bar->addSeparator();
     action(FluentIcon::Add, tr("新建"), QKeySequence::New, [this]() { newProject(); });
     action(FluentIcon::Folder, tr("打开"), QKeySequence::Open, [this]() { openProject(); });
-    action(FluentIcon::Save, tr("保存"), QKeySequence::Save, [this]() { save(); });
+    m_saveAction = action(FluentIcon::Save, tr("保存"), QKeySequence::Save, [this]() { save(); });
     action(FluentIcon::SaveAs, tr("另存为"), QKeySequence::SaveAs, [this]() { saveAs(); });
     auto *logic = new FluentQt::TransparentPushButton(tr("数据与报警"), bar);
     logic->setObjectName(QStringLiteral("projectLogicButton"));
     connect(logic, &QPushButton::clicked, m_properties, &PropertyEditor::editProjectLogic);
     bar->addWidget(logic);
     bar->addSeparator();
-    // A focused text field takes these keys first, and keeps its own undo, copy and paste.
+    // Copy and paste retain their normal text-field behavior.
     m_undoAction = action(FluentIcon::Cancel, tr("撤销"), QKeySequence::Undo, [this]() { undo(); });
     m_redoAction = action(FluentIcon::Cancel, tr("重做"), QKeySequence::Redo, [this]() { redo(); });
     m_redoAction->setIcon(QIcon(new MirroredIconEngine(m_redoAction->icon())));
-    m_redoAction->setShortcuts(QKeySequence::Redo); // Ctrl+Y and Ctrl+Shift+Z on Windows
+    auto redoKeys = QKeySequence::keyBindings(QKeySequence::Redo);
+    for (const auto &key : {QKeySequence(Qt::CTRL | Qt::Key_Y), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)})
+        if (!redoKeys.contains(key)) redoKeys.append(key);
+    m_redoAction->setShortcuts(redoKeys);
+    m_saveAction->setObjectName("projectSave");
+    m_redoAction->setObjectName("projectRedo");
+    m_undoAction->setObjectName("projectUndo");
+    qApp->installEventFilter(this);
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *old, QWidget *) {
+        if (old && (qobject_cast<QLineEdit *>(old) || qobject_cast<QAbstractSpinBox *>(old)))
+            endEditSequence();
+    });
+    connect(this, &DesignerPage::projectChanged, this, &DesignerPage::projectRevised);
+    connect(m_properties, &PropertyEditor::workspaceRequested, this, [this](const QString &tab, const QString &key) {
+        if (isSignalConnected(QMetaMethod::fromSignal(&DesignerPage::workspaceRequested))) {
+            emit workspaceRequested(tab, key);
+            return;
+        }
+        if (!m_standaloneData) {
+            m_standaloneData = new ProjectDataPage(this, this);
+            m_standaloneData->setWindowFlag(Qt::Window);
+            m_standaloneData->setWindowTitle(tr("工程数据"));
+            m_standaloneData->resize(1100, 700);
+            connect(m_standaloneData, &ProjectDataPage::showDataRequested, m_standaloneData, [this] {
+                m_standaloneData->show();
+                m_standaloneData->raise();
+                requestWindowActivation(m_standaloneData);
+            });
+            connect(m_standaloneData, &ProjectDataPage::showDesignRequested, m_standaloneData, &QWidget::hide);
+        }
+        m_standaloneData->open(tab, key);
+    });
     bar->addSeparator();
     m_copyAction = action(FluentIcon::Copy, tr("复制"), QKeySequence::Copy, [this]() { copy(); });
     action(FluentIcon::Paste, tr("粘贴"), QKeySequence::Paste, [this]() { paste(); });
@@ -682,6 +732,73 @@ Project DesignerPage::snapshot() const
     Project project = m_project;
     project.widgets = m_scene->widgetsJson();
     return project;
+}
+
+void DesignerPage::applyProjectEdit(const ProjectEdits::Mutation &mutation, const QString &mergeKey)
+{
+    const auto before = snapshot();
+    auto draft = before;
+    mutation(draft);
+    if (draft.logic == before.logic && draft.serial == before.serial && draft.frameTemplates == before.frameTemplates &&
+        draft.widgets == before.widgets)
+        return;
+    if (before.logic != draft.logic && !draft.logic.isEmpty() && !draft.logic.contains("id"))
+        draft.logic.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    m_properties->applyProjectDraft(draft);
+    if (before.serial != draft.serial || before.parserType() != draft.parserType())
+        applyProjectSettings();
+    if (before.widgets != draft.widgets || before.frameTemplates != draft.frameTemplates ||
+        dataPointNames(before.logic) != dataPointNames(draft.logic))
+        m_properties->refreshForm();
+    recordChange(mergeKey);
+}
+
+void DesignerPage::shareProjectActions(QWidget *host)
+{
+    host->addActions({m_saveAction, m_undoAction, m_redoAction});
+}
+
+bool DesignerPage::eventFilter(QObject *watched, QEvent *event)
+{
+    // QLineEdit normally accepts ShortcutOverride and consumes Undo. Route this project's keys
+    // through the very same actions even while typing, excluding editors owned by modal dialogs.
+    if ((event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&
+        !QApplication::activeModalWidget()) {
+        auto *widget = qobject_cast<QWidget *>(watched);
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (widget && key->modifiers().testFlag(Qt::ControlModifier)) {
+            bool owned = false;
+            for (auto *w = widget; w; w = w->isWindow() ? nullptr : w->parentWidget()) {
+                if (qobject_cast<QDialog *>(w))
+                    break;
+                if (w == this || w->actions().contains(m_saveAction)) {
+                    owned = true;
+                    break;
+                }
+            }
+            if (owned) {
+                const QKeySequence pressed(key->keyCombination());
+                for (auto *action : {m_saveAction, m_undoAction, m_redoAction}) {
+                    if (!action->shortcuts().contains(pressed)) continue;
+                    event->accept();
+                    if (event->type() == QEvent::KeyPress && !key->isAutoRepeat())
+                        action->trigger();
+                    return true;
+                }
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void DesignerPage::revealCanvasItem(const QString &id)
+{
+    if (auto *item = m_scene->findItem(id)) {
+        WidgetOutline::revealItem(item);
+        m_scene->selectIds({id});
+        m_view->centerOn(item);
+        m_view->setFocus();
+    }
 }
 
 QString DesignerPage::displayName() const
@@ -899,6 +1016,7 @@ void DesignerPage::recordChange(const QString &mergeKey)
 
 void DesignerPage::undo()
 {
+    emit finishProjectField();
     if (canUndo()) {
         restore(m_historyIndex - 1);
     }
@@ -906,6 +1024,7 @@ void DesignerPage::undo()
 
 void DesignerPage::redo()
 {
+    emit finishProjectField();
     if (canRedo()) {
         restore(m_historyIndex + 1);
     }
@@ -1059,6 +1178,7 @@ void DesignerPage::paste()
 
 bool DesignerPage::maybeSave()
 {
+    emit finishProjectField();
     if (!m_modified) {
         return true;
     }
@@ -1143,11 +1263,13 @@ bool DesignerPage::openProject(const QString &path)
 
 bool DesignerPage::save()
 {
+    emit finishProjectField();
     return m_project.filePath.isEmpty() ? saveAs() : saveTo(m_project.filePath);
 }
 
 bool DesignerPage::saveAs()
 {
+    emit finishProjectField();
     QString suggested = m_project.filePath;
     if (suggested.isEmpty()) {
         const QString remembered = QSettings().value(LastProjectDirKey).toString();
@@ -1181,7 +1303,9 @@ bool DesignerPage::saveTo(const QString &path)
         emit notify(tr("保存失败"), error, true);
         return false;
     }
-    m_project.filePath = QFileInfo(path).absoluteFilePath();
+    const auto savedPath = QFileInfo(path).absoluteFilePath();
+    const bool pathChanged = savedPath != m_project.filePath;
+    m_project.filePath = savedPath;
     if (moved) {
         m_project.icon = project.icon;
         for (CanvasItem *item : m_scene->allItems()) {
@@ -1225,6 +1349,10 @@ bool DesignerPage::saveTo(const QString &path)
     m_lastMergeKey.clear();
     setModified(false);
     rememberProjectPath(m_project.filePath);
+    if (pathChanged)
+        emit projectChanged(true);
+    else
+        emit projectRevised();
     emit notify(tr("已保存"), QFileInfo(path).fileName(), false);
     const auto issues = collectProjectIssues(project);
     if (!issues.isEmpty())

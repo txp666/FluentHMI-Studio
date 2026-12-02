@@ -33,6 +33,8 @@ QColor chooseColor(const QColor &initial, const QString &title, QWidget *parent)
 // QGraphicsProxyWidget host used by the scaled standalone player).
 QWidget *visibleWindow(QWidget *widget);
 
+void requestWindowActivation(QWidget *window);
+
 // Converts Shift+wheel or Ctrl+wheel over a scroll area's viewport into horizontal scrolling,
 // so wide tables (such as the CAN monitor and data tables) can be scrolled sideways with the wheel.
 void enableHorizontalWheelScroll(QAbstractScrollArea *area);

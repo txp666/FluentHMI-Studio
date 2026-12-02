@@ -2,6 +2,8 @@
 
 #include "core/project.h"
 #include "designer/receive_frame_editor.h"
+#include "designer/project_edits.h"
+#include <QtWidgets/QWidget>
 
 namespace FluentQt {
 class ComboBox;
@@ -22,8 +24,16 @@ QJsonObject importClipboardFrameTemplates(Project &clipboard, QJsonObject librar
 QString chooseReceiveTemplate(const QJsonObject &group, const QString &fieldKey, QWidget *anchor);
 std::optional<ReceiveFrameEdit> editProjectFrameTemplate(Project &draft, const QString &id, LinkParser::Format seed,
     const QString &scope, const std::optional<ReceiveValueSettings> &values, QWidget *parent);
-QWidget *createFrameTemplateLibrary(Project *draft, QWidget *parent, LinkParser::Format seed = {QStringLiteral("hex"), {}},
-                                   const QString &selected = {}, std::function<void()> onSaved = {});
+class FrameTemplateLibrary : public QWidget
+{
+  public:
+    FrameTemplateLibrary(ProjectEdits edits, QWidget *parent, const LinkParser::Format &seed);
+    void refresh(const QString &selected = {});
+  private:
+    std::function<void(const QString &)> m_refresh;
+};
+FrameTemplateLibrary *createFrameTemplateLibrary(ProjectEdits edits, QWidget *parent,
+                                                const LinkParser::Format &seed = {QStringLiteral("hex"), {}});
 bool editFrameTemplateLibrary(Project *project, QWidget *parent, const LinkParser::Format &seed,
                               const QString &selected = {});
 

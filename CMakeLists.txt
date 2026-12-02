@@ -291,6 +291,22 @@ add_library(fhmi_designer STATIC
     src/designer/design_scene.h
     src/designer/automation_rule_editor.cpp
     src/designer/automation_rule_editor.h
+    src/designer/project_edits.cpp
+    src/designer/project_edits.h
+    src/designer/project_logic_workspace.cpp
+    src/designer/project_logic_workspace.h
+    src/designer/data_points_page.cpp
+    src/designer/data_points_page.h
+    src/designer/point_table_model.cpp
+    src/designer/point_table_model.h
+    src/designer/point_details.cpp
+    src/designer/point_details.h
+    src/designer/device_point_form.cpp
+    src/designer/device_point_form.h
+    src/designer/expression_trial.cpp
+    src/designer/expression_trial.h
+    src/designer/alarms_page.cpp
+    src/designer/alarms_page.h
     src/designer/project_logic_dialog.cpp
     src/designer/project_logic_dialog.h
     src/designer/project_can_signals.cpp
@@ -341,9 +357,7 @@ set_target_properties(FluentHMIRuntime PROPERTIES
 # ---------------------------------------------------------------------------
 # FluentHMIStudio: the designer application.
 # ---------------------------------------------------------------------------
-add_executable(FluentHMIStudio
-    resources/app.qrc
-    resources/widget_icons.qrc
+add_library(fhmi_studio STATIC
     src/studio/ai_assistant_panel.cpp
     src/studio/ai_assistant_panel.h
     src/studio/ai_service.cpp
@@ -352,7 +366,8 @@ add_executable(FluentHMIStudio
     src/studio/designer_page.h
     src/studio/export_service.cpp
     src/studio/export_service.h
-    src/studio/main.cpp
+    src/studio/project_data_page.cpp
+    src/studio/project_data_page.h
     src/studio/main_window.cpp
     src/studio/main_window.h
     src/studio/preview_page.cpp
@@ -370,12 +385,14 @@ add_executable(FluentHMIStudio
     src/studio/update_service.cpp
     src/studio/update_service.h
 )
-target_link_libraries(FluentHMIStudio PRIVATE fhmi_designer)
-target_compile_definitions(FluentHMIStudio PRIVATE
+target_link_libraries(fhmi_studio PUBLIC fhmi_designer)
+target_compile_definitions(fhmi_studio PUBLIC
     FHMI_VERSION="${FHMI_APPLICATION_VERSION}"
     FHMI_RUNTIME_BUILD_PATH="$<TARGET_FILE:FluentHMIRuntime>"
 )
-foreach(target IN ITEMS fhmi_core fhmi_comm fhmi_runtime fhmi_designer FluentHMIRuntime FluentHMIStudio)
+add_executable(FluentHMIStudio src/studio/main.cpp resources/app.qrc resources/widget_icons.qrc)
+target_link_libraries(FluentHMIStudio PRIVATE fhmi_studio)
+foreach(target IN ITEMS fhmi_core fhmi_comm fhmi_runtime fhmi_designer fhmi_studio FluentHMIRuntime FluentHMIStudio)
     fhmi_warnings(${target})
 endforeach()
 set_target_properties(FluentHMIStudio PROPERTIES
@@ -503,25 +520,21 @@ if(FHMI_BUILD_TESTS)
     target_link_libraries(tst_industrial PRIVATE fhmi_designer Qt6::Test)
     add_test(NAME industrial COMMAND tst_industrial)
 
-    add_executable(tst_runtime tests/tst_runtime.cpp src/studio/export_service.cpp src/studio/designer_page.cpp
-        src/studio/ai_assistant_panel.cpp src/studio/ai_service.cpp
+    add_executable(tst_runtime tests/tst_runtime.cpp
         src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
-    target_link_libraries(tst_runtime PRIVATE fhmi_designer snap7 Qt6::Test)
+    target_link_libraries(tst_runtime PRIVATE fhmi_studio snap7 Qt6::Test)
     target_compile_definitions(tst_runtime PRIVATE
-        FHMI_VERSION="${FHMI_APPLICATION_VERSION}"
         FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
-        FHMI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
-        FHMI_RUNTIME_BUILD_PATH="$<TARGET_FILE:FluentHMIRuntime>")
+        FHMI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     add_dependencies(tst_runtime FluentHMIRuntime)
     add_test(NAME runtime COMMAND tst_runtime)
 
-    add_executable(tst_studio tests/tst_studio.cpp src/studio/export_service.cpp
+    add_executable(tst_studio tests/tst_studio.cpp
         resources/app.qrc resources/widget_icons.qrc)
-    target_link_libraries(tst_studio PRIVATE fhmi_designer Qt6::Test)
-    target_compile_definitions(tst_studio PRIVATE FHMI_RUNTIME_BUILD_PATH="$<TARGET_FILE:FluentHMIRuntime>")
+    target_link_libraries(tst_studio PRIVATE fhmi_studio Qt6::Test)
     add_dependencies(tst_studio FluentHMIRuntime)
     add_test(NAME studio COMMAND tst_studio)
-    set_tests_properties(runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(runtime studio PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(tst_update tests/tst_update.cpp src/studio/update_release.cpp src/studio/update_service.cpp
                    src/studio/update_installer.cpp)
