@@ -1269,6 +1269,10 @@ class TestRuntime : public QObject
         QVERIFY(key->dropMenu()->isVisible());
         QCOMPARE(key->dropMenu()->menuActions().size(), 2);
         key->dropMenu()->close();
+        // The offscreen platform needs synchronous activation when the popup returns focus.
+        QT_IGNORE_DEPRECATIONS(QApplication::setActiveWindow(&editor);)
+        key->setFocus();
+        QTRY_VERIFY(key->hasFocus());
         key->selectAll();
         QTest::keyClicks(key, "bms");
         QTRY_VERIFY(key->completerMenu() && key->completerMenu()->isVisible());
