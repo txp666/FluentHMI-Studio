@@ -1,4 +1,5 @@
 #include "studio/designer_page.h"
+#include "core/project_logic.h"
 #include "studio/ai_assistant_panel.h"
 
 #include "core/frame_templates.h"
@@ -616,6 +617,7 @@ void DesignerPage::buildUi()
         m_history[m_historyIndex].editorPages.insert(item->widgetId(), item->editorPage());
     });
     connect(m_scene, &DesignScene::connectionRenamed, this, [this](const QString &previous, const QString &current) {
+        renameAutomationWidget(m_project.logic, previous, current);
         if (m_project.recentEndpoints.contains(previous))
             m_project.recentEndpoints.insert(current, m_project.recentEndpoints.take(previous));
         if (m_project.recentTextSamples.contains(previous))

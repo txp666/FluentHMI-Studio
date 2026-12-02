@@ -94,6 +94,12 @@ Bindings, chart transforms, calculated points, and alarms accept conditional exp
 2. Place an alarm list on the canvas. In Preview, raise the reading to `31` to trigger the alarm, acknowledge it, then lower it to `25` to record recovery. With the tenths-of-a-degree conversion above, send raw values `310` and `250`.
 3. Open **History**, filter by severity, event, or time, and export either the filtered results or the full history. [Two-device alarm exercise](../examples/tutorials/14-工程数据与报警.uidp) · [v0.8 illustrated walkthrough](tutorials/v0.8-guide.en.md#project-data-and-alarms)
 
+## Automation rules
+
+Open **Data and alarms → Automation rules → Add rule**. To start a fan when a temperature reaches 55, choose **Condition becomes true** and use **Build from threshold…** to select the temperature point and threshold. Add a **Write device data point** action, choose the fan coil and enter `1`. Add a **Condition recovers** rule with the same condition and a value of `0` to stop the fan. A sustained high reading sends one command. A gap in readings preserves the last known state.
+
+For a heartbeat, create a numeric project parameter named `hb` with an initial value of 0. Add a **Periodic** rule, choose **Set project parameter**, select `hb` and enter `(T["hb"] + 1) % 100`. Choose **All pages** to run throughout the session, or select a tab page to pause the timer whenever that page or an ancestor page is inactive. Rules can also run at project startup, on page entry or exit, and at shutdown. Actions run in table order. **Trigger button command** sends the selected button’s press command once, including from a background tab.
+
 ## Pages and widget appearance
 
 - **Pages.** Add a page container, then add, rename, or reorder its pages in Properties. **Page being edited** chooses the page shown in Design. **Runtime start page** chooses the first page in Preview and in the exported application. [Page example](../examples/tutorials/15-分页与控件风格.uidp)

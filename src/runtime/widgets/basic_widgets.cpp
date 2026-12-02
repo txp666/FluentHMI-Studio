@@ -180,6 +180,16 @@ CommandResult PushButtonWidget::pressCommand() const
     });
 }
 
+bool PushButtonWidget::triggerProgrammatically()
+{
+    if (!context())
+        return false;
+    auto command = pressCommand();
+    if (command.command && command.command->kind == EncodedCommand::Kind::Can)
+        command.command->can.cycleMs = 0;
+    return context()->send(command);
+}
+
 void PushButtonWidget::notifyPress()
 {
     if (context() && flag("notify"))

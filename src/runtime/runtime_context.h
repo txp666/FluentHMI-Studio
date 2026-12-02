@@ -18,6 +18,7 @@
 namespace fhmi {
 
 class AppDialog;
+class AutomationEngine;
 class HmiWidget;
 class ModbusPoller;
 class PeriodicSender;
@@ -48,6 +49,8 @@ class RuntimeContext : public QObject
     ModbusPoller *modbusPoller() const { return m_poller; }
 
     void registerWidget(const QString &id, HmiWidget *widget);
+    HmiWidget *registeredWidget(const QString &id) const;
+    AutomationEngine *automation() const { return m_automation; }
     QString widgetPreferencesGroup(const HmiWidget &widget) const;
     std::optional<CommandEncoder::InputValue> inputValue(const QString &id) const;
     std::optional<QJsonObject> pointWriteProperties(const QJsonObject &properties, QString *error) const;
@@ -73,7 +76,7 @@ class RuntimeContext : public QObject
     bool send(const CommandResult &result, QList<QByteArray> *sent = nullptr);
     void sendMomentaryRelease(const CommandResult &release);
     // Called at shutdown, before connection cards retire their sessions.
-    void drainMomentaryReleases();
+    void flushPendingWrites();
     // User actions enter here. Confirmation holds the command until the operator accepts.
     void requestSend(HmiWidget *sender, const CommandResult &result, bool confirm, bool showDetails,
                      const QString &mode, std::function<void()> onSent, int intervalMs, CommandReader readInputs);
@@ -121,8 +124,8 @@ class RuntimeContext : public QObject
     QJsonArray activeModbusCards() const;
     QStringList commandTargetLabels(const EncodedCommand &command, const CommandTargets &targets) const;
     bool sendResolved(const EncodedCommand &command, const CommandTargets &targets, QList<QByteArray> *sent = nullptr);
-    bool dispatch(const CommandResult &result, QList<QByteArray> *sent, bool momentaryRelease);
-    bool hasPendingReleases();
+    bool dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite);
+    bool hasPendingWrites();
 
     using ReplyChannel = QPair<Link *, QString>;
     struct ReplyWait
@@ -155,6 +158,8 @@ class RuntimeContext : public QObject
     void push(const BindingEntry &binding, const QVariant &raw, const DataSource &source = {});
     void applyWidgetSample(const BindingEntry &binding, const DataPointSample &sample);
 
+    AutomationEngine *m_automation = nullptr;
+    bool m_stoppingAutomation = false;
     ProjectData *m_data = nullptr;
     QTimer *m_alarmSound = nullptr;
     CommHub *m_hub = nullptr;
@@ -163,9 +168,9 @@ class RuntimeContext : public QObject
     QTimer *m_s7Timer = nullptr;
     QHash<const QObject *, QList<S7::Need>> m_s7Curves;
     ModbusPoller *m_poller = nullptr;
-    QTimer *m_releaseTimer = nullptr;
-    QList<SendTarget> m_releaseLinks;
-    QHash<QString, quint64> m_releaseS7Sessions;
+    QTimer *m_writeDrainTimer = nullptr;
+    QList<SendTarget> m_pendingLinks;
+    QHash<QString, quint64> m_pendingS7Sessions;
     QPointer<AppDialog> m_sendConfirmation;
     ReplyWaits m_replyWaits;
     QHash<QString, QPointer<HmiWidget>> m_widgets;
