@@ -536,9 +536,16 @@ class CanSignalDialog : public AppDialog
         m_table->setAlternatingRowColors(true);
         m_table->setColumnCount(6);
         m_table->setHorizontalHeaderLabels({tr("信号"), tr("定义来源"), tr("起始位"), tr("位长度"), tr("字节序"), tr("解析值")});
-        m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-        m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        m_table->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+        auto *header = m_table->horizontalHeader();
+        header->setMinimumSectionSize(52);
+        header->setSectionResizeMode(QHeaderView::Interactive);
+        header->setStretchLastSection(true);
+        header->resizeSection(0, 185);
+        header->resizeSection(1, 88);
+        header->resizeSection(2, 68);
+        header->resizeSection(3, 68);
+        header->resizeSection(4, 108);
+        enableHorizontalWheelScroll(m_table);
         signalSection->addWidget(m_table, 1);
         m_details = new FluentQt::CaptionLabel(widget());
         m_details->setObjectName(QStringLiteral("canSignalDetails"));
@@ -1167,7 +1174,11 @@ FluentQt::TableWidget *pairTable(AppDialog &dialog, const QStringList &columns)
     configureTablePanel(table);
     table->setColumnCount(columns.size());
     table->setHorizontalHeaderLabels(columns);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    table->horizontalHeader()->setMinimumSectionSize(64);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    table->horizontalHeader()->setStretchLastSection(true);
+    if (columns.size() > 1)
+        table->horizontalHeader()->resizeSection(0, 220);
     dialog.viewLayout()->addWidget(table, 1);
     return table;
 }

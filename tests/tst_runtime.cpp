@@ -9701,6 +9701,90 @@ class TestRuntime : public QObject
         QVERIFY(!prompt.contains(QStringLiteral("private-user")));
         QVERIFY(!prompt.contains(QStringLiteral("private-password")));
     }
+
+    void tablesWrapLongSignalsAndMessages()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString dbcPath = temp.filePath("bsd.dbc");
+        QFile dbc(dbcPath);
+        QVERIFY(dbc.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        dbc.write("VERSION \"\"\n"
+                  "BO_ 2568746740 BSD: 7 BMS\n"
+                  " SG_ BSD_EndSOC : 0|8@1+ (1,0) [0|100] \"%\" Charger\n"
+                  " SG_ BSD_MinCellV : 8|16@1+ (0.01,0) [0|24] \"V\" Charger\n"
+                  " SG_ BSD_MaxCellV : 24|16@1+ (0.01,0) [0|24] \"V\" Charger\n"
+                  " SG_ BSD_MinTemp : 40|8@1+ (1,-50) [-50|200] \"C\" Charger\n"
+                  " SG_ BSD_MaxTemp : 48|8@1+ (1,-50) [-50|200] \"C\" Charger\n");
+        dbc.close();
+
+        CanLink link;
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        QString error;
+        QVERIFY2(link.open(settings, dbcPath, {}, {}, &error), qPrintable(error));
+
+        RuntimeContext ctx;
+        ctx.setActive(true);
+        ctx.hub()->addLink(&link, QStringLiteral("can"));
+        std::unique_ptr<HmiWidget> mon(createHmiWidget(QStringLiteral("CanMonitor"), {{QStringLiteral("showSignals"), true}}));
+        mon->resize(980, 360);
+        mon->attach(&ctx);
+        mon->show();
+        auto *view = mon->findChild<QTableView *>(QStringLiteral("canMessages"));
+        QVERIFY(view);
+        const CanFrame bsd{2568746740U & 0x1FFFFFFFU, true, false, false, false, false,
+                           QByteArray::fromHex("32400168014B50"), 1700000001000LL};
+        emit ctx.hub()->canFrames(&link, {bsd}, false, link.dataSource());
+        QTRY_COMPARE(view->model()->rowCount(), 1);
+        const int baseHeight = view->verticalHeader()->defaultSectionSize();
+        // Narrowing Signals forces the 7-byte BSD row's signal text onto multiple lines and grows row 0's height.
+        view->horizontalHeader()->resizeSection(11, 180);
+        QTRY_VERIFY(view->rowHeight(0) > baseHeight);
+
+        QWidget host;
+        host.resize(1040, 680);
+        host.show();
+        openCanPacketPreview(bsd, link.signalSet(), link.dataSource(), &host);
+        auto *packet = host.findChild<AppDialog *>(QStringLiteral("canPacketPreview"));
+        QVERIFY(packet);
+        auto *sigTable = packet->findChild<QTableWidget *>();
+        QVERIFY(sigTable);
+        QCOMPARE(sigTable->horizontalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+        QVERIFY(sigTable->columnWidth(0) >= 175);
+        QVERIFY(sigTable->columnWidth(1) < sigTable->columnWidth(0));
+        packet->close();
+
+        Project proj;
+        proj.logic = {
+            {QStringLiteral("points"), QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Temp")}, {QStringLiteral("initialValue"), 65}}}},
+            {QStringLiteral("alarms"), QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("OverTemp")},
+                {QStringLiteral("condition"), QStringLiteral("T[\"Temp\"] >= 58")},
+                {QStringLiteral("level"), 3},
+                {QStringLiteral("ackRequired"), true},
+                {QStringLiteral("text"), QStringLiteral("3 号电池簇最高单体温度超过阈值，已自动联动启动高速排风并限制充电功率至 50 kW — 请核查液冷回路流量与出入口温差状态")}}}}};
+        proj.widgets = {
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("alarms")}, {QStringLiteral("type"), QStringLiteral("AlarmList")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 10}, {QStringLiteral("w"), 620}, {QStringLiteral("h"), 220}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("kv")}, {QStringLiteral("type"), QStringLiteral("DataTable")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 240}, {QStringLiteral("w"), 520}, {QStringLiteral("h"), 220}}}}};
+        RuntimeSurface surface;
+        surface.build(proj);
+        surface.show();
+        auto *alarmTable = surface.findChild<QTableWidget *>(QStringLiteral("alarmTable"));
+        QVERIFY(alarmTable && alarmTable->rowCount() == 1);
+        QTRY_VERIFY(alarmTable->rowHeight(0) > alarmTable->verticalHeader()->defaultSectionSize());
+        Message kvMsg;
+        kvMsg.insert(QStringLiteral("cabinet_01.bms_cluster_03.active_fault_flags"),
+                     QStringLiteral("WARN_DC_BUS_HIGH(0x1204), BMS_CELL_TEMP_DERATING(0x2108), FAN_INTERLOCK_ENGAGED(0x0401), AUTO_RECOVERY_ARMED"));
+        emit surface.context()->hub()->messageReceived(kvMsg, {});
+        auto *kvTable = surface.context()->registeredWidget(QStringLiteral("kv"))->findChild<QTableWidget *>();
+        QVERIFY(kvTable && kvTable->rowCount() == 1);
+        QTRY_VERIFY(kvTable->rowHeight(0) > kvTable->verticalHeader()->defaultSectionSize());
+        surface.clear();
+        mon->detach();
+    }
 };
 
 QTEST_MAIN(TestRuntime)

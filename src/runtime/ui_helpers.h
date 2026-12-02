@@ -7,6 +7,7 @@
 
 class QAbstractButton;
 class QAbstractScrollArea;
+class QTableView;
 class QWidget;
 
 namespace FluentQt {
@@ -37,6 +38,8 @@ QWidget *visibleWindow(QWidget *widget);
 void enableHorizontalWheelScroll(QAbstractScrollArea *area);
 
 // Shared appearance for single-selection tables in panels and dialogs.
+void installWrappingTableDelegate(QTableView *table);
+void enableTableWordWrap(QTableView *table, int minRowHeight = 36);
 void configureTablePanel(FluentQt::TableWidget *table, int rowHeight = 38);
 void setEditorTableCell(FluentQt::TableWidget *table, int row, int column, QWidget *editor, Qt::Alignment alignment = {});
 QWidget *editorTableCell(const FluentQt::TableWidget *table, int row, int column);

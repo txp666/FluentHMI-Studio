@@ -308,6 +308,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
     header->setSectionResizeMode(QHeaderView::Interactive);
     table->resizeColumnsToContents();
     header->setSectionResizeMode(4, QHeaderView::Stretch);
+    table->setColumnWidth(0, std::clamp(table->columnWidth(0), 130, 220));
     table->setColumnWidth(1, std::max(table->columnWidth(1), 110));
     table->setColumnWidth(3, std::max(table->columnWidth(3), 90));
     table->setColumnWidth(5, std::max(table->columnWidth(5), 110));

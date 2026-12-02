@@ -53,10 +53,11 @@ void openPeriodicTasks(PeriodicSender *sender, QWidget *window)
         {tr("任务"), tr("发送目标"), tr("间隔(ms)"), tr("状态"), tr("已提交"), tr("跳过")});
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     auto *header = table->horizontalHeader();
+    header->setMinimumSectionSize(56);
     header->setStretchLastSection(false);
     header->setSectionResizeMode(QHeaderView::Interactive);
-    header->setSectionResizeMode(0, QHeaderView::Stretch);
     header->setSectionResizeMode(1, QHeaderView::Stretch);
+    table->setColumnWidth(0, 190);
     table->setColumnWidth(2, 86);
     table->setColumnWidth(3, 108);
     table->setColumnWidth(4, 78);

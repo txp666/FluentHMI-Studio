@@ -13,17 +13,26 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QPointer>
+#include <QtCore/QScopedValueRollback>
+#include <QtCore/QTimer>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QImageReader>
+#include <QtGui/QPainter>
 #include <QtGui/QPixmap>
+#include <QtGui/QTextLayout>
+#include <QtGui/QTextOption>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QAbstractScrollArea>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QGraphicsProxyWidget>
 #include <QtWidgets/QGraphicsScene>
 #include <QtWidgets/QGraphicsView>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QTableView>
 
 #include <algorithm>
 #include <cmath>
@@ -151,6 +160,279 @@ void enableHorizontalWheelScroll(QAbstractScrollArea *area)
     }
 }
 
+namespace {
+
+int wrappedTextHeight(const QString &text, const QFont &font, int width, Qt::Alignment alignment)
+{
+    if (text.isEmpty() || width <= 1)
+        return 0;
+    QTextOption textOpt(alignment);
+    textOpt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    qreal total = 0.0;
+    const QFontMetricsF fm(font);
+    const auto paragraphs = text.split(QLatin1Char('\n'));
+    for (const QString &para : paragraphs) {
+        if (para.isEmpty()) {
+            total += fm.lineSpacing();
+            continue;
+        }
+        QTextLayout layout(para, font);
+        layout.setTextOption(textOpt);
+        layout.beginLayout();
+        while (true) {
+            QTextLine line = layout.createLine();
+            if (!line.isValid())
+                break;
+            line.setLineWidth(width);
+            line.setPosition(QPointF(0.0, total));
+            total += line.height();
+        }
+        layout.endLayout();
+    }
+    return int(std::ceil(total));
+}
+
+QRect itemTextRect(const QStyleOptionViewItem &itemOption)
+{
+    const QStyle *style = itemOption.widget ? itemOption.widget->style() : QApplication::style();
+    QRect rect = style->subElementRect(QStyle::SE_ItemViewItemText, &itemOption, itemOption.widget);
+    // Ensure comfortable horizontal breathing room even when style returns raw cell bounds.
+    const int minLeft = itemOption.rect.left() +
+                        ((itemOption.features & QStyleOptionViewItem::HasDecoration) ? 32 : 12);
+    if (rect.left() < minLeft)
+        rect.setLeft(minLeft);
+    if (rect.right() > itemOption.rect.right() - 10)
+        rect.setRight(itemOption.rect.right() - 10);
+    return rect;
+}
+
+class WrappingTableDelegate : public FluentQt::TableItemDelegate
+{
+  public:
+    explicit WrappingTableDelegate(QTableView *view) : FluentQt::TableItemDelegate(view)
+    {
+        connect(view, &QTableView::entered, this, [this, view](const QModelIndex &index) {
+            setHoverRow(index.row());
+            if (view->viewport())
+                view->viewport()->update();
+        });
+        connect(view, &QTableView::pressed, this, [this, view](const QModelIndex &index) {
+            if (view->selectionMode() != QAbstractItemView::NoSelection) {
+                setPressedRow(index.row());
+                if (view->viewport())
+                    view->viewport()->update();
+            }
+        });
+        class PointerStateWatcher : public QObject
+        {
+          public:
+            PointerStateWatcher(QTableView *v, WrappingTableDelegate *d) : QObject(v), m_delegate(d)
+            {
+                v->installEventFilter(this);
+                if (v->viewport())
+                    v->viewport()->installEventFilter(this);
+            }
+            bool eventFilter(QObject *, QEvent *event) override
+            {
+                if (event->type() == QEvent::Leave)
+                    m_delegate->setHoverRow(-1);
+                else if (event->type() == QEvent::MouseButtonRelease)
+                    m_delegate->setPressedRow(-1);
+                return false;
+            }
+          private:
+            WrappingTableDelegate *m_delegate;
+        };
+        new PointerStateWatcher(view, this);
+    }
+
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        FluentQt::TableItemDelegate::initStyleOption(option, index);
+        if (m_suppressBaseText)
+            option->text.clear();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QSize base = FluentQt::TableItemDelegate::sizeHint(option, index);
+        if (option.rect.width() <= 0)
+            return base;
+        QStyleOptionViewItem itemOption(option);
+        initStyleOption(&itemOption, index);
+        if (itemOption.text.isEmpty())
+            return base;
+        const QRect textRect = itemTextRect(itemOption);
+        const int h = wrappedTextHeight(itemOption.text, itemOption.font, std::max(16, textRect.width()),
+                                        itemOption.displayAlignment) + 14;
+        base.setHeight(std::max(base.height(), h));
+        return base;
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QStyleOptionViewItem itemOption(option);
+        itemOption.rect.adjust(0, 2, 0, -2);
+        initStyleOption(&itemOption, index);
+        if (itemOption.text.isEmpty()) {
+            FluentQt::TableItemDelegate::paint(painter, option, index);
+            return;
+        }
+        {
+            const QScopedValueRollback<bool> suppress(m_suppressBaseText, true);
+            FluentQt::TableItemDelegate::paint(painter, option, index);
+        }
+        const QRect textRect = itemTextRect(itemOption);
+        if (textRect.width() <= 4 || textRect.height() <= 4)
+            return;
+        const Qt::Alignment hAlign = itemOption.displayAlignment & Qt::AlignHorizontal_Mask;
+        QTextOption textOpt(hAlign ? hAlign : Qt::Alignment(Qt::AlignLeft));
+        textOpt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        const int neededH = wrappedTextHeight(itemOption.text, itemOption.font, textRect.width(), hAlign);
+        QRectF drawRect(textRect);
+        if (neededH < textRect.height()) {
+            const qreal dy = (textRect.height() - neededH) / 2.0;
+            drawRect.adjust(0.0, dy, 0.0, -dy);
+        } else {
+            drawRect.adjust(0.0, 2.0, 0.0, -2.0);
+        }
+        painter->save();
+        painter->setClipRect(option.rect);
+        painter->setFont(itemOption.font);
+        painter->setPen(itemOption.palette.color(QPalette::Text));
+        painter->drawText(drawRect, itemOption.text, textOpt);
+        painter->restore();
+    }
+
+  private:
+    mutable bool m_suppressBaseText = false;
+};
+
+class TableWordWrapWatcher : public QObject
+{
+  public:
+    TableWordWrapWatcher(QTableView *table, int minRowHeight)
+        : QObject(table), m_table(table), m_minRowHeight(minRowHeight)
+    {
+        m_timer.setSingleShot(true);
+        m_timer.setInterval(0);
+        connect(&m_timer, &QTimer::timeout, this, [this] { reflow(); });
+        table->installEventFilter(this);
+        if (table->viewport())
+            table->viewport()->installEventFilter(this);
+        if (auto *header = table->horizontalHeader())
+            connect(header, &QHeaderView::sectionResized, this, [this] { schedule(); });
+        hookModel(table->model());
+    }
+
+    void setMinRowHeight(int h) { m_minRowHeight = h; }
+
+    void hookModel(QAbstractItemModel *model)
+    {
+        if (m_model == model)
+            return;
+        if (m_model)
+            disconnect(m_model, nullptr, this, nullptr);
+        m_model = model;
+        if (!model)
+            return;
+        connect(model, &QAbstractItemModel::rowsInserted, this, [this] { schedule(); });
+        connect(model, &QAbstractItemModel::rowsRemoved, this, [this] { schedule(); });
+        connect(model, &QAbstractItemModel::dataChanged, this, [this] { schedule(); });
+        connect(model, &QAbstractItemModel::layoutChanged, this, [this] { schedule(); });
+        connect(model, &QAbstractItemModel::modelReset, this, [this] { schedule(); });
+    }
+
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::Show || event->type() == QEvent::Resize) {
+            if (m_table)
+                hookModel(m_table->model());
+            schedule();
+        }
+        return false;
+    }
+
+  private:
+    void schedule()
+    {
+        if (m_table && m_table->isVisible() && !m_timer.isActive())
+            m_timer.start();
+    }
+
+    void reflow()
+    {
+        if (!m_table || !m_table->isVisible() || !m_table->model())
+            return;
+        hookModel(m_table->model());
+        auto *vHeader = m_table->verticalHeader();
+        if (!vHeader)
+            return;
+        const int rows = m_table->model()->rowCount();
+        const int cols = m_table->model()->columnCount();
+        QStyleOptionViewItem opt;
+        opt.initFrom(m_table);
+        opt.widget = m_table;
+        opt.features |= QStyleOptionViewItem::WrapText;
+        opt.textElideMode = Qt::ElideNone;
+        for (int r = 0; r < rows; ++r) {
+            if (m_table->isRowHidden(r))
+                continue;
+            int h = m_minRowHeight;
+            for (int c = 0; c < cols; ++c) {
+                if (m_table->isColumnHidden(c))
+                    continue;
+                const int colW = m_table->columnWidth(c);
+                if (colW <= 0)
+                    continue;
+                const QModelIndex idx = m_table->model()->index(r, c);
+                if (QWidget *editor = m_table->indexWidget(idx))
+                    h = std::max(h, editor->sizeHint().height() + 4);
+                opt.rect = QRect(0, 0, colW, m_minRowHeight);
+                h = std::max(h, m_table->itemDelegateForIndex(idx)->sizeHint(opt, idx).height());
+            }
+            if (vHeader->sectionSize(r) != h)
+                vHeader->resizeSection(r, h);
+        }
+    }
+
+    QPointer<QTableView> m_table;
+    QPointer<QAbstractItemModel> m_model;
+    QTimer m_timer;
+    int m_minRowHeight = 36;
+};
+
+} // namespace
+
+void installWrappingTableDelegate(QTableView *table)
+{
+    if (!table || table->property("_fhmiWrapDelegateInstalled").toBool())
+        return;
+    table->setProperty("_fhmiWrapDelegateInstalled", true);
+    table->setWordWrap(true);
+    table->setTextElideMode(Qt::ElideNone);
+    table->setItemDelegate(new WrappingTableDelegate(table));
+}
+
+void enableTableWordWrap(QTableView *table, int minRowHeight)
+{
+    if (!table)
+        return;
+    installWrappingTableDelegate(table);
+    if (auto *vHeader = table->verticalHeader()) {
+        vHeader->setMinimumSectionSize(minRowHeight);
+        vHeader->setDefaultSectionSize(minRowHeight);
+        vHeader->setSectionResizeMode(QHeaderView::Fixed);
+    }
+    if (auto *existing = table->findChild<QObject *>(QStringLiteral("_fhmiWordWrapWatcher"),
+                                                     Qt::FindDirectChildrenOnly)) {
+        static_cast<TableWordWrapWatcher *>(existing)->setMinRowHeight(minRowHeight);
+    } else {
+        auto *watcher = new TableWordWrapWatcher(table, minRowHeight);
+        watcher->setObjectName(QStringLiteral("_fhmiWordWrapWatcher"));
+    }
+}
+
 void configureTablePanel(FluentQt::TableWidget *table, int rowHeight)
 {
     table->setBorderVisible(true);
@@ -160,7 +442,7 @@ void configureTablePanel(FluentQt::TableWidget *table, int rowHeight)
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(rowHeight);
+    enableTableWordWrap(table, rowHeight);
     table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 }
 

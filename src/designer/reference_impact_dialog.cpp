@@ -1,6 +1,7 @@
 #include "designer/reference_impact_dialog.h"
 
 #include "runtime/app_dialog.h"
+#include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -45,12 +46,12 @@ bool confirmReferences(QWidget *parent, const QString &title, const QString &mes
     table->setObjectName(objectName + QStringLiteral("References"));
     table->setColumnCount(3);
     table->setHorizontalHeaderLabels({tr("类别"), tr("字段或引用"), tr("变更或用途")});
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(34);
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    configureTablePanel(table, 34);
+    table->horizontalHeader()->setMinimumSectionSize(64);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->horizontalHeader()->resizeSection(0, 120);
+    table->horizontalHeader()->resizeSection(1, 240);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setRowCount(rows.size());
     for (qsizetype row = 0; row < rows.size(); ++row) {

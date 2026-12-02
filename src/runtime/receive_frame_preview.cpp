@@ -298,9 +298,18 @@ ReceivePreview::ReceivePreview(bool binary, QWidget *parent) : QWidget(parent), 
     m_table->setObjectName(binary ? QStringLiteral("receiveFrameFields") : QStringLiteral("receiveTextFields"));
     m_table->setColumnCount(headers.size());
     m_table->setHorizontalHeaderLabels(headers);
-    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    if (binary)
-        m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    auto *header = m_table->horizontalHeader();
+    header->setMinimumSectionSize(52);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setStretchLastSection(true);
+    if (binary) {
+        header->resizeSection(0, 150);
+        header->resizeSection(1, 86);
+        header->resizeSection(2, 88);
+        header->resizeSection(3, 148);
+    } else {
+        header->resizeSection(0, 240);
+    }
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setMinimumHeight(116);
     layout->addWidget(m_table, 1);
@@ -783,18 +792,20 @@ AppDialog *packetDialog(const QString &title, const QString &sample, const DataS
 {
     auto *dialog = new AppDialog(title, parent);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setPreferredSize(QSize(840, 510));
+    dialog->setPreferredSize(QSize(960, 560));
     dialog->hideCancelButton();
     dialog->yesButton()->setText(tr("关闭"));
     auto *origin = new FluentQt::CaptionLabel(source.endpoint.isEmpty() ? source.connectionId
         : source.connectionId + QStringLiteral(" · ") + source.endpoint, dialog);
     origin->setWordWrap(true);
     dialog->viewLayout()->addWidget(origin);
-    auto *raw = new FluentQt::LineEdit(dialog);
+    auto *raw = new FluentQt::PlainTextEdit(dialog);
     raw->setReadOnly(true);
     raw->setAccessibleName(tr("样例报文"));
     raw->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    raw->setText(sample);
+    raw->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    raw->setPlainText(sample);
+    raw->setFixedHeight(sample.size() > 76 ? 64 : 40);
     dialog->viewLayout()->addWidget(raw);
     return dialog;
 }
@@ -802,10 +813,14 @@ AppDialog *packetDialog(const QString &title, const QString &sample, const DataS
 FluentQt::TableWidget *packetTable(const QStringList &columns, QWidget *parent)
 {
     auto *table = new FluentQt::TableWidget(parent);
-    configureTablePanel(table, 29);
+    configureTablePanel(table, 30);
     table->setColumnCount(columns.size());
     table->setHorizontalHeaderLabels(columns);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    auto *header = table->horizontalHeader();
+    header->setMinimumSectionSize(52);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setStretchLastSection(true);
+    enableHorizontalWheelScroll(table);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     return table;
 }
@@ -814,8 +829,11 @@ void packetRow(FluentQt::TableWidget *table, const QStringList &cells)
 {
     const int row = table->rowCount();
     table->insertRow(row);
-    for (int column = 0; column < cells.size(); ++column)
-        table->setItem(row, column, new QTableWidgetItem(cells.at(column)));
+    for (int column = 0; column < cells.size(); ++column) {
+        auto *item = new QTableWidgetItem(cells.at(column));
+        item->setToolTip(cells.at(column));
+        table->setItem(row, column, item);
+    }
 }
 
 void addPacketSaveAction(AppDialog *dialog, QTableWidget *table, SaveReceivedBinding action)
@@ -864,7 +882,7 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
     const auto fields = target ? target->signalDefs : QList<const CanSignalDef *>{};
     for (const auto *signal : fields) {
         const QVariant value = decoded.value(signal->name);
-        const auto text = value.isValid() ? value.toString() + (signal->unit.isEmpty() ? QString()
+        const auto text = value.isValid() ? displayString(value) + (signal->unit.isEmpty() ? QString()
                                                           : u' ' + signal->unit) : QStringLiteral("—");
         packetRow(table, {signal->name, QString::number(signal->start), QString::number(signal->length), text});
         if (save && value.isValid() && !source.connectionId.isEmpty()) {
@@ -880,11 +898,15 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
     }
     auto *content = new QHBoxLayout;
     if (hasPayload)
-        content->addWidget(bits, 1);
+        content->addWidget(bits, 2);
     else
         bits->hide();
     if (!fields.isEmpty()) {
-        content->addWidget(table, 1);
+        table->resizeColumnsToContents();
+        table->setColumnWidth(0, std::clamp(table->columnWidth(0) + 16, 175, 270));
+        table->setColumnWidth(1, std::max(table->columnWidth(1), 68));
+        table->setColumnWidth(2, std::max(table->columnWidth(2), 68));
+        content->addWidget(table, 3);
         table->setAccessibleName(tr("信号列表"));
     } else {
         table->hide();
@@ -1028,6 +1050,9 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
         add(ascii ? QStringLiteral("LRC") : QStringLiteral("CRC16"), end, bytes.size() - end,
             tr("校验通过"), FrameByteKind::Checksum);
     diagram->setFrame(bytes, spans, {});
+    table->resizeColumnsToContents();
+    table->setColumnWidth(0, std::clamp(table->columnWidth(0) + 16, 150, 240));
+    table->setColumnWidth(1, std::clamp(table->columnWidth(1) + 16, 110, 220));
     QObject::connect(table, &QTableWidget::currentCellChanged, diagram, [diagram](int row) {
         diagram->selectPart(QString::number(row));
     });
