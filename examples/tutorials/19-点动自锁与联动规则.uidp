@@ -1,0 +1,814 @@
+{
+  "appName": "19 点动自锁与联动规则",
+  "canvas": {
+    "gridSize": 10,
+    "height": 760,
+    "width": 1180
+  },
+  "logic": {
+    "id": "demo19-automation-logic",
+    "soundEnabled": false,
+    "points": [
+      {
+        "name": "腔体温度",
+        "unit": "°C",
+        "binding": {
+          "expression": "value * 0.1",
+          "mbArea": "保持寄存器",
+          "mbDataType": "int16",
+          "mbRegIndex": 0,
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "冷却流量",
+        "unit": "L/min",
+        "binding": {
+          "mbArea": "保持寄存器",
+          "mbDataType": "uint16",
+          "mbRegIndex": 2,
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "点动电机",
+        "binding": {
+          "mbArea": "线圈",
+          "mbRegIndex": 0,
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "自动联锁",
+        "binding": {
+          "mbArea": "线圈",
+          "mbRegIndex": 1,
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "维护旁路",
+        "binding": {
+          "mbArea": "线圈",
+          "mbRegIndex": 2,
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "排风风机",
+        "binding": {
+          "mbArea": "线圈",
+          "mbRegIndex": 3,
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "累计产量",
+        "unit": "件",
+        "binding": {
+          "mbArea": "保持寄存器",
+          "mbDataType": "uint64",
+          "mbRegIndex": 4,
+          "mbRegOrder": "大端(AB CD)",
+          "parseMode": "Modbus",
+          "sourceCardId": "sim"
+        }
+      },
+      {
+        "name": "超温阈值",
+        "initialValue": 55,
+        "unit": "°C"
+      },
+      {
+        "name": "联锁次数",
+        "initialValue": 0
+      },
+      {
+        "name": "页面心跳",
+        "initialValue": 0
+      },
+      {
+        "name": "页面状态",
+        "initialValue": 0
+      },
+      {
+        "name": "单位热负荷",
+        "unit": "°C/L",
+        "expression": "round(T[\"腔体温度\"] / T[\"冷却流量\"], 2) if T[\"冷却流量\"] > 0 else 0"
+      }
+    ],
+    "alarms": [
+      {
+        "ackRequired": true,
+        "condition": "T[\"腔体温度\"] >= T[\"超温阈值\"]",
+        "id": "超温排风报警",
+        "level": 2,
+        "text": "腔体温度达到 55 °C，自动排风联锁条件已满足"
+      }
+    ],
+    "rules": [
+      {
+        "id": "rule_startup_init",
+        "name": "启动复位计数",
+        "enabled": true,
+        "trigger": "startup",
+        "condition": "",
+        "tabWidgetId": "",
+        "tabIndex": 0,
+        "intervalMs": 1000,
+        "actions": [
+          {
+            "kind": "setParameter",
+            "target": "联锁次数",
+            "expression": "0"
+          },
+          {
+            "kind": "setParameter",
+            "target": "页面心跳",
+            "expression": "0"
+          }
+        ]
+      },
+      {
+        "id": "rule_overtemp_rising",
+        "name": "超温自动开排风",
+        "enabled": true,
+        "trigger": "conditionRising",
+        "condition": "T[\"自动联锁\"] and not T[\"维护旁路\"] and T[\"腔体温度\"] >= T[\"超温阈值\"]",
+        "tabWidgetId": "",
+        "tabIndex": 0,
+        "intervalMs": 1000,
+        "actions": [
+          {
+            "kind": "writePoint",
+            "target": "排风风机",
+            "expression": "1"
+          },
+          {
+            "kind": "setParameter",
+            "target": "联锁次数",
+            "expression": "T[\"联锁次数\"] + 1"
+          },
+          {
+            "kind": "triggerButton",
+            "target": "btnInterlockToast"
+          }
+        ]
+      },
+      {
+        "id": "rule_overtemp_falling",
+        "name": "降温自动停排风",
+        "enabled": true,
+        "trigger": "conditionFalling",
+        "condition": "T[\"自动联锁\"] and not T[\"维护旁路\"] and T[\"腔体温度\"] >= T[\"超温阈值\"]",
+        "tabWidgetId": "",
+        "tabIndex": 0,
+        "intervalMs": 1000,
+        "actions": [
+          {
+            "kind": "writePoint",
+            "target": "排风风机",
+            "expression": "0"
+          }
+        ]
+      },
+      {
+        "id": "rule_diag_enter",
+        "name": "进入循环诊断页",
+        "enabled": true,
+        "trigger": "pageEnter",
+        "condition": "",
+        "tabWidgetId": "mainTabs",
+        "tabIndex": 1,
+        "intervalMs": 1000,
+        "actions": [
+          {
+            "kind": "setParameter",
+            "target": "页面状态",
+            "expression": "1"
+          }
+        ]
+      },
+      {
+        "id": "rule_diag_leave",
+        "name": "离开循环诊断页",
+        "enabled": true,
+        "trigger": "pageLeave",
+        "condition": "",
+        "tabWidgetId": "mainTabs",
+        "tabIndex": 1,
+        "intervalMs": 1000,
+        "actions": [
+          {
+            "kind": "setParameter",
+            "target": "页面状态",
+            "expression": "0"
+          }
+        ]
+      },
+      {
+        "id": "rule_diag_periodic",
+        "name": "诊断页定时心跳",
+        "enabled": true,
+        "trigger": "periodic",
+        "condition": "",
+        "tabWidgetId": "mainTabs",
+        "tabIndex": 1,
+        "intervalMs": 500,
+        "actions": [
+          {
+            "kind": "setParameter",
+            "target": "页面心跳",
+            "expression": "(T[\"页面心跳\"] + 1) % 1000"
+          },
+          {
+            "kind": "writePoint",
+            "target": "累计产量",
+            "expression": "T[\"累计产量\"] + 1"
+          }
+        ]
+      },
+      {
+        "id": "rule_shutdown_safe",
+        "name": "停机安全复位",
+        "enabled": true,
+        "trigger": "shutdown",
+        "condition": "",
+        "tabWidgetId": "",
+        "tabIndex": 0,
+        "intervalMs": 1000,
+        "actions": [
+          {
+            "kind": "writePoint",
+            "target": "点动电机",
+            "expression": "0"
+          },
+          {
+            "kind": "writePoint",
+            "target": "排风风机",
+            "expression": "0"
+          }
+        ]
+      }
+    ]
+  },
+  "serial": {
+    "baudRate": 115200,
+    "dataBits": 8,
+    "parity": "None",
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    },
+    "stopBits": 1
+  },
+  "version": "1.4",
+  "widgets": [
+    {
+      "id": "lessonTitle",
+      "type": "Label",
+      "geometry": {
+        "x": 20,
+        "y": 14,
+        "w": 1140,
+        "h": 34
+      },
+      "properties": {
+        "bold": true,
+        "fontSize": 21,
+        "text": "19 点动自锁与联动规则（按住点动 · 原生自锁 · 条件与页签规则）"
+      }
+    },
+    {
+      "id": "lessonGuide",
+      "type": "Label",
+      "geometry": {
+        "x": 20,
+        "y": 50,
+        "w": 1140,
+        "h": 24
+      },
+      "properties": {
+        "fontSize": 12,
+        "text": "无需外设：点「运行预览」，按住「点动输送」松开即停；点「升温至 62 °C」观察单次排风联锁；切到第 2 页观察页面局部循环。"
+      }
+    },
+    {
+      "id": "mainTabs",
+      "type": "TabWidget",
+      "geometry": {
+        "x": 20,
+        "y": 84,
+        "w": 1140,
+        "h": 656
+      },
+      "properties": {
+        "currentTab": 0,
+        "navigationStyle": "分段导航",
+        "tabNames": "点动自锁与温控联锁\n页面生命周期与循环"
+      },
+      "children": [
+        {
+          "id": "grpControl",
+          "type": "CardContainer",
+          "geometry": {
+            "x": 16,
+            "y": 56,
+            "w": 380,
+            "h": 580
+          },
+          "properties": {
+            "title": "手动点动与自锁模式"
+          },
+          "children": [
+            {
+              "id": "btnJog",
+              "type": "PushButton",
+              "geometry": {
+                "x": 20,
+                "y": 40,
+                "w": 340,
+                "h": 44
+              },
+              "properties": {
+                "buttonStyle": "强调",
+                "commandMode": "Modbus",
+                "mbFunc": "05 写单线圈",
+                "mbValue": "1",
+                "mbWritePoint": "点动电机",
+                "releaseCommand": "0",
+                "text": "按住点动 · 输送电机正转",
+                "triggerMode": "按住点动"
+              }
+            },
+            {
+              "id": "motorJog",
+              "type": "Motor",
+              "geometry": {
+                "x": 20,
+                "y": 96,
+                "w": 340,
+                "h": 140
+              },
+              "properties": {
+                "title": "输送电机（松开即停）"
+              },
+              "binding": {
+                "key": "点动电机",
+                "parseMode": "工程数据点",
+                "expression": "1200 if value else 0"
+              }
+            },
+            {
+              "id": "swAuto",
+              "type": "ToggleSwitch",
+              "geometry": {
+                "x": 20,
+                "y": 254,
+                "w": 340,
+                "h": 42
+              },
+              "properties": {
+                "checked": true,
+                "checkedLabel": "自动排风联锁：已投入",
+                "commandMode": "Modbus",
+                "label": "自动排风联锁：已停用",
+                "mbWritePoint": "自动联锁",
+                "switchStyle": "自锁按钮"
+              },
+              "binding": {
+                "key": "自动联锁",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "swBypass",
+              "type": "ToggleSwitch",
+              "geometry": {
+                "x": 20,
+                "y": 310,
+                "w": 340,
+                "h": 42
+              },
+              "properties": {
+                "checked": false,
+                "checkedLabel": "维护旁路：已锁定屏蔽",
+                "commandMode": "Modbus",
+                "label": "维护旁路：正常联锁",
+                "mbWritePoint": "维护旁路",
+                "switchStyle": "胶囊自锁"
+              },
+              "binding": {
+                "key": "维护旁路",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "lblSimTemp",
+              "type": "Label",
+              "geometry": {
+                "x": 20,
+                "y": 374,
+                "w": 340,
+                "h": 24
+              },
+              "properties": {
+                "bold": true,
+                "fontSize": 12,
+                "text": "模拟腔体温度（0–100 °C，≥ 55 °C 触发联锁）"
+              }
+            },
+            {
+              "id": "sliderTemp",
+              "type": "Slider",
+              "geometry": {
+                "x": 20,
+                "y": 404,
+                "w": 340,
+                "h": 34
+              },
+              "properties": {
+                "commandMode": "Modbus",
+                "commandTargetId": "sim",
+                "maximum": 1000,
+                "mbAddress": 0,
+                "mbDataType": "int16",
+                "mbFunc": "06 写单寄存器",
+                "mbSlave": 1,
+                "minimum": 0,
+                "sendOnRelease": false,
+                "value": 260
+              },
+              "binding": {
+                "mbArea": "保持寄存器",
+                "mbDataType": "int16",
+                "mbRegIndex": 0,
+                "parseMode": "Modbus",
+                "sourceCardId": "sim"
+              }
+            },
+            {
+              "id": "btnHotPreset",
+              "type": "PushButton",
+              "geometry": {
+                "x": 20,
+                "y": 454,
+                "w": 164,
+                "h": 38
+              },
+              "properties": {
+                "commandMode": "Modbus",
+                "commandTargetId": "sim",
+                "mbAddress": 0,
+                "mbDataType": "int16",
+                "mbFunc": "06 写单寄存器",
+                "mbSlave": 1,
+                "mbValue": "620",
+                "text": "按下升温至 62 °C",
+                "triggerMode": "按下即发"
+              }
+            },
+            {
+              "id": "btnCoolPreset",
+              "type": "PushButton",
+              "geometry": {
+                "x": 196,
+                "y": 454,
+                "w": 164,
+                "h": 38
+              },
+              "properties": {
+                "buttonStyle": "描边",
+                "commandMode": "Modbus",
+                "commandTargetId": "sim",
+                "mbAddress": 0,
+                "mbDataType": "int16",
+                "mbFunc": "06 写单寄存器",
+                "mbSlave": 1,
+                "mbValue": "260",
+                "text": "按下回落至 26 °C",
+                "triggerMode": "按下即发"
+              }
+            },
+            {
+              "id": "hintControl",
+              "type": "Label",
+              "geometry": {
+                "x": 20,
+                "y": 506,
+                "w": 340,
+                "h": 28
+              },
+              "properties": {
+                "fontSize": 11,
+                "text": "持续高温仅触发 1 次排风；低于 55 °C 自动停机。"
+              }
+            }
+          ]
+        },
+        {
+          "id": "grpTelemetry",
+          "type": "CardContainer",
+          "geometry": {
+            "x": 412,
+            "y": 56,
+            "w": 712,
+            "h": 356
+          },
+          "properties": {
+            "title": "腔体状态与边沿联动反馈"
+          },
+          "children": [
+            {
+              "id": "gaugeTemp",
+              "type": "GaugeMeter",
+              "geometry": {
+                "x": 20,
+                "y": 40,
+                "w": 200,
+                "h": 200
+              },
+              "properties": {
+                "colorRanges": [
+                  {
+                    "color": "#008040"
+                  },
+                  {
+                    "color": "#E0A000",
+                    "min": 45
+                  },
+                  {
+                    "color": "#D13438",
+                    "min": 55
+                  }
+                ],
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "title": "腔体温度",
+                "unit": "°C",
+                "value": 26.0
+              },
+              "binding": {
+                "key": "腔体温度",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "motorFan",
+              "type": "Motor",
+              "geometry": {
+                "x": 248,
+                "y": 40,
+                "w": 212,
+                "h": 140
+              },
+              "properties": {
+                "title": "排风风机（规则联动）"
+              },
+              "binding": {
+                "key": "排风风机",
+                "parseMode": "工程数据点",
+                "expression": "1800 if value else 0"
+              }
+            },
+            {
+              "id": "dispInterlocks",
+              "type": "NumericDisplay",
+              "geometry": {
+                "x": 476,
+                "y": 40,
+                "w": 216,
+                "h": 140
+              },
+              "properties": {
+                "decimals": "0",
+                "title": "超温联锁次数",
+                "unit": "次",
+                "value": "0"
+              },
+              "binding": {
+                "key": "联锁次数",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "dispHeatRatio",
+              "type": "NumericDisplay",
+              "geometry": {
+                "x": 20,
+                "y": 252,
+                "w": 328,
+                "h": 88
+              },
+              "properties": {
+                "decimals": "2",
+                "title": "单位热负荷（条件表达式防除零）",
+                "unit": "°C/L",
+                "value": "0.22"
+              },
+              "binding": {
+                "key": "单位热负荷",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "dispYield",
+              "type": "NumericDisplay",
+              "geometry": {
+                "x": 364,
+                "y": 252,
+                "w": 328,
+                "h": 88
+              },
+              "properties": {
+                "decimals": "0",
+                "title": "64 位累计产量 (uint64)",
+                "unit": "件",
+                "value": "74176"
+              },
+              "binding": {
+                "key": "累计产量",
+                "parseMode": "工程数据点"
+              }
+            }
+          ]
+        },
+        {
+          "id": "alarmPanel",
+          "type": "AlarmList",
+          "geometry": {
+            "x": 412,
+            "y": 424,
+            "w": 712,
+            "h": 212
+          },
+          "properties": {
+            "title": "腔体报警与确认记录"
+          }
+        },
+        {
+          "id": "grpLifecycle",
+          "type": "CardContainer",
+          "tabIndex": 1,
+          "geometry": {
+            "x": 16,
+            "y": 56,
+            "w": 1108,
+            "h": 340
+          },
+          "properties": {
+            "title": "页签进出事件与页面作用域定时循环"
+          },
+          "children": [
+            {
+              "id": "lblPageIntro",
+              "type": "Label",
+              "geometry": {
+                "x": 20,
+                "y": 38,
+                "w": 1068,
+                "h": 28
+              },
+              "properties": {
+                "fontSize": 12,
+                "text": "切换到本页时触发「进入循环诊断页」，500 ms 页面定时器开始递增心跳与 64 位产量；切回第 1 页时立即触发「离开页签」并暂停定时器。"
+              }
+            },
+            {
+              "id": "dispPageState",
+              "type": "NumericDisplay",
+              "geometry": {
+                "x": 20,
+                "y": 82,
+                "w": 320,
+                "h": 120
+              },
+              "properties": {
+                "displayFormat": "枚举",
+                "displayStyle": "状态徽标",
+                "textList": "0=不在本页|#808080\n1=诊断页运行中|#008040",
+                "title": "页签状态 (pageEnter / pageLeave)",
+                "value": "0"
+              },
+              "binding": {
+                "key": "页面状态",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "dispHeartbeat",
+              "type": "NumericDisplay",
+              "geometry": {
+                "x": 364,
+                "y": 82,
+                "w": 320,
+                "h": 120
+              },
+              "properties": {
+                "decimals": "0",
+                "title": "本页定时心跳 (500 ms)",
+                "unit": "次",
+                "value": "0"
+              },
+              "binding": {
+                "key": "页面心跳",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "dispYieldPage2",
+              "type": "NumericDisplay",
+              "geometry": {
+                "x": 708,
+                "y": 82,
+                "w": 320,
+                "h": 120
+              },
+              "properties": {
+                "decimals": "0",
+                "title": "同步递增的 64 位产量",
+                "unit": "件",
+                "value": "74176"
+              },
+              "binding": {
+                "key": "累计产量",
+                "parseMode": "工程数据点"
+              }
+            },
+            {
+              "id": "btnInterlockToast",
+              "type": "PushButton",
+              "geometry": {
+                "x": 20,
+                "y": 228,
+                "w": 320,
+                "h": 40
+              },
+              "properties": {
+                "notify": true,
+                "notifyContent": "腔体温度越过 55 °C，联动规则已自动开启排风风机",
+                "notifyDuration": 2500,
+                "notifyTitle": "排风联锁已触发",
+                "notifyType": "警示",
+                "text": "发送超温通知（供第 1 页规则跨页触发）"
+              }
+            },
+            {
+              "id": "btnZeroFlow",
+              "type": "PushButton",
+              "geometry": {
+                "x": 364,
+                "y": 228,
+                "w": 320,
+                "h": 40
+              },
+              "properties": {
+                "buttonStyle": "描边",
+                "commandMode": "Modbus",
+                "mbFunc": "06 写单寄存器",
+                "mbValue": "0",
+                "mbWritePoint": "冷却流量",
+                "releaseCommand": "120",
+                "text": "按住模拟断流 (流量=0，松开恢复 120)",
+                "triggerMode": "按住点动"
+              }
+            }
+          ]
+        },
+        {
+          "id": "sim",
+          "type": "TcpConfigCard",
+          "tabIndex": 1,
+          "geometry": {
+            "x": 16,
+            "y": 412,
+            "w": 1108,
+            "h": 220
+          },
+          "properties": {
+            "defaultHost": "127.0.0.1",
+            "defaultMode": "服务端",
+            "defaultParser": "modbus_tcp",
+            "defaultPort": 39190,
+            "modbusRole": "从站",
+            "modbusSlave": 1,
+            "slaveCoCount": 4,
+            "slaveCoStart": 0,
+            "slaveDiCount": 0,
+            "slaveHrCount": 8,
+            "slaveHrStart": 0,
+            "slaveInit": "co0=0\nco1=1\nco2=0\nco3=0\nhr0=260\nhr1=550\nhr2=120\nhr4=0\nhr5=0\nhr6=1\nhr7=8640",
+            "slaveIrCount": 0,
+            "title": "内置模拟 Modbus 从站（进程内寄存器表，无需点击连接即可离线演练）"
+          }
+        }
+      ]
+    }
+  ]
+}
