@@ -46,8 +46,9 @@ struct AlarmState
     QString id, text;
     int level = 2;
     bool active = false, known = false, acknowledged = true, silenced = false, ackRequired = true;
-    QDateTime raisedAt, clearedAt;
+    QDateTime raisedAt, clearedAt, unknownAt;
     bool outstanding() const { return active || !acknowledged; }
+    QDateTime displayTime() const { return outstanding() && raisedAt.isValid() ? raisedAt : unknownAt; }
 };
 // One per project runtime: protocol-independent values, derived values and alarm transitions.
 class ProjectData : public QObject

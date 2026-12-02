@@ -3,6 +3,7 @@
 #include "runtime/field_help.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/display_widgets.h"
+#include <FluentQtWidgets/Config.h>
 #include <FluentQtWidgets/Dialogs/Dialog.h>
 #include <FluentQtWidgets/Layout/FlowLayout.h>
 #include <FluentQtWidgets/Theme.h>
@@ -218,8 +219,15 @@ AlarmListWidget::AlarmListWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->verticalHeader()->hide();
     m_table->verticalHeader()->setDefaultSectionSize(36);
-    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    auto *header = m_table->horizontalHeader();
+    header->setMinimumSectionSize(48);
+    header->setStretchLastSection(true);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    connect(header, &QHeaderView::sectionResized, this, [this](int column, int, int) {
+        if (!m_updatingColumns && column >= 0 && column < int(m_userResizedColumns.size()))
+            m_userResizedColumns[size_t(column)] = true;
+    });
+    initColumnWidths();
     m_filterTimer = new QTimer(this);
     m_filterTimer->setInterval(60000);
     connect(m_filterTimer, &QTimer::timeout, this, [this] { refresh(); });
@@ -462,6 +470,38 @@ QJsonArray AlarmListWidget::historyRecords(bool filtered) const
     return matches;
 }
 
+void AlarmListWidget::initColumnWidths()
+{
+    QHeaderView *header = m_table->horizontalHeader();
+    QFont itemFont;
+    itemFont.setFamilies(FluentQt::FluentConfig::instance()->fontFamilies());
+    itemFont.setPixelSize(13);
+    const QFontMetrics item(itemFont);
+    const QFontMetrics own = m_table->fontMetrics();
+    const QFontMetrics head(header->font());
+    const auto advance = [&](const QString &text) {
+        return std::max(item.horizontalAdvance(text), own.horizontalAdvance(text));
+    };
+    const int cellPad = 36;
+    const int headPad = 30;
+    const auto fit = [&](int column, int contentWidth) {
+        const QString title = m_table->horizontalHeaderItem(column) ? m_table->horizontalHeaderItem(column)->text() : QString();
+        const int titleWidth = std::max(head.horizontalAdvance(title), item.horizontalAdvance(title));
+        return std::max(contentWidth + cellPad, titleWidth + headPad);
+    };
+    const int widths[] = {
+        fit(0, advance(QStringLiteral("2026-12-30 23:59:59.999"))),
+        fit(1, advance(tr("3 级"))),
+        fit(2, advance(QStringLiteral("bms_alarm_00"))),
+        fit(3, advance(tr("活动") + tr(" · 未确认"))),
+        fit(4, advance(tr("报警文字"))),
+    };
+    m_updatingColumns = true;
+    for (int col = 0; col < int(std::size(widths)); ++col)
+        header->resizeSection(col, widths[col]);
+    m_updatingColumns = false;
+}
+
 void AlarmListWidget::refresh()
 {
     QTableWidgetItem *selection = m_table->item(m_table->currentRow(), 2);
@@ -470,15 +510,28 @@ void AlarmListWidget::refresh()
     const QSignalBlocker tableSignals(m_table);
     m_table->setRowCount(0);
     int selectedRow = -1;
+    QFont itemFont;
+    itemFont.setFamilies(FluentQt::FluentConfig::instance()->fontFamilies());
+    itemFont.setPixelSize(13);
+    const QFontMetrics itemMetrics(itemFont);
+    const QFontMetrics ownMetrics = m_table->fontMetrics();
+    int widestName = 0, widestState = 0;
     if (context()) {
         const auto add = [&](const QDateTime &time, int level, const QString &id, const QString &state,
                              const QString &text, const QString &key) {
             const int row = m_table->rowCount();
             m_table->insertRow(row);
-            const QStringList values{time.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")),
-                                     tr("%1 级").arg(level), id, state, text};
-            for (int i = 0; i < values.size(); ++i)
-                m_table->setItem(row, i, new QTableWidgetItem(values[i]));
+            const QString timeText = time.isValid()
+                ? time.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
+                : QStringLiteral("—");
+            const QStringList values{timeText, tr("%1 级").arg(level), id, state, text};
+            for (int i = 0; i < values.size(); ++i) {
+                auto *cell = new QTableWidgetItem(values[i]);
+                cell->setToolTip(values[i]);
+                m_table->setItem(row, i, cell);
+            }
+            widestName = std::max({widestName, itemMetrics.horizontalAdvance(id), ownMetrics.horizontalAdvance(id)});
+            widestState = std::max({widestState, itemMetrics.horizontalAdvance(state), ownMetrics.horizontalAdvance(state)});
             m_table->item(row, 2)->setData(Qt::UserRole, id);
             m_table->item(row, 2)->setData(Qt::UserRole + 1, key);
             const QColor color = severityColor(level);
@@ -489,14 +542,15 @@ void AlarmListWidget::refresh()
         if (m_mode->currentIndex() == 0) {
             const auto [start, end] = filterTimeBounds();
             for (const auto &s : context()->projectData()->alarms()) {
-                if ((!s.outstanding() && s.known) || !matchesFilter(s.id, s.text, s.level, s.raisedAt, start, end, &s))
+                const QDateTime displayTime = s.displayTime();
+                if ((!s.outstanding() && s.known) || !matchesFilter(s.id, s.text, s.level, displayTime, start, end, &s))
                     continue;
                 QString state = !s.known ? tr("数据未知") : s.active ? tr("活动") : tr("已恢复");
                 if (s.outstanding())
                     state += s.acknowledged ? tr(" · 已确认") : tr(" · 未确认");
                 if (s.silenced)
                     state += tr(" · 已消音");
-                add(s.raisedAt, s.level, s.id, state, s.text, QStringLiteral("current:") + s.id);
+                add(displayTime, s.level, s.id, state, s.text, QStringLiteral("current:") + s.id);
             }
         } else {
             const auto records = historyRecords(true);
@@ -513,6 +567,14 @@ void AlarmListWidget::refresh()
                     entryId.isEmpty() ? QString::fromUtf8(QJsonDocument(h).toJson(QJsonDocument::Compact)) : entryId);
             }
         }
+    }
+    if (m_table->rowCount() > 0) {
+        m_updatingColumns = true;
+        if (!m_userResizedColumns[2])
+            m_table->setColumnWidth(2, std::max(m_table->columnWidth(2), std::min(280, widestName + 36)));
+        if (!m_userResizedColumns[3])
+            m_table->setColumnWidth(3, std::max(m_table->columnWidth(3), std::min(260, widestState + 36)));
+        m_updatingColumns = false;
     }
     m_table->clearSelection();
     m_table->setCurrentCell(-1, -1);

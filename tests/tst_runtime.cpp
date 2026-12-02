@@ -4603,6 +4603,89 @@ class TestRuntime : public QObject
         surface.context()->hub()->removeLink(&link);
     }
 
+    void alarmListShowsUnknownTimestampAndAllowsInteractiveColumnResize()
+    {
+        Project project;
+        project.logic = {
+            {"points", QJsonArray{QJsonObject{{"name", "bms"}, {"binding", QJsonObject{{"key", "bms"}}}}}},
+            {"alarms", QJsonArray{QJsonObject{{"id", "bms_alm"}, {"condition", "T['bms'] > 0"},
+                                              {"level", 2}, {"text", "bms状态异常"}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{"id", "alarms"}, {"type", "AlarmList"},
+                        {"geometry", QJsonObject{{"x", 10}, {"y", 10}, {"w", 800}, {"h", 320}}}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        QApplication::processEvents();
+
+        auto *list = surface.widgets().first();
+        auto *table = list->findChild<QTableWidget *>("alarmTable");
+        QVERIFY(table);
+        auto *header = table->horizontalHeader();
+        QVERIFY(header && header->stretchLastSection());
+        for (int col = 0; col < table->columnCount(); ++col)
+            QCOMPARE(header->sectionResizeMode(col), QHeaderView::Interactive);
+
+        // 1. Initial unknown state displays a full valid timestamp and fits without truncation
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("bms_alm"));
+        QCOMPARE(table->item(0, 3)->text(), QStringLiteral("数据未知"));
+        const QString initialTimeText = table->item(0, 0)->text();
+        const QDateTime initialParsed =
+            QDateTime::fromString(initialTimeText, QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+        QVERIFY2(initialParsed.isValid(), qPrintable(initialTimeText));
+        QVERIFY(table->columnWidth(0) > table->fontMetrics().horizontalAdvance(initialTimeText));
+
+        // 2. Real mouse dragging on header dividers resizes columns and survives subsequent refreshes
+        const int w0Before = table->columnWidth(0);
+        const QPoint divider01(header->sectionPosition(1) - 1, header->height() / 2);
+        QTest::mousePress(header->viewport(), Qt::LeftButton, Qt::NoModifier, divider01);
+        QTest::mouseMove(header->viewport(), divider01 + QPoint(55, 0));
+        QTest::mouseRelease(header->viewport(), Qt::LeftButton, Qt::NoModifier, divider01 + QPoint(55, 0));
+        QCOMPARE(table->columnWidth(0), w0Before + 55);
+
+        const int w2Before = table->columnWidth(2);
+        const QPoint divider23(header->sectionPosition(3) - 1, header->height() / 2);
+        QTest::mousePress(header->viewport(), Qt::LeftButton, Qt::NoModifier, divider23);
+        QTest::mouseMove(header->viewport(), divider23 + QPoint(40, 0));
+        QTest::mouseRelease(header->viewport(), Qt::LeftButton, Qt::NoModifier, divider23 + QPoint(40, 0));
+        QCOMPARE(table->columnWidth(2), w2Before + 40);
+
+        // 3. State transitions preserve raisedAt while outstanding, and record fresh unknownAt when cleared & disconnected
+        FakeLink link;
+        surface.context()->hub()->addLink(&link, "bms_link");
+        link.inject("bms=0\n");
+        QCOMPARE(table->rowCount(), 0);
+        link.inject("bms=1\n");
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 3)->text(), QStringLiteral("活动 · 未确认"));
+        const QString raisedTimeText = table->item(0, 0)->text();
+        QVERIFY(QDateTime::fromString(raisedTimeText, QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).isValid());
+        QCOMPARE(table->columnWidth(0), w0Before + 55);
+        QCOMPARE(table->columnWidth(2), w2Before + 40);
+
+        link.setConnected(false);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 3)->text(), QStringLiteral("数据未知 · 未确认"));
+        QCOMPARE(table->item(0, 0)->text(), raisedTimeText);
+
+        link.setConnected(true);
+        link.inject("bms=0\n");
+        surface.context()->projectData()->acknowledge("bms_alm");
+        QCOMPARE(table->rowCount(), 0);
+
+        QTest::qWait(5);
+        link.setConnected(false);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 3)->text(), QStringLiteral("数据未知"));
+        const QString disconnectedTimeText = table->item(0, 0)->text();
+        QVERIFY(QDateTime::fromString(disconnectedTimeText, QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")).isValid());
+        QVERIFY(disconnectedTimeText != raisedTimeText);
+        QCOMPARE(table->columnWidth(0), w0Before + 55);
+        QCOMPARE(table->columnWidth(2), w2Before + 40);
+        surface.context()->hub()->removeLink(&link);
+    }
+
     void dateTimeInputSharesKeyboardAndPickerValues()
     {
         DateTimeInput input;

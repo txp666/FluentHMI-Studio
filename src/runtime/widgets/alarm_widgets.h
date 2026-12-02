@@ -3,6 +3,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QJsonArray>
 #include <QtCore/QPointer>
+#include <array>
+#include <array>
 class QLabel;
 class QResizeEvent;
 class QTableWidget;
@@ -45,6 +47,7 @@ class AlarmListWidget : public HmiWidget
     void resizeEvent(QResizeEvent *event) override;
 
   private:
+    void initColumnWidths();
     void refresh();
     void exportHistory(bool filtered);
     QJsonArray historyRecords(bool filtered) const;
@@ -80,5 +83,7 @@ class AlarmListWidget : public HmiWidget
     DateTimeInput *m_to;
     FluentQt::BodyLabel *m_timeProblem;
     QTimer *m_filterTimer;
+    std::array<bool, 5> m_userResizedColumns{};
+    bool m_updatingColumns = false;
 };
 } // namespace fhmi
