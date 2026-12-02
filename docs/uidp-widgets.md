@@ -66,8 +66,8 @@
 - `mbAddress`（寄存器地址，整数）默认 `0`，范围 0–65535
 - `mbBit`（位号，整数）默认 `-1`，范围 -1–15
 - `mbBitAction`（位操作，选项）默认 `"置位"`，可选 `"置位"` `"复位"` `"取反"`
-- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
-- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"`
+- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
+- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"` `"大端字节交换(BA DC)"` `"小端字节交换(DC BA)"`
 - `mbValue`（Modbus 参数，文本）默认 `"1"`
 - `notify`（按下通知，true/false）默认 `false`
 - `notifyTitle`（通知标题，文本）默认 `"提示"`
@@ -101,8 +101,8 @@
 - `dataType`（数据类型，选项）默认 `"HEX字符串"`，可选 `""` `"uint8"` `"int8"` `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
 - `mbFunc`（功能码，选项）默认 `"06 写单寄存器"`，可选 `"03 读保持寄存器"` `"04 读输入寄存器"` `"05 写单线圈"` `"06 写单寄存器"` `"16 写多个寄存器"`
 - `mbAddress`（寄存器地址，整数）默认 `0`，范围 0–65535
-- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
-- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"`
+- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
+- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"` `"大端字节交换(BA DC)"` `"小端字节交换(DC BA)"`
 
 #### `ComboBox` 下拉框
 
@@ -118,8 +118,8 @@
 - `dataType`（数据类型，选项）默认 `"HEX字符串"`，可选 `""` `"uint8"` `"int8"` `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
 - `mbFunc`（功能码，选项）默认 `"06 写单寄存器"`，可选 `"03 读保持寄存器"` `"04 读输入寄存器"` `"05 写单线圈"` `"06 写单寄存器"` `"16 写多个寄存器"`
 - `mbAddress`（寄存器地址，整数）默认 `0`，范围 0–65535
-- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
-- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"`
+- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
+- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"` `"大端字节交换(BA DC)"` `"小端字节交换(DC BA)"`
 
 #### `ToggleSwitch` 开关
 
@@ -159,8 +159,8 @@
 - `dataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint8"` `"int8"` `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
 - `mbFunc`（功能码，选项）默认 `"06 写单寄存器"`，可选 `"05 写单线圈"` `"06 写单寄存器"` `"16 写多个寄存器"`
 - `mbAddress`（寄存器地址，整数）默认 `0`，范围 0–65535
-- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
-- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"`
+- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
+- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"` `"大端字节交换(BA DC)"` `"小端字节交换(DC BA)"`
 
 #### `SpinBox` 数值框
 
@@ -179,8 +179,8 @@
 - `dataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint8"` `"int8"` `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
 - `mbFunc`（功能码，选项）默认 `"06 写单寄存器"`，可选 `"05 写单线圈"` `"06 写单寄存器"` `"16 写多个寄存器"`
 - `mbAddress`（寄存器地址，整数）默认 `0`，范围 0–65535
-- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
-- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"`
+- `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
+- `mbRegOrder`（寄存器序，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"` `"大端字节交换(BA DC)"` `"小端字节交换(DC BA)"`
 
 ### 布局容器
 
@@ -337,8 +337,8 @@
 - `curveMbArea`（寄存器区，选项）默认 `"保持寄存器"`，可选 `"保持寄存器"` `"输入寄存器"` `"线圈"` `"离散输入"`
 - `curveRegIndex`（寄存器地址，整数）默认 `0`，范围 0–65535
 - `curveMbBit`（位号，整数）默认 `-1`，范围 -1–15
-- `curveMbDataType`（数据类型(MB)，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
-- `curveMbRegOrder`（寄存器序(MB)，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"`
+- `curveMbDataType`（数据类型(MB)，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
+- `curveMbRegOrder`（寄存器序(MB)，选项）默认 `"大端(AB CD)"`，可选 `"大端(AB CD)"` `"小端(CD AB)"` `"大端字节交换(BA DC)"` `"小端字节交换(DC BA)"`
 - `curveMbFcFilter`（功能码过滤，整数）默认 `-1`，范围 -1–255
 - `curveMbSlaveFilter`（从站过滤，整数）默认 `-1`，范围 -1–255
 - `curveMbPeriod`（采集周期(ms)，整数）默认 `0`，范围 0–60000

@@ -11,6 +11,9 @@
 #include <QtCore/QJsonObject>
 #include <QtTest/QtTest>
 
+#include <cmath>
+#include <limits>
+
 using namespace fhmi;
 
 Q_DECLARE_METATYPE(fhmi::ModbusBlock)
@@ -60,7 +63,7 @@ class FakeLink : public Link
     bool m_connected = true;
 };
 
-QByteArray rtu(const char *hex)
+QByteArray rtu(const QByteArray &hex)
 {
     const QByteArray body = QByteArray::fromHex(hex);
     return body + modbusCrc(body);
@@ -245,6 +248,63 @@ class TestModbus : public QObject
         QCOMPARE(bitNeed->count, 1);
         QVERIFY(!need({{"parseMode", "Modbus"}, {"mbArea", "响应内序号"}, {"mbRegIndex", 2}}));
         QVERIFY(!need({{"parseMode", "键值匹配"}, {"key", "t"}}));
+    }
+
+    void wideBindingsPlanFourRegisters()
+    {
+        BindingEntry binding;
+        binding.parseMode = ParseMode::Modbus;
+        binding.mbSlaveFilter = 7;
+        binding.mbRegIndex = 65532;
+        for (const auto *type : {"uint64", "int64", "float64"}) {
+            binding.mbDataType = QString::fromLatin1(type);
+            const auto need = modbusNeed(binding);
+            QVERIFY(need);
+            QCOMPARE(need->count, 4);
+            QCOMPARE(planBlocks({*need}, 500), (QList<ModbusBlock>{{7, 3, 65532, 4, 500}}));
+        }
+        binding.mbBit = 11;
+        QCOMPARE(modbusNeed(binding)->count, 1);
+        binding.mbArea = QStringLiteral("线圈");
+        binding.mbBit = -1;
+        QCOMPARE(modbusNeed(binding)->count, 1);
+    }
+
+    void slaveRoundTrips64BitRegisters()
+    {
+        constexpr double maximum = std::numeric_limits<double>::max();
+        const struct
+        {
+            QString type, order;
+            double localValue;
+            QByteArray localWords;
+            QString commandValue;
+            QByteArray commandWords;
+        } cases[] = {
+            {"uint64", "小端字节交换(DC BA)", maximum, "ffffffffffffffff", "9223372036854775809", "0100000000000080"},
+            {"uint64", "大端(AB CD)", -1.0, "0000000000000000", "18446744073709551615", "ffffffffffffffff"},
+            {"uint64", "大端(AB CD)", std::nextafter(0x1p64, 0.0), "fffffffffffff800", "1", "0000000000000001"},
+            {"int64", "大端字节交换(BA DC)", -maximum, "0080000000000000", "9223372036854775807", "ff7fffffffffffff"},
+            {"int64", "小端(CD AB)", maximum, "ffffffffffff7fff", "-9223372036854775808", "0000000000008000"},
+            {"int64", "大端(AB CD)", std::nextafter(0x1p63, 0.0), "7ffffffffffffc00", "-1", "ffffffffffffffff"},
+            {"float64", "大端字节交换(BA DC)", -3.141592653589793, "09c0fb214454182d",
+                "1.7976931348623157e+308", "ef7fffffffffffff"},
+        };
+        const auto hr = QStringLiteral("hr");
+        ModbusSlave slave({1}, ModbusSlaveStore({{hr, {65532, 4}}}, {}));
+        const auto read = [&] { return slave.request(ModbusFraming::Rtu, rtu("0103fffc0004")).reply; };
+        for (const auto &test : cases) {
+            QVERIFY(slave.writeValue(hr, 65532, test.localValue, test.type, test.order));
+            QCOMPARE(read(), rtu(QByteArray("010308") + test.localWords));
+            QVERIFY(!slave.writeValue(hr, 65533, test.localValue, test.type, test.order));
+            QCOMPARE(read(), rtu(QByteArray("010308") + test.localWords));
+            const auto write = CommandEncoder::modbusRequest(1, 0x10, 65532, test.commandValue, test.type, test.order);
+            QVERIFY(write);
+            const auto ack = slave.request(ModbusFraming::Rtu, CommandEncoder::rtuFrame(*write));
+            QCOMPARE(ack.reply, rtu("0110fffc0004"));
+            QCOMPARE(read(), rtu(QByteArray("010308") + test.commandWords));
+        }
+        QVERIFY(!slave.writeValue(hr, 65532, std::numeric_limits<double>::infinity(), "float64", "大端(AB CD)"));
     }
 
     // The two Modbus tutorials set no polling settings on their link cards: their bindings and chart curves

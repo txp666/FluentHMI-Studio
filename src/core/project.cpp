@@ -80,8 +80,14 @@ bool validateCardParser(const QJsonObject &item, const Project &project, QString
     return true;
 }
 
-// A Modbus binding names a register table (no more 响应内序号) and a collection period; so does a chart's
-// Modbus curve, by its table. Other parse modes ignore these keys.
+QJsonArray modbusRegisterInputs(const QJsonObject &props)
+{
+    if (CommandEncoder::inputListMode(props) != CommandEncoder::InputListMode::Registers)
+        return {};
+    const auto rows = props.value(QStringLiteral("commandInputs"));
+    return rows.isUndefined() ? props.value(QStringLiteral("mbWriteInputs")).toArray() : rows.toArray();
+}
+
 bool validateModbus(const QJsonObject &item, QString *error)
 {
     const QString id = item.value(QStringLiteral("id")).toString();
@@ -97,6 +103,18 @@ bool validateModbus(const QJsonObject &item, QString *error)
         return !bit.isUndefined() && !bit.isNull() &&
                (!isStrictInt(bit) || bit.toDouble() < minimum || bit.toDouble() > 15);
     };
+    static const QStringList types = CommandEncoder::dataTypes();
+    static const QStringList orders = CommandEncoder::registerOrders();
+    const auto validTypeAndOrder = [&](const QJsonObject &fields, const QString &prefix = QString()) {
+        const auto validChoice = [&](const QString &key, const QStringList &options) {
+            const auto value = fields.value(key);
+            return value.isUndefined() || value.isNull() || options.contains(value.toString()) ||
+                   fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 %2 只能是 %3")
+                                   .arg(id, key, options.join(QCoreApplication::translate("fhmi", "、"))));
+        };
+        return validChoice(prefix + QStringLiteral("mbDataType"), types) &&
+               validChoice(prefix + QStringLiteral("mbRegOrder"), orders);
+    };
     const QString onlyAreas = areas.join(QCoreApplication::translate("fhmi", "、"));
     const QJsonObject binding = item.value(QStringLiteral("binding")).toObject();
     if (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Modbus) {
@@ -106,6 +124,8 @@ bool validateModbus(const QJsonObject &item, QString *error)
             return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbPeriod 必须是 0–60000 的整数").arg(id));
         if (badBit(binding.value(QStringLiteral("mbBit")), CommandEncoder::WholeRegister))
             return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbBit 必须是 -1–15 的整数").arg(id));
+        if (!validTypeAndOrder(binding))
+            return false;
     }
     const QString type = item.value(QStringLiteral("type")).toString();
     const QJsonObject props = item.value(QStringLiteral("properties")).toObject();
@@ -123,6 +143,15 @@ bool validateModbus(const QJsonObject &item, QString *error)
             return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbBitAction 只能是 %2")
                                    .arg(id, actions.join(QCoreApplication::translate("fhmi", "、"))));
         }
+        if (!validTypeAndOrder(props))
+            return false;
+        const auto rows = modbusRegisterInputs(props);
+        for (qsizetype i = 0; i < rows.size(); ++i) {
+            const auto dataType = rows.at(i).toObject().value(QStringLiteral("dataType"));
+            if (!dataType.isUndefined() && !dataType.isNull() && !types.contains(dataType.toString()))
+                return fail(error, QCoreApplication::translate("fhmi", "第 %1 行的数据类型不适用于 FC16，请选择寄存器数据类型")
+                                       .arg(i + 1));
+        }
     }
     if (usesChartSeries(type, props)) {
         const int count = chartCurveCount(type, props);
@@ -139,6 +168,8 @@ bool validateModbus(const QJsonObject &item, QString *error)
                 return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbPeriod 必须是 0–60000 的整数").arg(id));
             if (badBit(props.value(prefix + QStringLiteral("mbBit")), CommandEncoder::WholeRegister))
                 return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbBit 必须是 -1–15 的整数").arg(id));
+            if (!validTypeAndOrder(props, prefix))
+                return false;
         }
     }
     return true;
@@ -270,6 +301,23 @@ bool hasCanPrefix(const QJsonObject &binding)
     return !binding.value(QStringLiteral("canPrefix")).toString().trimmed().isEmpty();
 }
 
+bool isV14ModbusTypeOrOrder(QStringView type, QStringView order)
+{
+    return CommandEncoder::registerCount(type) == 4 ||
+           order == QStringLiteral("大端字节交换(BA DC)") || order == QStringLiteral("小端字节交换(DC BA)"); // i18n: value
+}
+
+bool usesV14ModbusFields(const QJsonObject &fields)
+{
+    return isV14ModbusTypeOrOrder(fields.value(QStringLiteral("mbDataType")).toString(),
+                                  fields.value(QStringLiteral("mbRegOrder")).toString());
+}
+
+bool usesV14ModbusBinding(const QJsonObject &binding)
+{
+    return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Modbus && usesV14ModbusFields(binding);
+}
+
 bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
 {
     QSet<QString> canCards;
@@ -285,7 +333,7 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
     };
     for (const auto &point : logic.value(QStringLiteral("points")).toArray())
         if (const auto binding = point.toObject().value(QStringLiteral("binding")).toObject();
-            hasCanPrefix(binding) || usesCanEndpoint(binding))
+            hasCanPrefix(binding) || usesCanEndpoint(binding) || usesV14ModbusBinding(binding))
             return true;
     return !visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
@@ -298,6 +346,7 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
                     !binding.value(QStringLiteral("canValueType")).toString().isEmpty()));
         };
         const QString transport = props.value(QStringLiteral("canTransport")).toString();
+        const auto binding = widget.value(QStringLiteral("binding")).toObject();
         if ((type == u"CanConfigCard" && ((!transport.isEmpty() && transport != CanTransportMode::Off) ||
                                         !props.value(QStringLiteral("canChannels")).toArray().isEmpty())) ||
             (!props.value(QStringLiteral("sourceEndpoint")).toString().isEmpty() &&
@@ -305,11 +354,21 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
             (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty() &&
              (props.value(QStringLiteral("commandMode")).toString() == u"CAN" ||
               canCards.contains(props.value(QStringLiteral("commandTargetId")).toString()))) ||
-            usesExtendedCanBits(widget.value(QStringLiteral("binding")).toObject()))
+            usesExtendedCanBits(binding) || usesV14ModbusBinding(binding))
             return false;
+        if (props.value(QStringLiteral("commandMode")).toString() == u"Modbus") {
+            if (usesV14ModbusFields(props))
+                return false;
+            const auto order = props.value(QStringLiteral("mbRegOrder")).toString();
+            for (const auto &row : modbusRegisterInputs(props)) {
+                if (isV14ModbusTypeOrOrder(row.toObject().value(QStringLiteral("dataType")).toString(), order))
+                    return false;
+            }
+        }
         const int limit = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
         for (int i = 0; i < limit; ++i) {
-            if (usesExtendedCanBits(chartCurveBinding(props, i)))
+            const auto curve = chartCurveBinding(props, i);
+            if (usesExtendedCanBits(curve) || usesV14ModbusBinding(curve))
                 return false;
         }
         return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&

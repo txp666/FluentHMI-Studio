@@ -181,6 +181,7 @@ std::optional<ModbusValueRange> modbusValueRange(QStringView dataType);
 // Types a written value takes ("uint16" ... "float32") and their register orders.
 QStringList dataTypes();
 QStringList registerOrders();
+int registerCount(QStringView dataType);
 bool usesRegisterOrder(QStringView dataType);
 
 // The bit of a holding register an FC 06 write changes (mbBit): 0–15, or -1 for the whole register.
@@ -190,10 +191,11 @@ int modbusBit(const QJsonObject &props);
 QStringList bitActions();
 ModbusBitAction bitAction(const QString &option);
 
-// The registers holding `value` as `dataType`: one for 16-bit types, two for 32-bit ones,
-// the two swapped for 小端(CD AB).
+// Pack one, two or four registers according to the data type and register order.
 std::optional<QList<quint16>> modbusRegisters(const QString &value, const QString &dataType,
                                               const QString &regOrder, QString *error = nullptr);
+// Recover the bits of one, two or four registers read in the selected order.
+std::optional<quint64> modbusRegisterBits(QList<quint16> registers, QStringView regOrder);
 
 // Header + command + tail, all hex text.
 std::optional<QByteArray> hexFrame(const QString &command, const QString &header, const QString &tail);

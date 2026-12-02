@@ -319,7 +319,7 @@ Value fromVariant(const QVariant &value)
         break;
     case QMetaType::ULongLong:
         if (value.toULongLong() > quint64(std::numeric_limits<qint64>::max())) {
-            return {};
+            return floatValue(double(value.toULongLong()));
         }
         bound = intValue(qint64(value.toULongLong()));
         break;

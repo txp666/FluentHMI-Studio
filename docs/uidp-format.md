@@ -10,7 +10,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 | 1.1 | 经典 S7 |
 | 1.2 | 显式收发路由、早期 CAN 自动保存配置 |
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
-| 1.4 | 多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel) |
+| 1.4 | 多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站) |
 
 应用版本与文件格式各自管理。相同的 UIDP 版本可以包含多个应用版本陆续新增的可选字段。旧的 Studio、Python 版与网页编辑器按各自实现支持这些字段。
 

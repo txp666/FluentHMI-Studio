@@ -7,9 +7,33 @@
 namespace fhmi {
 QString valueTextKey(const QVariant &value)
 {
+    if (value.typeId() == QMetaType::LongLong)
+        return QString::number(value.toLongLong());
+    if (value.typeId() == QMetaType::ULongLong)
+        return QString::number(value.toULongLong());
     bool ok = false;
+    if (value.typeId() == QMetaType::QString) {
+        const QString text = value.toString().trimmed();
+        const qlonglong integer = text.toLongLong(&ok);
+        if (ok)
+            return QString::number(integer);
+        if (!text.startsWith(u'-')) {
+            const qulonglong unsignedInteger = text.toULongLong(&ok);
+            if (ok)
+                return QString::number(unsignedInteger);
+        }
+    }
     const double number = value.toDouble(&ok);
-    return ok && std::isfinite(number) ? QString::number(number, 'g', 17) : QString();
+    if (!ok || !std::isfinite(number))
+        return {};
+    // Keep decimal and scientific notation compatible with exact integer keys.
+    if (std::trunc(number) == number) {
+        if (number >= -0x1p63 && number < 0x1p63)
+            return QString::number(qlonglong(number));
+        if (number >= 0x1p63 && number < 0x1p64)
+            return QString::number(qulonglong(number));
+    }
+    return QString::number(number, 'g', 17);
 }
 QList<EnumEntry> orderedEnumEntries(const QString &text, QString *error)
 {
