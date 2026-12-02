@@ -263,6 +263,7 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
     for (const auto &name : dataPointOrder(logic))
         if (const auto formula = formulas.constFind(name); formula != formulas.cend())
             m_derived.append({name, condition(formula.value())});
+    const QDateTime configuredAt = QDateTime::currentDateTimeUtc();
     for (const auto &a : logic.value(QStringLiteral("alarms")).toArray()) {
         const auto alarm = a.toObject();
         AlarmState state;
@@ -272,6 +273,7 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
             state.text = state.id;
         state.level = alarm.value(QStringLiteral("level")).toInt(2);
         state.ackRequired = alarm.value(QStringLiteral("ackRequired")).toBool(true);
+        state.unknownAt = configuredAt;
         m_states.append(state);
         m_alarmConditions.append(condition(alarm.value(QStringLiteral("condition")).toString()));
     }
@@ -493,19 +495,28 @@ void ProjectData::evaluate()
         changes.insert(name, m_values.value(name));
     emit valuesChanged(changes);
     bool changed = false;
+    const auto now = QDateTime::currentDateTimeUtc();
     for (qsizetype i = 0; i < m_states.size(); ++i) {
         const auto &condition = m_alarmConditions.at(i);
         if (!initial && !condition.inputs.intersects(touched))
             continue;
         auto &state = m_states[i];
         const auto value = bindingBoolean(calculate(condition.expression));
-        changed |= state.known != value.has_value();
+        const bool wasKnown = state.known;
         state.known = value.has_value();
-        if (!value || *value == state.active)
+        if (!state.known) {
+            if (initial || wasKnown || !state.unknownAt.isValid()) {
+                state.unknownAt = now;
+                changed = true;
+            }
+            continue;
+        }
+        changed |= !wasKnown;
+        state.unknownAt = {};
+        if (*value == state.active)
             continue;
         state.active = *value;
         changed = true;
-        const auto now = QDateTime::currentDateTimeUtc();
         if (*value) {
             state.acknowledged = !state.ackRequired;
             state.silenced = false;
