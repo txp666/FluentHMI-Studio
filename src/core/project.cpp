@@ -328,6 +328,8 @@ bool usesV14ModbusBinding(const QJsonObject &binding)
 
 bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
 {
+    if (!logic.value(QStringLiteral("rules")).toArray().isEmpty())
+        return true;
     QSet<QString> canCards;
     visitWidgets(widgets, [&](const QJsonObject &widget) {
         if (widget.value(QStringLiteral("type")).toString() == u"CanConfigCard")
@@ -894,6 +896,45 @@ QString modbusRouteDescription(const QJsonObject &card, const Project &project)
     return QStringLiteral("Modbus RTU");
 }
 
+QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
+                                    const QString &projectParser)
+{
+    const auto find = [&](const QString &id, QStringView type) {
+        QJsonObject found;
+        visitWidgets(widgets, [&](const QJsonObject &widget) {
+            if (widget.value(QStringLiteral("id")).toString() == id && widget.value(QStringLiteral("type")).toString() == type)
+                found = widget;
+            return found.isEmpty();
+        });
+        return found;
+    };
+    const auto trigger = rule.value(QStringLiteral("trigger")).toString();
+    const auto tabId = rule.value(QStringLiteral("tabWidgetId")).toString();
+    if (AutomationTrigger::isPage(trigger) || (trigger == AutomationTrigger::Periodic && !tabId.isEmpty())) {
+        const auto tab = find(tabId, u"TabWidget");
+        if (tab.isEmpty())
+            return QCoreApplication::translate("fhmi", "找不到页签控件 %1").arg(tabId);
+        const auto names = tabNames(tab.value(QStringLiteral("properties")).toObject().value(QStringLiteral("tabNames")).toString());
+        const int index = rule.value(QStringLiteral("tabIndex")).toInt(-1);
+        if (index < 0 || index >= names.size())
+            return QCoreApplication::translate("fhmi", "控件 %1 的页签序号超出范围").arg(tabId);
+    }
+    for (const auto &entry : rule.value(QStringLiteral("actions")).toArray()) {
+        const auto action = entry.toObject();
+        const auto kind = action.value(QStringLiteral("kind")).toString();
+        const auto target = action.value(QStringLiteral("target")).toString();
+        if (kind == AutomationActionKind::TriggerButton && find(target, u"PushButton").isEmpty())
+            return QCoreApplication::translate("fhmi", "找不到按钮控件 %1").arg(target);
+        if (kind == AutomationActionKind::WritePoint) {
+            const auto props = automationWriteProperties(findDataPoint(logic, target));
+            QString error;
+            if (!resolvePointWrite(props, logic, widgets, projectParser, &error, u"PushButton", ModbusParserChoice::OnConnect))
+                return error;
+        }
+    }
+    return {};
+}
+
 Project::Project()
 {
     serial = QJsonObject{
@@ -1136,6 +1177,13 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     const auto names = dataPointNames(logic.toObject());
     const QSet<QString> pointNames(names.cbegin(), names.cend());
     if (!allowExternalReferences) {
+        for (const auto &entry : logic.toObject().value(QStringLiteral("rules")).toArray()) {
+            const auto rule = entry.toObject();
+            const auto problem = automationRuleWidgetProblem(rule, logic.toObject(), widgets, parser);
+            if (!problem.isEmpty())
+                return fail(error, QCoreApplication::translate("fhmi", "联动规则 %1 · %2")
+                                       .arg(rule.value(QStringLiteral("name")).toString(), problem));
+        }
         // Only text inputs could use a legacy @data: widget ID.
         QSet<QString> inputWidgets;
         visitWidgets(widgets, [&](const QJsonObject &widget) {

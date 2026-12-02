@@ -1,9 +1,5 @@
-// Regenerates the parts of the .uidp guide that come from the widget registry: the widget reference in
-// docs/uidp-widgets.md and the widget list that ends docs/uidp-format.md. Run it after changing a widget's
-// properties; tst_docs fails until both are current.
-//
-//   uidp_reference docs   rewrite both documents in place
-//   uidp_reference        print the reference
+// Regenerate the widget and automation reference tables from their registries.
+// Usage: uidp_reference docs
 #include "core/widget_reference.h"
 
 #include <QtCore/QFile>
@@ -12,7 +8,7 @@
 namespace {
 
 // Replaces what follows the marker line in `path` with `generated`; false when that fails.
-bool update(const QString &path, const QString &generated)
+bool update(const QString &path, const QString &generated, const QString &marker = fhmi::GeneratedMarker)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -21,9 +17,9 @@ bool update(const QString &path, const QString &generated)
     }
     const QString document = QString::fromUtf8(file.readAll()).replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     file.close();
-    const QString updated = fhmi::withGenerated(document, generated);
+    const QString updated = fhmi::withGenerated(document, generated, marker);
     if (updated.isEmpty()) {
-        QTextStream(stderr) << path << " has no line\n" << fhmi::GeneratedMarker << '\n';
+        QTextStream(stderr) << path << " has no line\n" << marker << '\n';
         return false;
     }
     if (updated == document) {
@@ -50,5 +46,6 @@ int main(int argc, char *argv[])
     const QString docs = QString::fromLocal8Bit(argv[1]);
     bool ok = update(docs + QStringLiteral("/uidp-format.md"), fhmi::widgetIndex());
     ok = update(docs + QStringLiteral("/uidp-widgets.md"), fhmi::widgetReference()) && ok;
+    ok = update(docs + QStringLiteral("/uidp/alarms.md"), fhmi::automationRuleReference(), fhmi::AutomationMarker) && ok;
     return ok ? 0 : 1;
 }

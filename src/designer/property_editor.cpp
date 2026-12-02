@@ -2497,21 +2497,50 @@ void PropertyEditor::addPageRows(QFormLayout *form)
     });
     auto *remove = button(QStringLiteral("removeTabPage"), FluentQt::FluentIcon::Remove, tr("删除当前页面"));
     remove->setEnabled(names.size() > 1);
-    connect(remove, &QToolButton::clicked, this, [this, current, finish]() {
-        if (m_item && m_item->removePage(current))
+    const auto remapScopes = [this, current, count = names.size()](int destination) {
+        if (!m_project || !m_project->logic.contains(QStringLiteral("rules")))
+            return;
+        QList<int> order;
+        for (int i = 0; i < count; ++i)
+            order.append(i);
+        if (destination < 0)
+            order.removeAt(current);
+        else
+            order.move(current, destination);
+        auto rules = m_project->logic.value(QStringLiteral("rules")).toArray();
+        for (auto entry : rules) {
+            auto rule = entry.toObject();
+            const auto trigger = rule.value(QStringLiteral("trigger")).toString();
+            if ((!AutomationTrigger::isPage(trigger) && trigger != AutomationTrigger::Periodic) ||
+                rule.value(QStringLiteral("tabWidgetId")).toString() != m_item->widgetId())
+                continue;
+            // A removed page must be reselected before this rule can run on a different page.
+            rule.insert(QStringLiteral("tabIndex"), int(order.indexOf(rule.value(QStringLiteral("tabIndex")).toInt(-1))));
+            entry = rule;
+        }
+        m_project->logic.insert(QStringLiteral("rules"), rules);
+    };
+    connect(remove, &QToolButton::clicked, this, [this, current, remapScopes, finish]() {
+        if (m_item && m_item->removePage(current)) {
+            remapScopes(-1);
             finish();
+        }
     });
     auto *previous = button(QStringLiteral("moveTabPagePrevious"), FluentQt::FluentIcon::LeftArrow, tr("页面前移"));
     previous->setEnabled(current > 0);
-    connect(previous, &QToolButton::clicked, this, [this, current, finish]() {
-        if (m_item && m_item->movePage(current, current - 1))
+    connect(previous, &QToolButton::clicked, this, [this, current, remapScopes, finish]() {
+        if (m_item && m_item->movePage(current, current - 1)) {
+            remapScopes(current - 1);
             finish();
+        }
     });
     auto *next = button(QStringLiteral("moveTabPageNext"), FluentQt::FluentIcon::RightArrow, tr("页面后移"));
     next->setEnabled(current + 1 < names.size());
-    connect(next, &QToolButton::clicked, this, [this, current, finish]() {
-        if (m_item && m_item->movePage(current, current + 1))
+    connect(next, &QToolButton::clicked, this, [this, current, remapScopes, finish]() {
+        if (m_item && m_item->movePage(current, current + 1)) {
+            remapScopes(current + 1);
             finish();
+        }
     });
     layout->addStretch();
     addRow(form, QStringLiteral("tabPageActions"), tr("页面管理"), actions);

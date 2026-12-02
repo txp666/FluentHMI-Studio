@@ -1,3 +1,4 @@
+#include "s7_test_server.h"
 #include "comm/can/can_polling_backend.h"
 #include "comm/can/can_initial_state.h"
 #include "comm/can/can_link.h"
@@ -56,6 +57,7 @@
 #include <FluentQtWidgets/DateTime/PickerBase.h>
 #include <FluentQtWidgets/Navigation/Pivot.h>
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
+#include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/InfoBadge.h>
@@ -285,6 +287,46 @@ QJsonObject tcpCard(const char *id, int y, const QJsonObject &props)
                        {"properties", props}};
 }
 
+QJsonObject setParameter(const QString &target, const QString &expression)
+{
+    return {{"kind", "setParameter"}, {"target", target}, {"expression", expression}};
+}
+
+QJsonObject writePoint(const QString &target, const QString &expression)
+{
+    return {{"kind", "writePoint"}, {"target", target}, {"expression", expression}};
+}
+
+QJsonObject rule(const QString &name, const QString &trigger, const QJsonArray &actions, const QString &condition = {})
+{
+    return {{"name", name}, {"trigger", trigger}, {"condition", condition}, {"actions", actions}};
+}
+
+QJsonObject onPage(QJsonObject rule, const QString &id, int index)
+{
+    rule.insert("tabWidgetId", id);
+    rule.insert("tabIndex", index);
+    return rule;
+}
+
+QJsonObject tabs(const QString &id, const QJsonArray &children = {}, int parentPage = 0)
+{
+    return {{"id", id}, {"type", "TabWidget"}, {"tabIndex", parentPage},
+            {"properties", QJsonObject{{"tabNames", "Manual\nAuto"}}}, {"children", children}};
+}
+
+QJsonObject parameter(const QString &name, QJsonValue initial = 0)
+{
+    return {{"name", name}, {"initialValue", initial}};
+}
+
+QJsonObject modbusPoint(const QString &name, const QString &source, int address,
+                        const QString &area = "保持寄存器", const QString &type = "uint16", int bit = -1)
+{
+    return {{"name", name}, {"binding", QJsonObject{{"parseMode", "Modbus"}, {"sourceCardId", source},
+        {"mbArea", area}, {"mbRegIndex", address}, {"mbDataType", type}, {"mbBit", bit}}}};
+}
+
 // A device behind a TCP socket: the Modbus TCP requests it has received so far, whole ADUs only.
 struct TcpDevice
 {
@@ -466,6 +508,536 @@ class TestRuntime : public QObject
     Q_OBJECT
 
   private slots:
+
+    void automationTabLifecycleAndNestedScope()
+    {
+        Project project;
+        project.widgets = {tabs("outer", {QJsonObject{{"type", "GroupBox"}, {"id", "group"}, {"children", QJsonArray{tabs("left")}}},
+                                          tabs("right", {}, 1)})};
+        const auto event = [](int number) { return QJsonArray{setParameter("event", QString::number(number))}; };
+        QJsonArray rules{rule("start", "startup", event(1), "T['enabled']"),
+                         rule("skip startup", "startup", event(2), "0"),
+                         rule("skip shutdown", "shutdown", event(98), "0"),
+                         rule("stop", "shutdown", event(99), "T['ready']"),
+                         rule("last page exited", "conditionRising", {setParameter("ready", "1")}, "T['event'] == 60")};
+        for (const auto &[id, base] : QList<QPair<QString, int>>{{"outer", 10}, {"left", 30}, {"right", 50}}) {
+            for (int page = 0; page < 2; ++page) {
+                rules.append(onPage(rule(QString::number(base + page), "pageEnter", event(base + page)), id, page));
+                rules.append(onPage(rule(QString::number(base + 10 + page), "pageLeave", event(base + 10 + page)), id, page));
+            }
+        }
+        auto disabled = rule("disabled", "startup", event(3));
+        disabled.insert("enabled", false);
+        rules.append(disabled);
+        project.logic = {{"points", QJsonArray{parameter("event"), parameter("enabled", true), parameter("ready")}}, {"rules", rules}};
+
+        QList<int> events;
+        RuntimeSurface surface;
+        connect(surface.context()->projectData(), &ProjectData::valuesChanged, &surface, [&](const Message &message) {
+            if (const auto value = message.value("event"); value.toInt() > 0)
+                events.append(value.toInt());
+        });
+        surface.build(project, false);
+        QVERIFY(events.isEmpty());
+        surface.build(project);
+        QCOMPARE(events, (QList<int>{1, 10, 30}));
+        auto *outer = surface.context()->registeredWidget("outer")->findChild<QTabWidget *>("hmiTabs");
+        auto *right = surface.context()->registeredWidget("right")->findChild<QTabWidget *>("hmiTabs");
+        QVERIFY(outer && right);
+        events.clear();
+        right->setCurrentIndex(1); // Hidden by an ancestor.
+        QVERIFY(events.isEmpty());
+        outer->setCurrentIndex(1);
+        QCOMPARE(events, (QList<int>{20, 40, 11, 51}));
+        events.clear();
+        right->setCurrentIndex(0);
+        QCOMPARE(events, (QList<int>{61, 50}));
+        events.clear();
+        surface.clear();
+        QCOMPARE(events, (QList<int>{21, 60, 99}));
+        events.clear();
+        surface.clear();
+        QVERIFY(events.isEmpty());
+    }
+
+    void automationConditionEdgesAndUnknownSamples()
+    {
+        FakeLink link;
+        Project project;
+        project.widgets = {QJsonObject{{"type", "SerialConfigCard"}, {"id", "sensor"}}};
+        project.logic = {{"points", QJsonArray{parameter("rises"), parameter("falls"), parameter("text", ""),
+            parameter("skipped", 7), QJsonObject{{"name", "temp"}, {"binding", QJsonObject{{"key", "temp"}, {"sourceCardId", "sensor"}}}}}},
+            {"rules", QJsonArray{rule("unknown gate", "startup", {setParameter("skipped", "0")}, "T['temp']"),
+                rule("unknown action", "startup", {setParameter("skipped", "T['temp']"), setParameter("text", "1 > 0")}),
+                rule("first true", "conditionRising", {setParameter("rises", "T['rises'] + 1")}, "T['temp'] >= 55"),
+                rule("recovered", "conditionFalling", {setParameter("falls", "T['falls'] + 1")}, "T['temp'] >= 55")}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *data = surface.context()->projectData();
+        QCOMPARE(data->values().value("skipped").toInt(), 7);
+        QCOMPARE(data->values().value("text").toString(), QStringLiteral("true"));
+        QVERIFY(!data->evaluateExpression("T['temp']").isValid());
+        surface.context()->hub()->addLink(&link, "sensor");
+        link.inject("temp=25\n");
+        QCOMPARE(data->values().value("falls").toInt(), 0); // An initial healthy sample is not a recovery.
+        for (int i = 0; i < 5; ++i)
+            link.inject("temp=60\n");
+        QCOMPARE(data->values().value("rises").toInt(), 1);
+        link.setConnected(false);
+        QVERIFY(!data->evaluateExpression("T['temp'] >= 55").isValid());
+        QCOMPARE(data->values().value("falls").toInt(), 0);
+        link.setConnected(true);
+        link.inject("temp=65\n");
+        QCOMPARE(data->values().value("rises").toInt(), 1);
+        link.setConnected(false);
+        link.setConnected(true);
+        link.inject("temp=54\n");
+        link.inject("temp=53\n");
+        QCOMPARE(data->values().value("falls").toInt(), 1);
+        link.inject("temp=55\n");
+        QCOMPARE(data->values().value("rises").toInt(), 2);
+    }
+
+    void automationGlobalAndPageTimers()
+    {
+        auto global = rule("global", "periodic", {setParameter("hb", "(T['hb'] + 1) % 100")});
+        global.insert("intervalMs", 50);
+        auto scoped = onPage(rule("page", "periodic", {setParameter("ticks", "T['ticks'] + 1")}, "T['gate']"), "nested", 0);
+        scoped.insert("intervalMs", 50);
+        Project project;
+        project.widgets = {tabs("outer", {tabs("nested")})};
+        project.logic = {{"points", QJsonArray{parameter("hb", 99), parameter("ticks"), parameter("gate", true)}},
+                         {"rules", QJsonArray{global, scoped}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *data = surface.context()->projectData();
+        bool wrapped = false;
+        connect(data, &ProjectData::valuesChanged, this, [&](const Message &m) {
+            if (m.contains("hb") && m.value("hb").toInt() == 0)
+                wrapped = true;
+        });
+        const auto ticks = [&] { return data->values().value("ticks").toInt(); };
+        QTRY_VERIFY_WITH_TIMEOUT(wrapped && ticks() >= 1, 1500);
+        auto *outer = surface.context()->registeredWidget("outer")->findChild<QTabWidget *>("hmiTabs");
+        auto *nested = surface.context()->registeredWidget("nested")->findChild<QTabWidget *>("hmiTabs");
+        QVERIFY(outer && nested);
+        outer->setCurrentIndex(1);
+        const auto pause = ticks(), hb = data->values().value("hb").toInt();
+        QTRY_VERIFY_WITH_TIMEOUT(data->values().value("hb").toInt() >= hb + 2, 1500);
+        QCOMPARE(ticks(), pause);
+        outer->setCurrentIndex(0);
+        QTRY_VERIFY_WITH_TIMEOUT(ticks() > pause, 1500);
+        nested->setCurrentIndex(1);
+        const auto secondPause = ticks();
+        QTest::qWait(125);
+        QCOMPARE(ticks(), secondPause);
+        data->setParameter("gate", "false");
+        nested->setCurrentIndex(0);
+        QTest::qWait(125);
+        QCOMPARE(ticks(), secondPause);
+        data->setParameter("gate", "true");
+        QTRY_VERIFY_WITH_TIMEOUT(ticks() > secondPause, 1500);
+        surface.context()->setActive(false);
+        const auto stopped = ticks(), stoppedHb = data->values().value("hb").toInt();
+        QTest::qWait(125);
+        QCOMPARE(ticks(), stopped);
+        QCOMPARE(data->values().value("hb").toInt(), stoppedHb);
+        surface.clear();
+    }
+
+    void automationLimitsSynchronousParameterCycles()
+    {
+        const auto edge = [](const char *trigger, const char *input, const char *target, const char *value) {
+            return rule(QString(input) + trigger, trigger,
+                        {setParameter("count", "T['count'] + 1"), setParameter(target, value)},
+                        QString("T['%1']").arg(input));
+        };
+        Project project;
+        project.logic = {{"points", QJsonArray{parameter("A"), parameter("B"), parameter("count")}},
+            {"rules", QJsonArray{edge("conditionRising", "A", "B", "1"), edge("conditionRising", "B", "A", "0"),
+                                 edge("conditionFalling", "A", "B", "0"), edge("conditionFalling", "B", "A", "1")}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *data = surface.context()->projectData();
+        QCOMPARE(data->values().value("count").toInt(), 0);
+        QVERIFY(data->setParameter("A", "1"));
+        QCOMPARE(data->values().value("count").toInt(), 8);
+        QVERIFY(data->setParameter("A", "0"));
+        QVERIFY(data->setParameter("A", "1"));
+        QCOMPARE(data->values().value("count").toInt(), 17);
+    }
+
+    void automationStartupWritesLocalModbusTable()
+    {
+        Project project;
+        project.widgets = {tcpCard("sim", 0, {{"defaultParser", "modbus_tcp"}, {"modbusRole", "从站"},
+                                              {"slaveHrCount", 10}, {"slaveCoCount", 4}, {"slaveInit", "hr0=4"}})};
+        project.logic = {{"points", QJsonArray{modbusPoint("bit", "sim", 0, "保持寄存器", "uint16", 1),
+            modbusPoint("word", "sim", 0), modbusPoint("wide", "sim", 1, "保持寄存器", "uint32"),
+            modbusPoint("coil", "sim", 0, "线圈"), parameter("seen")}},
+            {"rules", QJsonArray{
+                rule("initial edge", "conditionRising", {setParameter("seen", "T['word']")}, "T['word'] == 4"),
+                rule("init", "startup", {writePoint("bit", "2"), writePoint("coil", "-5"),
+                                         writePoint("wide", "65539")}, "T['seen'] == 4"),
+                rule("clear bit", "conditionRising", {writePoint("bit", "0"), writePoint("coil", "0")},
+                     "T['seen'] == 8")}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *data = surface.context()->projectData();
+        QCOMPARE(data->values().value("seen").toInt(), 4); // Initial edge saw deliverSlaveStart before startup.
+        const auto slaves = surface.context()->hub()->modbusSlaves();
+        QCOMPARE(slaves.size(), 1);
+        auto *slave = slaves.first();
+        QCOMPARE(slave->store().value("hr", 0), quint16(6));
+        QCOMPARE(slave->store().value("co", 0), quint16(1));
+        QCOMPARE(slave->store().value("hr", 1), quint16(1));
+        QCOMPARE(slave->store().value("hr", 2), quint16(3));
+        QVERIFY(data->setParameter("seen", "8"));
+        QCOMPARE(slave->store().value("hr", 0), quint16(4));
+        QCOMPARE(slave->store().value("co", 0), quint16(0));
+    }
+
+    void automationDrainsShutdownResetOverModbusTcp()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        Project project;
+        project.widgets = {tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}, {"defaultHost", "127.0.0.1"},
+                                              {"defaultPort", int(server.serverPort())}})};
+        project.logic = {{"points", QJsonArray{parameter("armed"), parameter("reset", 100), modbusPoint("out", "plc", 12)}},
+            {"rules", QJsonArray{rule("initial reset", "startup", {setParameter("reset", "0")}),
+                                 rule("arm", "conditionRising", {writePoint("out", "4660")}, "T['armed']"),
+                                 rule("stop", "shutdown", {writePoint("out", "T['reset']")}, "T['armed']")}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        context->modbusPoller()->setActive(false);
+        auto *open = buttonFor(context->registeredWidget("plc"), QStringLiteral("连接"));
+        QVERIFY(open);
+        open->click();
+        QTRY_VERIFY(server.hasPendingConnections() && context->hub()->isConnected());
+        TcpDevice device(server.nextPendingConnection());
+        QVERIFY(context->projectData()->setParameter("armed", "1"));
+        QTRY_COMPARE(device.requests().size(), 1);
+        QCOMPARE(device.received.first().mid(7), QByteArray::fromHex("06000c1234"));
+        // Keep the first write in flight until clear() is draining the queued reset.
+        QTimer::singleShot(25, device.socket, [&] { device.socket->write(plcReply(device.received.first(), {})); });
+        surface.clear();
+        QTRY_COMPARE(device.socket->state(), QAbstractSocket::UnconnectedState);
+        QCOMPARE(pdus(device.requests()), (QList<QByteArray>{QByteArray::fromHex("06000c1234"), QByteArray::fromHex("06000c0000")}));
+    }
+
+    void automationS7WriteAndShutdownReset()
+    {
+        S7TestServer server;
+        const int port = S7TestServer::freePort();
+        QVERIFY(port > 0);
+        server.db[0] = char(0x80); // The adjacent PLC bit must survive both writes.
+        QVERIFY(server.start(port));
+        Project project;
+        project.widgets = {QJsonObject{{"type", "S7ConfigCard"}, {"id", "plc"},
+            {"properties", QJsonObject{{"host", "127.0.0.1"}, {"port", port}, {"autoReconnect", false}}}}};
+        project.logic = {{"points", QJsonArray{parameter("armed"),
+            QJsonObject{{"name", "relay"}, {"binding", QJsonObject{{"parseMode", "S7"}, {"sourceCardId", "plc"},
+                {"s7", QJsonObject{{"address", "DB1.DBX0.1"}, {"dataType", "BOOL"}}}}}}}},
+            {"rules", QJsonArray{rule("start relay", "conditionRising", {writePoint("relay", "1")}, "T['armed']"),
+                                 rule("stop relay", "shutdown", {writePoint("relay", "0")})}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        auto *client = context->s7Client();
+        client->open("plc");
+        QTRY_VERIFY_WITH_TIMEOUT(client->connected("plc"), 3000);
+        QSignalSpy writes(client, &S7Client::writeFinished);
+        const auto plcByte = [&] {
+            Srv_LockArea(server.native, srvAreaDB, 1);
+            const auto value = quint8(server.db.at(0));
+            Srv_UnlockArea(server.native, srvAreaDB, 1);
+            return value;
+        };
+        QVERIFY(context->projectData()->setParameter("armed", "1"));
+        QTRY_COMPARE_WITH_TIMEOUT(writes.size(), 1, 3000);
+        QVERIFY(writes.first().at(1).toBool());
+        QCOMPARE(plcByte(), quint8(0x82));
+        surface.clear();
+        QCOMPARE(writes.size(), 2);
+        QVERIFY(writes.last().at(1).toBool());
+        QCOMPARE(plcByte(), quint8(0x80));
+    }
+
+    void automationTriggersHiddenTextAndCanButtonsOnce()
+    {
+        FakeLink textLink;
+        ReceiveCanLink can;
+        Project project;
+        const auto button = [](const char *id, QJsonObject props) {
+            props.insert("confirmBeforeSend", true);
+            props.insert("waitForReply", true);
+            return QJsonObject{{"type", "PushButton"}, {"id", id}, {"tabIndex", 1}, {"properties", props}};
+        };
+        project.widgets = {QJsonObject{{"type", "SerialConfigCard"}, {"id", "serial"}},
+            QJsonObject{{"type", "CanConfigCard"}, {"id", "can"}},
+            tabs("outer", {button("textButton", {{"command", "SYNC"}, {"commandTargetId", "serial"}}),
+                           button("canButton", {{"commandMode", "CAN"}, {"commandTargetId", "can"}, {"canId", "123"},
+                                                {"command", "12 34"}, {"canCycle", 20}})})};
+        project.logic = {{"points", QJsonArray{parameter("fire")}},
+            {"rules", QJsonArray{rule("buttons", "conditionRising", {
+                QJsonObject{{"kind", "triggerButton"}, {"target", "textButton"}},
+                QJsonObject{{"kind", "triggerButton"}, {"target", "canButton"}}}, "T['fire']")}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        auto *context = surface.context();
+        QVERIFY(!context->registeredWidget("canButton")->isVisible());
+        context->hub()->addLink(&textLink, "serial");
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        QString error;
+        QVERIFY2(can.open(settings, {}, {}, {}, &error), qPrintable(error));
+        context->hub()->addLink(&can, "can");
+        QVERIFY(context->projectData()->setParameter("fire", "1"));
+        QCOMPARE(textLink.sent, QList<QByteArray>{"SYNC\r\n"});
+        QTRY_COMPARE(can.bus->writes.size(), 1);
+        QCOMPARE(can.bus->writes.first().data, QByteArray::fromHex("1234"));
+        QVERIFY(can.legacyCycles().isEmpty());
+        QTest::qWait(80);
+        QCOMPARE(can.bus->writes.size(), 1);
+        QVERIFY(!surface.findChild<AppDialog *>());
+    }
+
+    void designerAutomationRuleRoundTrip()
+    {
+        Project project;
+        project.widgets = {tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}}),
+            tabs("pages", {QJsonObject{{"type", "PushButton"}, {"id", "send"}, {"tabIndex", 1},
+                {"properties", QJsonObject{{"text", "Notify"}, {"command", "NOTIFY"}}}}})};
+        project.logic = {{"points", QJsonArray{parameter("hb"), modbusPoint("out", "plc", 0),
+                                               modbusPoint("readOnly", "plc", 1, "输入寄存器")}}};
+        QWidget host;
+        host.resize(1100, 800);
+        host.show();
+        for (int pass = 0; pass < 2; ++pass) {
+            QTimer::singleShot(0, &host, [&, pass] {
+                auto *dialog = host.findChild<AppDialog *>("projectLogicDialog");
+                QVERIFY(dialog);
+                const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+                auto *segments = dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs");
+                auto *rules = dialog->findChild<FluentQt::TableWidget *>("projectAutomationRules");
+                QVERIFY(segments && rules);
+                segments->setCurrentItem("rules");
+                QVERIFY(rules->isVisible());
+                QCOMPARE(rules->rowCount(), pass);
+                QTimer::singleShot(0, dialog, [&, pass] {
+                    auto *editor = host.findChild<AppDialog *>("automationRuleDialog");
+                    QVERIFY(editor);
+                    const auto closeEditor = qScopeGuard([editor] { if (editor->isVisible()) editor->reject(); });
+                    auto *actions = editor->findChild<FluentQt::TableWidget *>("automationRuleActions");
+                    auto *name = editor->findChild<QLineEdit *>("automationRuleName");
+                    auto *trigger = editor->findChild<FluentQt::ComboBox *>("automationRuleTrigger");
+                    auto *scope = editor->findChild<FluentQt::ComboBox *>("automationRuleScope");
+                    auto *interval = editor->findChild<QSpinBox *>("automationRuleInterval");
+                    auto *condition = editor->findChild<QLineEdit *>("automationRuleCondition");
+                    auto *problem = editor->findChild<QLabel *>("automationRuleProblem");
+                    auto *add = editor->findChild<QPushButton *>("addRuleAction");
+                    auto *remove = editor->findChild<QPushButton *>("removeRuleAction");
+                    QVERIFY(actions && name && trigger && scope && interval && condition && problem && add && remove);
+                    QCOMPARE(trigger->count(), 7);
+                    const auto choice = [actions](int row, int column) {
+                        return qobject_cast<FluentQt::ComboBox *>(editorTableCell(actions, row, column));
+                    };
+                    const auto expression = [actions](int row) {
+                        return qobject_cast<QLineEdit *>(editorTableCell(actions, row, 2));
+                    };
+                    if (pass == 0) {
+                        QCOMPARE(actions->rowCount(), 1);
+                        QVERIFY(!scope->isVisible() && !interval->isVisible());
+                        name->setText("Heartbeat");
+                        trigger->setCurrentIndex(trigger->findData("conditionRising"));
+                        QVERIFY(!editor->yesButton()->isEnabled());
+                        QVERIFY(!problem->text().isEmpty());
+                        trigger->setCurrentIndex(trigger->findData("pageEnter"));
+                        QVERIFY(scope->isVisible() && !interval->isVisible());
+                        QCOMPARE(scope->count(), 2);
+                        trigger->setCurrentIndex(trigger->findData("periodic"));
+                        QVERIFY(interval->isVisible());
+                        QCOMPARE(interval->minimum(), 50);
+                        QCOMPARE(interval->maximum(), 86400000);
+                        QCOMPARE(interval->value(), 1000);
+                        QCOMPARE(scope->count(), 3);
+                        QVERIFY(scope->itemData(0).toJsonObject().isEmpty());
+                        scope->setCurrentIndex(2);
+                        QVERIFY(scope->currentText().contains("Auto"));
+                        interval->setValue(80);
+                        condition->setText("T['missing']");
+                        QVERIFY(!editor->yesButton()->isEnabled());
+                        condition->setText("T['hb'] < 100");
+                        QCOMPARE(choice(0, 1)->count(), 1);
+                        QCOMPARE(choice(0, 1)->currentData().toString(), QStringLiteral("hb"));
+                        expression(0)->setText("value");
+                        QVERIFY(!editor->yesButton()->isEnabled());
+                        expression(0)->setText("(T['hb'] + 1) % 100");
+                        add->click();
+                        choice(1, 0)->setCurrentIndex(choice(1, 0)->findData("writePoint"));
+                        QCOMPARE(choice(1, 1)->count(), 1);
+                        QCOMPARE(choice(1, 1)->currentData().toString(), QStringLiteral("out"));
+                        expression(1)->setText("T['hb']");
+                        add->click();
+                        choice(2, 0)->setCurrentIndex(choice(2, 0)->findData("triggerButton"));
+                        QCOMPARE(choice(2, 1)->currentData().toString(), QStringLiteral("send"));
+                        QVERIFY(choice(2, 1)->currentText().contains("Notify"));
+                        QVERIFY(!expression(2)->isEnabled());
+                    } else {
+                        QCOMPARE(name->text(), QStringLiteral("Heartbeat"));
+                        QCOMPARE(actions->rowCount(), 3);
+                        QCOMPARE(scope->currentData().toJsonObject().value("tabIndex").toInt(), 1);
+                        QCOMPARE(interval->value(), 80);
+                        QCOMPARE(expression(0)->text(), QStringLiteral("(T['hb'] + 1) % 100"));
+                        QCOMPARE(choice(1, 0)->currentData().toString(), QStringLiteral("writePoint"));
+                        name->setText("Counter");
+                        actions->setCurrentCell(1, 0);
+                        remove->click();
+                        QCOMPARE(actions->rowCount(), 2);
+                    }
+                    QVERIFY2(editor->yesButton()->isEnabled(), qPrintable(problem->text()));
+                    editor->yesButton()->click();
+                });
+                if (pass == 0)
+                    dialog->findChild<QPushButton *>("addAutomationRule")->click();
+                else
+                    static_cast<QPushButton *>(editorTableCell(rules, 0, 5))->click();
+                QCOMPARE(rules->rowCount(), 1);
+                if (pass == 1) {
+                    static_cast<QCheckBox *>(editorTableCell(rules, 0, 0))->setChecked(false);
+                    segments->setCurrentItem("points");
+                    dialog->findChild<QTableWidget *>("projectDataPoints")->item(0, 0)->setText("beat");
+                    segments->setCurrentItem("rules");
+                    QVERIFY(rules->item(0, 3)->text().contains("beat"));
+                }
+                dialog->yesButton()->click();
+            });
+            QVERIFY(editProjectLogic(&project, &host));
+            QString error;
+            Project saved;
+            QVERIFY2(Project::fromJson(project.toJson(), &saved, &error), qPrintable(error));
+            QCOMPARE(saved.logic, project.logic);
+            project = saved;
+        }
+        const auto rules = project.logic.value("rules").toArray();
+        const auto stored = rules.first().toObject();
+        QCOMPARE(stored.value("name").toString(), QStringLiteral("Counter"));
+        QVERIFY(!stored.value("id").toString().isEmpty());
+        QVERIFY(!stored.value("enabled").toBool(true));
+        QCOMPARE(stored.value("tabWidgetId").toString(), QStringLiteral("pages"));
+        QCOMPARE(stored.value("actions").toArray().first().toObject().value("target").toString(), QStringLiteral("beat"));
+        QVERIFY(stored.value("actions").toArray().first().toObject().value("expression").toString().contains("beat"));
+        QVERIFY(!stored.value("actions").toArray().last().toObject().contains("expression"));
+        // Removing a rule in the outer draft can be canceled without losing it.
+        QTimer::singleShot(0, &host, [&] {
+            auto *dialog = host.findChild<AppDialog *>("projectLogicDialog");
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] { dialog->reject(); });
+            dialog->findChild<FluentQt::SegmentedWidget *>("projectLogicTabs")->setCurrentItem("rules");
+            auto *table = dialog->findChild<QTableWidget *>("projectAutomationRules");
+            table->setCurrentCell(0, 1);
+            dialog->findChild<QPushButton *>("removeAutomationRule")->click();
+            QCOMPARE(table->rowCount(), 0);
+        });
+        QVERIFY(!editProjectLogic(&project, &host));
+        QCOMPARE(project.logic.value("rules").toArray(), rules);
+    }
+
+    void designerAutomationReferencesFollowCanvasEdits()
+    {
+        QTemporaryDir directory;
+        Project project;
+        project.widgets = {tabs("pages", {QJsonObject{{"id", "notify"}, {"type", "PushButton"}, {"tabIndex", 1}}})};
+        project.logic = {{"rules", QJsonArray{onPage(rule("enter", "pageEnter",
+            {QJsonObject{{"kind", "triggerButton"}, {"target", "notify"}}}), "pages", 1)}}};
+        const auto path = directory.filePath("pages.uidp");
+        QString error;
+        QVERIFY2(project.save(path, &error), qPrintable(error));
+        DesignerPage designer;
+        QVERIFY(designer.openProject(path));
+        designer.resize(1100, 800);
+        designer.show();
+        auto *scene = designer.findChild<DesignScene *>();
+        auto *editor = designer.findChild<PropertyEditor *>();
+        QVERIFY(scene && editor);
+        const auto currentRule = [&] { return designer.snapshot().logic.value("rules").toArray().first().toObject(); };
+        QVERIFY(scene->renameItem(scene->findItem("pages"), "tabs2", &error));
+        QVERIFY(scene->renameItem(scene->findItem("notify"), "send2", &error));
+        QCOMPARE(currentRule().value("tabWidgetId").toString(), QStringLiteral("tabs2"));
+        QCOMPARE(currentRule().value("actions").toArray().first().toObject().value("target").toString(), QStringLiteral("send2"));
+        scene->findItem("tabs2")->setEditorPage(1);
+        scene->selectIds({"send2"});
+        scene->deleteSelected();
+        QVERIFY(!scene->findItem("send2"));
+        QVERIFY(!Project::validate(designer.snapshot().toJson(), &error));
+        QVERIFY(error.contains("send2")); // The draft keeps the missing button available for repair or undo.
+        designer.undo();
+        QVERIFY2(Project::validate(designer.snapshot().toJson(), &error), qPrintable(error));
+        scene->selectIds({"tabs2"});
+        QApplication::processEvents();
+        auto *selector = editor->findChild<FluentQt::ComboBox *>("tabPageSelector");
+        QVERIFY(selector);
+        selector->setCurrentIndex(1);
+        QApplication::processEvents();
+        auto *move = editor->findChild<QToolButton *>("moveTabPagePrevious");
+        QVERIFY(move && move->isEnabled());
+        move->click();
+        QApplication::processEvents();
+        QCOMPARE(currentRule().value("tabIndex").toInt(-1), 0);
+        auto *remove = editor->findChild<QToolButton *>("removeTabPage");
+        QVERIFY(remove && remove->isEnabled());
+        remove->click();
+        QApplication::processEvents();
+        QVERIFY(!Project::validate(designer.snapshot().toJson(), &error));
+        designer.undo();
+        QVERIFY2(Project::validate(designer.snapshot().toJson(), &error), qPrintable(error));
+        // A button-only rule also survives accepting the dialog with no data points or alarms.
+        QTimer::singleShot(0, &designer, [&] {
+            auto *dialog = designer.findChild<AppDialog *>("projectLogicDialog");
+            QVERIFY(dialog);
+            const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+            dialog->yesButton()->click();
+        });
+        editor->editProjectLogic();
+        QCOMPARE(designer.snapshot().logic.value("rules").toArray().size(), 1);
+    }
+
+    void aiAutomationRulePatchValidatesAndPreservesOtherRules()
+    {
+        Project base;
+        base.logic = {{"points", QJsonArray{parameter("hb")}},
+                      {"rules", QJsonArray{rule("reset", "shutdown", {setParameter("hb", "0")})}}};
+        const auto heartbeat = rule("beat", "periodic", {setParameter("hb", "(T['hb'] + 1) % 100")});
+        const auto patch = [](const QJsonObject &entry) {
+            return QJsonObject{{"logic", QJsonObject{{"rules", QJsonArray{entry}}}}};
+        };
+        Project result;
+        QString error;
+        QVERIFY(AiService::buildSystemPrompt(base, {}).contains("logic.rules"));
+        QVERIFY2(AiService::applyPatchObject(base, patch(heartbeat), &result, nullptr, nullptr, &error), qPrintable(error));
+        QCOMPARE(result.toJson().value("version").toString(), QStringLiteral("1.4"));
+        QCOMPARE(result.logic.value("rules").toArray().size(), 2);
+        auto update = patch({{"name", "beat"}, {"intervalMs", 150}});
+        Project updated;
+        QVERIFY2(AiService::applyPatchObject(result, update, &updated, nullptr, nullptr, &error), qPrintable(error));
+        const auto rules = updated.logic.value("rules").toArray();
+        QCOMPARE(rules.size(), 2);
+        QCOMPARE(rules.first(), base.logic.value("rules").toArray().first());
+        QCOMPARE(rules.last().toObject().value("actions"), heartbeat.value("actions"));
+        QCOMPARE(rules.last().toObject().value("intervalMs").toInt(), 150);
+        const auto topLevelReply = QStringLiteral(
+            "```json\n{\"rules\":[{\"name\":\"init\",\"trigger\":\"startup\",\"actions\":[{\"kind\":\"setParameter\",\"target\":\"hb\",\"expression\":\"1\"}]}]}\n```");
+        const auto extracted = AiService::extractPatch(topLevelReply, updated);
+        QVERIFY2(extracted.valid, qPrintable(extracted.error));
+        const auto initRule = extracted.patchedProject.logic.value("rules").toArray().last().toObject();
+        QCOMPARE(initRule.value("name").toString(), QStringLiteral("init"));
+        QVERIFY(initRule.value("id").toString().startsWith(QStringLiteral("rule_")));
+        QVERIFY(!AiService::applyPatchObject(updated, patch({{"name", "beat"}, {"intervalMs", 1}}),
+                                              nullptr, nullptr, nullptr, &error));
+    }
 
     void dataPointDialogRenamesAtomicallyAndSupportsUndo()
     {

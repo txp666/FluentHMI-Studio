@@ -1,4 +1,5 @@
 #include "designer/project_logic_dialog.h"
+#include "designer/automation_rule_editor.h"
 #include "designer/project_frame_templates.h"
 #include "core/binding.h"
 #include "core/expression.h"
@@ -104,7 +105,9 @@ bool editParameter(QJsonValue *initial, QWidget *parent)
     return true;
 }
 
-QString thresholdCondition(const QStringList &names, QWidget *parent)
+} // namespace
+
+QString editThresholdCondition(const QStringList &names, QWidget *parent)
 {
     AppDialog dialog(tr("按阈值生成条件"), parent);
     dialog.setPreferredSize(QSize(500, 310));
@@ -137,6 +140,7 @@ QString thresholdCondition(const QStringList &names, QWidget *parent)
     return QStringLiteral("%1 %2 %3").arg(reference, comparison->currentText(), displayString(scalarValue(threshold->text()).toVariant()));
 }
 
+namespace {
 void testCondition(const QJsonObject &logic, const QString &expression, QWidget *parent)
 {
     AppDialog dialog(tr("表达式试算"), parent);
@@ -289,7 +293,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
     dialog.setPreferredSize(QSize(900, 660));
     auto *layout = dialog.viewLayout();
     auto *top = new QHBoxLayout;
-    auto *intro = new FluentQt::BodyLabel(tr("定义共用的数据点，再用表达式汇总状态或触发报警。"), &dialog);
+    auto *intro = new FluentQt::BodyLabel(tr("工程数据点可用于显示、报警和联动规则。"), &dialog);
     intro->setWordWrap(true);
     top->addWidget(intro, 1);
     top->addWidget(createFieldHelpButton(FieldHelpTopic::ProjectLogic, &dialog));
@@ -299,6 +303,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
     tabs->addItem(QStringLiteral("points"), tr("数据点"));
     tabs->addItem(QStringLiteral("alarms"), tr("报警"));
     tabs->addItem(QStringLiteral("frames"), tr("帧格式模板"));
+    tabs->addItem(QStringLiteral("rules"), tr("联动规则"));
     layout->addWidget(tabs, 0, Qt::AlignLeft);
     auto *pages = new QStackedWidget(&dialog);
     layout->addWidget(pages, 1);
@@ -351,12 +356,13 @@ bool editProjectLogic(Project *project, QWidget *parent)
                 {QStringLiteral("level"), static_cast<QSpinBox *>(editorTableCell(alarms, row, 2))->value()},
                 {QStringLiteral("ackRequired"), static_cast<QCheckBox *>(editorTableCell(alarms, row, 3))->isChecked()},
                 {QStringLiteral("text"), alarms->item(row, 4)->text().trimmed()}});
-        return QJsonObject{
-            {QStringLiteral("points"), pointDefs},
-            {QStringLiteral("alarms"), alarmDefs},
-            {QStringLiteral("soundEnabled"), sound->isChecked()},
-            {QStringLiteral("id"),
-             project->logic.value(QStringLiteral("id")).toString(QUuid::createUuid().toString(QUuid::WithoutBraces))}};
+        auto logic = draft.logic;
+        logic.insert(QStringLiteral("points"), pointDefs);
+        logic.insert(QStringLiteral("alarms"), alarmDefs);
+        logic.insert(QStringLiteral("soundEnabled"), sound->isChecked());
+        if (!logic.contains(QStringLiteral("id")))
+            logic.insert(QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+        return logic;
     };
     const auto syncPointBindings = [&] {
         const auto updated = draft.logic.value(QStringLiteral("points")).toArray();
@@ -482,10 +488,14 @@ bool editProjectLogic(Project *project, QWidget *parent)
     alarmsPage->layout()->addWidget(sound);
     auto *framesPage = createFrameTemplateLibrary(&draft, pages, {QStringLiteral("hex"), {}}, {}, syncPointBindings);
     pages->addWidget(framesPage);
-    QObject::connect(tabs, &FluentQt::SegmentedWidget::currentItemChanged, pages, [&, framesPage](const QString &key) {
-        if (key == QLatin1String("frames"))
+    auto *rulesPage = new AutomationRulesPage(&draft, [&] { draft.logic = readLogic(); }, pages);
+    pages->addWidget(rulesPage);
+    QObject::connect(tabs, &FluentQt::SegmentedWidget::currentItemChanged, pages, [&, framesPage, rulesPage](const QString &key) {
+        if (key == u"frames" || key == u"rules")
             draft.logic = readLogic();
-        pages->setCurrentWidget(key == QLatin1String("frames") ? framesPage
+        if (key == u"rules")
+            rulesPage->refresh();
+        pages->setCurrentWidget(key == u"rules" ? rulesPage : key == QLatin1String("frames") ? framesPage
             : key == QLatin1String("alarms") ? alarmsPage : pointsPage);
     });
     tabs->setCurrentItem(QStringLiteral("points"));
@@ -515,7 +525,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
         references.exec();
     });
     action(alarmActions, alarms, tr("按阈值生成条件"), [&](int row) {
-        const auto text = thresholdCondition(dataPointNames(readLogic()), &dialog);
+        const auto text = editThresholdCondition(dataPointNames(readLogic()), &dialog);
         if (!text.isEmpty())
             alarms->item(row, 1)->setText(text);
     });
@@ -542,6 +552,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
         name->setData(Qt::UserRole, current);
         draft.logic = readLogic();
         renameDataPoint(&draft, previous, current);
+        rulesPage->refresh();
         const auto renamedPoints = draft.logic.value(QStringLiteral("points")).toArray();
         for (int row = 0; row < points->rowCount(); ++row)
             if (static_cast<FluentQt::ComboBox *>(editorTableCell(points, row, 1))->currentIndex() == 1)
@@ -553,7 +564,7 @@ bool editProjectLogic(Project *project, QWidget *parent)
     });
     dialog.setValidator([&] {
         draft.logic = readLogic();
-        if (points->rowCount() == 0 && alarms->rowCount() == 0)
+        if (points->rowCount() == 0 && alarms->rowCount() == 0 && draft.logic.value(QStringLiteral("rules")).toArray().isEmpty())
             draft.logic = {};
         QString error;
         if (!Project::validate(draft.toJson(), &error)) {

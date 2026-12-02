@@ -108,3 +108,50 @@ T["L1"] or T["L2"] or T["L3"]
 ## 工程兼容
 
 原有开关量小灯沿用原工程格式，数值显示的本地枚举沿用 UIDP 1.3。多状态小灯和工程枚举表使用 UIDP 1.4。[UIDP 格式与旧工程升级](../uidp-format.md#从旧版升级)
+
+## 联动规则
+
+UIDP 1.4 在工程的 `logic.rules` 数组中保存联动规则。下面的 `logic` 对象可直接用于验证定时心跳。
+
+```json
+{
+  "points": [{"name": "hb", "initialValue": 0}],
+  "rules": [{
+    "id": "rule_1",
+    "name": "心跳计数",
+    "enabled": true,
+    "trigger": "periodic",
+    "condition": "",
+    "tabWidgetId": "",
+    "tabIndex": 0,
+    "intervalMs": 1000,
+    "actions": [{"kind": "setParameter", "target": "hb", "expression": "(T[\"hb\"] + 1) % 100"}]
+  }]
+}
+```
+
+每条规则有唯一的非空名称。`enabled` 省略时为 `true`。`conditionRising` 和 `conditionFalling` 必须填写条件，其他触发时机可以留空。条件和动作表达式用 `T["点名"]` 读取工程点。用作条件时，非零数值为真。作为动作值时，输入无效会跳过该动作。
+
+- 运行开始时先检查条件边沿，接着执行启动规则，再执行各活动页的进入规则。初次为真会触发成立，恢复须先见过真值。数据无效期间保留上次已知真假。
+- 进入和离开规则填写 `tabWidgetId` 和从 0 开始的 `tabIndex`。切换页签会先执行旧页及其活动子页的离开规则，再执行新页及其活动子页的进入规则。
+- 定时循环的 `intervalMs` 为 50 至 86400000 的整数，默认 1000。省略 `tabWidgetId` 或留空时全局运行。指定页签时，进入后经过一个完整周期才执行首次动作，离开即暂停。
+- 停止运行时先执行当前活动页的离开规则，再执行停止规则。运行器会在关闭连接前处理这些规则提交的写入。
+
+`actions` 至少包含一个动作，按数组顺序执行。设置工程参数和写设备点均填写目标点名和表达式。设备点支持 Modbus 线圈、保持寄存器（含位写入），以及 S7 的 DB、M 或 Q 写入。触发按钮填写已有 `PushButton` 的控件 ID，可在后台页直接发送一次按下指令。参数更新可触发其他规则，最多嵌套执行 8 层。
+
+### 触发时机与执行动作
+
+<!-- uidp_reference: logic.rules -->
+
+| JSON 字段 | 值 | 设计器名称 |
+| --- | --- | --- |
+| `trigger` | `startup` | 工程启动 |
+| `trigger` | `shutdown` | 工程停止 |
+| `trigger` | `pageEnter` | 进入页签 |
+| `trigger` | `pageLeave` | 离开页签 |
+| `trigger` | `conditionRising` | 条件成立 |
+| `trigger` | `conditionFalling` | 条件恢复 |
+| `trigger` | `periodic` | 定时循环 |
+| `actions[].kind` | `setParameter` | 设置工程参数 |
+| `actions[].kind` | `writePoint` | 写入设备数据点 |
+| `actions[].kind` | `triggerButton` | 触发按钮指令 |

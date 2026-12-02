@@ -65,6 +65,7 @@ class ProjectData : public QObject
     void invalidateStream(quint64 stream);
     void clearValues();
     void evaluate(); // commit one incoming message/frame atomically before evaluating dependencies
+    QVariant evaluateExpression(const QString &expression) const { return calculate(expression); }
     Message values() const { return m_values; }
     DataPointSample sample(const QString &name) const;
     QList<AlarmState> alarms() const { return m_states; }

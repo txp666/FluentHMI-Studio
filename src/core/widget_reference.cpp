@@ -1,6 +1,7 @@
 #include "core/widget_reference.h"
 
 #include "core/industrial_catalog.h"
+#include "core/project_logic.h"
 #include "core/widget_meta.h"
 
 #include <QtCore/QJsonArray>
@@ -236,13 +237,25 @@ QString widgetReference()
                           "只读控件的类型、默认值和状态见[电子控件参考](uidp/electronics.md)。\n"); // i18n: ignore
 }
 
-QString withGenerated(const QString &document, const QString &generated)
+QString automationRuleReference()
 {
-    const qsizetype at = document.indexOf(GeneratedMarker);
+    QString table = QStringLiteral("\n| JSON 字段 | 值 | 设计器名称 |\n| --- | --- | --- |\n"); // i18n: ignore
+    const auto append = [&](const QString &field, const QList<AutomationOption> &options) {
+        for (const auto &option : options)
+            table += QStringLiteral("| `%1` | `%2` | %3 |\n").arg(field, option.key, QString::fromUtf8(option.label));
+    };
+    append(QStringLiteral("trigger"), AutomationTrigger::options());
+    append(QStringLiteral("actions[].kind"), AutomationActionKind::options());
+    return table;
+}
+
+QString withGenerated(const QString &document, const QString &generated, const QString &marker)
+{
+    const qsizetype at = document.indexOf(marker);
     if (at < 0) {
         return QString();
     }
-    return document.left(at + GeneratedMarker.size()) + QLatin1Char('\n') + generated;
+    return document.left(at + marker.size()) + QLatin1Char('\n') + generated;
 }
 
 } // namespace fhmi

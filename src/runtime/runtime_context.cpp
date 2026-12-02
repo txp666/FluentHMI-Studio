@@ -8,6 +8,7 @@
 #include "comm/can/can_link.h"
 #include "comm/modbus_slave.h"
 #include "runtime/app_dialog.h"
+#include "runtime/automation_engine.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
@@ -18,6 +19,7 @@
 #include <QtCore/QEventLoop>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaMethod>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
@@ -120,12 +122,13 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         if (m_alarmSound->property("enabled").toBool() && m_data->audible())
             QApplication::beep();
     });
+    m_automation = new AutomationEngine(this);
     m_poller = new ModbusPoller(this);
-    m_releaseTimer = new QTimer(this);
-    m_releaseTimer->setInterval(10);
-    connect(m_releaseTimer, &QTimer::timeout, this, [this] {
-        if (!hasPendingReleases())
-            m_releaseTimer->stop();
+    m_writeDrainTimer = new QTimer(this);
+    m_writeDrainTimer->setInterval(10);
+    connect(m_writeDrainTimer, &QTimer::timeout, this, [this] {
+        if (!hasPendingWrites())
+            m_writeDrainTimer->stop();
     });
     m_s7 = new S7Client(this);
     m_s7Timer = new QTimer(this);
@@ -211,6 +214,11 @@ void RuntimeContext::registerWidget(const QString &id, HmiWidget *widget)
         widget->setProperty("fhmiWidgetId",id);
         m_widgets.insert(id, widget);
     }
+}
+
+HmiWidget *RuntimeContext::registeredWidget(const QString &id) const
+{
+    return m_widgets.value(id);
 }
 
 QString RuntimeContext::widgetPreferencesGroup(const HmiWidget &widget) const
@@ -381,6 +389,7 @@ void RuntimeContext::configureData(const Project &project)
                   QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex()) +
                   QStringLiteral(".json");
     m_data->configure(project.logic, history);
+    m_automation->configure(project);
     m_alarmSound->setProperty("enabled", project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
         const auto point = p.toObject();
@@ -398,9 +407,10 @@ void RuntimeContext::configureData(const Project &project)
 
 void RuntimeContext::clear()
 {
-    m_releaseTimer->stop();
-    m_releaseLinks.clear();
-    m_releaseS7Sessions.clear();
+    m_automation->configure({});
+    m_writeDrainTimer->stop();
+    m_pendingLinks.clear();
+    m_pendingS7Sessions.clear();
     clearReplyWaits();
     m_periodic->stopAll();
     m_data->configure({});
@@ -497,6 +507,10 @@ void RuntimeContext::setS7CurveNeeds(const QObject *chart, const QList<S7::Need>
 
 void RuntimeContext::setActive(bool active)
 {
+    if (!active) {
+        const QScopedValueRollback<bool> tracking(m_stoppingAutomation, true);
+        m_automation->stop();
+    }
     m_active = active;
     if (active && m_alarmSound->property("enabled").toBool())
         m_alarmSound->start();
@@ -525,6 +539,7 @@ void RuntimeContext::setActive(bool active)
     if(active)m_s7Timer->start();else {m_s7Timer->stop();m_s7->setNeeds({});}
     if (active) {
         m_hub->deliverSlaveStart(); // the bound controls start from the slaves' tables
+        m_automation->start();
     }
 }
 
@@ -954,7 +969,7 @@ void RuntimeContext::clearReplyWaits()
 
 bool RuntimeContext::send(const CommandResult &result, QList<QByteArray> *sent)
 {
-    return dispatch(result, sent, false);
+    return dispatch(result, sent, m_stoppingAutomation);
 }
 
 void RuntimeContext::sendMomentaryRelease(const CommandResult &release)
@@ -962,7 +977,7 @@ void RuntimeContext::sendMomentaryRelease(const CommandResult &release)
     dispatch(release, nullptr, true);
 }
 
-bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *sent, bool momentaryRelease)
+bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite)
 {
     if (!result.command) {
         if (!result.error.isEmpty())
@@ -978,47 +993,47 @@ bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *se
     }
     command.route = *target;
     const auto targets = commandTargets(command);
-    if (momentaryRelease) {
+    if (trackPendingWrite) {
         for (const auto &link : targets.links)
-            if (!m_releaseLinks.contains(link))
-                m_releaseLinks.append(link);
+            if (!m_pendingLinks.contains(link))
+                m_pendingLinks.append(link);
         if (targets.s7Session)
-            m_releaseS7Sessions.insert(target->connectionId, targets.s7Session);
+            m_pendingS7Sessions.insert(target->connectionId, targets.s7Session);
     }
     const bool accepted = sendResolved(command, targets, sent);
-    if (momentaryRelease && hasPendingReleases() && !m_releaseTimer->isActive())
-        m_releaseTimer->start();
+    if (trackPendingWrite && hasPendingWrites() && !m_writeDrainTimer->isActive())
+        m_writeDrainTimer->start();
     return accepted;
 }
 
-bool RuntimeContext::hasPendingReleases()
+bool RuntimeContext::hasPendingWrites()
 {
-    m_releaseLinks.removeIf([](const SendTarget &target) {
+    m_pendingLinks.removeIf([](const SendTarget &target) {
         if (!target.isCurrent())
             return true;
         return !target.link->hasPendingWrite(target.endpoint) &&
                !(target.link->parsesModbus() && target.link->modbusMaster(target.endpoint)->hasUnsentWrite());
     });
-    m_releaseS7Sessions.removeIf([this](auto entry) { return !m_s7->hasPendingWrites(entry.key(), entry.value()); });
-    return !m_releaseLinks.isEmpty() || !m_releaseS7Sessions.isEmpty();
+    m_pendingS7Sessions.removeIf([this](auto entry) { return !m_s7->hasPendingWrites(entry.key(), entry.value()); });
+    return !m_pendingLinks.isEmpty() || !m_pendingS7Sessions.isEmpty();
 }
 
-void RuntimeContext::drainMomentaryReleases()
+void RuntimeContext::flushPendingWrites()
 {
-    if (!hasPendingReleases())
+    if (!hasPendingWrites())
         return;
-    // A Modbus release can still be behind the press, or midway through an FC06 bit write.
+    // A final Modbus write can be queued behind a request or waiting for the read half of an FC06 bit write.
     // Keep the original sessions alive for pending transfers, with a bounded wait on a lost peer.
     QEventLoop loop;
-    connect(m_releaseTimer, &QTimer::timeout, &loop, [this, &loop] {
-        if (!m_releaseTimer->isActive())
+    connect(m_writeDrainTimer, &QTimer::timeout, &loop, [this, &loop] {
+        if (!m_writeDrainTimer->isActive())
             loop.quit();
     });
-    m_releaseTimer->start();
+    m_writeDrainTimer->start();
     QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     loop.exec(QEventLoop::ExcludeUserInputEvents);
-    if (hasPendingReleases())
-        notify(tr("提示"), tr("停止运行时松开命令仍在发送中，请检查设备状态"), NotifyType::Warning);
+    if (hasPendingWrites())
+        notify(tr("提示"), tr("停止运行时仍有写入命令待发送，请检查设备状态"), NotifyType::Warning);
 }
 
 bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTargets &targets,

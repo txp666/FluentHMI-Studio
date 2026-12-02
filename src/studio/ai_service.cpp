@@ -18,6 +18,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QSettings>
+#include <QtCore/QUuid>
 #include <QtGui/QImage>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
@@ -174,8 +175,8 @@ bool overwritesEdit(const QJsonValue &before, const QJsonValue &current, const Q
     }
     if (current.isArray() && after.isArray() && (before.isArray() || before.isUndefined()) &&
         (field == QLatin1String("widgets") || field == QLatin1String("children") ||
-         field == QLatin1String("points") || field == QLatin1String("alarms"))) {
-        const QString key = field == QLatin1String("points") ? QStringLiteral("name") : QStringLiteral("id");
+         field == QLatin1String("points") || field == QLatin1String("alarms") || field == u"rules")) {
+        const QString key = (field == u"points" || field == u"rules") ? QStringLiteral("name") : QStringLiteral("id");
         const auto index = [&key](const QJsonArray &items, QStringList &order) {
             QJsonObject byId;
             for (const auto &item : items) {
@@ -1435,7 +1436,7 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
                "\n" // i18n: ignore
                "## 回复准则\n" // i18n: ignore
                "1. 回答简洁、准确、专业。对用户关于当前控件、量程、协议、绑定的疑问，直接结合下方【当前工程 JSON】与【当前选中控件】作答。\n" // i18n: ignore
-               "2. 当用户要求创建、修改、删除控件，配置数据绑定，生成接收帧模板（frameTemplates），或新增工程数据点（points）与报警规则（alarms）时，除简要说明外，必须在回复末尾附上且仅附上一个 ```fhmi-patch 代码块。\n" // i18n: ignore
+               "2. 当用户要求创建、修改、删除控件，配置数据绑定，生成接收帧模板（frameTemplates），或新增工程数据点（points）、报警规则（alarms）或联动规则（logic.rules）时，除简要说明外，必须在回复末尾附上且仅附上一个 ```fhmi-patch 代码块。\n" // i18n: ignore
                "3. ```fhmi-patch 代码块内必须是合法 JSON 对象，支持以下增量字段（无需重复未修改的控件）：\n" // i18n: ignore
                "```fhmi-patch\n" // i18n: ignore
                "{\n" // i18n: ignore
@@ -1471,6 +1472,7 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
                "10. Modbus 的 `mbDataType` 和 FC16 输入列表的 `dataType` 取值为 %4，`mbRegOrder` 取值为 %5。32 位和 64 位值分别占两个和四个连续寄存器，写入使用 FC16；FC06 支持 uint16 和 int16。FC16 输入列表共用按钮的 `mbRegOrder`。固定的 64 位整数写入值请用十进制字符串填写 `mbValue`，保留完整精度。\n" // i18n: ignore
                "11. PushButton 的 triggerMode 默认单击发送。按下即发在按下时发送一次。按住点动沿用原发送配置，松开时用 releaseCommand 发送固定值；Modbus 或 S7 写入同一地址，通常填字符串 0。FC06 按位写用 releaseMbBitAction，默认复位。点动不使用下发确认、周期或等待回复。需要保持开关状态时用 ToggleSwitch，switchStyle 选自锁按钮或胶囊自锁，label 为常规文本，checkedLabel 可指定开启文本。\n" // i18n: ignore
                "12. 绑定、曲线、计算点和报警可用条件表达式 A if C else B 或 ifelse(C, A, B)，先求条件，再计算所选分支。例如绑定换算 100 / value if value != 0 else 0。计算点和报警用 T[\"点名\"] 引用数据。\n" // i18n: ignore
+               "13. UIDP 1.4 的补丁 logic.rules 按唯一 name 增量更新。示例：{\"logic\":{\"rules\":[{\"id\":\"rule_1\",\"name\":\"温度超限\",\"enabled\":true,\"trigger\":\"conditionRising\",\"condition\":\"T[\\\"温度\\\"] >= 55\",\"actions\":[{\"kind\":\"writePoint\",\"target\":\"风扇线圈\",\"expression\":\"1\"}]}]}}。trigger 可选 startup、shutdown、pageEnter、pageLeave、conditionRising、conditionFalling、periodic。两个条件边沿必须填写 condition，其余可省略。页签事件须指定 TabWidget 的 tabWidgetId 和从 0 开始的 tabIndex。periodic 的 intervalMs 为 50–86400000，默认 1000，可选页签范围。动作按数组顺序执行。setParameter 的 target 是工程参数；writePoint 选择可写 Modbus 或 S7 设备点。两者 expression 必填，只能用 T[\"点名\"] 引用点。triggerButton 的 target 是 PushButton 控件 ID，运行时直接发送一次。\n" // i18n: ignore
                "## 可用控件目录 (type, 名称, 默认尺寸, 绑定属性: 属性列表)\n" // i18n: ignore
                "%1\n" // i18n: ignore
                "\n" // i18n: ignore
@@ -1670,6 +1672,37 @@ bool AiService::applyPatchObject(const Project &currentProject, const QJsonObjec
         logic.insert(QStringLiteral("alarms"), alarms);
     }
 
+    const auto rulePatch = !patch.value(QStringLiteral("rules")).isUndefined()
+                               ? patch.value(QStringLiteral("rules"))
+                               : patch.value(QStringLiteral("logic")).toObject().value(QStringLiteral("rules"));
+    if (!rulePatch.isUndefined()) {
+        if (!rulePatch.isArray()) {
+            if (error)
+                *error = tr("联动规则必须是列表");
+            return false;
+        }
+        auto rules = logic.value(QStringLiteral("rules")).toArray();
+        for (const auto &entry : rulePatch.toArray()) {
+            if (!entry.isObject())
+                continue;
+            auto rule = entry.toObject();
+            const auto name = rule.value(QStringLiteral("name")).toString().trimmed();
+            auto match = std::find_if(rules.begin(), rules.end(), [&](const QJsonValue &existing) {
+                return existing.toObject().value(QStringLiteral("name")).toString().trimmed() == name;
+            });
+            if (match == rules.end()) {
+                if (rule.value(QStringLiteral("id")).toString().trimmed().isEmpty())
+                    rule.insert(QStringLiteral("id"),
+                                QStringLiteral("rule_") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+                rules.append(rule);
+            } else
+                *match = mergeJsonObjects((*match).toObject(), rule);
+            summaries.append(tr("联动规则 %1").arg(name));
+        }
+        if (!rules.isEmpty())
+            logic.insert(QStringLiteral("rules"), rules);
+    }
+
     if (!logic.isEmpty()) {
         doc.insert(QStringLiteral("logic"), logic);
     }
@@ -1740,7 +1773,8 @@ AiPatchProposal AiService::extractPatch(const QString &responseText, const Proje
                 const QJsonObject obj = doc.object();
                 if (obj.contains(QStringLiteral("upsertWidgets")) || obj.contains(QStringLiteral("removeWidgetIds")) ||
                     obj.contains(QStringLiteral("frameTemplates")) || obj.contains(QStringLiteral("points")) ||
-                    obj.contains(QStringLiteral("alarms")) || obj.contains(QStringLiteral("enumTables"))) {
+                    obj.contains(QStringLiteral("alarms")) || obj.contains(QStringLiteral("rules")) ||
+                    obj.value(QStringLiteral("logic")).isObject() || obj.contains(QStringLiteral("enumTables"))) {
                     match = candidate;
                 }
             }

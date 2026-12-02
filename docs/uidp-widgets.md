@@ -4,6 +4,8 @@
 
 修改控件元数据后，从源码根目录运行 `uidp_reference docs`。生成器同时更新本页和工程格式文档末尾的控件索引，`docs` 测试会校验两处内容。
 
+联动规则的 `tabWidgetId` 引用 `TabWidget.id`，页签从 0 编号。`triggerButton` 动作的 `target` 填写 `PushButton.id`，运行时可在后台页发送该按钮的指令。[联动规则字段与示例](uidp/alarms.md#联动规则)
+
 <!-- 以下由 uidp_reference（tools/uidp_reference.cpp）从控件注册表生成，不要手改 -->
 
 <a id="command-properties"></a>
