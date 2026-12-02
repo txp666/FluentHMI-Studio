@@ -72,6 +72,10 @@ To reuse the reading, select **Save as project data point** and name it, for exa
 
 With local options, incoming values select a combo-box item by its zero-based position. If the device reports codes such as `10` and `42`, choose a **Project enum table** to send and match those codes on readback. A button using the combo box as an input reads the selected send value. [Dropdown input example](images/v0.10.1/send-dropdown-en.png) · [Command reference in Chinese](uidp/commands.md#一个按钮合并多个输入)
 
+Under **Trigger mode**, **Send on click** keeps the usual click behavior. **Send on press** sends once as soon as the button goes down. **Hold to jog** adds a release command. For example, set a Modbus FC05 button to write `1` on press and `0` on release. Hiding or disabling a held button, or stopping the preview, also triggers the release write. **Send preview** shows both commands.
+
+For a maintained on/off state, search the palette for **latch** and drag in a switch. Choose **Latching button** or **Latching pill button**. Set the label and optional **On-state text**. Device feedback updates the state and caption. Leaving the on-state text blank uses the same label in both states.
+
 ## Shared frame templates
 
 1. In **Data and alarms → Frame templates**, create a template and paste a complete example message from the device. Verify a known reading, such as a speed of `1500`, in the field preview.
@@ -83,6 +87,8 @@ For several HEX layouts on one connection, select multiple receive templates wit
 ## Project data and alarms
 
 Use **Data and alarms → Data points** for device readings, operator parameters, and calculated points. A line edit bound to a parameter commits on Enter or when focus leaves the field. A calculation can refer to an existing point as `T["OutletTemp"]`.
+
+Bindings, chart transforms, calculated points, and alarms accept conditional expressions. For example, `100 / value if value != 0 else 0` returns zero for a zero reading. The equivalent function form is `ifelse(value != 0, 100 / value, 0)`. Conditional expressions, the two press-triggered modes, and the latching button styles use UIDP 1.4.
 
 1. Under **Data and alarms → Alarms**, add a row and click **Build threshold condition**. Choose `OutletTemp`, greater than, and `30`, then enter an alarm name and message.
 2. Place an alarm list on the canvas. In Preview, raise the reading to `31` to trigger the alarm, acknowledge it, then lower it to `25` to record recovery. With the tenths-of-a-degree conversion above, send raw values `310` and `250`.

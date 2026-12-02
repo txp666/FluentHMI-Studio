@@ -15,6 +15,7 @@
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QEventLoop>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaMethod>
 #include <QtCore/QStandardPaths>
@@ -120,6 +121,12 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             QApplication::beep();
     });
     m_poller = new ModbusPoller(this);
+    m_releaseTimer = new QTimer(this);
+    m_releaseTimer->setInterval(10);
+    connect(m_releaseTimer, &QTimer::timeout, this, [this] {
+        if (!hasPendingReleases())
+            m_releaseTimer->stop();
+    });
     m_s7 = new S7Client(this);
     m_s7Timer = new QTimer(this);
     m_s7Timer->setInterval(100);
@@ -391,6 +398,9 @@ void RuntimeContext::configureData(const Project &project)
 
 void RuntimeContext::clear()
 {
+    m_releaseTimer->stop();
+    m_releaseLinks.clear();
+    m_releaseS7Sessions.clear();
     clearReplyWaits();
     m_periodic->stopAll();
     m_data->configure({});
@@ -944,6 +954,16 @@ void RuntimeContext::clearReplyWaits()
 
 bool RuntimeContext::send(const CommandResult &result, QList<QByteArray> *sent)
 {
+    return dispatch(result, sent, false);
+}
+
+void RuntimeContext::sendMomentaryRelease(const CommandResult &release)
+{
+    dispatch(release, nullptr, true);
+}
+
+bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *sent, bool momentaryRelease)
+{
     if (!result.command) {
         if (!result.error.isEmpty())
             notify(tr("提示"), result.error, NotifyType::Error);
@@ -957,7 +977,48 @@ bool RuntimeContext::send(const CommandResult &result, QList<QByteArray> *sent)
         return false;
     }
     command.route = *target;
-    return sendResolved(command, commandTargets(command), sent);
+    const auto targets = commandTargets(command);
+    if (momentaryRelease) {
+        for (const auto &link : targets.links)
+            if (!m_releaseLinks.contains(link))
+                m_releaseLinks.append(link);
+        if (targets.s7Session)
+            m_releaseS7Sessions.insert(target->connectionId, targets.s7Session);
+    }
+    const bool accepted = sendResolved(command, targets, sent);
+    if (momentaryRelease && hasPendingReleases() && !m_releaseTimer->isActive())
+        m_releaseTimer->start();
+    return accepted;
+}
+
+bool RuntimeContext::hasPendingReleases()
+{
+    m_releaseLinks.removeIf([](const SendTarget &target) {
+        if (!target.isCurrent())
+            return true;
+        return !target.link->hasPendingWrite(target.endpoint) &&
+               !(target.link->parsesModbus() && target.link->modbusMaster(target.endpoint)->hasUnsentWrite());
+    });
+    m_releaseS7Sessions.removeIf([this](auto entry) { return !m_s7->hasPendingWrites(entry.key(), entry.value()); });
+    return !m_releaseLinks.isEmpty() || !m_releaseS7Sessions.isEmpty();
+}
+
+void RuntimeContext::drainMomentaryReleases()
+{
+    if (!hasPendingReleases())
+        return;
+    // A Modbus release can still be behind the press, or midway through an FC06 bit write.
+    // Keep the original sessions alive for pending transfers, with a bounded wait on a lost peer.
+    QEventLoop loop;
+    connect(m_releaseTimer, &QTimer::timeout, &loop, [this, &loop] {
+        if (!m_releaseTimer->isActive())
+            loop.quit();
+    });
+    m_releaseTimer->start();
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    if (hasPendingReleases())
+        notify(tr("提示"), tr("停止运行时松开命令仍在发送中，请检查设备状态"), NotifyType::Warning);
 }
 
 bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTargets &targets,

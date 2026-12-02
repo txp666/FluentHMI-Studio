@@ -263,12 +263,15 @@ QList<WidgetMeta> basicWidgets()
                                  QStringLiteral("标准"), // i18n: value
                                  {QStringLiteral("标准"), QStringLiteral("强调"), // i18n: value
                                   QStringLiteral("轻量"), QStringLiteral("描边")}).withHelp("widget.appearance"), // i18n: value
-                          boolean(QStringLiteral("enabled"), QT_TR_NOOP("启用"), true), mode,
+                          boolean(QStringLiteral("enabled"), QT_TR_NOOP("启用"), true),
+                          choice(QStringLiteral("triggerMode"), QT_TR_NOOP("触发方式"), ButtonTrigger::Click, ButtonTrigger::options()),
+                          mode,
                           rows(QStringLiteral("commandInputs"), QT_TR_NOOP("输入列表"), {},
                                {{QStringLiteral("inputId"), QT_TR_NOOP("输入框")},
                                 {QStringLiteral("dataType"), QT_TR_NOOP("数据类型")},
                                 {QStringLiteral("variable"), QT_TR_NOOP("模板变量")}}),
-                          command(QStringLiteral("command"), QT_TR_NOOP("发送内容")), tpl, jsonNewline};
+                          command(QStringLiteral("command"), QT_TR_NOOP("发送内容")),
+                          command(QStringLiteral("releaseCommand"), QT_TR_NOOP("松开发送内容")), tpl, jsonNewline};
     button += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
     button += {slave,
                choice(QStringLiteral("mbFunc"), QT_TR_NOOP("功能码"), QStringLiteral("03 读保持寄存器"), // i18n: value
@@ -276,6 +279,8 @@ QList<WidgetMeta> basicWidgets()
                address,
                integer(QStringLiteral("mbBit"), QT_TR_NOOP("位号"), CommandEncoder::WholeRegister, -1, 15),
                choice(QStringLiteral("mbBitAction"), QT_TR_NOOP("位操作"), CommandEncoder::bitActions().first(),
+                      CommandEncoder::bitActions()),
+               choice(QStringLiteral("releaseMbBitAction"), QT_TR_NOOP("松开位操作"), QStringLiteral("复位"), // i18n: value
                       CommandEncoder::bitActions()),
                dataType,
                regOrder,
@@ -338,8 +343,11 @@ QList<WidgetMeta> basicWidgets()
 
     QList<PropDef> toggle{choice(QStringLiteral("switchStyle"), QT_TR_NOOP("开关样式"),
                                  QStringLiteral("开关"), // i18n: value
-                                 {QStringLiteral("开关"), QStringLiteral("复选框")}).withHelp("widget.selection"), // i18n: value
+                                 {QStringLiteral("开关"), QStringLiteral("复选框"), // i18n: value
+                                  QStringLiteral("自锁按钮"), QStringLiteral("胶囊自锁")}).withHelp("widget.selection"), // i18n: value
                           str(QStringLiteral("label"), QT_TR_NOOP("标签"), QT_TR_NOOP("开关")),
+                          str(QStringLiteral("checkedLabel"), QT_TR_NOOP("开启文本"), QString())
+                              .visibleWhen("switchStyle", {QStringLiteral("自锁按钮"), QStringLiteral("胶囊自锁")}), // i18n: value
                           boolean(QStringLiteral("checked"), QT_TR_NOOP("默认开启"), false),
                           choice(QStringLiteral("onCondition"), QT_TR_NOOP("状态判定"),
                                  QStringLiteral("非零为开"),                                  // i18n: value

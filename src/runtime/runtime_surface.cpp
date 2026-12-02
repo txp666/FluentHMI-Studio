@@ -37,7 +37,13 @@ QList<HmiWidget *> RuntimeSurface::widgets() const
 
 void RuntimeSurface::clear()
 {
+    // Release held buttons while their write points and card-owned links are still live.
+    for (const auto &widget : std::as_const(m_widgets)) {
+        if (widget && widget->typeName() == u"PushButton")
+            widget->detach();
+    }
     m_context->setActive(false);
+    m_context->drainMomentaryReleases();
     // Detach first so every link closes while the hub still exists.
     for (const QPointer<HmiWidget> &widget : std::as_const(m_widgets)) {
         if (widget) {

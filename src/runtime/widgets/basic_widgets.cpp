@@ -6,6 +6,7 @@
 #include "runtime/runtime_context.h"
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
+#include <FluentQtWidgets/StyleSheet.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/Label.h>
@@ -26,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace fhmi {
 
@@ -106,7 +108,19 @@ void PushButtonWidget::setButtonStyle(const QString &style)
     m_buttonStyle = resolved;
     m_button->show();
     // The connection belongs to the visual button. Replacing a style cannot duplicate a live command route.
-    connect(m_button, &QPushButton::clicked, this, &PushButtonWidget::sendCommand);
+    connect(m_button, &QPushButton::clicked, this, [this] {
+        if (CommandEncoder::buttonTriggerMode(properties()) == ButtonTrigger::Click)
+            sendCommand();
+    });
+    connect(m_button, &QPushButton::pressed, this, &PushButtonWidget::buttonPressed);
+    connect(m_button, &QPushButton::released, this, &PushButtonWidget::finishMomentaryRelease);
+}
+
+void PushButtonWidget::setProperties(const QJsonObject &props)
+{
+    // A held button must release its original write target before its configuration is replaced.
+    finishMomentaryRelease();
+    HmiWidget::setProperties(props);
 }
 
 void PushButtonWidget::apply()
@@ -133,21 +147,12 @@ void PushButtonWidget::sendCommand()
     if (!context() || stopPeriodicSend()) {
         return;
     }
-    const auto encode = [this] {
-        return encodeWidgetCommand(*this, [this](const QJsonObject &props) {
-            return CommandEncoder::buttonFromProperties(props,
-                [this](const QString &id) { return context()->inputValue(id); }, nullptr, frameTemplates());
-        });
-    };
-    const auto command = encode();
-    const auto notify = [this] {
-        if (flag("notify"))
-            context()->notify(text("notifyTitle"), text("notifyContent"), text("notifyType"), integer("notifyDuration"));
-    };
+    const auto command = pressCommand();
+    const auto notify = [this] { notifyPress(); };
     if (const int interval = CommandEncoder::periodicSendInterval(properties()); interval > 0) {
         CommandReader readInputs;
         if (CommandEncoder::supportsPeriodicInputs(properties()))
-            readInputs = encode;
+            readInputs = [this] { return pressCommand(); };
         requestSend(command.command || !command.error.isEmpty() ? command : CommandResult::failure(tr("请配置发送内容")),
                     notify, {}, interval, std::move(readInputs));
         return;
@@ -163,6 +168,75 @@ void PushButtonWidget::sendCommand()
         requestSend(command);
     }
     notify();
+}
+
+CommandResult PushButtonWidget::pressCommand() const
+{
+    return encodeWidgetCommand(*this, [this](const QJsonObject &props) {
+        return CommandEncoder::buttonFromProperties(props,
+            [this](const QString &id) { return context()->inputValue(id); }, nullptr, frameTemplates());
+    });
+}
+
+void PushButtonWidget::notifyPress()
+{
+    if (context() && flag("notify"))
+        context()->notify(text("notifyTitle"), text("notifyContent"), text("notifyType"), integer("notifyDuration"));
+}
+
+void PushButtonWidget::buttonPressed()
+{
+    const auto trigger = CommandEncoder::buttonTriggerMode(properties());
+    if (!context() || trigger == ButtonTrigger::Click || m_momentaryActive)
+        return;
+    const auto command = pressCommand();
+    if (trigger == ButtonTrigger::Momentary) {
+        if (!command.error.isEmpty()) {
+            requestSend(command);
+            return;
+        }
+        // Arm before dispatch: a synchronous device update can hide or disable this widget.
+        m_momentaryActive = true;
+        if (command.command)
+            context()->send(command);
+        notifyPress();
+    } else if (trigger == ButtonTrigger::Press) {
+        if (command.command || !command.error.isEmpty() || CommandEncoder::waitsForReply(properties()))
+            context()->requestSend(this, command, false, false, text("commandMode"), [this] { notifyPress(); }, 0, {});
+        else
+            notifyPress();
+    }
+}
+
+void PushButtonWidget::finishMomentaryRelease()
+{
+    if (!std::exchange(m_momentaryActive, false) || !context())
+        return;
+    const auto release = encodeWidgetCommand(*this, [this](const QJsonObject &props) {
+        return CommandEncoder::buttonReleaseFromProperties(props, nullptr, frameTemplates());
+    });
+    if (release.command)
+        context()->sendMomentaryRelease(release);
+    else if (!release.error.isEmpty())
+        requestSend(release);
+}
+
+void PushButtonWidget::hideEvent(QHideEvent *event)
+{
+    finishMomentaryRelease();
+    HmiWidget::hideEvent(event);
+}
+
+void PushButtonWidget::changeEvent(QEvent *event)
+{
+    if (event->type() == QEvent::EnabledChange && !isEnabled())
+        finishMomentaryRelease();
+    HmiWidget::changeEvent(event);
+}
+
+void PushButtonWidget::onDetached()
+{
+    finishMomentaryRelease();
 }
 
 // ---------------------------------------------------------------------------
@@ -499,20 +573,37 @@ ToggleSwitchWidget::ToggleSwitchWidget(const WidgetMeta &meta, QWidget *parent) 
 
 void ToggleSwitchWidget::setSwitchStyle(const QString &style)
 {
-    const QString resolved = style == QStringLiteral("复选框") ? style : QStringLiteral("开关"); // i18n: value
+    const bool latch = style == QStringLiteral("自锁按钮"); // i18n: value
+    const bool pill = style == QStringLiteral("胶囊自锁"); // i18n: value
+    const bool checkBox = style == QStringLiteral("复选框"); // i18n: value
+    const QString resolved = latch || pill || checkBox ? style : QStringLiteral("开关"); // i18n: value
     if (resolved == m_switchStyle)
         return;
     QWidget *previous = m_control;
     m_label = nullptr;
     m_switch = nullptr;
-    m_checkBox = nullptr;
+    m_button = nullptr;
     m_switchStyle = resolved;
-    if (resolved == QStringLiteral("复选框")) { // i18n: value
-        m_checkBox = new FluentQt::CheckBox(this);
-        m_checkBox->setObjectName(QStringLiteral("hmiCheckBox"));
-        m_checkBox->setTristate(false);
-        connect(m_checkBox, &QCheckBox::toggled, this, &ToggleSwitchWidget::checkedEdited);
-        m_control = m_checkBox;
+    layout()->setContentsMargins(latch || pill ? QMargins{} : QMargins(4, 0, 4, 0));
+    if (latch) {
+        m_button = new FluentQt::TogglePushButton(this);
+        m_button->setObjectName(QStringLiteral("hmiLatchButton"));
+    } else if (pill) {
+        m_button = new FluentQt::PillPushButton(this);
+        m_button->setObjectName(QStringLiteral("hmiPillButton"));
+        FluentQt::FluentStyleSheet::setCustomStyleSheet(
+            m_button,
+            QStringLiteral("QPushButton[fqw=\"PillPushButton\"]:checked { color: white; }"),
+            QStringLiteral("QPushButton[fqw=\"PillPushButton\"]:checked { color: black; }"));
+    } else if (checkBox) {
+        auto *check = new FluentQt::CheckBox(this);
+        check->setObjectName(QStringLiteral("hmiCheckBox"));
+        check->setTristate(false);
+        m_button = check;
+    }
+    if (m_button) {
+        m_control = m_button;
+        connect(m_button, &QAbstractButton::toggled, this, &ToggleSwitchWidget::checkedEdited);
     } else {
         m_control = new QWidget(this);
         auto *row = new QHBoxLayout(m_control);
@@ -539,13 +630,22 @@ void ToggleSwitchWidget::apply()
     const bool configured = flag("checked");
     const bool checked = !isLive() || !m_applied || configured != m_configuredChecked ? configured : m_checked;
     setSwitchStyle(text("switchStyle"));
-    if (m_label)
-        m_label->setText(text("label"));
-    else
-        m_checkBox->setText(text("label"));
     m_configuredChecked = configured;
     m_applied = true;
     setChecked(checked);
+}
+
+void ToggleSwitchWidget::updateCaption()
+{
+    const auto label = text("label");
+    if (m_label) {
+        m_label->setText(label);
+    } else {
+        const auto checkedLabel = text("checkedLabel");
+        const bool useCheckedLabel = m_checked && m_switchStyle != QStringLiteral("复选框") && // i18n: value
+                                     !checkedLabel.trimmed().isEmpty();
+        m_button->setText(useCheckedLabel ? checkedLabel : label);
+    }
 }
 
 void ToggleSwitchWidget::setChecked(bool checked)
@@ -555,9 +655,10 @@ void ToggleSwitchWidget::setChecked(bool checked)
         const QSignalBlocker blocker(m_switch);
         m_switch->setChecked(checked);
     } else {
-        const QSignalBlocker blocker(m_checkBox);
-        m_checkBox->setChecked(checked);
+        const QSignalBlocker blocker(m_button);
+        m_button->setChecked(checked);
     }
+    updateCaption();
 }
 
 void ToggleSwitchWidget::applyBoundValue(const QVariant &value, const BindingEntry &)
@@ -588,7 +689,7 @@ void ToggleSwitchWidget::applyBoundValue(const QVariant &value, const BindingEnt
 void ToggleSwitchWidget::checkedEdited(bool checked)
 {
     if (!context()) {
-        m_checked = checked;
+        setChecked(checked);
         return;
     }
     const auto command = encodeWidgetCommand(*this, [this, checked](const QJsonObject &props) {
@@ -609,7 +710,7 @@ void ToggleSwitchWidget::checkedEdited(bool checked)
         });
         return;
     }
-    m_checked = checked;
+    setChecked(checked);
     context()->writeModbusSlaves(this, checked ? 1 : 0, sends);
     if (sends)
         requestSend(command);

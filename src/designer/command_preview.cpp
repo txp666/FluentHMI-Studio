@@ -293,9 +293,15 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
                                  .arg(resultText(CommandEncoder::switchFromProperties(properties, true, frameTemplates)),
                                       resultText(CommandEncoder::switchFromProperties(properties, false, frameTemplates))));
     } else if (type == QLatin1String("PushButton")) {
+        const bool momentary = CommandEncoder::usesMomentaryRelease(properties);
+        const QString release = momentary ? resultText(CommandEncoder::buttonReleaseFromProperties(properties, nullptr, frameTemplates))
+                                          : QString();
+        const auto showPress = [output, momentary, release](const QString &press) {
+            output->setPlainText(momentary ? tr("按下发送\n%1\n\n松开发送\n%2").arg(press, release) : press);
+        };
         const auto inputs = CommandEncoder::commandInputIds(properties);
         if (inputs.isEmpty()) {
-            output->setPlainText(resultText(CommandEncoder::buttonFromProperties(properties, {}, nullptr, frameTemplates)));
+            showPress(resultText(CommandEncoder::buttonFromProperties(properties, {}, nullptr, frameTemplates)));
         } else {
             auto *scroll = new FluentQt::ScrollArea(dialog);
             scroll->setWidgetResizable(true);
@@ -319,11 +325,11 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
             layout->addWidget(scroll);
             scroll->setVisible(!editors.isEmpty());
             sampleForm = nullptr;
-            const auto update = [properties, editors, output, canSources, frameTemplates] {
+            const auto update = [properties, editors, showPress, canSources, frameTemplates] {
                 QMap<QString, CommandEncoder::InputValue> values;
                 for (auto it = editors.cbegin(); it != editors.cend(); ++it)
                     values.insert(it.key(), {it.value()->text(), it.value()->accessibleName()});
-                output->setPlainText(previewInputCommand(properties, canSources, values, true, nullptr, frameTemplates));
+                showPress(previewInputCommand(properties, canSources, values, true, nullptr, frameTemplates));
             };
             for (auto *editor : editors)
                 QObject::connect(editor, &QLineEdit::textChanged, dialog, update);

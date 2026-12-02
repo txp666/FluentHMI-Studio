@@ -1,5 +1,6 @@
 #include "core/expression.h"
 
+#include <QtCore/QHash>
 #include <QtCore/QtNumeric>
 
 #include <cmath>
@@ -341,9 +342,9 @@ struct ReferenceSpan
     QChar quote;
 };
 
-// Python's grammar, lowest precedence first: or, and, not, comparison, |, ^, &, shifts,
-// + -, * / // %, unary + - ~, **, atom. Parsing evaluates as it goes; a syntax error is
-// nullopt, an error at run time a Value of kind Error.
+// Python's grammar, lowest precedence first: conditional, or, and, not, comparison, |, ^,
+// &, shifts, + -, * / // %, unary + - ~, **, atom. A syntax error is nullopt, an error
+// at run time a Value of kind Error.
 class ExpressionParser
 {
   public:
@@ -354,9 +355,29 @@ class ExpressionParser
     {
     }
 
-    std::optional<Value> run()
+    bool parseSyntax()
     {
-        const auto result = orExpr();
+        m_syntaxOnly = true;
+        return parse().has_value();
+    }
+
+    bool usesConditional() const { return !m_branches.isEmpty(); }
+
+    std::optional<Value> evaluate()
+    {
+        // Ordinary transforms need only one pass. For a conditional, first validate the whole
+        // expression and record its branch boundaries without reading any project values.
+        if (m_text.contains(QLatin1String("if")) && !parseSyntax())
+            return std::nullopt;
+        m_syntaxOnly = false;
+        m_pos = 0;
+        return parse();
+    }
+
+  private:
+    std::optional<Value> parse()
+    {
+        const auto result = conditionalExpr();
         skipSpace();
         if (!result || m_pos != m_text.size()) {
             return std::nullopt;
@@ -364,7 +385,6 @@ class ExpressionParser
         return result;
     }
 
-  private:
     struct Token
     {
         const char *text;
@@ -372,6 +392,11 @@ class ExpressionParser
     };
 
     using Level = std::optional<Value> (ExpressionParser::*)();
+
+    struct Branches
+    {
+        qsizetype condition, whenTrue, whenFalse, end;
+    };
 
     QChar at(qsizetype pos) const { return pos < m_text.size() ? m_text.at(pos) : QChar(); }
 
@@ -393,7 +418,7 @@ class ExpressionParser
         return false;
     }
 
-    // A keyword or name such as `and`, which must not be the start of a longer name.
+    // A keyword or name must not be the start of a longer name.
     bool acceptWord(const char *word)
     {
         skipSpace();
@@ -403,6 +428,72 @@ class ExpressionParser
         }
         m_pos += w.size();
         return true;
+    }
+
+    bool acceptConditionalKeyword(const char *word)
+    {
+        skipSpace();
+        return (m_pos == 0 || !isNameChar(at(m_pos - 1))) && acceptWord(word);
+    }
+
+    std::optional<Value> evaluateBranches(const Branches &branches, Level operand)
+    {
+        m_pos = branches.condition;
+        const auto condition = (this->*operand)();
+        auto result = condition;
+        if (condition && !condition->isError()) {
+            if (condition->truthy()) {
+                m_pos = branches.whenTrue;
+                result = (this->*operand)();
+            } else {
+                m_pos = branches.whenFalse;
+                result = conditionalExpr();
+            }
+        }
+        m_pos = branches.end;
+        return result;
+    }
+
+    std::optional<Value> conditionalExpr()
+    {
+        const auto start = m_pos;
+        if (!m_syntaxOnly && !m_branches.isEmpty()) {
+            const auto branch = m_branches.constFind(start);
+            if (branch != m_branches.cend())
+                return evaluateBranches(*branch, &ExpressionParser::orExpr);
+        }
+        const auto first = orExpr();
+        if (!first || !acceptConditionalKeyword("if"))
+            return first;
+        const auto condition = m_pos;
+        if (!orExpr() || !acceptConditionalKeyword("else"))
+            return std::nullopt;
+        const auto alternative = m_pos;
+        if (!conditionalExpr())
+            return std::nullopt;
+        m_branches.insert(start, {condition, start, alternative, m_pos});
+        return Value{};
+    }
+
+    std::optional<Value> ifElseCall()
+    {
+        // The position just after the function name is distinct from every expression start.
+        const auto call = m_pos;
+        if (!m_syntaxOnly)
+            return evaluateBranches(m_branches.value(call), &ExpressionParser::conditionalExpr);
+        if (!accept("("))
+            return std::nullopt;
+        const auto condition = m_pos;
+        if (!conditionalExpr() || !accept(","))
+            return std::nullopt;
+        const auto whenTrue = m_pos;
+        if (!conditionalExpr() || !accept(","))
+            return std::nullopt;
+        const auto whenFalse = m_pos;
+        if (!conditionalExpr() || !accept(")"))
+            return std::nullopt;
+        m_branches.insert(call, {condition, whenTrue, whenFalse, m_pos});
+        return Value{};
     }
 
     std::optional<Value> orExpr()
@@ -581,7 +672,7 @@ class ExpressionParser
     std::optional<Value> atom()
     {
         if (accept("(")) {
-            const auto inner = orExpr();
+            const auto inner = conditionalExpr();
             if (!inner || !accept(")")) {
                 return std::nullopt;
             }
@@ -612,7 +703,7 @@ class ExpressionParser
                 m_spans->append({start, length, name, quote});
             if (m_refs && !m_refs->contains(name))
                 m_refs->append(name);
-            if (!m_resolve)
+            if (m_syntaxOnly || !m_resolve)
                 return Value{};
             const QVariant value = m_resolve(name);
             return value.isValid() && !value.isNull() ? fromVariant(value) : Value{Kind::Unknown};
@@ -620,20 +711,23 @@ class ExpressionParser
         if (acceptWord("value")) {
             if (m_usesValue)
                 *m_usesValue = true;
-            return m_value;
+            return m_syntaxOnly ? Value{} : m_value;
         }
         if (acceptWord("True")) {
-            return boolValue(true);
+            return m_syntaxOnly ? Value{} : boolValue(true);
         }
         if (acceptWord("False")) {
-            return boolValue(false);
+            return m_syntaxOnly ? Value{} : boolValue(false);
         }
+        if (acceptWord("ifelse"))
+            return ifElseCall();
         for (const char *fn : {"abs", "min", "max", "round", "clamp"}) {
             if (acceptWord(fn)) {
                 return callBuiltin(QLatin1String(fn));
             }
         }
-        return number();
+        const auto literal = number();
+        return m_syntaxOnly && literal ? Value{} : literal;
     }
 
     std::optional<Value> callBuiltin(const QLatin1String &name)
@@ -644,7 +738,7 @@ class ExpressionParser
         QList<Value> args;
         if (!accept(")")) {
             while (true) {
-                const auto arg = orExpr();
+                const auto arg = conditionalExpr();
                 if (!arg) {
                     return std::nullopt;
                 }
@@ -862,6 +956,8 @@ class ExpressionParser
     bool *m_usesValue;
     QList<ReferenceSpan> *m_spans;
     qsizetype m_pos = 0;
+    bool m_syntaxOnly = false;
+    QHash<qsizetype, Branches> m_branches;
 };
 
 } // namespace
@@ -871,16 +967,24 @@ QStringList Expression::references(const QString &expression, bool *valid, bool 
     QStringList refs;
     if (usesValue)
         *usesValue = false;
-    const auto parsed = ExpressionParser(expression, {}, {}, &refs, usesValue).run();
+    const bool parsed = ExpressionParser(expression, {}, {}, &refs, usesValue).parseSyntax();
     if (valid)
-        *valid = parsed.has_value();
+        *valid = parsed;
     return refs;
+}
+
+bool Expression::usesConditional(const QString &expression)
+{
+    if (!expression.contains(QLatin1String("if")))
+        return false;
+    ExpressionParser parser(expression, {});
+    return parser.parseSyntax() && parser.usesConditional();
 }
 
 QString Expression::renameReference(const QString &expression, const QString &previous, const QString &current)
 {
     QList<ReferenceSpan> spans;
-    if (!ExpressionParser(expression, {}, {}, nullptr, nullptr, &spans).run())
+    if (!ExpressionParser(expression, {}, {}, nullptr, nullptr, &spans).parseSyntax())
         return expression;
     QString renamed = expression;
     for (auto it = spans.crbegin(); it != spans.crend(); ++it) {
@@ -898,7 +1002,7 @@ QVariant Expression::evaluate(const QString &expression, const QVariant &value, 
 {
     if (!resolve && fromVariant(value).isError())
         return {};
-    const auto result = ExpressionParser(expression, fromVariant(value), resolve).run();
+    const auto result = ExpressionParser(expression, fromVariant(value), resolve).evaluate();
     if (!result) {
         return {};
     }

@@ -103,6 +103,7 @@ class ModbusMaster : public QObject
                        const QString &destination = {});
     bool busy() const { return m_onLine.has_value(); }
     int pending() const { return int(m_queue.size()); }
+    bool hasUnsentWrite() const;
     // Ends every request, the one on the line included, as timed out: the link went down.
     void cancelAll();
 

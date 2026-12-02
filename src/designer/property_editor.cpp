@@ -228,7 +228,7 @@ const QHash<QString, QSet<QString>> &modeVisibility()
 const QSet<QString> &modeFields()
 {
     static const QSet<QString> fields = [] {
-        QSet<QString> result;
+        QSet<QString> result{QStringLiteral("releaseCommand"), QStringLiteral("releaseMbBitAction")};
         for (const auto &fields : modeVisibility())
             result.unite(fields);
         return result;
@@ -2264,6 +2264,18 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         edit->clear();
     }
     m_item->setPropertyValue(key, value);
+    if (m_item->typeName() == u"PushButton" && (name == u"triggerMode" || name == u"commandMode" || name == u"mbFunc") &&
+        CommandEncoder::usesMomentaryRelease(m_item->properties())) {
+        const auto mode = m_item->propertyValue(QStringLiteral("commandMode")).toString();
+        const auto release = QStringLiteral("releaseCommand");
+        if ((mode == u"Modbus" || mode == u"S7") && m_item->propertyValue(release).toString().trimmed().isEmpty()) {
+            m_item->setPropertyValue(release, QStringLiteral("0"));
+            if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(release).second)) {
+                const QSignalBlocker blocker(edit);
+                edit->setText(QStringLiteral("0"));
+            }
+        }
+    }
     if (name == u"canTransport" && value.toString() != previousTpMode) {
         const QString intervalKey = QStringLiteral("canTpIntervalMs");
         const int oldDefault = CanTransportMode::defaultIntervalMs(previousTpMode);
@@ -2592,7 +2604,8 @@ void PropertyEditor::buildItemProperties()
     const bool timing = isTimingChart(meta.typeName);
     const bool timingChannels = timing && TimingSource::usesChannels(m_item->properties());
     const bool hasCommands = meta.prop(QStringLiteral("commandMode"));
-    const QStringList firstSendFields{commandActivationProperty(meta.typeName), QStringLiteral("commandMode"),
+    const QStringList firstSendFields{commandActivationProperty(meta.typeName), QStringLiteral("triggerMode"),
+                                     QStringLiteral("commandMode"),
                                      QStringLiteral("commandTargetId"), QStringLiteral("commandEndpoint"),
                                      CommandEncoder::SendInterval,
                                      QStringLiteral("confirmBeforeSend"), QStringLiteral("showSendConfirmationDetails")};
@@ -4137,6 +4150,11 @@ void PropertyEditor::updateVisibility()
         if (auto *box = static_cast<ConnectionSourceEdit *>(m_rows.value(QStringLiteral("commandTargetId")).second))
             box->setSources(m_project, m_scene, CommandEncoder::sendRouteFilter(props, meta.typeName), target);
         const bool sends = widgetSendsCommands(meta.typeName, props);
+        const bool pushButton = meta.typeName == u"PushButton";
+        const auto trigger = CommandEncoder::buttonTriggerMode(props);
+        const bool click = !pushButton || trigger == ButtonTrigger::Click;
+        const bool momentary = sends && pushButton && trigger == ButtonTrigger::Momentary;
+        setRowVisible(QStringLiteral("triggerMode"), sends && pushButton);
         const bool canWaitReply = sends && CommandEncoder::supportsReplyWait(props);
         const bool waitsReply = canWaitReply && m_item->propertyValue(QStringLiteral("waitForReply")).toBool();
         const bool canReply = mode == u"CAN";
@@ -4176,12 +4194,20 @@ void PropertyEditor::updateVisibility()
             }
             setRowVisible(QStringLiteral("effectiveWriteTarget"), linked);
         }
-        setRowVisible(CommandEncoder::SendInterval, sends && CommandEncoder::supportsPeriodicSend(mode));
+        setRowVisible(CommandEncoder::SendInterval, sends && click && CommandEncoder::supportsPeriodicSend(mode));
         bool editsTransmitFrame = sends && mode == QLatin1String("HEX");
         bool offersSendTemplate = sends && !FrameTemplates::sendParser(mode).isEmpty();
         const QSet<QString> shown = sends ? modeVisibility().value(mode) : QSet<QString>{};
         for (const QString &field : modeFields()) {
             setRowVisible(field, shown.contains(field));
+        }
+        if (pushButton) {
+            const auto release = QStringLiteral("releaseCommand");
+            setRowVisible(release, momentary && mode != u"Modbus");
+            if (auto *caption = qobject_cast<QLabel *>(m_rows.value(release).first)) {
+                caption->setText(mode == u"Modbus" || mode == u"S7" ? tr("松开值") : tr("松开发送内容"));
+                caption->buddy()->setAccessibleName(caption->text());
+            }
         }
         using CommandEncoder::InputListMode;
         const auto listMode = sends && meta.prop(QStringLiteral("commandInputs")) ? CommandEncoder::inputListMode(props)
@@ -4226,7 +4252,7 @@ void PropertyEditor::updateVisibility()
             setRowVisible(QStringLiteral("dataType"), kind.usesRawEncoding && !batch);
             setRowVisible(QStringLiteral("byteOrder"), kind.usesRawEncoding && byteOrder);
             setRowVisible(QStringLiteral("canFd"), kind.usesFdSetting);
-            setRowVisible(QStringLiteral("canCycle"), !batch && CommandEncoder::periodicSendInterval(props) == 0);
+            setRowVisible(QStringLiteral("canCycle"), click && !batch && CommandEncoder::periodicSendInterval(props) == 0);
         }
         if (sends && mode == QLatin1String("Modbus") && meta.prop(QStringLiteral("mbFunc"))) {
             const int function = CommandEncoder::functionCode(m_item->propertyValue(QStringLiteral("mbFunc")).toString());
@@ -4235,6 +4261,8 @@ void PropertyEditor::updateVisibility()
             const bool registers = spec.argument == CommandEncoder::ModbusArgument::Register;
             const bool isFc06 = function == 0x06;
             const bool writesBit = isFc06 && CommandEncoder::modbusBit(effective) != CommandEncoder::WholeRegister;
+            setRowVisible(QStringLiteral("releaseMbBitAction"), momentary && writesBit);
+            setRowVisible(QStringLiteral("releaseCommand"), momentary && !writesBit && (function == 0x05 || registers));
             if (auto *box = qobject_cast<FluentQt::ComboBox *>(m_rows.value(QStringLiteral("mbDataType")).second))
                 replaceChoices(box, spec.dataTypes, dataType);
             const bool writeList = listMode == InputListMode::Registers && batch;
@@ -4311,8 +4339,8 @@ void PropertyEditor::updateVisibility()
                                     "s7Command.address", "s7Command.dataType"})
                 setRowVisible(QLatin1String(key), false);
         setRowVisible(QStringLiteral("commandTargetId"), sends && !linked);
-        setRowVisible(QStringLiteral("confirmBeforeSend"), sends);
-        if (!sends)
+        setRowVisible(QStringLiteral("confirmBeforeSend"), sends && click);
+        if (!sends || !click)
             setRowVisible(QStringLiteral("showSendConfirmationDetails"), false);
         setRowVisible(QStringLiteral("sendPreview"), sends);
         setRowVisible(QStringLiteral("transmitFormat"), editsTransmitFrame && !sharedTemplate);

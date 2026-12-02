@@ -89,8 +89,12 @@ void WidgetPalette::filter(const QString &text)
         int visible = 0;
         for (int i = 0; i < group->childCount(); ++i) {
             QTreeWidgetItem *item = group->child(i);
+            const auto type = item->data(0, TypeRole).toString();
             const bool match = needle.isEmpty() || item->text(0).contains(needle, Qt::CaseInsensitive) ||
-                               item->data(0, TypeRole).toString().contains(needle, Qt::CaseInsensitive);
+                               type.contains(needle, Qt::CaseInsensitive) ||
+                               (type == u"ToggleSwitch" && (tr("自锁按钮").contains(needle, Qt::CaseInsensitive) ||
+                                                           QStringLiteral("自锁按钮").contains(needle) || // i18n: value
+                                                           QStringLiteral("latch").contains(needle, Qt::CaseInsensitive)));
             item->setHidden(!match);
             visible += match ? 1 : 0;
         }

@@ -50,8 +50,21 @@ bool supportsPeriodicSend(QStringView value)
     return mode == Mode::Text || mode == Mode::Json || mode == Mode::Hex || mode == Mode::Can;
 }
 
+QString buttonTriggerMode(const QJsonObject &props)
+{
+    const auto mode = props.value(QStringLiteral("triggerMode")).toString();
+    return mode.isEmpty() ? ButtonTrigger::Click : mode;
+}
+
+bool usesMomentaryRelease(const QJsonObject &props)
+{
+    return buttonTriggerMode(props) == ButtonTrigger::Momentary;
+}
+
 int periodicSendInterval(const QJsonObject &props)
 {
+    if (buttonTriggerMode(props) != ButtonTrigger::Click)
+        return 0;
     const int interval = props.value(SendInterval).toInt();
     return interval > 0 && interval <= MaxSendInterval &&
                    supportsPeriodicSend(props.value(QStringLiteral("commandMode")).toString())
@@ -75,8 +88,9 @@ bool supportsReplyWait(QStringView value)
 bool supportsReplyWait(const QJsonObject &props)
 {
     const QString mode = props.value(QStringLiteral("commandMode")).toString();
-    return supportsReplyWait(mode) && periodicSendInterval(props) == 0 &&
-           (commandMode(mode) != Mode::Can || integerProp(props, "canCycle", 0).value_or(0) <= 0);
+    return !usesMomentaryRelease(props) && supportsReplyWait(mode) && periodicSendInterval(props) == 0 &&
+           (commandMode(mode) != Mode::Can || buttonTriggerMode(props) == ButtonTrigger::Press ||
+            integerProp(props, "canCycle", 0).value_or(0) <= 0);
 }
 
 bool waitsForReply(const QJsonObject &props)
@@ -1561,6 +1575,7 @@ CommandResult canCommand(const QJsonObject &props, const QString &assignments,
     const QJsonValue fd = props.value(QStringLiteral("canFd"));
     can.fd = fd.isBool() ? fd.toBool() : fd.toDouble() != 0;
     const int cycle = int(std::clamp<qint64>(integerProp(props, "canCycle", 0).value_or(0), 0, 60000));
+    sendOnce = sendOnce || buttonTriggerMode(props) != ButtonTrigger::Click;
     if (sendOnce || cycle > 0)
         can.cycleMs = sendOnce ? 0 : cycle;
     // Whether the message has signals is up to each link; the raw bytes are ready for the links where it has none.
@@ -1981,6 +1996,29 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
         return modbusFromProperties(props);
     const QString value = prop(props, "command", {}).trimmed();
     return value.isEmpty() ? CommandResult{} : encode(props, value, layout, frameTemplates);
+}
+
+CommandResult buttonReleaseFromProperties(const QJsonObject &props, BinaryFrameLayout *layout,
+                                         const QJsonObject &frameTemplates)
+{
+    if (layout)
+        *layout = {};
+    const auto mode = commandMode(prop(props, "commandMode", {}));
+    const auto value = prop(props, "releaseCommand", {}).trimmed();
+    if (mode == Mode::Modbus) {
+        const int fn = functionCode(prop(props, "mbFunc", {}));
+        if (fn == 0x06 && modbusBit(props) != WholeRegister) {
+            auto release = props;
+            release.insert(QStringLiteral("mbBitAction"), prop(props, "releaseMbBitAction", QStringLiteral("复位"))); // i18n: value
+            return modbusFromProperties(release);
+        }
+        if (value.isEmpty() || (fn != 0x05 && fn != 0x06 && fn != 0x10))
+            return {};
+        return modbusFromProperties(props, value);
+    }
+    if (value.isEmpty())
+        return {};
+    return mode == Mode::S7 ? s7FromProperties(props, value) : encode(props, value, layout, frameTemplates);
 }
 
 } // namespace fhmi::CommandEncoder
