@@ -32,9 +32,9 @@ Labs 17 through 17.11 run on one computer using loopback, virtual serial, or vir
 
 ## 设备与界面专题 / Device and interface labs
 
-01–08 使用串口设备或虚拟串口对端的数据。10 需要提供寄存器数据的 Modbus 从站，11 自身是从站。12 可切到虚拟 CAN，13 使用下面的 S7 模拟器，14 需要 TCP 对端发送样例。15 和 16 可以直接离线预览。
+01–08 使用串口设备或虚拟串口对端的数据。10 需要提供寄存器数据的 Modbus 从站，11 自身是从站。12 可切到虚拟 CAN，13 使用下面的 S7 模拟器，14 需要 TCP 对端发送样例。15、16 和 19 可以直接离线预览。
 
-Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects to a Modbus slave and Lab 11 serves as one. Lab 12 can use Virtual CAN and Lab 13 uses the simulator below. Provide sample data from a TCP peer for Lab 14. Labs 15 and 16 run offline.
+Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects to a Modbus slave and Lab 11 serves as one. Lab 12 can use Virtual CAN and Lab 13 uses the simulator below. Provide sample data from a TCP peer for Lab 14. Labs 15, 16, and 19 run offline.
 
 | 工程 / Project | 练习 / What to verify |
 | --- | --- |
@@ -54,6 +54,7 @@ Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects t
 | [14 工程数据与报警](14-工程数据与报警.uidp) | 两路来源、表达式、低电量与历史 / Two sources, expressions, alarms, and history |
 | [15 分页与控件风格](15-分页与控件风格.uidp) | 四种分页导航、启动页、按钮和卡片 / Four navigation styles, the start page, buttons and cards |
 | [16 输入与状态筛选](16-输入与状态筛选.uidp) | 小数输入、选择器、枚举徽标、自定义时间 / Decimal inputs, selectors, badges, and time filters |
+| [19 点动自锁与联动规则](19-点动自锁与联动规则.uidp) | 按住点动、原生自锁按钮、条件表达式、超温单次联锁与页面局部定时循环 / Momentary jog, latching buttons, conditional expressions, edge interlocks, and page-scoped timers |
 | [冷却站温控联调 / Cooling station](../industrial/冷却站温控联调.uidp) | TCP 对端向客户端发送 `temp100=999,mode=42,fault=3` 加换行，核对黄色的 9.99 ℃ 和“自动” / Send this line with a newline from a TCP server on port 15463 to see 9.99 °C in yellow and 自动 (Auto) |
 
 ### 06–08 和 12 的本地输入 / Local inputs for 06–08 and 12
@@ -71,10 +72,11 @@ Open the simulator project and start it on `127.0.0.1:1102`. Connect from Previe
 
 [中文步骤](../../docs/tutorials/13-s7-plc.zh.md) · [English instructions](../../docs/tutorials/13-s7-plc.en.md) · [视频 / Video](https://hmi.modusignal.cn/tutorials/12-s7-plc/)
 
-### 14–16 配置练习 / Setup exercises
+### 14–16 和 19 配置练习 / Setup exercises
 
 - **14** 连接两路本机 TCP 服务端 `9201` 和 `9202`。给设备 A 发 `fault=0,soc=65`，给设备 B 发 `fault=0`。任一路先改为 `fault=1`，再把电量设为 `20`。在报警列表核对触发、恢复和确认。 / Connect to the two local servers, send the sample lines, then change the fault and charge values to inspect alarm transitions.
 - **15** 无需连接设备。运行预览比较四种分页，返回设计器修改「当前编辑页」和「运行时启动页」。 / Compare four navigation styles offline and change the edit page and runtime start page.
 - **16** 在预览比较选择器、数值框和状态徽标。用固定温度报警练习历史页的条件组合、自定义时间和导出。 / Compare input styles and use the simulated temperature alarm to filter and export history.
+- **19** 无需连接设备。按住「点动输送」观察电机松开即停，点「按下升温至 62 °C」观察单次排风联锁与报警，再切到第 2 页核对进出页状态和 500 ms 页面局部心跳。 / Run offline: hold the jog button to see release-on-up, raise temperature past 55 °C to trigger the single-shot fan interlock, and switch to tab 2 to observe page-scoped periodic updates.
 
 [工程数据、报警和布局的详细操作](../../docs/guide.zh.md#工程数据与报警) · [Data points, alarms, and layouts](../../docs/guide.en.md#project-data-and-alarms)
