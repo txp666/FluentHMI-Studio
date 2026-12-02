@@ -338,9 +338,11 @@ void CommandInputsEditor::updateRegisterCells()
     qsizetype address = m_registerAddress;
     for (int row = 0; row < m_rows.size(); ++row) {
         const auto &input = m_rows.at(row);
-        const int registers = CommandEncoder::usesRegisterOrder(input.dataType) ? 2 : 1;
-        const QString range = address + registers > 65536 ? tr("地址超出范围")
-            : registers == 2 ? QStringLiteral("%1–%2").arg(address).arg(address + 1) : QString::number(address);
+        const int registers = CommandEncoder::registerCount(input.dataType);
+        const QString range = registers == 0 ? QStringLiteral("—")
+            : address + registers > 65536 ? tr("地址超出范围")
+            : registers > 1 ? QStringLiteral("%1–%2").arg(address).arg(address + registers - 1)
+                            : QString::number(address);
         const QString sample = samples.value(input.inputId).text();
         const QStringList values{range, sample.isEmpty() ? QStringLiteral("—") : sample};
         for (int i = 0; i < values.size(); ++i) {
@@ -417,7 +419,7 @@ QString CommandInputsEditor::validate() const
         if (m_hasVariables && (!CommandEncoder::validInputVariable(input.variable) || names.contains(input.variable)))
             return errorAtRow(tr("第 %1 行的模板变量须以英文字母或下划线开头，只能包含字母、数字和下划线，且不能重复").arg(i + 1));
         if (m_registers) {
-            registerCount += CommandEncoder::usesRegisterOrder(input.dataType) ? 2 : 1;
+            registerCount += CommandEncoder::registerCount(input.dataType);
             if (registerCount > 123)
                 return errorAtRow(tr("FC16 每帧最多写入 123 个寄存器"));
             if (m_registerAddress + registerCount > 65536)

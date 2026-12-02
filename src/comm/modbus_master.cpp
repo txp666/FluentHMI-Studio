@@ -44,7 +44,8 @@ std::optional<ModbusNeed> modbusNeed(const BindingEntry &binding)
     need.slave = binding.mbSlaveFilter;
     need.table = table;
     need.address = binding.mbRegIndex;
-    need.count = !isBitTable(table) && binding.mbBit < 0 && CommandEncoder::usesRegisterOrder(binding.mbDataType) ? 2 : 1;
+    const int regs = CommandEncoder::registerCount(binding.mbDataType);
+    need.count = !isBitTable(table) && binding.mbBit < 0 && regs > 1 ? regs : 1;
     need.period = binding.mbPeriod;
     return need;
 }

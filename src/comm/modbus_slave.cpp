@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <set>
 
 namespace fhmi {
@@ -614,20 +615,25 @@ bool ModbusSlave::writeValue(const QString &table, int address, double value, co
     if (table == QLatin1String("co") || table == QLatin1String("di")) {
         return write(table, address, {quint16(value != 0 ? 1 : 0)});
     }
+    const auto range = CommandEncoder::modbusValueRange(dataType);
+    if (!range)
+        return false;
+
     QString text;
     if (dataType == QLatin1String("float32")) {
         text = QString::number(std::clamp(value, double(-FLT_MAX), double(FLT_MAX)), 'g', 17);
+    } else if (dataType == QLatin1String("float64")) {
+        text = QString::number(value, 'g', 17);
+    } else if (dataType == QLatin1String("uint64")) {
+        const qulonglong rounded = value > range->maximum ? std::numeric_limits<qulonglong>::max()
+            : qulonglong(std::round(std::max(value, range->minimum)));
+        text = QString::number(rounded);
     } else {
-        static const QHash<QString, QPair<double, double>> ranges = {
-            {QStringLiteral("uint16"), {0, 65535}},
-            {QStringLiteral("int16"), {-32768, 32767}},
-            {QStringLiteral("uint32"), {0, 4294967295.0}},
-            {QStringLiteral("int32"), {-2147483648.0, 2147483647}}};
-        const auto range = ranges.constFind(dataType);
-        if (range == ranges.constEnd()) {
-            return false;
-        }
-        text = QString::number(qlonglong(std::llround(std::clamp(value, range->first, range->second))));
+        // The double range ends below 2^63, so llround remains in range.
+        const qlonglong rounded = dataType == QLatin1String("int64") && value > range->maximum
+            ? std::numeric_limits<qlonglong>::max()
+            : std::llround(std::clamp(value, range->minimum, range->maximum));
+        text = QString::number(rounded);
     }
     const auto registers = CommandEncoder::modbusRegisters(text, dataType, regOrder);
     return registers && write(table, address, *registers);

@@ -250,7 +250,7 @@ QList<WidgetMeta> basicWidgets()
                                        kNewlines);
     const PropDef slave = integer(QStringLiteral("mbSlave"), QT_TR_NOOP("从站地址"), 1, 1, 247);
     const PropDef address = integer(QStringLiteral("mbAddress"), QT_TR_NOOP("寄存器地址"), 0, 0, 65535).withHelp("modbus.addressing");
-    // A count for reads, a whole number to write (negative for int16 / int32) otherwise.
+    // A count for reads, or a value as text to preserve the full range of the selected type.
     const PropDef mbValue = str(QStringLiteral("mbValue"), QT_TR_NOOP("Modbus 参数"), QStringLiteral("1"));
     // How a written value fills registers: FC 06 takes a 16-bit type, FC 16 any of them.
     const PropDef dataType = choice(QStringLiteral("mbDataType"), QT_TR_NOOP("数据类型"), QStringLiteral("uint16"),
@@ -562,8 +562,6 @@ QList<PropDef> chartSeriesProperties(bool timing)
     }
     properties.append(str(QStringLiteral("curveKey"), timing ? QT_TR_NOOP("绑定字段") : QT_TR_NOOP("匹配键"), QString()));
     if (!timing) {
-        const QStringList mbTypes = {QStringLiteral("uint16"), QStringLiteral("int16"), QStringLiteral("uint32"),
-                                     QStringLiteral("int32"), QStringLiteral("float32")};
         properties += QList<PropDef>{
             str(QStringLiteral("curveJsonPath"), QT_TR_NOOP("JSON路径"), QString()),
             integer(QStringLiteral("curveByteOffset"), QT_TR_NOOP("字节偏移"), 0, 0, 9999),
@@ -578,10 +576,10 @@ QList<PropDef> chartSeriesProperties(bool timing)
                    ModbusArea::options()),
             integer(QStringLiteral("curveRegIndex"), QT_TR_NOOP("寄存器地址"), 0, 0, 65535).withHelp("modbus.addressing"),
             integer(QStringLiteral("curveMbBit"), QT_TR_NOOP("位号"), CommandEncoder::WholeRegister, -1, 15),
-            choice(QStringLiteral("curveMbDataType"), QT_TR_NOOP("数据类型(MB)"), QStringLiteral("uint16"), mbTypes),
+            choice(QStringLiteral("curveMbDataType"), QT_TR_NOOP("数据类型(MB)"), QStringLiteral("uint16"),
+                   CommandEncoder::dataTypes()),
             choice(QStringLiteral("curveMbRegOrder"), QT_TR_NOOP("寄存器序(MB)"),
-                   QStringLiteral("大端(AB CD)"),                                   // i18n: value
-                   {QStringLiteral("大端(AB CD)"), QStringLiteral("小端(CD AB)")}), // i18n: value
+                   CommandEncoder::registerOrders().first(), CommandEncoder::registerOrders()),
             integer(QStringLiteral("curveMbFcFilter"), QT_TR_NOOP("功能码过滤"), -1, -1, 255),
             integer(QStringLiteral("curveMbSlaveFilter"), QT_TR_NOOP("从站过滤"), -1, -1, 255),
             integer(QStringLiteral("curveMbPeriod"), QT_TR_NOOP("采集周期(ms)"), 0, 0, 60000),

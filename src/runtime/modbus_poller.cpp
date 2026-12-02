@@ -88,7 +88,9 @@ void ModbusPoller::replan(Channel &channel, const QList<ModbusNeed> &needs)
         if (!channel.link->addressedModbusReplies()) route.endpoint.clear();
         if (!need.visible || !route.accepts(source)) continue;
         if (need.slave <= 0) need.slave = channel.settings.fallbackSlave;
-        if (need.slave < 1 || need.slave > 247 || need.address < 0 || need.address > 65535) continue;
+        if (need.slave < 1 || need.slave > 247 || need.address < 0 ||
+            need.count < 1 || need.address > 65536 - need.count)
+            continue;
         const auto slaves = m_context->hub()->modbusSlaves(need.route);
         if (std::any_of(slaves.cbegin(), slaves.cend(), [&need](const ModbusSlave *slave) { return slave->settings().slave == need.slave; })) continue;
         need.period = std::max(0, need.period);

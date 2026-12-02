@@ -271,6 +271,10 @@ QString dataPointCommandText(const QVariant &value)
 {
     if (value.typeId() == QMetaType::Bool)
         return QString::number(value.toBool() ? 1 : 0);
+    if (value.typeId() == QMetaType::LongLong)
+        return QString::number(value.toLongLong());
+    if (value.typeId() == QMetaType::ULongLong)
+        return QString::number(value.toULongLong());
     if (value.typeId() == QMetaType::Double || value.typeId() == QMetaType::Float) {
         const double number = value.toDouble();
         constexpr double limit = 9223372036854775808.0; // 2^63, the exclusive upper bound for qint64

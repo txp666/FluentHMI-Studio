@@ -3809,6 +3809,21 @@ class TestRuntime : public QObject
             QVERIFY(typeIndex >= 0);
             type->setCurrentIndex(typeIndex);
         }
+        auto *firstType = table->cellWidget(0, 1)->findChild<FluentQt::ComboBox *>();
+        QCOMPARE(firstType->count(), CommandEncoder::dataTypes().size());
+        firstType->setCurrentText(QStringLiteral("uint64"));
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("100–103"));
+        QCOMPARE(table->item(1, 2)->text(), QStringLiteral("104–105"));
+        bool hasExtendedOrder = false;
+        for (auto *box : listDialog->findChildren<FluentQt::ComboBox *>()) {
+            if (box->findData(QStringLiteral("小端字节交换(DC BA)")) >= 0) {
+                QCOMPARE(box->count(), 4);
+                QVERIFY(box->isVisible());
+                hasExtendedOrder = true;
+            }
+        }
+        QVERIFY(hasExtendedOrder);
+        firstType->setCurrentText(QStringLiteral("float32"));
         listDialog->yesButton()->click();
         QTRY_VERIFY(listDialog.isNull());
         project.widgets = scene.widgetsJson();
@@ -6824,6 +6839,129 @@ class TestRuntime : public QObject
         QCOMPARE(status->text(), QStringLiteral("连接失败"));
     }
 
+    void modbusDesignerShowsExtendedTypesAndOrders()
+    {
+        const auto types = CommandEncoder::dataTypes();
+        const auto orders = CommandEncoder::registerOrders();
+        const QString order = orders.last();
+        Project project;
+        project.widgets = {tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}})};
+        QJsonObject point{{"name", "Counter"}, {"binding", QJsonObject{{"parseMode", "Modbus"}, {"sourceCardId", "plc"},
+                                                                       {"mbRegIndex", 100}}}};
+        QWidget host;
+        host.resize(800, 760);
+        host.show();
+        QTimer::singleShot(0, &host, [&] {
+            auto *dialog = host.findChild<AppDialog *>("projectDataSourceDialog");
+            QVERIFY(dialog);
+            auto close = qScopeGuard([dialog] { dialog->reject(); });
+            auto *orderBox = qobject_cast<FluentQt::ComboBox *>(fieldFor(dialog, QStringLiteral("寄存器序")));
+            QVERIFY(orderBox && orderBox->isHidden());
+            FluentQt::ComboBox *typeBox = nullptr;
+            for (auto *box : dialog->findChildren<FluentQt::ComboBox *>()) {
+                if (!box->isHidden() && box->findData(QStringLiteral("uint64")) >= 0) {
+                    typeBox = box;
+                    break;
+                }
+            }
+            QVERIFY(typeBox);
+            QCOMPARE(typeBox->count(), types.size());
+            QVERIFY(selectValue(typeBox, QStringLiteral("uint64")));
+            QVERIFY(!orderBox->isHidden());
+            QCOMPARE(orderBox->count(), orders.size());
+            QVERIFY(selectValue(orderBox, order));
+            const auto *span = dialog->findChild<QLabel *>("modbusRegisterSpanHint");
+            QVERIFY(span && !span->isHidden());
+            QVERIFY(span->text().contains(QStringLiteral("100–103")));
+            dialog->yesButton()->click();
+            close.dismiss();
+        });
+        QVERIFY(editDevicePoint(&project, &point, &host, false));
+        const auto binding = point.value("binding").toObject();
+        QCOMPARE(binding.value("mbDataType").toString(), QStringLiteral("uint64"));
+        QCOMPARE(binding.value("mbRegOrder").toString(), order);
+
+        std::unique_ptr<CanvasItem> chart(CanvasItem::fromJson(QJsonObject{{"id", "plot"}, {"type", "RealtimeChart"},
+            {"properties", QJsonObject{{"_curve_0_parseMode", "Modbus"}, {"_curve_0_mbDataType", "float64"},
+                                       {"_curve_0_mbRegOrder", order}}}}, {}));
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.showItem(chart.get());
+        editor.show();
+        auto *chartType = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("数据类型(MB)")));
+        auto *chartOrder = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("寄存器序(MB)")));
+        QVERIFY(chartType && chartOrder && !chartOrder->isHidden());
+        QCOMPARE(chartType->count(), types.size());
+        QCOMPARE(chartOrder->count(), orders.size());
+        QCOMPARE(selectedValue(chartType), QStringLiteral("float64"));
+        QCOMPARE(selectedValue(chartOrder), order);
+    }
+
+    void modbus64BitPointReadAndWriteOverTcp()
+    {
+        const QString order = QStringLiteral("小端字节交换(DC BA)");
+        const auto bindingFor = [&order](int address) {
+            return QJsonObject{{"parseMode", "Modbus"}, {"sourceCardId", "plc"}, {"mbRegIndex", address},
+                               {"mbDataType", "uint64"}, {"mbRegOrder", order}};
+        };
+        QString error;
+        ModbusSlave slave({1}, ModbusSlaveStore({{QStringLiteral("hr"), {65516, 20}}}, {}));
+        QVERIFY(slave.writeValue("hr", 65532, 0x1p64, "uint64", order));
+        QVERIFY(slave.write("hr", 65516, {0xfeff, 0xffff, 0xffff, 0xffff}));
+        TcpServerLink server;
+        server.setModbusSlave(&slave);
+        QVERIFY(server.setParser(QStringLiteral("modbus_tcp"), {}));
+        QVERIFY2(server.listen(QStringLiteral("127.0.0.1"), 0, &error), qPrintable(error));
+        const quint16 port = quint16(server.description().section(u':', -1).toUInt());
+        QVERIFY(port > 0);
+
+        auto display = modbusDisplay("display", 65532, 0, 0);
+        display.insert("binding", bindingFor(65532));
+        auto invalid = modbusDisplay("outside", 65533, 0, 0);
+        invalid.insert("binding", bindingFor(65533));
+        Project project;
+        project.widgets = {tcpCard("plc", 10, {{"defaultHost", "127.0.0.1"}, {"defaultPort", int(port)},
+                                               {"defaultParser", "modbus_tcp"}, {"modbusPeriod", 40}}),
+            display, invalid,
+            QJsonObject{{"id", "send"}, {"type", "PushButton"},
+                {"geometry", QJsonObject{{"x", 10}, {"y", 230}, {"w", 160}, {"h", 36}}},
+                {"properties", QJsonObject{{"commandMode", "Modbus"}, {"mbFunc", "16 写多个寄存器"},
+                    {"mbWritePoint", "Destination"}, {"commandInputs", QJsonArray{
+                        QJsonObject{{"inputId", pointInputId("Source")}, {"dataType", "uint64"}}}}}}}};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Source"}, {"binding", bindingFor(65516)}},
+                                               QJsonObject{{"name", "Destination"}, {"binding", bindingFor(65532)}}}}};
+        const auto document = project.toJson();
+        QCOMPARE(document.value("version").toString(), QStringLiteral("1.4"));
+        Project loaded;
+        QVERIFY2(Project::fromJson(document, &loaded, &error), qPrintable(error));
+
+        RuntimeSurface surface;
+        surface.build(loaded);
+        surface.show();
+        QSignalSpy requests(surface.context()->hub(), &CommHub::bytesSent);
+        QSignalSpy replies(surface.context()->hub(), &CommHub::rawReceived);
+        const auto widgets = surface.widgets();
+        auto *readout = widgets.at(1)->findChild<QLabel *>("numericDisplayValue");
+        auto *send = widgets.at(3)->findChild<QPushButton *>();
+        QVERIFY(readout && send);
+        buttonFor(widgets.at(0), QStringLiteral("连接"))->click();
+        QTRY_COMPARE(readout->text(), QStringLiteral("18446744073709551615"));
+        QTRY_COMPARE(surface.context()->projectData()->sample("Source").value.toULongLong(),
+                     qulonglong(18446744073709551614ULL));
+        QCOMPARE(surface.context()->modbusPoller()->blocks(),
+                 (QList<ModbusBlock>{{1, 3, 65516, 4, 40}, {1, 3, 65532, 4, 40}}));
+        QCOMPARE(widgets.at(2)->bindingStatus(), HmiWidget::BindingStatus::Waiting);
+
+        replies.clear();
+        send->click();
+        QTRY_VERIFY(pdus(rawOf(requests)).contains(QByteArray::fromHex("10fffc000408feffffffffffffff")));
+        QTRY_VERIFY(pdus(rawOf(replies)).contains(QByteArray::fromHex("10fffc0004")));
+        QTRY_COMPARE(readout->text(), QStringLiteral("18446744073709551614"));
+        QCOMPARE(surface.context()->projectData()->sample("Destination").value.toULongLong(),
+                 qulonglong(18446744073709551614ULL));
+        QCOMPARE(slave.store().value("hr", 65532), quint16(0xfeff));
+    }
+
     // Holding-register bit data point shared as both read binding and write target for ToggleSwitch and PushButton,
     // plus PropertyEditor visibility for bit fields.
     void modbusRegisterBitReadWriteAndEditor()
@@ -8536,6 +8674,8 @@ class TestRuntime : public QObject
             "properties":{"defaultUsername":"private-user","defaultPassword":"private-password"}}]})"));
         const auto prompt = AiService::buildSystemPrompt(project, {});
         QVERIFY(prompt.contains(QStringLiteral("broker")));
+        QVERIFY(prompt.contains(CommandEncoder::dataTypes().join(u'/')));
+        QVERIFY(prompt.contains(CommandEncoder::registerOrders().join(QStringLiteral(" / "))));
         QVERIFY(!prompt.contains(QStringLiteral("private-user")));
         QVERIFY(!prompt.contains(QStringLiteral("private-password")));
     }

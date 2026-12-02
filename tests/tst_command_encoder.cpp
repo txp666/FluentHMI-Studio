@@ -8,6 +8,9 @@
 #include <QtCore/QJsonDocument>
 #include <QtTest/QtTest>
 
+#include <cmath>
+#include <limits>
+
 using namespace fhmi;
 
 class TestCommandEncoder : public QObject
@@ -221,6 +224,139 @@ class TestCommandEncoder : public QObject
         QCOMPARE(integral.command->modbus.registers, QList<quint16>{1500});
         QVERIFY(!withValue(1500.5).command);
         QVERIFY(!withValue(QStringLiteral("1500.0")).command);
+    }
+
+    void wideRegisterValues_data()
+    {
+        QTest::addColumn<QString>("type");
+        QTest::addColumn<QString>("input");
+        QTest::addColumn<QList<quint16>>("expected");
+        const auto row = [](const char *name, const char *type, const char *input, QList<quint16> words = {}) {
+            QTest::newRow(name) << QString::fromLatin1(type) << QString::fromLatin1(input) << words;
+        };
+        row("uint64 zero", "uint64", "0", {0, 0, 0, 0});
+        row("uint64 signed max", "uint64", "9223372036854775807", {0x7fff, 0xffff, 0xffff, 0xffff});
+        row("uint64 first unsigned", "uint64", "9223372036854775808", {0x8000, 0, 0, 0});
+        row("uint64 max", "uint64", "  +18446744073709551615  ", {0xffff, 0xffff, 0xffff, 0xffff});
+        row("uint64 overflow", "uint64", "18446744073709551616");
+        row("uint64 negative", "uint64", "-1");
+        row("uint64 negative zero", "uint64", "-0");
+        row("int64 min", "int64", "-9223372036854775808", {0x8000, 0, 0, 0});
+        row("int64 minus one", "int64", "-1", {0xffff, 0xffff, 0xffff, 0xffff});
+        row("int64 max", "int64", "9223372036854775807", {0x7fff, 0xffff, 0xffff, 0xffff});
+        row("int64 overflow", "int64", "9223372036854775808");
+        row("int64 underflow", "int64", "-9223372036854775809");
+        row("float64 pi", "float64", "-3.141592653589793", {0xc009, 0x21fb, 0x5444, 0x2d18});
+        row("float64 max", "float64", "1.7976931348623157e+308", {0x7fef, 0xffff, 0xffff, 0xffff});
+        row("float64 overflow", "float64", "1.8e308");
+        row("float64 infinity", "float64", "inf");
+        row("float64 NaN", "float64", "nan");
+    }
+
+    void wideRegisterValues()
+    {
+        using namespace CommandEncoder;
+        QFETCH(QString, type);
+        QFETCH(QString, input);
+        QFETCH(QList<quint16>, expected);
+        QString error;
+        const auto words = modbusRegisters(input, type, {}, &error);
+        const auto request = modbusRequest(1, 0x10, 65532, input, type, {}, &error);
+        if (expected.isEmpty()) {
+            QVERIFY(!words);
+            QVERIFY(!request);
+            QVERIFY(error.contains(type));
+            return;
+        }
+        QVERIFY2(words && request, qPrintable(error));
+        QCOMPARE(*words, expected);
+        QCOMPARE(request->registers, expected);
+        QCOMPARE(request->value, 4);
+        QVERIFY(!modbusRequest(1, 0x10, 65533, input, type, {}, &error));
+        QCOMPARE(error, QStringLiteral("Modbus 从站地址或寄存器地址超出范围"));
+    }
+
+    void modbusRegisterOrders()
+    {
+        using namespace CommandEncoder;
+        QCOMPARE(dataTypes(), QStringList({"uint16", "int16", "uint32", "int32", "float32", "uint64", "int64", "float64"}));
+        QCOMPARE(modbusFunctionSpec(0x10).dataTypes, dataTypes());
+        QCOMPARE(registerCount(u"uint16"), 1);
+        QCOMPARE(registerCount(u"float32"), 2);
+        QCOMPARE(registerCount(u"float64"), 4);
+        QCOMPARE(registerCount(u"double"), 0);
+        QCOMPARE(modbusValueRange(u"int64")->minimum, -0x1p63);
+        QCOMPARE(modbusValueRange(u"int64")->maximum, std::nextafter(0x1p63, 0.0));
+        QCOMPARE(modbusValueRange(u"uint64")->minimum, 0.0);
+        QCOMPARE(modbusValueRange(u"uint64")->maximum, std::nextafter(0x1p64, 0.0));
+        QCOMPARE(modbusValueRange(u"float64")->minimum, -std::numeric_limits<double>::max());
+        QCOMPARE(modbusValueRange(u"float64")->maximum, std::numeric_limits<double>::max());
+
+        const auto orders = registerOrders();
+        QCOMPARE(orders, QStringList({"大端(AB CD)", "小端(CD AB)", "大端字节交换(BA DC)", "小端字节交换(DC BA)"}));
+        const QList<QByteArray> bytes32{"01234567", "45670123", "23016745", "67452301"};
+        const QList<QByteArray> bytes64{"0123456789abcdef", "cdef89ab45670123", "23016745ab89efcd", "efcdab8967452301"};
+        for (qsizetype i = 0; i < orders.size(); ++i) {
+            const auto narrow = modbusRequest(1, 0x10, 0, "19088743", "uint32", orders.at(i));
+            const auto wide = modbusRequest(1, 0x10, 0, "81985529216486895", "uint64", orders.at(i));
+            QVERIFY(narrow && wide);
+            QCOMPARE(rtuFrame(*narrow).mid(7, 4).toHex(), bytes32.at(i));
+            QCOMPARE(rtuFrame(*wide).mid(7, 8).toHex(), bytes64.at(i));
+        }
+        QString error;
+        QVERIFY(!modbusRegisters("1", "uint64", "unknown", &error));
+        QCOMPARE(error, QStringLiteral("未知的 Modbus 寄存器序: unknown"));
+        for (const QString &type : dataTypes().sliced(5)) {
+            QVERIFY(!modbusRequest(1, 0x06, 0, "1", type, {}, &error));
+            QCOMPARE(error, QStringLiteral("64 位数据占四个寄存器，请用 16 写多个寄存器"));
+        }
+        QVERIFY(!modbusRequest(1, 0x06, 0, "1", "int32", {}, &error));
+        QCOMPARE(error, QStringLiteral("32 位数据占两个寄存器，请用 16 写多个寄存器"));
+    }
+
+    void fc16WideSingleAndMultipleInputs()
+    {
+        using namespace CommandEncoder;
+        QJsonObject props{{"commandMode", "Modbus"}, {"mbFunc", "16 写多个寄存器"}, {"mbAddress", 65532},
+                          {"mbDataType", "uint64"}, {"mbValue", "18446744073709551615"}, {"mbRegOrder", "小端字节交换(DC BA)"}};
+        const auto single = buttonFromProperties(props);
+        QVERIFY2(single.command, qPrintable(single.error));
+        QCOMPARE(rtuFrame(single.command->modbus).left(15).toHex(), QByteArray("0110fffc000408ffffffffffffffff"));
+
+        const QJsonObject u64{{"inputId", "@point:counter"}, {"dataType", "uint64"}};
+        QJsonArray rows{u64, QJsonObject{{"inputId", "signed"}, {"dataType", "int64"}},
+                       QJsonObject{{"inputId", "real"}, {"dataType", "float64"}},
+                       QJsonObject{{"inputId", "flags"}, {"dataType", "uint16"}}};
+        const QHash<QString, QVariant> values{{"@point:counter", std::numeric_limits<qulonglong>::max() - 1},
+                                             {"signed", std::numeric_limits<qlonglong>::min()},
+                                             {"real", -3.141592653589793}, {"flags", 42}};
+        const auto read = [&](const QString &id) -> std::optional<InputValue> {
+            return InputValue{values.value(id), id};
+        };
+        props.insert("commandInputs", rows);
+        props.insert("mbAddress", 65523);
+        const auto multi = buttonFromProperties(props, read);
+        QVERIFY2(multi.command, qPrintable(multi.error));
+        QCOMPARE(rtuFrame(multi.command->modbus).left(33).toHex(), QByteArray(
+            "0110fff3000d1afeffffffffffffff0000000000000080182d4454fb2109c0002a"));
+        QCOMPARE(multi.command->inputValues.at(0).address.value(), 65523);
+        QCOMPARE(multi.command->inputValues.at(1).address.value(), 65527);
+        QCOMPARE(multi.command->inputValues.at(2).address.value(), 65531);
+        QCOMPARE(multi.command->inputValues.at(3).address.value(), 65535);
+        props.insert("mbAddress", 65524);
+        QVERIFY(!buttonFromProperties(props, read).command);
+
+        rows = {};
+        for (int i = 0; i < 30; ++i)
+            rows.append(u64);
+        props.insert("mbAddress", 0);
+        props.insert("commandInputs", rows);
+        QVERIFY(buttonFromProperties(props, read).command);
+        rows.append(u64);
+        props.insert("commandInputs", rows);
+        const auto oversized = buttonFromProperties(props, read);
+        QVERIFY(!oversized.command);
+        QCOMPARE(oversized.error, QStringLiteral("FC16 每帧最多写入 123 个寄存器"));
     }
 
     void textUsesTemplateAndNewline()

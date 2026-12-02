@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace fhmi::CommandEncoder {
 
@@ -729,7 +730,7 @@ const QList<ModbusFunction> &functionTable()
         {QStringLiteral("04 读输入寄存器"), 0x04, ModbusArgument::ReadCount, 125}, // i18n: value
         {QStringLiteral("05 写单线圈"), 0x05, ModbusArgument::Coil},                // i18n: value
         {QStringLiteral("06 写单寄存器"), 0x06, ModbusArgument::Register, 0, 1},    // i18n: value
-        {QStringLiteral("16 写多个寄存器"), 0x10, ModbusArgument::Register, 0, 2},  // i18n: value
+        {QStringLiteral("16 写多个寄存器"), 0x10, ModbusArgument::Register, 0, 4},  // i18n: value
     };
     return table;
 }
@@ -745,12 +746,16 @@ const QList<RegisterType> &registerTypes()
 {
     // The largest double below the midpoint that would round to infinity as a float.
     static const double floatLimit = std::nextafter(0x1.ffffffp+127, 0.0);
+    constexpr double doubleLimit = std::numeric_limits<double>::max();
     static const QList<RegisterType> types = {
         {QStringLiteral("uint16"), 1, {0, 65535}},
         {QStringLiteral("int16"), 1, {-32768, 32767}},
         {QStringLiteral("uint32"), 2, {0, 4294967295.0}},
         {QStringLiteral("int32"), 2, {-2147483648.0, 2147483647.0}},
         {QStringLiteral("float32"), 2, {-floatLimit, floatLimit}},
+        {QStringLiteral("uint64"), 4, {0.0, std::nextafter(18446744073709551616.0, 0.0)}},
+        {QStringLiteral("int64"), 4, {-9223372036854775808.0, std::nextafter(9223372036854775808.0, 0.0)}},
+        {QStringLiteral("float64"), 4, {-doubleLimit, doubleLimit}},
     };
     return types;
 }
@@ -762,6 +767,46 @@ const RegisterType *registerType(QStringView name)
             return &type;
     }
     return nullptr;
+}
+
+struct RegisterOrder
+{
+    QString name;
+    bool lowWordFirst;
+    bool swapBytes;
+};
+
+const QList<RegisterOrder> &registerOrderTable()
+{
+    static const QList<RegisterOrder> orders = {
+        {QStringLiteral("大端(AB CD)"), false, false},          // i18n: value
+        {QStringLiteral("小端(CD AB)"), true, false},           // i18n: value
+        {QStringLiteral("大端字节交换(BA DC)"), false, true},    // i18n: value
+        {QStringLiteral("小端字节交换(DC BA)"), true, true},     // i18n: value
+    };
+    return orders;
+}
+
+const RegisterOrder *registerOrder(QStringView name)
+{
+    for (const auto &order : registerOrderTable()) {
+        if (order.name == name)
+            return &order;
+    }
+    return nullptr;
+}
+
+// Both swaps undo themselves, so encoding and decoding apply the same permutation.
+void applyRegisterOrder(QList<quint16> &registers, const RegisterOrder &order)
+{
+    if (registers.size() <= 1)
+        return;
+    if (order.lowWordFirst)
+        std::reverse(registers.begin(), registers.end());
+    if (order.swapBytes) {
+        for (quint16 &word : registers)
+            word = qbswap(word);
+    }
 }
 
 } // namespace
@@ -818,13 +863,21 @@ QStringList dataTypes()
 
 QStringList registerOrders()
 {
-    return {QStringLiteral("大端(AB CD)"), QStringLiteral("小端(CD AB)")}; // i18n: value
+    QStringList options;
+    for (const auto &order : registerOrderTable())
+        options.append(order.name);
+    return options;
+}
+
+int registerCount(QStringView dataType)
+{
+    const auto *type = registerType(dataType);
+    return type ? type->registerCount : 0;
 }
 
 bool usesRegisterOrder(QStringView dataType)
 {
-    const auto *type = registerType(dataType);
-    return type && type->registerCount > 1;
+    return registerCount(dataType) > 1;
 }
 
 int modbusBit(const QJsonObject &props)
@@ -857,32 +910,61 @@ std::optional<QList<quint16>> modbusRegisters(const QString &value, const QStrin
     if (!type) {
         return fail(QCoreApplication::translate("fhmi", "未知的 Modbus 数据类型: %1").arg(dataType));
     }
+    const int count = type->registerCount;
+    const auto *order = count == 1 || regOrder.isEmpty() ? &registerOrderTable().first() : registerOrder(regOrder);
+    if (!order)
+        return fail(QCoreApplication::translate("fhmi", "未知的 Modbus 寄存器序: %1").arg(regOrder));
+
     const auto &range = type->range;
     const QString invalid = QCoreApplication::translate("fhmi", "Modbus 值无效或超出 %1 的范围").arg(dataType);
-    quint32 bits = 0;
-    if (dataType == QLatin1String("float32")) {
+    quint64 bits = 0;
+    const bool isFloat32 = dataType == QLatin1String("float32");
+    if (isFloat32 || dataType == QLatin1String("float64")) {
         bool ok = false;
         const double d = value.trimmed().toDouble(&ok);
         if (!ok || !std::isfinite(d) || d < range.minimum || d > range.maximum) {
             return fail(invalid);
         }
-        const float number = float(d);
-        std::memcpy(&bits, &number, sizeof bits);
+        if (isFloat32) {
+            const float number = float(d);
+            quint32 word = 0;
+            std::memcpy(&word, &number, sizeof word);
+            bits = word;
+        } else {
+            std::memcpy(&bits, &d, sizeof bits);
+        }
+    } else if (dataType == QLatin1String("uint64")) {
+        const QString text = value.trimmed();
+        bool ok = false;
+        bits = text.toULongLong(&ok);
+        if (!ok || text.startsWith(u'-'))
+            return fail(invalid);
     } else {
         const auto number = integerText(value);
-        if (!number || *number < range.minimum || *number > range.maximum) {
+        // The signed 64-bit parser enforces its exact bounds. Only smaller integers use the double range.
+        if (!number || (count < 4 && (*number < range.minimum || *number > range.maximum))) {
             return fail(invalid);
         }
-        bits = quint32(*number);
+        bits = quint64(*number);
     }
-    if (type->registerCount == 1) {
-        return QList<quint16>{quint16(bits)};
-    }
-    QList<quint16> registers{quint16(bits >> 16), quint16(bits)};
-    if (regOrder != registerOrders().first()) {
-        std::swap(registers[0], registers[1]);
-    }
+    QList<quint16> registers;
+    registers.reserve(count);
+    for (int i = count - 1; i >= 0; --i)
+        registers.append(quint16(bits >> (i * 16)));
+    applyRegisterOrder(registers, *order);
     return registers;
+}
+
+std::optional<quint64> modbusRegisterBits(QList<quint16> registers, QStringView regOrder)
+{
+    const auto *order = registerOrder(regOrder);
+    if (!order)
+        return std::nullopt;
+    applyRegisterOrder(registers, *order);
+    quint64 bits = 0;
+    for (quint16 word : std::as_const(registers))
+        bits = (bits << 16) | word;
+    return bits;
 }
 
 std::optional<QByteArray> hexFrame(const QString &command, const QString &header, const QString &tail)
@@ -943,7 +1025,11 @@ std::optional<ModbusRequest> modbusRequest(qint64 slave, qint64 func, qint64 add
         return fail(QCoreApplication::translate("fhmi", "Modbus 从站地址或寄存器地址超出范围"));
     }
     if (func == 0x06 && !spec.dataTypes.contains(dataType)) {
-        return fail(QCoreApplication::translate("fhmi", "32 位数据占两个寄存器，请用 16 写多个寄存器"));
+        const int count = registerCount(dataType);
+        if (count == 2)
+            return fail(QCoreApplication::translate("fhmi", "32 位数据占两个寄存器，请用 16 写多个寄存器"));
+        if (count == 4)
+            return fail(QCoreApplication::translate("fhmi", "64 位数据占四个寄存器，请用 16 写多个寄存器"));
     }
     const auto registers = modbusRegisters(value, dataType, regOrder, error);
     if (!registers) {
@@ -1152,7 +1238,8 @@ QString inputToken(const QString &variable)
 
 QStringList hexDataTypes()
 {
-    return QStringList{kRawHex, QStringLiteral("uint8"), QStringLiteral("int8")} + dataTypes();
+    return {kRawHex, QStringLiteral("uint8"), QStringLiteral("int8"), QStringLiteral("uint16"),
+            QStringLiteral("int16"), QStringLiteral("uint32"), QStringLiteral("int32"), QStringLiteral("float32")};
 }
 
 namespace {

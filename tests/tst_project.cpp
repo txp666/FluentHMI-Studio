@@ -674,7 +674,12 @@ class TestProject : public QObject
             << QStringLiteral("控件 pv 的 mbArea 只能是 保持寄存器、输入寄存器、线圈、离散输入");
         QTest::newRow("not Modbus")
             << QByteArray(R"json({"widgets":[{"type":"NumericDisplay","id":"pv",
-                "binding":{"parseMode":"键值匹配","key":"t","mbArea":"响应内序号"}}]})json")
+                "binding":{"parseMode":"键值匹配","key":"t","mbArea":"响应内序号","mbDataType":"unknown",
+                           "mbRegOrder":"unknown"}}]})json")
+            << QString();
+        QTest::newRow("Modbus defaults")
+            << QByteArray(R"json({"widgets":[{"type":"NumericDisplay","id":"pv",
+                "binding":{"parseMode":"Modbus","mbDataType":null,"mbRegOrder":null}}]})json")
             << QString();
         QTest::newRow("curve")
             << QByteArray(R"json({"widgets":[{"type":"RealtimeChart","id":"trend","properties":{"curveCount":2,
@@ -720,6 +725,96 @@ class TestProject : public QObject
             QCOMPARE(project.widgets, document.value("widgets").toArray());
         }
         QVERIFY(!WidgetRegistry::instance().find("ModbusConfigCard"));
+    }
+
+    void extendedModbusFieldsRequireUidp14()
+    {
+        const auto projectFor = [](QStringView location, const QJsonValue &type, const QJsonValue &order) {
+            Project project;
+            project.widgets.append(QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},
+                {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}});
+            const QJsonObject binding{{"parseMode", "Modbus"}, {"mbDataType", type}, {"mbRegOrder", order}};
+            if (location == u"point") {
+                project.logic.insert("points", QJsonArray{QJsonObject{{"name", "Register"}, {"binding", binding}}});
+            } else if (location == u"binding") {
+                project.widgets.append(QJsonObject{{"id", "pv"}, {"type", "NumericDisplay"}, {"binding", binding}});
+            } else if (location == u"curve") {
+                project.widgets.append(QJsonObject{{"id", "chart"}, {"type", "RealtimeChart"},
+                    {"properties", QJsonObject{{"curveCount", 2}, {"_curve_1_parseMode", "Modbus"},
+                                               {"_curve_1_mbDataType", type}, {"_curve_1_mbRegOrder", order}}}});
+            } else {
+                QJsonObject props{{"commandMode", "Modbus"}, {"mbFunc", "16 写多个寄存器"}, {"mbRegOrder", order}};
+                if (location == u"row" || location == u"legacy row") {
+                    project.widgets.append(QJsonObject{{"id", "input"}, {"type", "LineEdit"}});
+                    props.insert(location == u"row" ? QStringLiteral("commandInputs") : QStringLiteral("mbWriteInputs"),
+                                 QJsonArray{QJsonObject{{"inputId", "input"}, {"dataType", type}}});
+                } else {
+                    props.insert("mbDataType", type);
+                }
+                project.widgets.append(QJsonObject{{"id", "write"}, {"type", "PushButton"}, {"properties", props}});
+            }
+            return project;
+        };
+        for (const QString &location : QStringList{"binding", "point", "curve", "command", "row", "legacy row"}) {
+            const auto legacy = projectFor(location, "float32", "小端(CD AB)").toJson();
+            const bool v13 = location == u"point" || location == u"row" || location == u"legacy row";
+            QCOMPARE(legacy.value("version").toString(), v13 ? QStringLiteral("1.3") : QStringLiteral("1.0"));
+            QString error;
+            QVERIFY2(Project::validate(legacy, &error), qPrintable(location + u' ' + error));
+
+            const QList<QPair<QString, QString>> extended{
+                {"uint64", "大端(AB CD)"}, {"int64", "小端(CD AB)"}, {"float64", "大端(AB CD)"},
+                {"float32", "大端字节交换(BA DC)"}, {"uint32", "小端字节交换(DC BA)"}};
+            for (const auto &[type, order] : extended) {
+                auto document = projectFor(location, type, order).toJson();
+                QCOMPARE(document.value("version").toString(), QStringLiteral("1.4"));
+                Project loaded;
+                QVERIFY2(Project::fromJson(document, &loaded, &error), qPrintable(location + u' ' + error));
+                QCOMPARE(loaded.toJson().value("version").toString(), QStringLiteral("1.4"));
+                QVERIFY2(Project::validate(document, &error), qPrintable(location + u' ' + error));
+                document.insert("version", "1.3");
+                QVERIFY(!Project::validate(document, &error));
+                QVERIFY(error.contains("UIDP 1.4"));
+            }
+            QVERIFY(!Project::validate(projectFor(location, "double", "大端(AB CD)").toJson(), &error));
+            QVERIFY2(error.contains("mbDataType") || error.contains("FC16"), qPrintable(error));
+            QVERIFY(!Project::validate(projectFor(location, "float32", "ABCD").toJson(), &error));
+            QVERIFY2(error.contains("mbRegOrder"), qPrintable(error));
+        }
+
+        auto routed = projectFor(u"binding", "uint32", "小端(CD AB)");
+        routed.widgets.append(QJsonObject{{"id", "s7"}, {"type", "S7ConfigCard"}});
+        QCOMPARE(routed.toJson().value("version").toString(), QStringLiteral("1.1"));
+        auto display = routed.widgets.at(1).toObject();
+        auto binding = display.value("binding").toObject();
+        binding.insert("sourceCardId", "plc");
+        display.insert("binding", binding);
+        routed.widgets[1] = display;
+        QCOMPARE(routed.toJson().value("version").toString(), QStringLiteral("1.2"));
+    }
+
+    void modbus64BitPointWriteResolution()
+    {
+        const QJsonArray widgets{QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},
+            {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}, {"modbusSlave", 7}}}}};
+        const QString order = QStringLiteral("小端字节交换(DC BA)");
+        const QJsonObject props{{"commandMode", "Modbus"}, {"mbFunc", "16 写多个寄存器"}, {"mbWritePoint", "Setpoint"}};
+        for (const QString &type : QStringList{"uint64", "int64", "float64"}) {
+            const QJsonObject binding{{"parseMode", "Modbus"}, {"sourceCardId", "plc"}, {"mbRegIndex", 65532},
+                                      {"mbDataType", type}, {"mbRegOrder", order}};
+            const QJsonObject logic{{"points", QJsonArray{QJsonObject{{"name", "Setpoint"}, {"binding", binding}}}}};
+            QString error;
+            const auto resolved = resolvePointWrite(props, logic, widgets, QStringLiteral("line"), &error, u"PushButton");
+            QVERIFY2(resolved, qPrintable(error));
+            QCOMPARE(resolved->value("commandTargetId").toString(), QStringLiteral("plc"));
+            QCOMPARE(resolved->value("mbAddress").toInt(), 65532);
+            QCOMPARE(resolved->value("mbSlave").toInt(), 7);
+            QCOMPARE(resolved->value("mbDataType").toString(), type);
+            QCOMPARE(resolved->value("mbRegOrder").toString(), order);
+            auto fc06 = props;
+            fc06.insert("mbFunc", "06 写单寄存器");
+            QVERIFY(!resolvePointWrite(fc06, logic, widgets, QStringLiteral("line"), &error, u"PushButton"));
+        }
     }
 
     void modbusSlaveRoutesUseEffectiveParser()

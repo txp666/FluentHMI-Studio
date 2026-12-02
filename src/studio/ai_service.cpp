@@ -1,6 +1,7 @@
 #include "studio/ai_service.h"
 
 #include "core/binding.h"
+#include "core/command_encoder.h"
 #include "core/frame_templates.h"
 #include "core/i18n.h"
 #include "core/value_text.h"
@@ -1467,6 +1468,7 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
                "\n" // i18n: ignore
                "8. 多状态灯和枚举徽标应绑定同一个完整数值。多控件共用时，用补丁顶层 enumTables 定义命名枚举，值是按换行分隔的字符串，如 {\"泵状态\":\"0=停止|#808080\\n1=运行|#008040\\n2=预警|#e0a000\\n3=故障|#d13438\"}。两控件 properties.enumTable 填同一个名称。LEDIndicator 设置 stateMode=\"多状态\"，ledEffects 是本灯按数值键配置的对象，如 {\"0\":\"off\",\"1\":\"steady\",\"2\":\"slow\",\"3\":\"fast\"}。慢闪和快闪整周期为 1 秒和 0.5 秒。NumericDisplay 设置 displayFormat=\"枚举\"、displayStyle=\"状态徽标\"。单控件也可只写本地 textList（同样的字符串格式）。\n" // i18n: ignore
                "9. NumericDisplay、GaugeMeter 和 ProgressBar 的 properties.colorRanges 均为按下限升序排列的数组，例如 [{\"color\":\"#008040\"},{\"min\":8,\"color\":\"#E0A000\"},{\"min\":10,\"color\":\"#D13438\"}]。下限含本值，首项可省 min，按换算后、显示舍入前的数值选色。数值卡要显示带单位的温度等连续数值时，用 displayFormat=\"自动\"。枚举格式使用枚举映射色。ComboBox 的 enumTable 引用工程枚举，顺序同表，选中发送和回读均使用枚举数值。sendOnSelect 开启后，文本模式 commandTemplate 可用 MODE={value}。行尾使用 commandNewline。\n" // i18n: ignore
+               "10. Modbus 的 `mbDataType` 和 FC16 输入列表的 `dataType` 取值为 %4，`mbRegOrder` 取值为 %5。32 位和 64 位值分别占两个和四个连续寄存器，写入使用 FC16；FC06 支持 uint16 和 int16。FC16 输入列表共用按钮的 `mbRegOrder`。固定的 64 位整数写入值请用十进制字符串填写 `mbValue`，保留完整精度。\n" // i18n: ignore
                "## 可用控件目录 (type, 名称, 默认尺寸, 绑定属性: 属性列表)\n" // i18n: ignore
                "%1\n" // i18n: ignore
                "\n" // i18n: ignore
@@ -1475,7 +1477,8 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
                "\n" // i18n: ignore
                "## 当前工程 JSON\n" // i18n: ignore
                "%3\n") // i18n: ignore
-        .arg(widgetSummaries.join(QLatin1Char('\n')), selectedText, projectJson);
+        .arg(widgetSummaries.join(QLatin1Char('\n')), selectedText, projectJson,
+             CommandEncoder::dataTypes().join(u'/'), CommandEncoder::registerOrders().join(QStringLiteral(" / ")));
 }
 
 bool AiService::applyPatchObject(const Project &currentProject, const QJsonObject &patch, Project *outProject,

@@ -1,5 +1,6 @@
 #include "core/binding.h"
 
+#include "core/command_encoder.h"
 #include "core/expression.h"
 #include "core/hex_utils.h"
 #include "core/industrial_catalog.h"
@@ -353,14 +354,25 @@ QVariant bindingDecimals(const QVariant &value, const QString &places)
         if (isReal(value) && std::isfinite(value.toDouble())) {
             // 15 significant digits: the noise of binary arithmetic (267 * 0.1 = 26.700000000000003)
             // goes, every digit a double really holds stays.
-            return QString::number(value.toDouble(), 'g', 15).toDouble();
+            bool ok = false;
+            const double rounded = QString::number(value.toDouble(), 'g', 15).toDouble(&ok);
+            if (ok && std::isfinite(rounded))
+                return rounded;
         }
         return value;
     }
-    const auto number = toReal(value);
     bool ok = false;
     const int digits = places.toInt(&ok);
-    if (!number || !ok || !std::isfinite(*number)) {
+    if (!ok)
+        return value;
+    if (digits >= 0 && digits <= 6 &&
+        (value.typeId() == QMetaType::LongLong || value.typeId() == QMetaType::ULongLong)) {
+        const QString integer = value.typeId() == QMetaType::ULongLong ? QString::number(value.toULongLong())
+                                                                    : QString::number(value.toLongLong());
+        return digits == 0 ? integer : integer + u'.' + QString(digits, u'0');
+    }
+    const auto number = toReal(value);
+    if (!number || !std::isfinite(*number)) {
         return value;
     }
     return QString::number(*number, 'f', digits);
@@ -526,7 +538,7 @@ QVariant BindingEntry::extractModbus(const Message &data) const
         return {};
     }
     const QString table = ModbusArea::prefix(mbArea);
-    if (table.isEmpty()) {
+    if (table.isEmpty() || mbRegIndex < 0 || mbRegIndex > 65535) {
         return {};
     }
     if (table == QLatin1String("co") || table == QLatin1String("di")) {
@@ -544,25 +556,31 @@ QVariant BindingEntry::extractModbus(const Message &data) const
         return quint16(v.toLongLong());
     };
 
-    const auto r0 = reg(mbRegIndex);
-    if (!r0) {
-        return {};
-    }
     if (mbBit >= 0 && mbBit <= 15) {
-        return qlonglong((*r0 >> mbBit) & 1u);
+        const auto word = reg(mbRegIndex);
+        return word ? QVariant(qlonglong((*word >> mbBit) & 1u)) : QVariant();
     }
+    const int count = CommandEncoder::registerCount(mbDataType);
+    if (count == 0 || mbRegIndex + count > 65536)
+        return {};
+    QList<quint16> registers;
+    registers.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        const auto word = reg(mbRegIndex + i);
+        if (!word)
+            return {};
+        registers.append(*word);
+    }
+    const auto bits = CommandEncoder::modbusRegisterBits(std::move(registers), mbRegOrder);
+    if (!bits)
+        return {};
+    const quint64 word = *bits;
     if (mbDataType == QLatin1String("uint16")) {
-        return qlonglong(*r0);
+        return qlonglong(word);
     }
     if (mbDataType == QLatin1String("int16")) {
-        return qlonglong(qint16(*r0));
+        return qlonglong(qint16(word));
     }
-    const auto r1 = reg(mbRegIndex + 1);
-    if (!r1) {
-        return {};
-    }
-    const bool bigWords = mbRegOrder == QStringLiteral("大端(AB CD)"); // i18n: value
-    const quint32 word = bigWords ? (quint32(*r0) << 16) | *r1 : (quint32(*r1) << 16) | *r0;
     if (mbDataType == QLatin1String("uint32")) {
         return qlonglong(word);
     }
@@ -570,9 +588,18 @@ QVariant BindingEntry::extractModbus(const Message &data) const
         return qlonglong(qint32(word));
     }
     if (mbDataType == QLatin1String("float32")) {
-        return double(floatFromBits(word));
+        return double(floatFromBits(quint32(word)));
     }
-    return qlonglong(*r0);
+    if (mbDataType == QLatin1String("int64")) {
+        return qlonglong(qint64(word));
+    }
+    if (mbDataType == QLatin1String("uint64")) {
+        return word <= quint64(std::numeric_limits<qint64>::max()) ? QVariant(qlonglong(word))
+                                                                 : QVariant(qulonglong(word));
+    }
+    double number = 0;
+    std::memcpy(&number, &word, sizeof number);
+    return number;
 }
 
 const QStringList &rawBindingDataTypes()
@@ -774,18 +801,24 @@ QVariant formatDisplayValue(const QVariant &value, const QString &format, const 
     if (format == QStringLiteral("自动")) { // i18n: value
         return bindingDecimals(value, decimals);
     }
-    std::optional<qint64> num;
-    if (isIntegral(value) || value.typeId() == QMetaType::Bool) {
-        num = toInteger(value);
-    } else if (const auto real = toReal(value); real && std::isfinite(*real) && std::fabs(*real) < 9.2e18) {
-        num = qint64(std::trunc(*real));
+    quint64 magnitude;
+    QString sign;
+    if (value.typeId() == QMetaType::ULongLong) {
+        magnitude = value.toULongLong();
+    } else {
+        std::optional<qint64> num;
+        if (isIntegral(value) || value.typeId() == QMetaType::Bool) {
+            num = toInteger(value);
+        } else if (const auto real = toReal(value); real && std::isfinite(*real) && std::fabs(*real) < 9.2e18) {
+            num = qint64(std::trunc(*real));
+        }
+        if (!num)
+            return value;
+        const qint64 n = *num;
+        magnitude = n < 0 ? quint64(-(n + 1)) + 1 : quint64(n);
+        if (n < 0)
+            sign = QStringLiteral("-");
     }
-    if (!num) {
-        return value;
-    }
-    const qint64 n = *num;
-    const quint64 magnitude = n < 0 ? quint64(-(n + 1)) + 1 : quint64(n);
-    const QString sign = n < 0 ? QStringLiteral("-") : QString();
     if (format == QStringLiteral("十六进制(HEX)")) { // i18n: value
         return sign + QStringLiteral("0x") + padded(QString::number(magnitude, 16).toUpper(), 2);
     }
@@ -793,7 +826,7 @@ QVariant formatDisplayValue(const QVariant &value, const QString &format, const 
         return sign + QStringLiteral("0b") + padded(QString::number(magnitude, 2), 8);
     }
     if (format == QStringLiteral("十进制")) { // i18n: value
-        return QString::number(n);
+        return sign + QString::number(magnitude);
     }
     return value;
 }

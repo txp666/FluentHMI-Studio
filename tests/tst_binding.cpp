@@ -1,5 +1,6 @@
 #include "core/binding.h"
 #include "core/expression.h"
+#include "core/value_text.h"
 
 #include <QtTest/QtTest>
 
@@ -294,6 +295,118 @@ class TestBinding : public QObject
 
         e->mbSlaveFilter = 2;
         QVERIFY(!e->extractFromParsed(Message{{"slave", 1}, {"fc", 3}, {"hr0", 1}}).isValid());
+    }
+
+    void modbusExtendedRegisterOrders()
+    {
+        auto entry = BindingEntry::fromWidget(widget("NumericDisplay",
+            {{"parseMode", "Modbus"}, {"mbDataType", "uint64"}, {"mbRegIndex", 65532}}));
+        QVERIFY(entry);
+        const QStringList orders{"大端(AB CD)", "小端(CD AB)", "大端字节交换(BA DC)", "小端字节交换(DC BA)"};
+        const QList<QList<int>> wide{{0x8123, 0x4567, 0x89ab, 0xcdef}, {0xcdef, 0x89ab, 0x4567, 0x8123},
+                                    {0x2381, 0x6745, 0xab89, 0xefcd}, {0xefcd, 0xab89, 0x6745, 0x2381}};
+        const QList<QList<int>> narrow{{0x8123, 0x4567}, {0x4567, 0x8123}, {0x2381, 0x6745}, {0x6745, 0x2381}};
+        for (qsizetype i = 0; i < orders.size(); ++i) {
+            entry->mbRegOrder = orders.at(i);
+            entry->mbDataType = QStringLiteral("uint64");
+            const auto &words = wide.at(i);
+            const Message frame{{"hr65532", words.at(0)}, {"hr65533", words.at(1)}, {"hr65534", words.at(2)},
+                                {"hr65535", words.at(3)}};
+            const auto value = entry->extractFromParsed(frame);
+            QCOMPARE(value.typeId(), QMetaType::ULongLong);
+            QCOMPARE(value.toULongLong(), 0x8123456789abcdefULL);
+            for (const QString &address : frame.keys()) {
+                Message incomplete;
+                for (auto word = frame.constBegin(); word != frame.constEnd(); ++word) {
+                    if (word.key() != address)
+                        incomplete.insert(word.key(), word.value());
+                }
+                QVERIFY(!entry->extractFromParsed(incomplete).isValid());
+            }
+            const auto &pair = narrow.at(i);
+            entry->mbDataType = QStringLiteral("uint32");
+            QCOMPARE(entry->extractFromParsed({{"hr65532", pair.at(0)}, {"hr65533", pair.at(1)}}),
+                     QVariant(0x81234567LL));
+        }
+        const Message outside{{"hr65533", 1}, {"hr65534", 2}, {"hr65535", 3}, {"hr65536", 4}};
+        entry->mbDataType = QStringLiteral("uint64");
+        entry->mbRegIndex = 65533;
+        QVERIFY(!entry->extractFromParsed(outside).isValid());
+        entry->mbRegIndex = -1;
+        QVERIFY(!entry->extractFromParsed({{"hr-1", 0}, {"hr0", 1}, {"hr1", 2}, {"hr2", 3}}).isValid());
+        entry->mbRegIndex = 0;
+        const Message complete{{"hr0", 0}, {"hr1", 1}, {"hr2", 2}, {"hr3", 3}};
+        entry->mbRegOrder = QStringLiteral("unknown");
+        QVERIFY(!entry->extractFromParsed(complete).isValid());
+        entry->mbRegOrder = orders.first();
+        entry->mbDataType = QStringLiteral("unknown");
+        QVERIFY(!entry->extractFromParsed(complete).isValid());
+    }
+
+    void modbus64BitValuesKeepTheirTypeAndDigits()
+    {
+        auto entry = BindingEntry::fromWidget(widget("NumericDisplay", {{"parseMode", "Modbus"}, {"mbDataType", "uint64"}}));
+        QVERIFY(entry);
+        const Message allOnes{{"hr0", 0xffff}, {"hr1", 0xffff}, {"hr2", 0xffff}, {"hr3", 0xffff}};
+        const Message signedMax{{"hr0", 0x7fff}, {"hr1", 0xffff}, {"hr2", 0xffff}, {"hr3", 0xffff}};
+        const Message signedMin{{"hr0", 0x8000}, {"hr1", 0}, {"hr2", 0}, {"hr3", 0}};
+        const auto max = entry->extractFromParsed(allOnes);
+        const auto low = entry->extractFromParsed(signedMax);
+        const auto high = entry->extractFromParsed(signedMin);
+        QCOMPARE(low.typeId(), QMetaType::LongLong);
+        QCOMPARE(low.toLongLong(), std::numeric_limits<qlonglong>::max());
+        QCOMPARE(high.typeId(), QMetaType::ULongLong);
+        QCOMPARE(high.toULongLong(), 1ULL << 63);
+        QCOMPARE(max.typeId(), QMetaType::ULongLong);
+        QCOMPARE(max.toULongLong(), std::numeric_limits<qulonglong>::max());
+        const auto format = [&](const QString &mode, const QString &places = QStringLiteral("自动")) {
+            return displayString(formatDisplayValue(max, mode, places));
+        };
+        const QString digits = QStringLiteral("18446744073709551615");
+        QCOMPARE(displayString(max), digits);
+        QCOMPARE(bindingDecimals(max, QStringLiteral("自动")).typeId(), QMetaType::ULongLong);
+        QCOMPARE(format(QStringLiteral("自动")), digits);
+        QCOMPARE(format(QStringLiteral("自动"), "0"), digits);
+        QCOMPARE(format(QStringLiteral("自动"), "6"), digits + QStringLiteral(".000000"));
+        QCOMPARE(format(QStringLiteral("十进制")), digits);
+        QCOMPARE(format(QStringLiteral("十六进制(HEX)")), QStringLiteral("0xFFFFFFFFFFFFFFFF"));
+        QCOMPARE(format(QStringLiteral("二进制(BIN)")), QStringLiteral("0b") + QString(64, u'1'));
+        entry->expression = QStringLiteral("value * 0.001");
+        const auto scaled = entry->evaluateStrict(max);
+        QCOMPARE(scaled.typeId(), QMetaType::Double);
+        QCOMPARE(scaled.toDouble(), double(std::numeric_limits<qulonglong>::max()) * 0.001);
+
+        entry->mbDataType = QStringLiteral("int64");
+        const auto minimum = entry->extractFromParsed(signedMin);
+        const auto maximum = entry->extractFromParsed(signedMax);
+        QCOMPARE(minimum.typeId(), QMetaType::LongLong);
+        QCOMPARE(minimum.toLongLong(), std::numeric_limits<qlonglong>::min());
+        QCOMPARE(maximum.toLongLong(), std::numeric_limits<qlonglong>::max());
+        QCOMPARE(displayString(bindingDecimals(minimum, "0")), QStringLiteral("-9223372036854775808"));
+        QCOMPARE(displayString(bindingDecimals(maximum, "2")), QStringLiteral("9223372036854775807.00"));
+        QCOMPARE(formatDisplayValue(minimum, QStringLiteral("十六进制(HEX)"), {}).toString(),
+                 QStringLiteral("-0x8000000000000000"));
+
+        entry->mbDataType = QStringLiteral("float64");
+        entry->mbRegOrder = QStringLiteral("大端字节交换(BA DC)");
+        QCOMPARE(entry->extractFromParsed({{"hr0", 0x09c0}, {"hr1", 0xfb21}, {"hr2", 0x4454}, {"hr3", 0x182d}}),
+                 QVariant(-3.141592653589793));
+        entry->mbRegOrder = QStringLiteral("大端(AB CD)");
+        const auto realMax = entry->extractFromParsed({{"hr0", 0x7fef}, {"hr1", 0xffff}, {"hr2", 0xffff}, {"hr3", 0xffff}});
+        QCOMPARE(realMax.toDouble(), std::numeric_limits<double>::max());
+        QCOMPARE(bindingDecimals(realMax, QStringLiteral("自动")).toDouble(), realMax.toDouble());
+    }
+
+    void enumKeysPreserveAdjacent64BitValues()
+    {
+        QString error;
+        const auto entries = parseValueText(QStringLiteral("18446744073709551614=Near\n18446744073709551615=Max"
+                                                           "\n-9223372036854775808=Min\n1e17=Exponent"), &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(entries.value(valueTextKey(std::numeric_limits<qulonglong>::max() - 1)).text, QStringLiteral("Near"));
+        QCOMPARE(entries.value(valueTextKey(std::numeric_limits<qulonglong>::max())).text, QStringLiteral("Max"));
+        QCOMPARE(entries.value(valueTextKey(std::numeric_limits<qlonglong>::min())).text, QStringLiteral("Min"));
+        QCOMPARE(entries.value(valueTextKey(qlonglong(100000000000000000LL))).text, QStringLiteral("Exponent"));
     }
 
     void hexBytesWithFraming()

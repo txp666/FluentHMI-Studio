@@ -242,7 +242,7 @@ const HelpContent topics[] = {
         },
         {
             {QT_TR_NOOP("自动轮询"), QT_TR_NOOP("链路选择相应的 Modbus 模式，绑定提供从站、区和地址。采集周期填 0，沿用连接卡的默认周期。")},
-            {QT_TR_NOOP("写入宽度"), QT_TR_NOOP("16 位值占一个寄存器，32 位值占两个。用 FC16 写两个或更多寄存器，并核对寄存器序。")},
+            {QT_TR_NOOP("写入宽度"), QT_TR_NOOP("16、32 和 64 位值分别占 1、2 和 4 个寄存器。写入 32 位或 64 位值时使用 FC16，并核对寄存器序。")},
         },
         "uidp/connections.md#modbus-主站与从站", "tutorials/17-frame-io.en.md#176-mixed-modbus-registers"}, // i18n: ignore
     {FieldHelpTopic::S7Addressing, "s7.addressing", QT_TR_NOOP("S7 地址与连接"),

@@ -84,6 +84,28 @@ struct FrameSource
 
 namespace {
 
+class ModbusIntegerValidator : public QRegularExpressionValidator
+{
+  public:
+    ModbusIntegerValidator(const QString &dataType, QObject *parent)
+        : QRegularExpressionValidator(QRegularExpression(dataType == u"uint64" ? QStringLiteral("[+]?[0-9]*")
+                                                                              : QStringLiteral("[+-]?[0-9]*")), parent),
+          m_dataType(dataType)
+    {
+    }
+
+    State validate(QString &input, int &position) const override
+    {
+        const State syntax = QRegularExpressionValidator::validate(input, position);
+        if (syntax != Acceptable)
+            return syntax;
+        return CommandEncoder::modbusRegisters(input, m_dataType, {}) ? Acceptable : Intermediate;
+    }
+
+  private:
+    QString m_dataType;
+};
+
 class CompactDoubleSpinBox : public FluentQt::DoubleSpinBox
 {
   public:
@@ -1102,10 +1124,13 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
         auto *edit = new FluentQt::LineEdit(m_content);
         edit->setText(stored);
         const QString type = m_item->propertyValue(QStringLiteral("mbDataType")).toString();
-        if (const auto range = CommandEncoder::modbusValueRange(type)) {
-            auto *validator = new QDoubleValidator(range->minimum, range->maximum, type == QLatin1String("float32") ? 15 : 0, edit);
+        if (type == u"uint64" || type == u"int64") {
+            edit->setValidator(new ModbusIntegerValidator(type, edit));
+        } else if (const auto range = CommandEncoder::modbusValueRange(type)) {
+            const int decimals = type == u"float64" ? -1 : type == u"float32" ? 15 : 0;
+            auto *validator = new QDoubleValidator(range->minimum, range->maximum, decimals, edit);
             validator->setLocale(QLocale::c());
-            if (type != QLatin1String("float32"))
+            if (decimals == 0)
                 validator->setNotation(QDoubleValidator::StandardNotation);
             edit->setValidator(validator);
         }
@@ -3886,16 +3911,15 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     mbBit->setSpecialValueText(tr("整个寄存器"));
     add("mbBit", tr("位号"), mbBit);
     add("mbDataType", tr("数据类型"),
-        combo({QStringLiteral("uint16"), QStringLiteral("int16"), QStringLiteral("uint32"), QStringLiteral("int32"),
-               QStringLiteral("float32")},
+        combo(CommandEncoder::dataTypes(),
               value("mbDataType", QStringLiteral("uint16")).toString()));
     auto *mbSpan = new FluentQt::CaptionLabel(m_content);
     mbSpan->setObjectName(QStringLiteral("modbusRegisterSpanHint"));
     mbSpan->setWordWrap(true);
     addRow(form, QStringLiteral("binding.mbSpan"), {}, mbSpan);
     add("mbRegOrder", tr("寄存器序"),
-        combo({QStringLiteral("大端(AB CD)"), QStringLiteral("小端(CD AB)")},  // i18n: value
-              value("mbRegOrder", QStringLiteral("大端(AB CD)")).toString())); // i18n: value
+        combo(CommandEncoder::registerOrders(),
+              value("mbRegOrder", CommandEncoder::registerOrders().first()).toString()));
     auto *function = makeModbusFcCombo(m_content, value("mbFcFilter", -1).toInt());
     function->setObjectName(QStringLiteral("bindingMbFcFilter"));
     add("mbFcFilter", tr("功能码过滤"), function);
@@ -4525,11 +4549,12 @@ void PropertyEditor::updateVisibility()
             const bool registers = table == QLatin1String("hr") || table == QLatin1String("ir");
             const int bit = binding.value(QStringLiteral("mbBit")).toInt(CommandEncoder::WholeRegister);
             const QString dataType = binding.value(QStringLiteral("mbDataType")).toString(QStringLiteral("uint16"));
-            showMbSpan = registers && (bit < 0 || bit > 15) && CommandEncoder::usesRegisterOrder(dataType);
+            const int count = CommandEncoder::registerCount(dataType);
+            showMbSpan = registers && (bit < 0 || bit > 15) && count > 1;
             if (showMbSpan) {
                 const int reg = binding.value(QStringLiteral("mbRegIndex")).toInt(0);
                 if (auto *span = qobject_cast<QLabel *>(m_rows.value(QStringLiteral("binding.mbSpan")).second)) {
-                    span->setText(tr("占用 2 个寄存器：%1–%2").arg(reg).arg(reg + 1));
+                    span->setText(tr("占用 %1 个寄存器：%2–%3").arg(count).arg(reg).arg(reg + count - 1));
                 }
             }
         }

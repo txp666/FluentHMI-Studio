@@ -317,7 +317,7 @@ class FrameTemplateEditor : public AppDialog
         viewLayout()->setSpacing(9);
 
         const QStringList dataTypes = m_byteFrame ? CommandEncoder::hexDataTypes()
-            : m_mode == InputListMode::Registers ? CommandEncoder::dataTypes() : QStringList{};
+            : m_mode == InputListMode::Registers ? CommandEncoder::modbusFunctionSpec(0x10).dataTypes : QStringList{};
         auto *inputPane = new QWidget(this);
         auto *inputLayout = new QVBoxLayout(inputPane);
         inputLayout->setContentsMargins(0, 0, 0, 0);
@@ -1214,9 +1214,10 @@ class FrameTemplateEditor : public AppDialog
             auto *edit = new FluentQt::LineEdit(this);
             edit->setObjectName(QStringLiteral("frameTemplate_%1").arg(name));
             edit->setText(current);
-            edit->setMaximumWidth(154);
-            if (header || footer)
+            if (header || footer) {
+                edit->setMaximumWidth(154);
                 addByteControl(header ? QStringLiteral("header") : QStringLiteral("footer"), edit);
+            }
             label->setBuddy(edit);
             layout->addWidget(edit, 1);
             connect(edit, &QLineEdit::textChanged, this, update);
