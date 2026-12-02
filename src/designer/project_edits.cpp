@@ -2,6 +2,29 @@
 
 namespace fhmi {
 
+bool replaceCardProperty(QJsonArray &widgets, const QString &id, const QString &type, const QString &field,
+                         const QJsonValue &expected, const QJsonValue &replacement)
+{
+    for (qsizetype i = 0; i < widgets.size(); ++i) {
+        auto widget = widgets.at(i).toObject();
+        if (widget.value("id").toString() == id) {
+            auto props = widget.value("properties").toObject();
+            if (widget.value("type").toString() != type || props.value(field) != expected)
+                return false;
+            props.insert(field, replacement);
+            widget.insert("properties", props);
+        } else {
+            auto children = widget.value("children").toArray();
+            if (!replaceCardProperty(children, id, type, field, expected, replacement))
+                continue;
+            widget.insert("children", children);
+        }
+        widgets[i] = widget;
+        return true;
+    }
+    return false;
+}
+
 int logicRow(const QJsonArray &entries, const QString &field, const QString &key)
 {
     for (int i = 0; i < entries.size(); ++i)

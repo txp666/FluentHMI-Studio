@@ -13,6 +13,7 @@
 #include "core/i18n.h"
 #include "core/project_logic.h"
 #include "core/project_diagnostics.h"
+#include "core/project_route_migration.h"
 #include "designer/canvas_item.h"
 #include "designer/can_signal_editor.h"
 #include "designer/command_preview.h"
@@ -8287,6 +8288,86 @@ class TestRuntime : public QObject
         dialog->yesButton()->click();
         QTRY_VERIFY(dialog.isNull());
         QCOMPARE(btnManual->propertyValue(QStringLiteral("mbBit")).toInt(), 3);
+    }
+
+    void migratedModbusPointDrivesRuleAndButton()
+    {
+        const QJsonObject slave{{"defaultParser", "modbus_tcp"}, {"modbusRole", "从站"},
+                                {"slaveHrCount", 8}, {"slaveInit", "hr0=3"}};
+        const QJsonObject command{{"commandMode", "Modbus"}, {"mbFunc", "06 写单寄存器"}, {"mbValue", "42"},
+                                  {ModbusWritePoint, "setpoint"}};
+        Project project;
+        project.widgets = {tcpCard("old", 0, slave), tcpCard("new", 0, slave),
+                           QJsonObject{{"id", "write"}, {"type", "PushButton"}, {"properties", command}}};
+        project.logic = {{"points", QJsonArray{modbusPoint("setpoint", "old", 0)}},
+                         {"rules", QJsonArray{rule("init", "startup", {writePoint("setpoint", "17")})}}};
+        RouteMigrationSpec spec;
+        spec.mappings = {{{"old", {}}, {"new", {}}}};
+        const auto plan = planRouteMigration(project, spec);
+        QCOMPARE(plan.changes.size(), 1);
+        QCOMPARE(plan.followers.size(), 2);
+        QString error;
+        QVERIFY2(applyRouteMigration(project, plan, &error), qPrintable(error));
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *hub = surface.context()->hub();
+        auto *old = hub->modbusSlaves({"old", {}}).value(0);
+        auto *next = hub->modbusSlaves({"new", {}}).value(0);
+        auto *button = surface.widgets().last()->findChild<QPushButton *>();
+        QVERIFY(old && next && button);
+        QCOMPARE(old->store().value("hr", 0), quint16(3));
+        QCOMPARE(next->store().value("hr", 0), quint16(17));
+        button->click();
+        QCOMPARE(next->store().value("hr", 0), quint16(42));
+        QCOMPARE(old->store().value("hr", 0), quint16(3));
+        QCOMPARE(project.widgets.last().toObject().value("properties").toObject(), command);
+    }
+
+    void migratedDbcPointsReceiveOnlyTheirOwnChannel()
+    {
+        Project project;
+        const QJsonObject card{{"id", "can"}, {"type", "CanConfigCard"}, {"properties", QJsonObject{
+            {"defaultAdapter", CanAdapter::Virtual}, {"dbcFile", QStringLiteral(FHMI_TEST_DATA_DIR "/can_vectors.dbc")},
+            {"canChannels", QJsonArray{QJsonObject{{"id", "CAN0"}, {"channel", "vcan0"}},
+                                        QJsonObject{{"id", "CAN1"}, {"channel", "vcan1"}}}}}}};
+        const auto point = [](const char *name, const char *endpoint) {
+            return QJsonObject{{"name", name}, {"binding", QJsonObject{{"parseMode", ParseMode::CanField},
+                {"sourceCardId", "can"}, {"sourceEndpoint", endpoint}, {"key", "VehicleData.VehicleSpeed"}}}};
+        };
+        project.widgets = {card};
+        project.logic = {{"points", QJsonArray{point("left", "CAN0"), point("right", "CAN1"),
+            QJsonObject{{"name", "delta"}, {"expression", "T['left'] - T['right']"}}}}};
+        RouteMigrationSpec spec;
+        spec.mappings = {{{"can", "CAN0"}, {"can", "CAN1"}}, {{"can", "CAN1"}, {"can", "CAN0"}}};
+        QString error;
+        const auto plan = planRouteMigration(project, spec);
+        QVERIFY2(applyRouteMigration(project, plan, &error), qPrintable(error));
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        settings.channel = QStringLiteral("vcan0");
+        CanLink first, second;
+        QVERIFY2(first.open(settings, {}, {}, {}, &error), qPrintable(error));
+        settings.channel = QStringLiteral("vcan1");
+        QVERIFY2(second.open(settings, {}, {}, {}, &error), qPrintable(error));
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        auto *connectAll = buttonFor(surface.widgets().first(), QStringLiteral("全部连接"));
+        QVERIFY(connectAll);
+        connectAll->click();
+        auto *context = surface.context();
+        QTRY_COMPARE(context->hub()->connectedCanLinks({"can", {}}).size(), 2);
+        CanFrame frame;
+        frame.id = 168;
+        frame.data = QByteArray::fromHex("140000000000");
+        QVERIFY2(first.sendFrame(frame, &error), qPrintable(error));
+        QTRY_COMPARE(context->projectData()->sample("right").value.toDouble(), 10.0);
+        QVERIFY(!context->projectData()->sample("left").value.isValid());
+        frame.data[0] = 70;
+        QVERIFY2(second.sendFrame(frame, &error), qPrintable(error));
+        QTRY_COMPARE(context->projectData()->sample("delta").value.toDouble(), 25.0);
+        QCOMPARE(context->projectData()->sample("left").source.endpoint, "CAN1");
+        QCOMPARE(context->projectData()->sample("right").source.endpoint, "CAN0");
     }
 
     void canMultiChannelRoutesBindingsCommandsAndUds()

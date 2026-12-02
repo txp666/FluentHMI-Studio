@@ -2,6 +2,7 @@
 
 #include "core/project.h"
 #include "core/widget_meta.h"
+#include "designer/project_edits.h"
 
 #include <QtCore/QHash>
 #include <QtCore/QPointer>
@@ -36,6 +37,7 @@ class PropertyEditor : public FluentQt::ScrollArea
 
     void setScene(DesignScene *scene) { m_scene = scene; }
     void setProject(Project *project);
+    void setRouteEdits(ProjectEdits edits) { m_routeEdits = std::move(edits); }
     void editProjectLogic();
     void applyProjectDraft(const Project &draft);
     void refreshForm();
@@ -83,6 +85,7 @@ class PropertyEditor : public FluentQt::ScrollArea
     void addItemProperties(QFormLayout *form, const QList<const PropDef *> &properties);
     void addCanChannelsRow(QFormLayout *form, const PropDef &def);
     void editCanChannels();
+    void commitCardRoutes(const QString &field, const QJsonArray &rows, const QJsonValue &expected);
     void editPropertyRows(const PropDef &def);
     void addS7Rows(QFormLayout *form, const PropDef &def);
     void addPageRows(QFormLayout *form);
@@ -134,6 +137,7 @@ class PropertyEditor : public FluentQt::ScrollArea
     QPointer<CanvasItem> m_item;
     DesignScene *m_scene = nullptr;
     Project *m_project = nullptr;
+    ProjectEdits m_routeEdits;
     QString m_bitProfileName = QStringLiteral("default");
     QWidget *m_content = nullptr;
     QVBoxLayout *m_layout = nullptr;

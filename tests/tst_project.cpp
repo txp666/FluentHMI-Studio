@@ -1,6 +1,7 @@
 #include "core/binding.h"
 #include "core/project.h"
 #include "core/project_diagnostics.h"
+#include "core/project_route_migration.h"
 #include "core/command_encoder.h"
 #include "core/project_logic.h"
 #include "core/expression.h"
@@ -55,6 +56,278 @@ class TestProject : public QObject
     Q_OBJECT
 
   private slots:
+
+    void migrateStagedCanRoutesAndFollowers()
+    {
+        const QJsonObject card{{"type", "CanConfigCard"}, {"id", "can"}};
+        const QJsonObject binding{{"sourceCardId", "can"}, {"parseMode", ParseMode::CanField}, {"key", "Drive.Speed"}};
+        const QJsonObject pointBinding{{"parseMode", ParseMode::DataPoint}, {"key", "Double"}};
+        const QJsonObject inherited{{"commandMode", "Modbus"}, {"mbWritePoint", "Speed"}};
+        const QJsonArray children{
+            QJsonObject{{"type", "NumericDisplay"}, {"id", "speed"}, {"binding", binding}},
+            QJsonObject{{"type", "NumericDisplay"}, {"id", "computed"}, {"binding", pointBinding}},
+            QJsonObject{{"type", "RealtimeChart"}, {"id", "chart"}, {"properties", QJsonObject{
+                {"_curve_0_parseMode", ParseMode::CanField}, {"_curve_0_key", "Drive.Speed"}, {"_curve_0_sourceCardId", "can"},
+                {"_curve_1_sourceCardId", "can"}, {"_curve_1_sourceEndpoint", "disabled"}}}},
+            QJsonObject{{"type", "PushButton"}, {"id", "send"}, {"properties", QJsonObject{
+                {"commandMode", "CAN"}, {"commandTargetId", "can"}, {"canId", "100"}, {"command", "01"}}}},
+            QJsonObject{{"type", "CanMonitor"}, {"id", "monitor"}, {"properties", QJsonObject{{"sourceCardId", "can"}}}},
+            QJsonObject{{"type", "PushButton"}, {"id", "inherited"}, {"properties", inherited}}};
+        Project before;
+        before.widgets = {card, QJsonObject{{"type", "TabWidget"}, {"id", "tabs"}, {"children", children}}};
+        before.logic = {{"points", QJsonArray{QJsonObject{{"name", "Speed"}, {"binding", binding}},
+            QJsonObject{{"name", "Double"}, {"expression", "T['Speed'] * 2"}}}}};
+        const auto original = before.toJson();
+        auto next = card;
+        next.insert("properties", QJsonObject{{"canChannels", QJsonArray{QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}}}}});
+        auto staged = before;
+        staged.widgets[0] = next;
+        const auto spec = cardRouteMigrationSpec(before, card, next);
+        const auto plan = planRouteMigration(before, spec, &staged);
+        QCOMPARE(plan.changes.size(), 4);
+        QSet<QString> followers;
+        for (const auto &follow : plan.followers) {
+            QCOMPARE(follow.origins, QStringList{"Speed"});
+            followers.insert(follow.owner);
+        }
+        QCOMPARE(followers, QSet<QString>({"Double", "computed", "inherited"}));
+        QString error;
+        QVERIFY(!applyRouteMigration(before, plan, &error)); // The new channel is only valid on the staged card.
+        QCOMPARE(before.toJson(), original);
+        QVERIFY2(applyRouteMigration(staged, plan, &error), qPrintable(error));
+        const auto migrated = staged.widgets[1].toObject().value("children").toArray();
+        QCOMPARE(findDataPoint(staged.logic, "Speed").value("binding").toObject().value("sourceEndpoint").toString(), "CAN0");
+        QCOMPARE(migrated[0].toObject().value("binding").toObject().value("sourceEndpoint").toString(), "CAN0");
+        QCOMPARE(migrated[1], children[1]);
+        QCOMPARE(migrated[2].toObject().value("properties").toObject().value("_curve_0_sourceEndpoint").toString(), "CAN0");
+        QCOMPARE(migrated[2].toObject().value("properties").toObject().value("_curve_1_sourceEndpoint").toString(), "disabled");
+        QCOMPARE(migrated[3].toObject().value("properties").toObject().value("commandEndpoint").toString(), "CAN0");
+        QCOMPARE(migrated[4], children[4]);
+        QCOMPARE(migrated[5], children[5]);
+
+        auto single = staged;
+        single.widgets[0] = card;
+        const auto clear = planRouteMigration(staged, cardRouteMigrationSpec(staged, next, card), &single);
+        QVERIFY2(applyRouteMigration(single, clear, &error), qPrintable(error));
+        QCOMPARE(single.toJson(), original);
+    }
+
+    void swapAndRemoveCanChannelsAtomically()
+    {
+        const auto card = [](const QString &id, const QStringList &endpoints) {
+            QJsonArray channels;
+            for (const auto &endpoint : endpoints)
+                channels.append(QJsonObject{{"id", endpoint}});
+            return QJsonObject{{"id", id}, {"type", "CanConfigCard"}, {"properties", QJsonObject{{"canChannels", channels}}}};
+        };
+        const auto point = [](const char *name, const char *endpoint) {
+            return QJsonObject{{"name", name}, {"binding", QJsonObject{{"sourceCardId", "A"}, {"sourceEndpoint", endpoint},
+                                                                        {"parseMode", ParseMode::CanField}, {"key", "Bus.X"}}}};
+        };
+        Project p;
+        p.widgets = {card("A", {"CAN0", "CAN1"}), card("B", {"CAN0"}),
+            QJsonObject{{"id", "observe"}, {"type", "CanMonitor"}, {"properties", QJsonObject{{"sourceCardId", "A"}, {"sourceEndpoint", "CAN1"}}}},
+            QJsonObject{{"id", "all"}, {"type", "CanMonitor"}, {"properties", QJsonObject{{"sourceCardId", "A"}}}},
+            QJsonObject{{"id", "tcp"}, {"type", "TcpConfigCard"}},
+            QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", QJsonObject{{"commandMode", "CAN"}, {"commandTargetId", "A"}, {"commandEndpoint", "CAN0"}}}}};
+        p.logic = {{"points", QJsonArray{point("one", "CAN0"), point("two", "CAN1")}}};
+        RouteMigrationSpec spec;
+        spec.mappings = {{{"A", "CAN0"}, {"A", "CAN1"}}, {{"A", "CAN1"}, {"A", "CAN0"}}};
+        const auto swap = planRouteMigration(p, spec);
+        QCOMPARE(swap.changes.size(), 4);
+        QString problem;
+        auto stale = p;
+        stale.logic.insert("points", QJsonArray{point("one", "CAN0"), point("one", "CAN0")});
+        const auto staleSnapshot = stale.toJson();
+        QVERIFY(!applyRouteMigration(stale, swap, &problem));
+        QCOMPARE(stale.toJson(), staleSnapshot);
+        QVERIFY2(applyRouteMigration(p, swap, &problem), qPrintable(problem));
+        const auto endpoint = [&](const char *name) { return findDataPoint(p.logic, name).value("binding").toObject().value("sourceEndpoint").toString(); };
+        QCOMPARE(endpoint("one"), "CAN1");
+        QCOMPARE(endpoint("two"), "CAN0");
+        QCOMPARE(p.widgets[2].toObject().value("properties").toObject().value("sourceEndpoint").toString(), "CAN0");
+        QCOMPARE(p.widgets[5].toObject().value("properties").toObject().value("commandEndpoint").toString(), "CAN1");
+        const auto alreadySwapped = p.toJson();
+        QVERIFY(!applyRouteMigration(p, swap, &problem));
+        QCOMPARE(p.toJson(), alreadySwapped);
+        spec.mappings = {{{"A", {}}, {"tcp", {}}, true}};
+        const auto incompatible = planRouteMigration(p, spec);
+        QVERIFY(std::any_of(incompatible.changes.cbegin(), incompatible.changes.cend(), [](const RouteChange &c) {
+            return c.kind == RouteUseKind::Command && !c.problem.isEmpty();
+        }));
+        QVERIFY(!applyRouteMigration(p, incompatible, &problem));
+        QCOMPARE(p.toJson(), alreadySwapped);
+        auto fewer = p;
+        fewer.widgets[0] = card("A", {"CAN1"});
+        const auto repair = planRouteMigration(p, cardRouteMigrationSpec(p, p.widgets[0].toObject(), fewer.widgets[0].toObject()), &fewer);
+        QCOMPARE(repair.changes.size(), 2);
+        QVERIFY2(applyRouteMigration(fewer, repair, &problem), qPrintable(problem));
+        spec.mappings = {{{"A", {}}, {"B", "CAN0"}, true}};
+        const auto group = planRouteMigration(fewer, spec);
+        QCOMPARE(group.changes.size(), 5); // Includes the whole-card observer on a card replacement.
+        QVERIFY2(applyRouteMigration(fewer, group, &problem), qPrintable(problem));
+        QCOMPARE(fewer.widgets[3].toObject().value("properties").toObject().value("sourceCardId").toString(), "B");
+    }
+
+    void migrateTcpTargetsAndInheritedWrites()
+    {
+        Project p = automationProject();
+        const auto originalCard = p.widgets.first().toObject();
+        const QJsonObject button{{"commandMode", "Modbus"}, {"mbFunc", "05 写单线圈"}, {ModbusWritePoint, "coil"}};
+        p.widgets.append(QJsonObject{{"type", "PushButton"}, {"id", "write"}, {"properties", button}});
+        p.logic.insert("rules", QJsonArray{automationRule("startup")});
+        auto rules = p.logic.value("rules").toArray();
+        auto rule = rules.first().toObject();
+        rule.insert("actions", QJsonArray{automationAction("writePoint", "coil")});
+        p.logic.insert("rules", QJsonArray{rule});
+        auto staged = p;
+        auto card = originalCard;
+        auto props = card.value("properties").toObject();
+        props.insert("tcpTargets", QJsonArray{QJsonObject{{"host", "2001:db8::2"}, {"port", 502}},
+                                               QJsonObject{{"host", "Example.NET"}, {"port", 1502}}});
+        card.insert("properties", props);
+        staged.widgets[0] = card;
+        auto spec = cardRouteMigrationSpec(p, originalCard, card);
+        auto plan = planRouteMigration(p, spec, &staged);
+        QCOMPARE(plan.changes.size(), 2);
+        QCOMPARE(plan.followers.size(), 2);
+        QString problem;
+        QVERIFY2(applyRouteMigration(staged, plan, &problem), qPrintable(problem));
+        const auto write = resolvePointWrite(button, staged.logic, staged.widgets, staged.parserType(), &problem);
+        QVERIFY2(write, qPrintable(problem));
+        QCOMPARE(write->value("commandEndpoint").toString(), "[2001:db8::2]:502");
+        QCOMPARE(staged.widgets.last().toObject().value("properties").toObject(), button);
+        QCOMPARE(staged.logic.value("rules"), p.logic.value("rules"));
+        auto fewer = staged;
+        auto endpoints = props.value("tcpTargets").toArray();
+        endpoints.removeFirst();
+        props.insert("tcpTargets", endpoints);
+        auto remaining = card;
+        remaining.insert("properties", props);
+        fewer.widgets[0] = remaining;
+        plan = planRouteMigration(staged, cardRouteMigrationSpec(staged, card, remaining), &fewer);
+        QVERIFY2(applyRouteMigration(fewer, plan, &problem), qPrintable(problem));
+        QCOMPARE(findDataPoint(fewer.logic, "coil").value("binding").toObject().value("sourceEndpoint").toString(), "example.net:1502");
+        const auto effective = resolvePointWrite(automationWriteProperties(findDataPoint(fewer.logic, "coil")), fewer.logic,
+                                                 fewer.widgets, fewer.parserType(), &problem);
+        QVERIFY2(effective, qPrintable(problem));
+        QCOMPARE(effective->value("commandEndpoint").toString(), "example.net:1502");
+    }
+
+    void convergingDependenciesListEachFollowerOnce()
+    {
+        Project p;
+        p.widgets = {QJsonObject{{"id", "left"}, {"type", "TcpConfigCard"}},
+                     QJsonObject{{"id", "right"}, {"type", "TcpConfigCard"}},
+                     QJsonObject{{"id", "display"}, {"type", "NumericDisplay"},
+                                 {"binding", QJsonObject{{"parseMode", ParseMode::DataPoint}, {"key", "sum"}}}}};
+        const QJsonObject binding{{"sourceCardId", "left"}, {"key", "x"}};
+        p.logic = {{"points", QJsonArray{QJsonObject{{"name", "a"}, {"binding", binding}},
+            QJsonObject{{"name", "b"}, {"binding", binding}}, QJsonObject{{"name", "sum"}, {"expression", "T['a'] + T['b']"}}}}};
+        RouteMigrationSpec spec;
+        spec.mappings = {{{"left", {}}, {"right", {}}}};
+        const auto plan = planRouteMigration(p, spec);
+        QCOMPARE(plan.changes.size(), 2);
+        QCOMPARE(plan.followers.size(), 2);
+        for (const auto &follower : plan.followers)
+            QCOMPARE(follower.origins, QStringList({"a", "b"}));
+    }
+
+    void migrationKeepsS7WriteAddressesInherited()
+    {
+        Project p = automationProject();
+        p.widgets.append(QJsonObject{{"id", "standby"}, {"type", "S7ConfigCard"}});
+        const QJsonObject button{{"commandMode", "S7"}, {S7WritePoint, "output"}};
+        p.widgets.append(QJsonObject{{"id", "valve"}, {"type", "PushButton"}, {"properties", button}});
+        auto rule = automationRule();
+        rule.insert("actions", QJsonArray{automationAction("writePoint", "output")});
+        p.logic.insert("rules", QJsonArray{rule});
+        RouteMigrationSpec spec;
+        spec.pointNames = QSet<QString>{"output"};
+        spec.mappings = {{{"s7", {}}, {"standby", {}}}};
+        const auto plan = planRouteMigration(p, spec);
+        QCOMPARE(plan.changes.size(), 1);
+        QCOMPARE(plan.followers.size(), 2);
+        QString problem;
+        QVERIFY2(applyRouteMigration(p, plan, &problem), qPrintable(problem));
+        for (const auto &props : {button, automationWriteProperties(findDataPoint(p.logic, "output"))}) {
+            const auto write = resolvePointWrite(props, p.logic, p.widgets, p.parserType(), &problem);
+            QVERIFY2(write, qPrintable(problem));
+            QCOMPARE(write->value("commandTargetId").toString(), "standby");
+            QCOMPARE(write->value("s7Command").toObject().value("address").toString(), "DB1.DBX0.1");
+        }
+        QCOMPARE(p.widgets.last().toObject().value("properties").toObject(), button);
+        QCOMPARE(p.logic.value("rules").toArray().first().toObject(), rule);
+        QCOMPARE(findDataPoint(p.logic, "sensor").value("binding").toObject().value("sourceCardId").toString(), "s7");
+    }
+
+    void cardChangeMatchesAutomaticRoutesBeforeStaging()
+    {
+        const QJsonObject can{{"id", "can"}, {"type", "CanConfigCard"}};
+        const QJsonObject tcp{{"id", "tcp"}, {"type", "TcpConfigCard"}};
+        Project before;
+        before.widgets = {can, tcp};
+        before.logic = {{"points", QJsonArray{
+            QJsonObject{{"name", "auto"}, {"binding", QJsonObject{{"parseMode", ParseMode::CanField}, {"key", "Drive.Speed"}}}},
+            QJsonObject{{"name", "bytes"}, {"binding", QJsonObject{{"parseMode", ParseMode::HexBytes}}}}}}};
+        auto staged = before;
+        auto next = can;
+        next.insert("properties", QJsonObject{{"canChannels", QJsonArray{QJsonObject{{"id", "CAN0"}}, QJsonObject{{"id", "CAN1"}}}}});
+        staged.widgets[0] = next;
+        const auto plan = planRouteMigration(before, cardRouteMigrationSpec(before, can, next), &staged);
+        QCOMPARE(plan.changes.size(), 1);
+        QCOMPARE(plan.changes.first().owner, "auto");
+        QVERIFY(plan.changes.first().before.connectionId.isEmpty());
+        QVERIFY(applyRouteMigration(staged, plan));
+        QCOMPARE(findDataPoint(staged.logic, "auto").value("binding").toObject().value("sourceCardId").toString(), "can");
+        QCOMPARE(findDataPoint(staged.logic, "bytes"), findDataPoint(before.logic, "bytes"));
+    }
+
+    void tcpObserversAndLocalSlaveKeepWholeCardScope()
+    {
+        const QJsonObject oldProps{{"defaultParser", "modbus_tcp"}, {"modbusRole", "从站"}};
+        const QJsonObject card{{"id", "plc"}, {"type", "TcpConfigCard"}, {"properties", oldProps}};
+        Project before;
+        before.widgets = {card, QJsonObject{{"id", "log"}, {"type", "LogBox"}, {"properties", QJsonObject{{"sourceCardId", "plc"}}}}};
+        before.logic = {{"points", QJsonArray{QJsonObject{{"name", "slave"}, {"binding", QJsonObject{
+            {"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"}, {"mbRegIndex", 0}}}}}}};
+        auto staged = before;
+        auto props = oldProps;
+        props.insert("tcpTargets", QJsonArray{QJsonObject{{"host", "localhost"}, {"port", 502}},
+                                              QJsonObject{{"host", "::1"}, {"port", 1502}}});
+        auto next = card;
+        next.insert("properties", props);
+        staged.widgets[0] = next;
+        QVERIFY(planRouteMigration(before, cardRouteMigrationSpec(before, card, next), &staged).changes.isEmpty());
+        auto observer = resolveProjectRoute(staged.widgets, staged.parserType(), RouteTransport::Any, {"plc", {}}, RoutePurpose::Observe);
+        QVERIFY(observer && observer->endpoint.isEmpty());
+    }
+
+    void tcpInteractiveSenderUsesItsLiveValue()
+    {
+        const QJsonObject card{{"id", "tcp"}, {"type", "TcpConfigCard"}};
+        const auto slider = [](const QString &id, bool active) {
+            return QJsonObject{{"type", "Slider"}, {"id", id}, {"properties", QJsonObject{{"sendOnChange", active}}}};
+        };
+        Project before;
+        before.widgets = {card, slider("speed", true), slider("display", false)};
+        auto next = card;
+        next.insert("properties", QJsonObject{{"tcpTargets", QJsonArray{
+            QJsonObject{{"name", "Primary"}, {"host", "127.0.0.1"}, {"port", 8100}},
+            QJsonObject{{"host", "127.0.0.1"}, {"port", 8200}}}}});
+        auto staged = before;
+        staged.widgets[0] = next;
+        QHash<QString, QString> labels;
+        const auto endpoints = cardRouteEndpoints(next, &labels);
+        QCOMPARE(labels.value(endpoints.first()), QStringLiteral("Primary · 127.0.0.1:8100"));
+        const auto plan = planRouteMigration(before, cardRouteMigrationSpec(before, card, next), &staged);
+        QCOMPARE(plan.changes.size(), 1);
+        QCOMPARE(plan.changes.first().kind, RouteUseKind::Command);
+        QVERIFY(applyRouteMigration(staged, plan));
+        const auto props = staged.widgets[1].toObject().value("properties").toObject();
+        QCOMPARE(props.value("commandEndpoint").toString(), endpoints.first());
+        QCOMPARE(staged.widgets[2], before.widgets[2]);
+    }
 
     void pointGroupRoundTripAndRename()
     {

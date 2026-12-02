@@ -402,14 +402,7 @@ class Inspector
         if (widgetSendsCommands(type, props)) {
             const auto mode = props.value("commandMode").toString();
             const DataRoute route{props.value("commandTargetId").toString(), props.value("commandEndpoint").toString()};
-            if (props.value(writePointKey(mode)).toString().isEmpty() &&
-                (!route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7 || mode == u"CAN" ||
-                 mode == ParseMode::Modbus || !props.value("command").toString().trimmed().isEmpty() ||
-                 !props.value("commandTemplate").toString().trimmed().isEmpty() ||
-                 !props.value("releaseCommand").toString().trimmed().isEmpty() ||
-                 !props.value("onCommand").toString().trimmed().isEmpty() || !props.value("offCommand").toString().trimmed().isEmpty() ||
-                 !CommandEncoder::commandInputIds(props).isEmpty() || CommandEncoder::usesFrameFields(props) ||
-                 CommandEncoder::usesFrameSequence(props)))
+            if (props.value(writePointKey(mode)).toString().isEmpty() && CommandEncoder::hasConfiguredSendRoute(props, type))
                 checkRoute("widget.sendRoute", "commandTargetId", CommandEncoder::sendRouteFilter(props, type), route, RoutePurpose::Send);
             if (mode == ParseMode::S7 && props.value(S7WritePoint).toString().isEmpty()) {
                 QString problem;

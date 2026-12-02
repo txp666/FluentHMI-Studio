@@ -4,6 +4,7 @@
 #include <QtWidgets/QWidget>
 
 class QLabel;
+class QPushButton;
 class QLineEdit;
 class QCheckBox;
 class QSpinBox;
@@ -25,6 +26,7 @@ class PointDetails : public QWidget
     void focusField(const QString &slot);
   signals:
     void navigate(ProjectOwnerKind kind, const QString &key, const QString &slot);
+    void migrateRequested();
     void renamed(const QString &key);
     void workspaceRequested(const QString &tab, const QString &id);
 
@@ -44,6 +46,7 @@ class PointDetails : public QWidget
     FluentQt::EditableComboBox *m_group, *m_batchGroup;
     FluentQt::ComboBox *m_mode, *m_type;
     QCheckBox *m_applyGroup, *m_applyUnit, *m_applyStale;
+    QPushButton *m_batchRoute;
     QSpinBox *m_batchStale;
     DevicePointForm *m_device;
     ExpressionTrial *m_trial;
