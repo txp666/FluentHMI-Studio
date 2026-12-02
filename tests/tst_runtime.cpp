@@ -21,6 +21,7 @@
 #include "designer/project_frame_templates.h"
 #include "designer/project_can_signals.h"
 #include "designer/property_editor.h"
+#include "designer/widget_palette.h"
 #include "designer/project_logic_dialog.h"
 #include "player/player_window.h"
 #include "runtime/app_dialog.h"
@@ -118,6 +119,7 @@
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QTextEdit>
 #include <QtWidgets/QToolButton>
+#include <QtWidgets/QTreeWidget>
 
 #include <algorithm>
 #include <tuple>
@@ -3467,6 +3469,123 @@ class TestRuntime : public QObject
         compareReplyNotice(notices, QStringLiteral("设置成功"), NotifyType::Success);
     }
 
+    void buttonTriggerInspectorAndPreview()
+    {
+        Project project;
+        const QJsonObject props{{"command", "1"}, {"commandTemplate", "JOG={value}"}, {"commandNewline", "无"},
+                                {"releaseCommand", "0"}, {"commandTargetId", "device"}, {"confirmBeforeSend", true},
+                                {"waitForReply", true}};
+        project.widgets = {QJsonObject{{"id", "device"}, {"type", "SerialConfigCard"}},
+                           QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", props}},
+                           QJsonObject{{"id", "arg"}, {"type", "LineEdit"}, {"properties", QJsonObject{{"text", "7"}}}},
+                           QJsonObject{{"id", "switch"}, {"type", "ToggleSwitch"}}};
+        DesignScene scene;
+        QString error;
+        QVERIFY2(scene.loadWidgets(project.widgets, &error), qPrintable(error));
+        auto *item = scene.findItem("send");
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.setScene(&scene);
+        editor.showItem(item);
+        editor.show();
+        const auto field = [&](const QString &label) { return fieldFor(&editor, label); };
+        const auto choice = [&](const QString &label) { return qobject_cast<FluentQt::ComboBox *>(field(label)); };
+        auto *trigger = choice("触发方式");
+        auto *release = qobject_cast<QLineEdit *>(field("松开发送内容"));
+        QVERIFY(trigger && release && field("松开位操作") && field("确认时显示详情"));
+        QVERIFY(labelShown(trigger->parentWidget(), "操作与发送"));
+        QVERIFY(trigger->isVisible() && release->isHidden() && field("松开位操作")->isHidden());
+        QVERIFY(field("发送间隔")->isVisible() && field("确认时显示详情")->isVisible());
+        trigger->setCurrentText(ButtonTrigger::Press);
+        QVERIFY(release->isHidden() && field("等待设备回复")->isVisible());
+        QVERIFY(field("下发前确认")->isHidden() && field("确认时显示详情")->isHidden() && field("发送间隔")->isHidden());
+        trigger->setCurrentText(ButtonTrigger::Momentary);
+        QVERIFY(release->isVisible() && field("松开位操作")->isHidden());
+        QVERIFY(field("等待设备回复")->isHidden() && field("回复超时(ms)")->isHidden());
+        auto *preview = editor.findChild<QPushButton *>("sendPreview");
+        QVERIFY(preview);
+        for (bool withInput : {false, true}) {
+            if (withInput)
+                item->setPropertyValue("commandInputs", QJsonArray{QJsonObject{{"inputId", "arg"}, {"variable", "value"}}});
+            preview->click();
+            auto dialog = QPointer(editor.findChild<AppDialog *>("commandPreviewDialog"));
+            QVERIFY(dialog);
+            auto *output = dialog->findChild<QPlainTextEdit *>("commandPreviewOutput");
+            QVERIFY(output);
+            const auto sections = output->toPlainText().split("\n\n松开发送\n");
+            QCOMPARE(sections.size(), 2);
+            QVERIFY(sections.first().startsWith("按下发送\n"));
+            QVERIFY(sections.first().contains(withInput ? "JOG=7" : "JOG=1"));
+            QVERIFY(sections.last().contains("JOG=0"));
+            if (withInput) {
+                auto *sample = dialog->findChild<FluentQt::LineEdit *>();
+                QVERIFY(sample);
+                sample->setText("29");
+                QVERIFY(output->toPlainText().contains("JOG=29"));
+                QCOMPARE(output->toPlainText().section("\n\n松开发送\n", 1), sections.last());
+            }
+            dialog->reject();
+            QTRY_VERIFY(dialog.isNull());
+        }
+        item->setPropertyValue("commandInputs", QJsonArray{});
+        release->clear();
+        choice("发送模式")->setCurrentText("Modbus");
+        QCOMPARE(item->propertyValue("releaseCommand").toString(), QStringLiteral("0"));
+        QVERIFY(field("松开值") == release && release->isHidden() && field("松开位操作")->isHidden()); // FC03
+        choice("功能码")->setCurrentText(CommandEncoder::functionOptions({5}).first());
+        QCoreApplication::sendPostedEvents(&editor, QEvent::MetaCall);
+        release = qobject_cast<QLineEdit *>(field("松开值"));
+        QTRY_VERIFY(release && release->isVisible() && field("松开位操作")->isHidden());
+        release->clear();
+        choice("功能码")->setCurrentText(CommandEncoder::functionOptions({6}).first());
+        QCoreApplication::sendPostedEvents(&editor, QEvent::MetaCall);
+        QCOMPARE(item->propertyValue("releaseCommand").toString(), QStringLiteral("0"));
+        auto *bit = qobject_cast<QSpinBox *>(field("位号"));
+        QVERIFY(bit);
+        bit->setValue(3);
+        QCOMPARE(item->propertyValue("mbBit").toInt(), 3);
+        QTRY_VERIFY(field("松开值")->isHidden() && field("松开位操作")->isVisible());
+        choice("发送模式")->setCurrentText("S7");
+        auto *s7Release = qobject_cast<QLineEdit *>(field("松开值"));
+        QVERIFY(s7Release && s7Release->isVisible() && field("松开位操作")->isHidden());
+        choice("触发方式")->setCurrentText(ButtonTrigger::Click);
+        QVERIFY(s7Release->isHidden());
+        s7Release->clear();
+        choice("触发方式")->setCurrentText(ButtonTrigger::Momentary);
+        QCOMPARE(s7Release->text(), QStringLiteral("0"));
+        s7Release->setText("9");
+        choice("发送模式")->setCurrentText("HEX");
+        QVERIFY(field("松开发送内容")->isVisible());
+        choice("发送模式")->setCurrentText("Modbus");
+        QCOMPARE(item->propertyValue("releaseCommand").toString(), QStringLiteral("9"));
+
+        editor.showItem(scene.findItem("switch"));
+        auto *style = choice("开关样式");
+        auto *caption = field("开启文本");
+        QVERIFY(style && caption && caption->isHidden());
+        for (const auto *name : {"自锁按钮", "胶囊自锁", "复选框", "开关"}) {
+            style->setCurrentText(name);
+            QTRY_COMPARE(caption->isVisible(), QString::fromUtf8(name).contains("自锁"));
+        }
+    }
+
+    void paletteFindsLatchingSwitch()
+    {
+        WidgetPalette palette;
+        auto *search = palette.findChild<QLineEdit *>();
+        auto *tree = palette.findChild<QTreeWidget *>();
+        QVERIFY(search && tree);
+        const auto switches = tree->findItems("开关", Qt::MatchExactly | Qt::MatchRecursive);
+        QCOMPARE(switches.size(), 1);
+        auto *item = switches.first();
+        for (const auto *needle : {"unmatched", "自锁", "LATCH", "ToggleSwitch"}) {
+            search->setText(needle);
+            QCOMPARE(item->isHidden(), search->text() == u"unmatched");
+            if (!item->isHidden())
+                QVERIFY(!item->parent()->isHidden());
+        }
+    }
+
     void replyWaitFieldsAndSendPreviewFollowTheCommandSettings()
     {
         auto props = replyButtonProperties();
@@ -4948,6 +5067,254 @@ class TestRuntime : public QObject
         const auto lastPage = page.snapshot().toJson();
         remove->click();
         QCOMPARE(page.snapshot().toJson(), lastPage);
+    }
+
+    void momentaryButtonReleasesOnce_data()
+    {
+        QTest::addColumn<QString>("action");
+        for (const auto *action : {"release", "hide", "disable", "detach", "clear", "clear-in-flight", "reconfigure",
+                                   "key-focus-out", "window-deactivate"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+
+    void momentaryButtonReleasesOnce()
+    {
+        QFETCH(QString, action);
+        class ClosingLink : public FakeLink
+        {
+          public:
+            void close() override { writesAtClose = sent.size(); setConnected(false); }
+            qsizetype writesAtClose = -1;
+        } link;
+        Project project;
+        const QJsonObject card{{"id", "plc"}, {"type", "SerialConfigCard"},
+                               {"properties", QJsonObject{{"defaultParser", "modbus"}}}};
+        const QJsonObject binding{{"parseMode", "Modbus"}, {"sourceCardId", "plc"}, {"mbArea", "线圈"},
+                                  {"mbSlaveFilter", 7}, {"mbRegIndex", 42}};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Jog"}, {"binding", binding}}}}};
+        const QJsonObject props{{"triggerMode", ButtonTrigger::Momentary}, {"commandMode", "Modbus"},
+                                {"mbFunc", "05 写单线圈"}, {"mbWritePoint", "Jog"}, {"mbValue", "1"},
+                                {"releaseCommand", "0"}, {"confirmBeforeSend", true}, {"waitForReply", true}};
+        project.widgets = {card, QJsonObject{{"id", "jog"}, {"type", "PushButton"}, {"properties", props}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.context()->modbusPoller()->setActive(false);
+        surface.show();
+        QVERIFY(link.setParser("modbus", {}));
+        surface.context()->hub()->addLink(&link, "plc");
+        auto *widget = surface.widgets().last();
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        const auto on = QByteArray::fromHex("0705002aff00ad94");
+        const auto off = QByteArray::fromHex("0705002a0000ec64");
+        if (action == u"key-focus-out") {
+            button->setFocus();
+            QTest::keyPress(button, Qt::Key_Space);
+        } else {
+            QTest::mousePress(button, Qt::LeftButton);
+        }
+        QCOMPARE(link.sent, QList<QByteArray>{on});
+        if (action == u"clear-in-flight")
+            QTimer::singleShot(10, &link, [&link, on] { link.inject(on); });
+        else
+            link.inject(on);
+        const bool clear = action.startsWith("clear");
+        if (action == u"hide")
+            widget->hide();
+        else if (action == u"disable")
+            widget->setEnabled(false);
+        else if (action == u"detach")
+            widget->detach();
+        else if (clear)
+            surface.clear();
+        else if (action == u"reconfigure")
+            widget->setProperties({{"buttonStyle", "强调"}, {"command", "OTHER"}});
+        else if (action == u"key-focus-out") {
+            QFocusEvent focusOut(QEvent::FocusOut, Qt::TabFocusReason);
+            QApplication::sendEvent(button, &focusOut);
+        } else if (action == u"window-deactivate") {
+            QEvent deactivate(QEvent::WindowDeactivate);
+            QApplication::sendEvent(button, &deactivate);
+        } else
+            QTest::mouseRelease(button, Qt::LeftButton);
+        const QList<QByteArray> expected{on, off};
+        QCOMPARE(link.sent, expected);
+        if (!clear) {
+            link.inject(off);
+            // A later mouse-up, key-up, hide or detach must not send the reset again.
+            if (action == u"key-focus-out")
+                QTest::keyRelease(button, Qt::Key_Space);
+            else if (action != u"reconfigure")
+                QTest::mouseRelease(button, Qt::LeftButton);
+            surface.clear();
+        }
+        QCOMPARE(link.writesAtClose, 2);
+        QCOMPARE(link.sent, expected);
+    }
+
+    void heldRegisterBitClearsBeforeShutdown()
+    {
+        FakeLink link;
+        QVERIFY(link.setParser("modbus", {}));
+        Project project;
+        const QJsonObject props{{"commandMode", "Modbus"}, {"triggerMode", ButtonTrigger::Momentary},
+                                {"mbFunc", "06 写单寄存器"}, {"mbSlave", 1}, {"mbAddress", 42},
+                                {"mbBit", 2}, {"mbBitAction", "置位"}};
+        project.widgets = {QJsonObject{{"id", "jog"}, {"type", "PushButton"}, {"properties", props}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.context()->hub()->addLink(&link);
+        surface.show();
+        auto *button = surface.widgets().first()->findChild<QPushButton *>();
+        QVERIFY(button);
+        const auto read = QByteArray::fromHex("0103002a0001a5c2");
+        const auto set = QByteArray::fromHex("0106002aa504d291");
+        const auto reset = QByteArray::fromHex("0106002ab500de92");
+        QTest::mousePress(button, Qt::LeftButton);
+        QCOMPARE(link.sent, QList<QByteArray>{read});
+        link.inject(QByteArray::fromHex("010302a500c314"));
+        QCOMPARE(link.sent.last(), set);
+        link.inject(set);
+        // Another bit changed while held. The reset must read the new word before clearing bit 2.
+        connect(&link, &Link::bytesSent, &link, [&](const QByteArray &bytes) {
+            if (bytes == read)
+                QTimer::singleShot(0, &link, [&link] { link.inject(QByteArray::fromHex("010302b504cf17")); });
+        });
+        surface.clear();
+        QCOMPARE(link.sent, QList<QByteArray>({read, set, read, reset}));
+    }
+
+    void momentaryDefaultModbusReadHasNoReleaseWrite()
+    {
+        FakeLink link;
+        QVERIFY(link.setParser("modbus", {}));
+        RuntimeContext context;
+        context.hub()->addLink(&link);
+        const QJsonObject props{{"commandMode", "Modbus"}, {"triggerMode", ButtonTrigger::Momentary},
+                                {"releaseCommand", "0"}};
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        button->click();
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.first().at(1), char(0x03));
+        QCOMPARE(link.modbusMaster()->pending(), 0);
+    }
+
+    void heldButtonReleasesOverCardOwnedTcpBeforeClose()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const QJsonObject card{{"id", "plc"}, {"type", "TcpConfigCard"},
+                               {"properties", QJsonObject{{"defaultHost", "127.0.0.1"}, {"defaultPort", server.serverPort()}}}};
+        const QJsonObject props{{"triggerMode", ButtonTrigger::Momentary}, {"commandTargetId", "plc"},
+                                {"command", "ON"}, {"releaseCommand", "OFF"}, {"commandNewline", "\\n"}};
+        Project project;
+        project.widgets = {card, QJsonObject{{"id", "jog"}, {"type", "PushButton"}, {"properties", props}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        auto *connectButton = buttonFor(surface.widgets().first(), QStringLiteral("连接"));
+        auto *jog = surface.widgets().last()->findChild<QPushButton *>();
+        QVERIFY(connectButton && jog);
+        connectButton->click();
+        QTRY_VERIFY(server.hasPendingConnections() && surface.context()->hub()->isConnected());
+        auto *peer = server.nextPendingConnection();
+        QTest::mousePress(jog, Qt::LeftButton);
+        QTRY_COMPARE(peer->bytesAvailable(), 3);
+        QCOMPARE(peer->readAll(), QByteArray("ON\n"));
+        surface.clear();
+        QTRY_COMPARE(peer->state(), QAbstractSocket::UnconnectedState);
+        QCOMPARE(peer->readAll(), QByteArray("OFF\n"));
+    }
+
+    void pressTriggerAndReleaseOnlyCommands()
+    {
+        FakeLink link;
+        RuntimeContext context;
+        context.hub()->addLink(&link);
+        QJsonObject props{{"triggerMode", ButtonTrigger::Press}, {"command", "DOWN"}, {"releaseCommand", "UP"},
+                          {"commandNewline", "无"}, {"confirmBeforeSend", true}, {"sendIntervalMs", 10}};
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("PushButton", props));
+        widget->attach(&context);
+        widget->show();
+        auto *button = widget->findChild<QPushButton *>();
+        QVERIFY(button);
+        for (int i = 1; i <= 2; ++i) {
+            QTest::mousePress(button, Qt::LeftButton);
+            QCOMPARE(link.sent.size(), i);
+            QCOMPARE(link.sent.last(), QByteArray("DOWN"));
+            QTest::mouseRelease(button, Qt::LeftButton);
+            QCOMPARE(link.sent.size(), i);
+        }
+        QVERIFY(!widget->findChild<AppDialog *>("sendConfirmationDialog"));
+        props.insert("triggerMode", ButtonTrigger::Momentary);
+        props.remove("command");
+        props.insert("notify", true);
+        widget->setProperties(props);
+        QSignalSpy notices(&context, &RuntimeContext::notificationRequested);
+        link.sent.clear();
+        QTest::mousePress(button, Qt::LeftButton);
+        QCOMPARE(notices.size(), 1);
+        QVERIFY(link.sent.isEmpty());
+        QTest::mouseRelease(button, Qt::LeftButton);
+        QCOMPARE(link.sent, QList<QByteArray>{"UP"});
+        QCOMPARE(notices.size(), 1);
+
+        props.insert("commandMode", "HEX");
+        props.insert("command", "zz");
+        props.insert("releaseCommand", "01");
+        widget->setProperties(props);
+        link.sent.clear();
+        button->click();
+        QVERIFY(link.sent.isEmpty());
+        QCOMPARE(notices.size(), 2);
+    }
+
+    void latchingButtonCaptionsAndFeedback_data()
+    {
+        QTest::addColumn<QString>("style");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("toggle button") << QStringLiteral("自锁按钮") << QStringLiteral("hmiLatchButton");
+        QTest::newRow("pill button") << QStringLiteral("胶囊自锁") << QStringLiteral("hmiPillButton");
+    }
+
+    void latchingButtonCaptionsAndFeedback()
+    {
+        QFETCH(QString, style);
+        QFETCH(QString, name);
+        FakeLink link;
+        Project project;
+        QJsonObject props{{"switchStyle", style}, {"label", "Stopped"}, {"checkedLabel", "Running"},
+                          {"onCommand", "ON"}, {"offCommand", "OFF"}, {"commandNewline", "无"}};
+        project.widgets = {QJsonObject{{"id", "latch"}, {"type", "ToggleSwitch"}, {"properties", props},
+                                       {"binding", QJsonObject{{"key", "running"}}}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.context()->hub()->addLink(&link);
+        auto *widget = surface.widgets().first();
+        auto *button = widget->findChild<FluentQt::TogglePushButton *>(name);
+        QVERIFY(button);
+        QCOMPARE(bool(qobject_cast<FluentQt::PillPushButton *>(button)), name == u"hmiPillButton");
+        QCOMPARE(widget->layout()->contentsMargins(), QMargins());
+        QCOMPARE(button->text(), QStringLiteral("Stopped"));
+        button->click();
+        QVERIFY(button->isChecked());
+        QCOMPARE(button->text(), QStringLiteral("Running"));
+        QCOMPARE(link.sent, QList<QByteArray>{"ON"});
+        link.inject("running=0\n");
+        QVERIFY(!button->isChecked());
+        QCOMPARE(button->text(), QStringLiteral("Stopped"));
+        link.inject("running=1\n");
+        QVERIFY(button->isChecked());
+        QCOMPARE(link.sent, QList<QByteArray>{"ON"});
+        props.insert("checkedLabel", "  ");
+        widget->setProperties(props);
+        QCOMPARE(button->text(), QStringLiteral("Stopped"));
+        button->click();
+        QVERIFY(!button->isChecked());
+        QCOMPARE(link.sent, QList<QByteArray>({"ON", "OFF"}));
     }
 
     void buttonWritesSingleCoil()

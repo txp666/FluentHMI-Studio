@@ -11,6 +11,7 @@
 #include "core/chart_limits.h"
 #include "core/command_encoder.h"
 #include "core/data_source.h"
+#include "core/expression.h"
 #include "core/frame_templates.h"
 #include "core/isotp.h"
 #include "core/manual_command.h"
@@ -88,6 +89,15 @@ QJsonArray modbusRegisterInputs(const QJsonObject &props)
     return rows.isUndefined() ? props.value(QStringLiteral("mbWriteInputs")).toArray() : rows.toArray();
 }
 
+bool validateChoice(const QJsonObject &fields, const QString &key, const QStringList &options,
+                    const QString &id, QString *error)
+{
+    const auto value = fields.value(key);
+    return value.isUndefined() || value.isNull() || options.contains(value.toString()) ||
+           fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 %2 只能是 %3")
+                           .arg(id, key, options.join(QCoreApplication::translate("fhmi", "、"))));
+}
+
 bool validateModbus(const QJsonObject &item, QString *error)
 {
     const QString id = item.value(QStringLiteral("id")).toString();
@@ -106,14 +116,8 @@ bool validateModbus(const QJsonObject &item, QString *error)
     static const QStringList types = CommandEncoder::dataTypes();
     static const QStringList orders = CommandEncoder::registerOrders();
     const auto validTypeAndOrder = [&](const QJsonObject &fields, const QString &prefix = QString()) {
-        const auto validChoice = [&](const QString &key, const QStringList &options) {
-            const auto value = fields.value(key);
-            return value.isUndefined() || value.isNull() || options.contains(value.toString()) ||
-                   fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 %2 只能是 %3")
-                                   .arg(id, key, options.join(QCoreApplication::translate("fhmi", "、"))));
-        };
-        return validChoice(prefix + QStringLiteral("mbDataType"), types) &&
-               validChoice(prefix + QStringLiteral("mbRegOrder"), orders);
+        return validateChoice(fields, prefix + QStringLiteral("mbDataType"), types, id, error) &&
+               validateChoice(fields, prefix + QStringLiteral("mbRegOrder"), orders, id, error);
     };
     const QString onlyAreas = areas.join(QCoreApplication::translate("fhmi", "、"));
     const QJsonObject binding = item.value(QStringLiteral("binding")).toObject();
@@ -215,6 +219,10 @@ bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, con
                 return fail(error,QCoreApplication::translate("fhmi","每圈脉冲必须是正的安全整数"));
         }
         const auto properties = props.toObject();
+        if (type == u"PushButton" &&
+            (!validateChoice(properties, QStringLiteral("triggerMode"), ButtonTrigger::options(), id.toString(), error) ||
+             !validateChoice(properties, QStringLiteral("releaseMbBitAction"), CommandEncoder::bitActions(), id.toString(), error)))
+            return false;
         if (type == u"CanConfigCard") {
             const auto address = properties.value(QStringLiteral("canLocalAddress"));
             QString problem;
@@ -331,13 +339,34 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
                (bindingRouteTransport(binding.value(QStringLiteral("parseMode")).toString()) == RouteTransport::Can ||
                 canCards.contains(binding.value(QStringLiteral("sourceCardId")).toString()));
     };
-    for (const auto &point : logic.value(QStringLiteral("points")).toArray())
-        if (const auto binding = point.toObject().value(QStringLiteral("binding")).toObject();
-            hasCanPrefix(binding) || usesCanEndpoint(binding) || usesV14ModbusBinding(binding))
+    const auto conditional = [](const QJsonObject &fields) {
+        return Expression::usesConditional(fields.value(QStringLiteral("expression")).toString());
+    };
+    for (const auto &point : logic.value(QStringLiteral("points")).toArray()) {
+        const auto fields = point.toObject();
+        const auto binding = fields.value(QStringLiteral("binding")).toObject();
+        if (conditional(fields) || conditional(binding) || hasCanPrefix(binding) || usesCanEndpoint(binding) || usesV14ModbusBinding(binding))
+            return true;
+    }
+    for (const auto &alarm : logic.value(QStringLiteral("alarms")).toArray())
+        if (Expression::usesConditional(alarm.toObject().value(QStringLiteral("condition")).toString()))
             return true;
     return !visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
+        if (type == u"PushButton") {
+            const auto bitAction = props.value(QStringLiteral("releaseMbBitAction")).toString();
+            if (CommandEncoder::buttonTriggerMode(props) != ButtonTrigger::Click ||
+                !props.value(QStringLiteral("releaseCommand")).toString().trimmed().isEmpty() ||
+                (!bitAction.isEmpty() && bitAction != QStringLiteral("复位"))) // i18n: value
+                return false;
+        }
+        if (type == u"ToggleSwitch") {
+            const auto style = props.value(QStringLiteral("switchStyle")).toString();
+            if (style == QStringLiteral("自锁按钮") || style == QStringLiteral("胶囊自锁") || // i18n: value
+                !props.value(QStringLiteral("checkedLabel")).toString().trimmed().isEmpty())
+                return false;
+        }
         const auto usesExtendedCanBits = [&](const QJsonObject &binding) {
             return hasCanPrefix(binding) || usesCanEndpoint(binding) ||
                    (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::CanSignal &&
@@ -354,7 +383,7 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
             (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty() &&
              (props.value(QStringLiteral("commandMode")).toString() == u"CAN" ||
               canCards.contains(props.value(QStringLiteral("commandTargetId")).toString()))) ||
-            usesExtendedCanBits(binding) || usesV14ModbusBinding(binding))
+            conditional(binding) || usesExtendedCanBits(binding) || usesV14ModbusBinding(binding))
             return false;
         if (props.value(QStringLiteral("commandMode")).toString() == u"Modbus") {
             if (usesV14ModbusFields(props))
@@ -368,7 +397,7 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
         const int limit = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
         for (int i = 0; i < limit; ++i) {
             const auto curve = chartCurveBinding(props, i);
-            if (usesExtendedCanBits(curve) || usesV14ModbusBinding(curve))
+            if (conditional(curve) || usesExtendedCanBits(curve) || usesV14ModbusBinding(curve))
                 return false;
         }
         return props.value(QStringLiteral("colorRanges")).toArray().isEmpty() &&
@@ -657,7 +686,8 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                     !CommandEncoder::commandInputIds(props).isEmpty() || sendMode == QLatin1String("Modbus") ||
                     (sendMode == QLatin1String("S7") &&
                      !props.value(QStringLiteral("s7Command")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
-                    !props.value(QStringLiteral("command")).toString().trimmed().isEmpty();
+                    !props.value(QStringLiteral("command")).toString().trimmed().isEmpty() ||
+                    !props.value(QStringLiteral("releaseCommand")).toString().trimmed().isEmpty();
                 if (authored) {
                     QString problem;
                     if (!resolveProjectRoute(widgets, projectParser, filter,

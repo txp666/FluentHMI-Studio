@@ -306,6 +306,13 @@ qint64 CanLink::writeBytes(const QByteArray &)
     return WriteFailureReported; // bytes have no meaning on a CAN bus; the hub sends none here
 }
 
+bool CanLink::hasPendingWrite(const QString &) const
+{
+    return std::any_of(m_table.cbegin(), m_table.cend(), [](const Entry &entry) {
+        return !entry.queue.isEmpty() || (entry.submission.id && entry.submission.periodMs == 0);
+    });
+}
+
 std::optional<CanLink::Prepared> CanLink::prepare(const CanCommand &command, QString *error) const
 {
     const auto fail = [error](const QString &message) {

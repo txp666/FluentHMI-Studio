@@ -595,6 +595,84 @@ class TestBinding : public QObject
         QCOMPARE(e->evaluate(QStringLiteral("text")).toString(), QStringLiteral("text"));
     }
 
+    void conditionalExpressions()
+    {
+        const QString chain = "10 if value == 0 else 20 if value == 1 else 30";
+        for (int i = 0; i < 3; ++i)
+            QCOMPARE(Expression::evaluate(chain, i), QVariant(qlonglong(10 * (i + 1))));
+        QCOMPARE(Expression::evaluate("1 or 2 if False else 3", 0), QVariant(qlonglong(3)));
+        QCOMPARE(Expression::evaluate("1or 0", 0), QVariant(qlonglong(1))); // Existing numeric/operator adjacency.
+        QCOMPARE(Expression::evaluate("ifelse(False, 1, 2) + 4 if True else 0", 0), QVariant(qlonglong(6)));
+        QCOMPARE(Expression::evaluate("max(1, 10 if value else 3) * (ifelse(value, 2, 4))", 0).toInt(), 12);
+        QCOMPARE(Expression::evaluate("ifelse(0 if value else 1, 2 if value else 3, 4)", 0).toInt(), 3);
+
+        QStringList reads;
+        int x = 0;
+        const auto resolve = [&](const QString &name) -> QVariant {
+            reads.append(name);
+            return name == u"x" ? QVariant(x) : QVariant();
+        };
+        for (const QString &expr : {QStringLiteral("100 / T['x'] if T['x'] != 0 else 0"),
+                                    QStringLiteral("ifelse(T['x'] != 0, 100 / T['x'], 0)")}) {
+            reads.clear();
+            x = 0;
+            QCOMPARE(Expression::evaluate(expr, {}, resolve), QVariant(qlonglong(0)));
+            QCOMPARE(reads, QStringList{"x"});
+            x = 4;
+            reads.clear();
+            QCOMPARE(Expression::evaluate(expr, {}, resolve), QVariant(25.0));
+            QCOMPARE(reads, QStringList({"x", "x"}));
+        }
+        for (const QString &expr : {QStringLiteral("T['yes'] if T['missing'] else T['no']"),
+                                    QStringLiteral("ifelse(T['missing'], T['yes'], T['no'])")}) {
+            reads.clear();
+            QVERIFY(!Expression::evaluate(expr, {}, resolve).isValid());
+            QCOMPARE(reads, QStringList{"missing"});
+        }
+        for (const QString &expr : {QStringLiteral("T['yes'] if T['cond'] else T['no']"),
+                                    QStringLiteral("ifelse(T['cond'], T['yes'], T['no'])")}) {
+            for (const bool selected : {false, true}) {
+                reads.clear();
+                const auto result = Expression::evaluate(expr, {}, [&](const QString &name) -> QVariant {
+                    reads.append(name);
+                    if (name == u"cond")
+                        return selected;
+                    return name == u"yes" ? 1 : 2;
+                });
+                QCOMPARE(result.toInt(), selected ? 1 : 2);
+                QCOMPARE(reads, QStringList({"cond", selected ? "yes" : "no"}));
+            }
+        }
+        reads.clear();
+        QVERIFY(!Expression::evaluate("T['yes'] if 1 / 0 else T['no']", {}, resolve).isValid());
+        QVERIFY(reads.isEmpty());
+        for (const auto *invalid : {"1 if True else (2 +)", "abs() if False else 1", "ifelse(True, 1, min(2))",
+                                    "ifelse(False, 1 +, 2)", "ifelse(1, 2)", "ifelse(1, 2, 3, 4)", "ifelse(,1,2)",
+                                    "1 if True", "1if True else 2", "1 if 1else 0", "1 if_more else 2", "ifelseX(1,2,3)"}) {
+            QVERIFY2(!Expression::evaluate(invalid, 0).isValid(), invalid);
+            bool valid = true;
+            Expression::references(invalid, &valid);
+            QVERIFY2(!valid, invalid);
+        }
+    }
+
+    void conditionalReferencesAndRenames()
+    {
+        const QString expr = R"( T [ 'p' ] if T["p"] else ifelse(T['if else'], value + T["p"], T['other']) )";
+        bool valid = false, usesValue = false;
+        QCOMPARE(Expression::references(expr, &valid, &usesValue), QStringList({"p", "if else", "other"}));
+        QVERIFY(valid && usesValue);
+        QCOMPARE(Expression::renameReference(expr, "p", "p'2"),
+                 QStringLiteral(R"( T [ 'p\'2' ] if T["p'2"] else ifelse(T['if else'], value + T["p'2"], T['other']) )"));
+        QVERIFY(Expression::usesConditional(expr));
+        QVERIFY(Expression::usesConditional("abs(ifelse (True, 2, 3))"));
+        QVERIFY(!Expression::usesConditional("T[\"if else ifelse(\"] + T['if']"));
+        QVERIFY(!Expression::usesConditional("value * 2"));
+        QVERIFY(!Expression::usesConditional("1 if True else"));
+        Expression::references("ifelse(True, 1, 2)", &valid, &usesValue);
+        QVERIFY(valid && !usesValue);
+    }
+
     void expressionBuiltinFunctions()
     {
         const auto eval = [](const char *expression, const QVariant &value) {

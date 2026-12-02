@@ -117,6 +117,13 @@ struct CommandResult
 
 using CommandReader = std::function<CommandResult()>;
 
+namespace ButtonTrigger {
+inline const QString Click = QStringLiteral("单击发送");     // i18n: value
+inline const QString Momentary = QStringLiteral("按住点动"); // i18n: value
+inline const QString Press = QStringLiteral("按下即发");     // i18n: value
+inline QStringList options() { return {Click, Momentary, Press}; }
+} // namespace ButtonTrigger
+
 namespace CommandEncoder {
 
 enum class Mode { Text, Json, Hex, Can, Modbus, S7, Unknown };
@@ -126,6 +133,8 @@ RouteFilter sendRouteFilter(const EncodedCommand &command);
 
 inline const QString SendInterval = QStringLiteral("sendIntervalMs");
 inline constexpr int MaxSendInterval = 60000;
+QString buttonTriggerMode(const QJsonObject &props);
+bool usesMomentaryRelease(const QJsonObject &props);
 bool supportsPeriodicSend(QStringView mode);
 int periodicSendInterval(const QJsonObject &props);
 bool supportsPeriodicInputs(const QJsonObject &props);
@@ -281,6 +290,8 @@ CommandResult frameFromFieldValues(const QJsonObject &props, const QJsonObject &
 // The action-specific input to the encoder. Empty commands have neither a result nor an error.
 CommandResult buttonFromProperties(const QJsonObject &props, const InputValueReader &inputValue = {},
                                    BinaryFrameLayout *layout = nullptr, const QJsonObject &frameTemplates = {});
+CommandResult buttonReleaseFromProperties(const QJsonObject &props, BinaryFrameLayout *layout = nullptr,
+                                         const QJsonObject &frameTemplates = {});
 CommandResult switchFromProperties(const QJsonObject &props, bool checked, const QJsonObject &frameTemplates = {});
 
 struct SelectionOption

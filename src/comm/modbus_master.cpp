@@ -202,6 +202,15 @@ QByteArray ModbusMaster::enqueue(const ModbusRequest &request, int timeoutMs, Pr
     return bytes;
 }
 
+bool ModbusMaster::hasUnsentWrite() const
+{
+    // A bit write is still pending on the wire until its FC03 reply supplies the other bits.
+    return (m_onLine && m_onLine->bitWrite) ||
+           std::any_of(m_queue.cbegin(), m_queue.cend(), [](const Entry &entry) {
+               return entry.priority == Priority::Write;
+           });
+}
+
 void ModbusMaster::pump()
 {
     if (m_pumping) {

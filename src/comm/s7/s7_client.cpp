@@ -57,14 +57,14 @@ public:
     }
     void write(const S7::Command &command, quint64 life, quint64 epoch) {
         if(life!=m_life || epoch!=m_epoch || !m_connected || cancelled()) {
-            emit written(life,false,tr("S7 未连接，写入未发送")); return;
+            emit written(life,epoch,false,tr("S7 未连接，写入未发送")); return;
         }
         m_writes.enqueue(command); m_timer->start(0);
     }
 signals:
     void state(quint64 life, quint64 epoch, bool connected, const QString &message, bool error = false);
     void sample(quint64 life, const fhmi::S7::Sample &sample);
-    void written(quint64 life, bool success, const QString &error);
+    void written(quint64 life, quint64 epoch, bool success, const QString &error);
     void readProblem(quint64 life, const QString &message);
 private:
     struct Read { S7::Point point; qint64 due=0; int lastError=0; };
@@ -114,7 +114,7 @@ private:
             const int code=Cli_WriteArea(m_native,area(point.address),point.address.dbNumber,start,amount,
                                          point.type.isBool()?S7WLBit:S7WLByte,bytes.data());
             if(cancelled()) return;
-            emit written(m_life,code==0,code?(networkError(code)?tr("S7 写入结果未知，未自动重发：%1").arg(problem(code)):tr("S7 写入失败：%1").arg(problem(code))):QString());
+            emit written(m_life,m_epoch,code==0,code?(networkError(code)?tr("S7 写入结果未知，未自动重发：%1").arg(problem(code)):tr("S7 写入失败：%1").arg(problem(code))):QString());
             if(code && networkError(code)) lost(code);
         } else {
             const qint64 now=m_clock.elapsed();
@@ -165,6 +165,7 @@ struct S7Client::Impl {
         S7::Config config;
         QList<S7::Point> points;
         bool pointsInitialized = false;
+        int pendingWrites = 0;
         QPointer<QThread> thread;
         QPointer<S7Worker> worker;
         std::shared_ptr<std::atomic<quint64>> activeLife=std::make_shared<std::atomic<quint64>>(0);
@@ -213,14 +214,22 @@ void S7Client::configure(const QString &id,const QJsonObject &properties) {
     connect(s->thread,&QThread::finished,s->thread,&QObject::deleteLater);
     connect(s->worker,&S7Worker::state,this,[this,id](quint64 life,quint64 epoch,bool connected,const QString &message,bool error) {
         const auto it=d->sessions.find(id);if(it==d->sessions.end()||life!=it->second->life)return;
-        auto *s=it->second.get();s->epoch=epoch;s->connected=connected;emit statusChanged(id,connected,message);emit logMessage(id+QStringLiteral(": ")+message);
+        auto *s=it->second.get();
+        if (!connected || s->epoch != epoch)
+            s->pendingWrites = 0;
+        s->epoch=epoch;s->connected=connected;emit statusChanged(id,connected,message);emit logMessage(id+QStringLiteral(": ")+message);
         if(error)emit errorOccurred(id,message);
     });
     connect(s->worker,&S7Worker::sample,this,[this,id](quint64 life,const S7::Sample &sample) {
         const auto it=d->sessions.find(id);if(it!=d->sessions.end()&&life==it->second->life&&sample.sessionGeneration==it->second->epoch)emit sampleReceived(sample);
     });
-    connect(s->worker,&S7Worker::written,this,[this,id](quint64 life,bool ok,const QString &error) {
-        const auto it=d->sessions.find(id);if(it!=d->sessions.end()&&life==it->second->life)emit writeFinished(id,ok,error);
+    connect(s->worker,&S7Worker::written,this,[this,id](quint64 life,quint64 epoch,bool ok,const QString &error) {
+        const auto it = d->sessions.find(id);
+        if (it == d->sessions.end() || life != it->second->life)
+            return;
+        if (epoch == it->second->epoch && it->second->pendingWrites > 0)
+            --it->second->pendingWrites;
+        emit writeFinished(id,ok,error);
     });
     connect(s->worker,&S7Worker::readProblem,this,[this,id](quint64 life,const QString &message) {
         const auto it=d->sessions.find(id);if(it!=d->sessions.end()&&life==it->second->life)emit logMessage(id+QStringLiteral(": ")+message);
@@ -254,6 +263,12 @@ void S7Client::remove(const QString &id) {
 }
 void S7Client::clear() { while(!d->sessions.empty()) remove(d->sessions.begin()->first); }
 bool S7Client::connected(const QString &id) const { return sendSession(id) != 0; }
+bool S7Client::hasPendingWrites(const QString &id, quint64 session) const
+{
+    const auto it = d->sessions.find(id);
+    return it != d->sessions.end() && it->second->connected && it->second->epoch == session &&
+           it->second->pendingWrites > 0;
+}
 quint64 S7Client::sendSession(const QString &id) const {
     const auto it = d->sessions.find(id);
     return it != d->sessions.end() && it->second->connected ? it->second->epoch : 0;
@@ -278,6 +293,7 @@ bool S7Client::write(const S7::Command &command,QString *error) {
     if(it==d->sessions.end()||!it->second->connected||!it->second->worker) { if(error)*error=tr("S7 未连接，写入未发送");return false; }
     auto *s=it->second.get();
     QPointer<S7Worker> worker=s->worker;
+    ++s->pendingWrites;
     QMetaObject::invokeMethod(worker.data(),[worker,command,life=s->life,epoch=s->epoch]{if(worker) worker->write(command,life,epoch);},Qt::QueuedConnection);
     return true;
 }

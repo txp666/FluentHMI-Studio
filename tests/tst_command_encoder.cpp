@@ -18,6 +18,123 @@ class TestCommandEncoder : public QObject
     Q_OBJECT
 
   private slots:
+    void buttonTriggersAndReleaseFraming()
+    {
+        using namespace CommandEncoder;
+        QJsonObject props{{"command", "ON"}, {"releaseCommand", " OFF "}, {"commandTemplate", "JOG={value}"},
+                          {"commandNewline", "\\n"}, {"commandTargetId", "tcp"}, {"commandEndpoint", "peer"},
+                          {SendInterval, 20}, {"waitForReply", true}};
+        QCOMPARE(buttonTriggerMode(props), ButtonTrigger::Click);
+        props.insert("triggerMode", "");
+        QCOMPARE(buttonTriggerMode(props), ButtonTrigger::Click);
+        QCOMPARE(periodicSendInterval(props), 20);
+        QVERIFY(!waitsForReply(props));
+        props.insert("triggerMode", ButtonTrigger::Press);
+        QCOMPARE(periodicSendInterval(props), 0);
+        QVERIFY(waitsForReply(props));
+        props.insert("triggerMode", ButtonTrigger::Momentary);
+        QCOMPARE(periodicSendInterval(props), 0);
+        QVERIFY(!supportsReplyWait(props) && !waitsForReply(props));
+        auto release = buttonReleaseFromProperties(props);
+        QVERIFY2(release.command, qPrintable(release.error));
+        QCOMPARE(release.command->bytes, QByteArray("JOG=OFF\n"));
+        QCOMPARE(release.command->route.connectionId, QStringLiteral("tcp"));
+        QCOMPARE(release.command->route.endpoint, QStringLiteral("peer"));
+        const QJsonObject templates{{"line", FrameTemplates::Entry{"line", {"line", {{"terminator", ";"}}}, {}}.toJson()}};
+        props.insert(FrameTemplates::SendId, "line");
+        release = buttonReleaseFromProperties(props, nullptr, templates);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->bytes, QByteArray("JOG=OFF;"));
+
+        props = {{"commandMode", "JSON"}, {"commandTemplate", R"({"run":{value}})"},
+                 {"commandJsonNewline", "\\n"}, {"releaseCommand", "false"}};
+        release = buttonReleaseFromProperties(props);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->bytes, QByteArray("{\"run\":false}\n"));
+        props = {{"commandMode", "HEX"}, {"releaseCommand", "00 01"}, {"frameHeader", "AA"}, {"frameTail", "55"}};
+        BinaryFrameLayout layout;
+        release = buttonReleaseFromProperties(props, &layout);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->bytes, QByteArray::fromHex("aa000155"));
+        props.insert("releaseCommand", "zz");
+        release = buttonReleaseFromProperties(props);
+        QVERIFY(!release.command && !release.error.isEmpty());
+
+        props = {{"commandMode", "CAN"}, {"triggerMode", ButtonTrigger::Momentary}, {"canId", "123"},
+                 {"commandTargetId", "bus"}, {"commandEndpoint", "CAN1"}, {"canFd", true},
+                 {"canCycle", 25}, {"command", "ff"}, {"releaseCommand", "00 01"}};
+        release = buttonReleaseFromProperties(props);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->kind, EncodedCommand::Kind::Can);
+        QCOMPARE(release.command->can.target, QStringLiteral("123"));
+        QCOMPARE(release.command->route.endpoint, QStringLiteral("CAN1"));
+        QVERIFY(release.command->can.fd && release.command->can.payload && release.command->can.cycleMs == 0);
+        QCOMPARE(*release.command->can.payload, QByteArray::fromHex("0001"));
+        const auto press = buttonFromProperties(props);
+        QVERIFY(press.command && press.command->can.cycleMs == 0);
+
+        for (const auto *mode : {"文本", "HEX", "JSON", "CAN", "Modbus", "S7"}) {
+            const auto empty = buttonReleaseFromProperties({{"commandMode", mode}, {"releaseCommand", " \t"}});
+            QVERIFY(!empty.command && empty.error.isEmpty());
+        }
+    }
+
+    void momentaryPlcWrites()
+    {
+        using namespace CommandEncoder;
+        QJsonObject props{{"commandMode", "Modbus"}, {"commandTargetId", "plc"}, {"commandEndpoint", "line"},
+                          {"mbSlave", 7}, {"mbAddress", 42}, {"mbValue", "1"}, {"releaseCommand", "0"}};
+        auto encodeRelease = [&](int function) {
+            props.insert("mbFunc", functionOptions({function}).first());
+            return buttonReleaseFromProperties(props);
+        };
+        for (int fn : {1, 2, 3, 4}) {
+            const auto read = encodeRelease(fn);
+            QVERIFY(!read.command && read.error.isEmpty());
+        }
+        for (int fn : {5, 6}) {
+            const auto release = encodeRelease(fn);
+            QVERIFY2(release.command, qPrintable(release.error));
+            QCOMPARE(release.command->modbus.func, fn);
+            QCOMPARE(release.command->modbus.slave, 7);
+            QCOMPARE(release.command->modbus.address, 42);
+            QCOMPARE(release.command->modbus.value, 0);
+            QCOMPARE(release.command->route.connectionId, QStringLiteral("plc"));
+            QCOMPARE(release.command->route.endpoint, QStringLiteral("line"));
+        }
+        props.insert("mbBit", 5);
+        props.insert("mbBitAction", "置位");
+        props.remove("releaseCommand");
+        auto release = encodeRelease(6);
+        QVERIFY(release.command && release.command->modbus.writesBit());
+        QCOMPARE(release.command->modbus.withBit(0x1234), quint16(0x1214));
+        props.insert("releaseMbBitAction", "取反");
+        release = encodeRelease(6);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->modbus.bitAction, ModbusBitAction::Toggle);
+        props.remove("mbBit");
+        props.insert("mbRegOrder", "小端(CD AB)");
+        props.insert("mbDataType", "uint32");
+        props.insert("releaseCommand", "19088743");
+        release = encodeRelease(16);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->modbus.registers, QList<quint16>({0x4567, 0x0123}));
+        props.insert("mbDataType", "uint64");
+        props.insert("releaseCommand", "81985529216486895");
+        release = encodeRelease(16);
+        QVERIFY(release.command);
+        QCOMPARE(release.command->modbus.registers, QList<quint16>({0xcdef, 0x89ab, 0x4567, 0x0123}));
+
+        props = {{"commandMode", "S7"}, {"commandTargetId", "plc"},
+                 {"s7Command", QJsonObject{{"address", "DB1.DBW4"}, {"dataType", "INT"}, {"value", "123"}}},
+                 {"releaseCommand", "-2"}};
+        release = buttonReleaseFromProperties(props);
+        QVERIFY2(release.command, qPrintable(release.error));
+        QCOMPARE(release.command->s7.targetId, QStringLiteral("plc"));
+        QCOMPARE(release.command->s7.point.address.canonical, QStringLiteral("DB1.DBW4"));
+        QCOMPARE(release.command->s7.bytes, QByteArray::fromHex("fffe"));
+    }
+
     void replyWaitOnlySupportsSingleShotCommands()
     {
         using namespace CommandEncoder;

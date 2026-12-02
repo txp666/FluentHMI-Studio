@@ -3,13 +3,13 @@
 #include "core/command_encoder.h"
 #include "runtime/hmi_widget.h"
 
+class QAbstractButton;
 class QAbstractSpinBox;
 class QButtonGroup;
 
 namespace FluentQt {
 class BodyLabel;
 class CaptionLabel;
-class CheckBox;
 class ComboBox;
 class DoubleSpinBox;
 class LineEdit;
@@ -27,19 +27,29 @@ class PushButtonWidget : public HmiWidget
 {
   public:
     PushButtonWidget(const WidgetMeta &meta, QWidget *parent);
+    void setProperties(const QJsonObject &props) override;
     void applyBoundValue(const QVariant &value, const BindingEntry &binding) override;
 
   protected:
     void apply() override;
     void periodicSendChanged(bool running) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    void onDetached() override;
 
   private:
     void setButtonStyle(const QString &style);
     void sendCommand();
+    CommandResult pressCommand() const;
+    void buttonPressed();
+    void finishMomentaryRelease();
+    void notifyPress();
 
     FluentQt::PushButton *m_button = nullptr;
     QString m_buttonStyle;
     QString m_caption;
+    bool m_momentaryActive = false;
 };
 
 class LabelWidget : public HmiWidget
@@ -111,13 +121,14 @@ class ToggleSwitchWidget : public HmiWidget
 
   private:
     void setSwitchStyle(const QString &style);
+    void updateCaption();
     void setChecked(bool checked);
     void checkedEdited(bool checked);
 
     QWidget *m_control = nullptr;
     FluentQt::BodyLabel *m_label = nullptr;
     FluentQt::SwitchButton *m_switch = nullptr;
-    FluentQt::CheckBox *m_checkBox = nullptr;
+    QAbstractButton *m_button = nullptr; // checkbox or latching push button
     QString m_switchStyle;
     bool m_checked = false;
     bool m_configuredChecked = false;

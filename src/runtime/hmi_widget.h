@@ -39,7 +39,7 @@ class HmiWidget : public QWidget
     DataRoute commandRoute() const { return {text("commandTargetId"), text("commandEndpoint")}; }
 
     // Stores the properties and refreshes the widget from them.
-    void setProperties(const QJsonObject &props);
+    virtual void setProperties(const QJsonObject &props);
     void setEnumTables(const QJsonObject &tables);
     void setAssetBaseDir(const QString &dir);
     QString assetBaseDir() const { return m_assetBaseDir; }

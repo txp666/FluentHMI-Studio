@@ -63,6 +63,7 @@ class CanLink : public Link
 
     QString description() const override;
     bool isConnected() const override;
+    bool hasPendingWrite(const QString &) const override;
     bool isCan() const override { return true; }
     QStringList sendEndpoints() const override { return {m_endpoint}; }
     bool hasPeerStreams() const override { return false; }

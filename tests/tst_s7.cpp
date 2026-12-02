@@ -55,8 +55,11 @@ void S7Test::nativeReadAndBitWrite() {
     // A zero point period uses the configured 20 ms even when needs are registered before open.
     QTRY_VERIFY_WITH_TIMEOUT(samples.size()>=2,300);
     QByteArray bytes;QVERIFY(S7::encodeValue(true,bit.type,&bytes));
+    const auto session = client.sendSession("plc");
     QVERIFY(client.write({QStringLiteral("plc"),bit,bytes}));
+    QVERIFY(client.hasPendingWrites("plc", session));
     QTRY_VERIFY_WITH_TIMEOUT(!writes.isEmpty(),2000);
+    QVERIFY(!client.hasPendingWrites("plc", session));
     QVERIFY(writes.first().at(1).toBool());
     Srv_LockArea(server.native,srvAreaDB,1);const auto result=quint8(server.db.at(0));Srv_UnlockArea(server.native,srvAreaDB,1);
     QCOMPARE(result,quint8(0x82));

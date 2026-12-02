@@ -21,6 +21,92 @@ class TestProject : public QObject
 
   private slots:
 
+    void buttonAndConditionalVersions_data()
+    {
+        QTest::addColumn<QJsonObject>("widget");
+        QTest::addColumn<QJsonObject>("logic");
+        QTest::addColumn<QString>("version");
+        const auto button = [](const QJsonObject &props) {
+            return QJsonObject{{"type", "PushButton"}, {"properties", props}};
+        };
+        const auto toggle = [](const QJsonObject &props) {
+            return QJsonObject{{"type", "ToggleSwitch"}, {"properties", props}};
+        };
+        const auto row = [](const char *name, QJsonObject widget, QJsonObject logic = {}, QString version = "1.4") {
+            QTest::newRow(name) << widget << logic << version;
+        };
+        row("legacy click", button({{"triggerMode", ButtonTrigger::Click}, {"releaseCommand", ""},
+                                    {"releaseMbBitAction", "复位"}}), {}, "1.0");
+        row("legacy checkbox", toggle({{"switchStyle", "复选框"}, {"checkedLabel", ""}}), {}, "1.0");
+        row("legacy S7", {{"type", "S7ConfigCard"}, {"id", "plc"}}, {}, "1.1");
+        row("legacy route", button({{"commandTargetId", "serial"}}), {}, "1.2");
+        row("legacy confirm", button({{"confirmBeforeSend", true}}), {}, "1.3");
+        row("jog", button({{"triggerMode", ButtonTrigger::Momentary}}));
+        row("press", button({{"triggerMode", ButtonTrigger::Press}}));
+        row("release only", button({{"releaseCommand", "STOP"}}));
+        row("release bit action", button({{"releaseMbBitAction", "取反"}}));
+        row("latch", toggle({{"switchStyle", "自锁按钮"}}));
+        row("pill", toggle({{"switchStyle", "胶囊自锁"}}));
+        row("on caption", toggle({{"checkedLabel", "Running"}}));
+        const QJsonObject binding{{"parseMode", "键值匹配"}, {"key", "x"}, {"expression", "value if value > 0 else 0"}};
+        row("binding", {{"type", "Label"}, {"binding", binding}});
+        row("chart curve", {{"type", "RealtimeChart"}, {"properties", QJsonObject{{"_curve_1_expression", "ifelse(value, 1, 2)"}}}});
+        const QJsonObject source{{"name", "if else"}, {"initialValue", 1}};
+        row("keyword in point name", {}, {{"points", QJsonArray{source,
+            QJsonObject{{"name", "copy"}, {"expression", "T['if else']"}}}}}, "1.3");
+        row("calculated point", {}, {{"points", QJsonArray{source,
+            QJsonObject{{"name", "output"}, {"expression", "2 if T['if else'] else 1"}}}}});
+        row("point binding", {}, {{"points", QJsonArray{QJsonObject{{"name", "scaled"}, {"binding", binding}}}}});
+        row("alarm", {}, {{"points", QJsonArray{source}}, {"alarms", QJsonArray{
+            QJsonObject{{"id", "high"}, {"condition", "ifelse(T['if else'], True, False)"}}}}});
+    }
+
+    void buttonAndConditionalVersions()
+    {
+        QFETCH(QJsonObject, widget);
+        QFETCH(QJsonObject, logic);
+        QFETCH(QString, version);
+        Project project;
+        project.widgets = {QJsonObject{{"id", "serial"}, {"type", "SerialConfigCard"}}};
+        if (!widget.isEmpty())
+            project.widgets.append(widget);
+        project.logic = logic;
+        auto document = project.toJson();
+        QCOMPARE(document.value("version").toString(), version);
+        Project loaded;
+        QString error;
+        QVERIFY2(Project::fromJson(document, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.toJson(), document);
+        if (version == u"1.4") {
+            document.insert("version", "1.3");
+            QVERIFY(!Project::validate(document, &error));
+            QVERIFY2(error.contains("UIDP 1.4"), qPrintable(error));
+        }
+    }
+
+    void validatesButtonTriggersAndReleaseOnlyTargets()
+    {
+        const auto button = [](const QJsonObject &props) {
+            return QJsonObject{{"type", "PushButton"}, {"id", "jog"}, {"properties", props}};
+        };
+        Project project;
+        QString error;
+        for (const QString &key : {QStringLiteral("triggerMode"), QStringLiteral("releaseMbBitAction")}) {
+            for (const auto &bad : {QJsonValue(""), QJsonValue("unknown"), QJsonValue(2)}) {
+                project.widgets = {button({{key, bad}})};
+                QVERIFY(!Project::validate(project.toJson(), &error));
+                QVERIFY2(error.contains(key), qPrintable(error));
+            }
+            project.widgets = {button({{key, QJsonValue::Null}})};
+            QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+        }
+        project.widgets = {QJsonObject{{"type", "SerialConfigCard"}, {"id", "a"}},
+                           QJsonObject{{"type", "SerialConfigCard"}, {"id", "b"}},
+                           button({{"triggerMode", ButtonTrigger::Momentary}, {"releaseCommand", "STOP"}})};
+        QVERIFY(!Project::validate(project.toJson(), &error));
+        QVERIFY2(error.contains("jog"), qPrintable(error));
+    }
+
     void canChannelsRequireUidp14AndResolveEndpoints()
     {
         const auto card = [](const QJsonArray &channels) {

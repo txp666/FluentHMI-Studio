@@ -10,7 +10,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 | 1.1 | 经典 S7 |
 | 1.2 | 显式收发路由、早期 CAN 自动保存配置 |
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
-| 1.4 | 多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站) |
+| 1.4 | 多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、按钮点动与按下即发、开关自锁样式、条件表达式、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站) |
 
 应用版本与文件格式各自管理。相同的 UIDP 版本可以包含多个应用版本陆续新增的可选字段。旧的 Studio、Python 版与网页编辑器按各自实现支持这些字段。
 
@@ -93,7 +93,7 @@ Studio 的「布局容器 → 分页容器」仍保存为 `TabWidget`。点击�
 | `SpinBox` | `numberMode` | `整数`（缺省）或 `小数`；小数输入需要格式 1.3 |
 | `SpinBox` | `decimals`、`singleStep` | 小数模式精度 0～6（默认 2）；步长默认 1，实际步长按精度取整且至少一格 |
 | `ComboBox` | `selectionStyle` | `下拉框`（缺省）、`分段`、`单选组`，共用 `options`、`currentIndex` 和 `sendOnSelect` |
-| `ToggleSwitch` | `switchStyle` | `开关`（缺省）、`复选框`，共用状态判定及开／关命令 |
+| `ToggleSwitch` | `switchStyle` | `开关`（缺省）、`复选框`、`自锁按钮`、`胶囊自锁`，共用状态判定及开／关命令。两种自锁样式可用 `checkedLabel` 指定开启文本 |
 | `NumericDisplay` | `displayStyle` | `数值`（缺省）、`状态徽标`；共用数值格式、枚举映射和卡片风格 |
 
 数值框的范围、初值和步长可存小数；整数模式仍取整。后缀只用于显示，不发送。小数输入不会自动修改协议编码，HEX／Modbus 应选择设备支持的数据类型（如 `float32`）；发送模板不做算术换算。接收反馈、切换外观均不触发发送。
