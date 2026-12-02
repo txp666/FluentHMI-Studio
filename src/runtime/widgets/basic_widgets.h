@@ -33,6 +33,7 @@ class PushButtonWidget : public HmiWidget
   protected:
     void apply() override;
     void periodicSendChanged(bool running) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void changeEvent(QEvent *event) override;
     void onDetached() override;

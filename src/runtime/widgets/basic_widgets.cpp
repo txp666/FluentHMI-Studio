@@ -20,6 +20,7 @@
 #include <QtCore/QLocale>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
+#include <QtGui/QFocusEvent>
 #include <QtGui/QMouseEvent>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QHBoxLayout>
@@ -106,6 +107,7 @@ void PushButtonWidget::setButtonStyle(const QString &style)
     }
     m_button = button;
     m_buttonStyle = resolved;
+    m_button->installEventFilter(this);
     m_button->show();
     // The connection belongs to the visual button. Replacing a style cannot duplicate a live command route.
     connect(m_button, &QPushButton::clicked, this, [this] {
@@ -219,6 +221,20 @@ void PushButtonWidget::finishMomentaryRelease()
         context()->sendMomentaryRelease(release);
     else if (!release.error.isEmpty())
         requestSend(release);
+}
+
+bool PushButtonWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_button && m_momentaryActive) {
+        const auto type = event->type();
+        // QAbstractButton clears its down state on focus loss without emitting released().
+        if ((type == QEvent::FocusOut && static_cast<QFocusEvent *>(event)->reason() != Qt::PopupFocusReason) ||
+            type == QEvent::UngrabMouse || type == QEvent::WindowDeactivate) {
+            m_button->setDown(false);
+            finishMomentaryRelease();
+        }
+    }
+    return HmiWidget::eventFilter(watched, event);
 }
 
 void PushButtonWidget::hideEvent(QHideEvent *event)

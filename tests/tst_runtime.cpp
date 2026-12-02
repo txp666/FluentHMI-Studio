@@ -5072,7 +5072,8 @@ class TestRuntime : public QObject
     void momentaryButtonReleasesOnce_data()
     {
         QTest::addColumn<QString>("action");
-        for (const auto *action : {"release", "hide", "disable", "detach", "clear", "clear-in-flight", "reconfigure"})
+        for (const auto *action : {"release", "hide", "disable", "detach", "clear", "clear-in-flight", "reconfigure",
+                                   "key-focus-out", "window-deactivate"})
             QTest::newRow(action) << QString::fromLatin1(action);
     }
 
@@ -5106,7 +5107,12 @@ class TestRuntime : public QObject
         QVERIFY(button);
         const auto on = QByteArray::fromHex("0705002aff00ad94");
         const auto off = QByteArray::fromHex("0705002a0000ec64");
-        QTest::mousePress(button, Qt::LeftButton);
+        if (action == u"key-focus-out") {
+            button->setFocus();
+            QTest::keyPress(button, Qt::Key_Space);
+        } else {
+            QTest::mousePress(button, Qt::LeftButton);
+        }
         QCOMPARE(link.sent, QList<QByteArray>{on});
         if (action == u"clear-in-flight")
             QTimer::singleShot(10, &link, [&link, on] { link.inject(on); });
@@ -5123,14 +5129,22 @@ class TestRuntime : public QObject
             surface.clear();
         else if (action == u"reconfigure")
             widget->setProperties({{"buttonStyle", "强调"}, {"command", "OTHER"}});
-        else
+        else if (action == u"key-focus-out") {
+            QFocusEvent focusOut(QEvent::FocusOut, Qt::TabFocusReason);
+            QApplication::sendEvent(button, &focusOut);
+        } else if (action == u"window-deactivate") {
+            QEvent deactivate(QEvent::WindowDeactivate);
+            QApplication::sendEvent(button, &deactivate);
+        } else
             QTest::mouseRelease(button, Qt::LeftButton);
         const QList<QByteArray> expected{on, off};
         QCOMPARE(link.sent, expected);
         if (!clear) {
             link.inject(off);
-            // A later mouse-up, hide or detach must not send the reset again.
-            if (action != u"reconfigure")
+            // A later mouse-up, key-up, hide or detach must not send the reset again.
+            if (action == u"key-focus-out")
+                QTest::keyRelease(button, Qt::Key_Space);
+            else if (action != u"reconfigure")
                 QTest::mouseRelease(button, Qt::LeftButton);
             surface.clear();
         }
