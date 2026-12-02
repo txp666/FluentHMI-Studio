@@ -1,6 +1,6 @@
 #include "comm/s7/s7_client.h"
 #include "core/s7.h"
-#include "snap7.h"
+#include "s7_test_server.h"
 #include <QtCore/QElapsedTimer>
 #include <QtNetwork/QTcpServer>
 #include <QtTest/QSignalSpy>
@@ -8,14 +8,7 @@
 
 using namespace fhmi;
 namespace {
-int freePort() { QTcpServer server; if(!server.listen(QHostAddress::LocalHost,0))return 0; return server.serverPort(); }
 QJsonObject point(const char *address,const char *type) {return {{QStringLiteral("address"),QLatin1String(address)},{QStringLiteral("dataType"),QLatin1String(type)}};}
-struct Server {
-    QByteArray db=QByteArray(512,'\0');
-    S7Object native=Srv_Create();
-    ~Server(){Srv_Stop(native);Srv_Destroy(&native);}
-    bool start(int port){word p=word(port);Srv_SetParam(native,p_u16_LocalPort,&p);Srv_RegisterArea(native,srvAreaDB,1,db.data(),db.size());return Srv_StartTo(native,"127.0.0.1")==0;}
-};
 }
 class S7Test:public QObject {
     Q_OBJECT
@@ -42,8 +35,8 @@ void S7Test::scalarCodec() {
     QVERIFY(S7::encodeValue(-2,type,&bytes));QCOMPARE(bytes.toHex(),QByteArray("fffe"));
 }
 void S7Test::nativeReadAndBitWrite() {
-    const int port=freePort();QVERIFY(port);
-    Server server;server.db[0]=char(0x80);QVERIFY(server.start(port));
+    const int port=S7TestServer::freePort();QVERIFY(port);
+    S7TestServer server;server.db[0]=char(0x80);QVERIFY(server.start(port));
     S7Client client;client.configure(QStringLiteral("plc"),{{QStringLiteral("port"),port},{QStringLiteral("period"),20},{QStringLiteral("timeout"),200},{QStringLiteral("autoReconnect"),false}});
     QSignalSpy samples(&client,&S7Client::sampleReceived);
     QSignalSpy writes(&client,&S7Client::writeFinished);
@@ -67,8 +60,8 @@ void S7Test::nativeReadAndBitWrite() {
     client.clear();
 }
 void S7Test::replacingSessionDropsQueuedWrites() {
-    const int port=freePort();QVERIFY(port);
-    Server server;server.db[0]=char(0x80);QVERIFY(server.start(port));
+    const int port=S7TestServer::freePort();QVERIFY(port);
+    S7TestServer server;server.db[0]=char(0x80);QVERIFY(server.start(port));
     S7Client client;client.configure(QStringLiteral("plc"),{{QStringLiteral("port"),port},{QStringLiteral("period"),20},{QStringLiteral("timeout"),500},{QStringLiteral("autoReconnect"),false}});
     client.open(QStringLiteral("plc"));
     QTRY_VERIFY_WITH_TIMEOUT(client.connected(QStringLiteral("plc")),2000);

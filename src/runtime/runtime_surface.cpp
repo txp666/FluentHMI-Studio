@@ -3,6 +3,7 @@
 #include "runtime/hmi_widget.h"
 #include "runtime/runtime_context.h"
 #include "runtime/widgets/container_widgets.h"
+#include "runtime/widgets/basic_widgets.h"
 #include "runtime/widgets/display_widgets.h"
 
 #include <FluentQtWidgets/Theme.h>
@@ -39,11 +40,12 @@ void RuntimeSurface::clear()
 {
     // Release held buttons while their write points and card-owned links are still live.
     for (const auto &widget : std::as_const(m_widgets)) {
-        if (widget && widget->typeName() == u"PushButton")
-            widget->detach();
+        if (auto *button = dynamic_cast<PushButtonWidget *>(widget.data()))
+            button->finishMomentaryRelease();
     }
+    // Page exits and shutdown rules can still read live points and send through the attached widgets.
     m_context->setActive(false);
-    m_context->drainMomentaryReleases();
+    m_context->flushPendingWrites();
     // Detach first so every link closes while the hub still exists.
     for (const QPointer<HmiWidget> &widget : std::as_const(m_widgets)) {
         if (widget) {

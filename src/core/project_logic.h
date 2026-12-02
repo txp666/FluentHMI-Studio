@@ -7,6 +7,36 @@
 
 namespace fhmi {
 class Project;
+struct AutomationOption
+{
+    QString key;
+    const char *label;
+};
+namespace AutomationTrigger {
+inline const QString Startup = QStringLiteral("startup");
+inline const QString Shutdown = QStringLiteral("shutdown");
+inline const QString PageEnter = QStringLiteral("pageEnter");
+inline const QString PageLeave = QStringLiteral("pageLeave");
+inline const QString ConditionRising = QStringLiteral("conditionRising");
+inline const QString ConditionFalling = QStringLiteral("conditionFalling");
+inline const QString Periodic = QStringLiteral("periodic");
+const QList<AutomationOption> &options();
+bool isEdge(const QString &trigger);
+bool isPage(const QString &trigger);
+} // namespace AutomationTrigger
+namespace AutomationActionKind {
+inline const QString SetParameter = QStringLiteral("setParameter");
+inline const QString WritePoint = QStringLiteral("writePoint");
+inline const QString TriggerButton = QStringLiteral("triggerButton");
+const QList<AutomationOption> &options();
+} // namespace AutomationActionKind
+
+QString automationRuleProblem(const QJsonObject &rule, const QJsonObject &logic);
+QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
+                                    const QString &projectParser);
+// The same command properties drive write validation, the target picker and runtime encoding.
+QJsonObject automationWriteProperties(const QJsonObject &point);
+void renameAutomationWidget(QJsonObject &logic, const QString &previous, const QString &current);
 // Validates names, binding completeness, formula references and cycles once, at the project boundary.
 QString projectLogicProblem(const QJsonObject &logic);
 QStringList dataPointOrder(const QJsonObject &logic);

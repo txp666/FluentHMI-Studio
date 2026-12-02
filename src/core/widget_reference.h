@@ -17,8 +17,11 @@ QString widgetIndex();
 // writes them. tools/uidp_reference.cpp puts both into the documents and tst_docs checks they are current.
 QString widgetReference();
 
+inline const QString AutomationMarker = QStringLiteral("<!-- uidp_reference: logic.rules -->");
+QString automationRuleReference();
+
 // `document` with everything after the marker line replaced by `generated`, or an empty string when the
 // marker is missing.
-QString withGenerated(const QString &document, const QString &generated);
+QString withGenerated(const QString &document, const QString &generated, const QString &marker = GeneratedMarker);
 
 } // namespace fhmi

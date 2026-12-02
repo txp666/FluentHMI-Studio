@@ -33,6 +33,7 @@ enum class FieldHelpTopic
     EnumDisplay,
     ValueThreshold,
     ProjectLogic,
+    AutomationRules,
     CanRecovery,
     PageNavigation,
     WidgetAppearance,

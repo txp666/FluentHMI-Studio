@@ -15,6 +15,48 @@
 namespace fhmi {
 namespace {
 QString tr(const char *s) { return QCoreApplication::translate("fhmi", s); }
+bool hasOption(const QList<AutomationOption> &options, const QString &key)
+{
+    return std::any_of(options.cbegin(), options.cend(), [&](const auto &option) { return option.key == key; });
+}
+
+bool targetsPoint(const QJsonObject &action)
+{
+    const auto kind = action.value(QStringLiteral("kind")).toString();
+    return kind == AutomationActionKind::SetParameter || kind == AutomationActionKind::WritePoint;
+}
+
+void renameRuleReferences(QJsonObject &logic, const QString &previous, const QString &current, bool point)
+{
+    if (!logic.contains(QStringLiteral("rules")))
+        return;
+    const auto renameExpression = [&](QJsonObject &object, const QString &key) {
+        if (object.contains(key))
+            object.insert(key, Expression::renameReference(object.value(key).toString(), previous, current));
+    };
+    auto rules = logic.value(QStringLiteral("rules")).toArray();
+    for (auto entry : rules) {
+        auto rule = entry.toObject();
+        if (point)
+            renameExpression(rule, QStringLiteral("condition"));
+        else if (rule.value(QStringLiteral("tabWidgetId")).toString() == previous)
+            rule.insert(QStringLiteral("tabWidgetId"), current);
+        auto actions = rule.value(QStringLiteral("actions")).toArray();
+        for (auto row : actions) {
+            auto action = row.toObject();
+            if (point)
+                renameExpression(action, QStringLiteral("expression"));
+            const bool renameTarget = point ? targetsPoint(action)
+                                            : action.value(QStringLiteral("kind")).toString() == AutomationActionKind::TriggerButton;
+            if (renameTarget && action.value(QStringLiteral("target")).toString() == previous)
+                action.insert(QStringLiteral("target"), current);
+            row = action;
+        }
+        rule.insert(QStringLiteral("actions"), actions);
+        entry = rule;
+    }
+    logic.insert(QStringLiteral("rules"), rules);
+}
 constexpr QLatin1String LegacyPointPrefix("@data:");
 constexpr QLatin1String PointPrefix("@point:");
 constexpr QLatin1String WidgetPrefix("@widget:");
@@ -25,6 +67,20 @@ QJsonObject pointsByName(const QJsonObject &logic)
     for (const auto &p : logic.value(QStringLiteral("points")).toArray())
         points.insert(p.toObject().value(QStringLiteral("name")).toString(), p);
     return points;
+}
+
+QString expressionProblem(const QString &expression, const QSet<QString> &names)
+{
+    bool valid = false, usesValue = false;
+    const auto refs = Expression::references(expression, &valid, &usesValue);
+    if (usesValue)
+        return tr("工程表达式请用 T[\"名称\"] 引用数据点；value 仅用于单点绑定转换");
+    if (!valid)
+        return tr("表达式语法无效：%1").arg(expression);
+    for (const auto &name : refs)
+        if (!names.contains(name))
+            return tr("表达式引用的数据点不存在：%1").arg(name);
+    return {};
 }
 
 QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, const QString &current,
@@ -86,10 +142,36 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
 }
 } // namespace
 
+const QList<AutomationOption> &AutomationTrigger::options()
+{
+    static const QList<AutomationOption> options{
+        {Startup, QT_TR_NOOP("工程启动")}, {Shutdown, QT_TR_NOOP("工程停止")},
+        {PageEnter, QT_TR_NOOP("进入页签")}, {PageLeave, QT_TR_NOOP("离开页签")},
+        {ConditionRising, QT_TR_NOOP("条件成立")}, {ConditionFalling, QT_TR_NOOP("条件恢复")},
+        {Periodic, QT_TR_NOOP("定时循环")}};
+    return options;
+}
+
+bool AutomationTrigger::isPage(const QString &trigger) { return trigger == PageEnter || trigger == PageLeave; }
+bool AutomationTrigger::isEdge(const QString &trigger) { return trigger == ConditionRising || trigger == ConditionFalling; }
+
+const QList<AutomationOption> &AutomationActionKind::options()
+{
+    static const QList<AutomationOption> options{{SetParameter, QT_TR_NOOP("设置工程参数")},
+        {WritePoint, QT_TR_NOOP("写入设备数据点")}, {TriggerButton, QT_TR_NOOP("触发按钮指令")}};
+    return options;
+}
+
+void renameAutomationWidget(QJsonObject &logic, const QString &previous, const QString &current)
+{
+    renameRuleReferences(logic, previous, current, false);
+}
+
 void renameDataPoint(Project *project, const QString &previous, const QString &current)
 {
     if (previous == current)
         return;
+    renameRuleReferences(project->logic, previous, current, true);
     auto points = project->logic.value(QStringLiteral("points")).toArray();
     for (qsizetype i = 0; i < points.size(); ++i) {
         auto point = points[i].toObject();
@@ -170,6 +252,32 @@ QString writePointKey(QStringView mode)
     if (mode == QLatin1String("Modbus"))
         return ModbusWritePoint;
     return {};
+}
+
+QJsonObject automationWriteProperties(const QJsonObject &point)
+{
+    if (!isDeviceDataPoint(point))
+        return {};
+    const auto binding = BindingEntry::fromWidget({{QStringLiteral("type"), QStringLiteral("NumericDisplay")},
+                                                  {QStringLiteral("binding"), point.value(QStringLiteral("binding"))}});
+    if (!binding)
+        return {};
+    const auto name = point.value(QStringLiteral("name"));
+    if (binding->s7 && binding->s7->address.area != S7::MemoryArea::Input)
+        return {{QStringLiteral("commandMode"), ParseMode::S7}, {S7WritePoint, name}};
+    if (binding->parseMode != ParseMode::Modbus)
+        return {};
+    const auto area = ModbusArea::prefix(binding->mbArea);
+    QString function;
+    if (area == u"co")
+        function = QStringLiteral("05 写单线圈"); // i18n: value
+    else if (area == u"hr")
+        function = binding->mbBit < 0 && CommandEncoder::registerCount(binding->mbDataType) > 1
+            ? QStringLiteral("16 写多个寄存器") : QStringLiteral("06 写单寄存器"); // i18n: value
+    else
+        return {};
+    return {{QStringLiteral("commandMode"), ParseMode::Modbus}, {ModbusWritePoint, name},
+            {QStringLiteral("mbFunc"), function}};
 }
 
 std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJsonObject &logic,
@@ -370,6 +478,17 @@ QStringList dataPointReferences(const Project &project, const QString &name)
         if (Expression::references(alarm.value(QStringLiteral("condition")).toString()).contains(name))
             references.append(tr("报警 %1").arg(alarm.value(QStringLiteral("id")).toString()));
     }
+    for (const auto &entry : project.logic.value(QStringLiteral("rules")).toArray()) {
+        const auto rule = entry.toObject();
+        const auto actions = rule.value(QStringLiteral("actions")).toArray();
+        const bool used = std::any_of(actions.begin(), actions.end(), [&](const QJsonValue &row) {
+            const auto action = row.toObject();
+            return (targetsPoint(action) && action.value(QStringLiteral("target")).toString() == name) ||
+                   Expression::references(action.value(QStringLiteral("expression")).toString()).contains(name);
+        });
+        if (used || Expression::references(rule.value(QStringLiteral("condition")).toString()).contains(name))
+            references.append(tr("联动规则 %1").arg(rule.value(QStringLiteral("name")).toString()));
+    }
     const auto boundToPoint = [&](const QJsonObject &binding) {
         return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::DataPoint &&
                binding.value(QStringLiteral("key")).toString() == name;
@@ -409,11 +528,76 @@ QStringList dataPointReferences(const Project &project, const QString &name)
     return references;
 }
 
+static QString ruleProblem(const QJsonObject &rule, const QJsonObject &points, const QSet<QString> &names)
+{
+    const auto trigger = rule.value(QStringLiteral("trigger")).toString();
+    const auto condition = rule.value(QStringLiteral("condition"));
+    const auto tab = rule.value(QStringLiteral("tabWidgetId"));
+    if (rule.value(QStringLiteral("name")).toString().trimmed().isEmpty())
+        return tr("联动规则名称不能为空或重复");
+    if (rule.contains(QStringLiteral("enabled")) && !rule.value(QStringLiteral("enabled")).isBool())
+        return tr("启用状态必须为布尔值");
+    if (!hasOption(AutomationTrigger::options(), trigger))
+        return tr("请选择有效的触发时机");
+    if (!condition.isUndefined() && !condition.isString())
+        return tr("触发条件必须是表达式文本");
+    if (condition.toString().trimmed().isEmpty()) {
+        if (AutomationTrigger::isEdge(trigger))
+            return tr("请填写触发条件");
+    } else if (const auto problem = expressionProblem(condition.toString(), names); !problem.isEmpty())
+        return problem;
+    if (AutomationTrigger::isPage(trigger) || trigger == AutomationTrigger::Periodic) {
+        if ((!tab.isUndefined() && !tab.isString()) || (AutomationTrigger::isPage(trigger) && tab.toString().trimmed().isEmpty()))
+            return tr("请选择页签范围");
+        if (!tab.toString().isEmpty() && rule.value(QStringLiteral("tabIndex")).toInt(-1) < 0)
+            return tr("页签序号必须为非负整数");
+    }
+    if (trigger == AutomationTrigger::Periodic) {
+        const auto interval = rule.value(QStringLiteral("intervalMs"));
+        if (!interval.isUndefined() && (interval.toInt(-1) < 50 || interval.toInt(-1) > 86400000))
+            return tr("执行周期必须为 50 到 86400000 毫秒的整数");
+    }
+    const auto actions = rule.value(QStringLiteral("actions")).toArray();
+    if (actions.isEmpty())
+        return tr("请至少添加一个执行动作");
+    for (qsizetype i = 0; i < actions.size(); ++i) {
+        const auto action = actions.at(i).toObject();
+        const auto kind = action.value(QStringLiteral("kind")).toString();
+        const auto target = action.value(QStringLiteral("target")).toString();
+        const auto point = points.value(target).toObject();
+        QString problem;
+        if (!hasOption(AutomationActionKind::options(), kind))
+            problem = tr("请选择有效的动作类型");
+        else if (kind == AutomationActionKind::SetParameter && !isProjectParameter(point))
+            problem = tr("请选择已有的工程参数");
+        else if (kind == AutomationActionKind::WritePoint && automationWriteProperties(point).isEmpty())
+            problem = tr("请选择可写的 Modbus 或 S7 设备数据点");
+        else if (kind == AutomationActionKind::TriggerButton && target.trimmed().isEmpty())
+            problem = tr("请选择要触发的按钮");
+        else if (kind != AutomationActionKind::TriggerButton) {
+            const auto expression = action.value(QStringLiteral("expression")).toString().trimmed();
+            problem = expression.isEmpty() ? tr("请填写动作表达式") : expressionProblem(expression, names);
+        }
+        if (!problem.isEmpty())
+            return tr("动作 %1 · %2").arg(i + 1).arg(problem);
+    }
+    return {};
+}
+
+QString automationRuleProblem(const QJsonObject &rule, const QJsonObject &logic)
+{
+    const auto points = pointsByName(logic);
+    const auto names = points.keys();
+    return ruleProblem(rule, points, QSet<QString>(names.cbegin(), names.cend()));
+}
+
 QString projectLogicProblem(const QJsonObject &logic)
 {
     for (const char *key : {"points", "alarms"})
         if (logic.contains(QLatin1String(key)) && !logic.value(QLatin1String(key)).isArray())
             return tr("数据点和报警定义必须是列表");
+    if (logic.contains(QStringLiteral("rules")) && !logic.value(QStringLiteral("rules")).isArray())
+        return tr("联动规则必须是列表");
     QSet<QString> names;
     const auto points = logic.value(QStringLiteral("points")).toArray();
     for (const auto &p : points) {
@@ -449,22 +633,10 @@ QString projectLogicProblem(const QJsonObject &logic)
             }
         }
     }
-    const auto check = [&](const QString &expression) -> QString {
-        bool valid = false, usesValue = false;
-        const auto refs = Expression::references(expression, &valid, &usesValue);
-        if (usesValue)
-            return tr("工程表达式请用 T[\"名称\"] 引用数据点；value 仅用于单点绑定转换");
-        if (!valid)
-            return tr("表达式语法无效：%1").arg(expression);
-        for (const auto &name : refs)
-            if (!names.contains(name))
-                return tr("表达式引用的数据点不存在：%1").arg(name);
-        return {};
-    };
     for (const auto &p : points) {
         const QString expression = p.toObject().value(QStringLiteral("expression")).toString().trimmed();
         if (!expression.isEmpty()) {
-            const auto problem = check(expression);
+            const auto problem = expressionProblem(expression, names);
             if (!problem.isEmpty())
                 return problem;
         }
@@ -481,9 +653,23 @@ QString projectLogicProblem(const QJsonObject &logic)
         const int level = alarm.value(QStringLiteral("level")).toInt(2);
         if (level < 1 || level > 3)
             return tr("报警级别必须为 1、2 或 3，3 级最高");
-        const auto problem = check(alarm.value(QStringLiteral("condition")).toString());
+        const auto problem = expressionProblem(alarm.value(QStringLiteral("condition")).toString(), names);
         if (!problem.isEmpty())
             return tr("报警 %1：%2").arg(id, problem);
+    }
+    const auto rules = logic.value(QStringLiteral("rules")).toArray();
+    if (!rules.isEmpty()) {
+        const auto byName = pointsByName(logic);
+        QSet<QString> ruleNames;
+        for (const auto &entry : rules) {
+            const auto rule = entry.toObject();
+            const auto name = rule.value(QStringLiteral("name")).toString().trimmed();
+            if (name.isEmpty() || ruleNames.contains(name))
+                return tr("联动规则名称不能为空或重复");
+            ruleNames.insert(name);
+            if (const auto problem = ruleProblem(rule, byName, names); !problem.isEmpty())
+                return tr("联动规则 %1 · %2").arg(name, problem);
+        }
     }
     return {};
 }

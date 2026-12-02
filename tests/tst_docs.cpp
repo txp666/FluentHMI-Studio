@@ -58,8 +58,10 @@ class TestDocs : public QObject
     {
         QTest::addColumn<QString>("name");
         QTest::addColumn<QString>("generated");
-        QTest::newRow("widget list") << QStringLiteral("uidp-format.md") << widgetIndex();
-        QTest::newRow("widget reference") << QStringLiteral("uidp-widgets.md") << widgetReference();
+        QTest::addColumn<QString>("marker");
+        QTest::newRow("widget list") << QStringLiteral("uidp-format.md") << widgetIndex() << GeneratedMarker;
+        QTest::newRow("widget reference") << QStringLiteral("uidp-widgets.md") << widgetReference() << GeneratedMarker;
+        QTest::newRow("automation rules") << QStringLiteral("uidp/alarms.md") << automationRuleReference() << AutomationMarker;
     }
 
     void generatedPartIsCurrent()
@@ -68,7 +70,8 @@ class TestDocs : public QObject
         QFETCH(QString, generated);
         const QString document = doc(name);
         QVERIFY2(!document.isEmpty(), qPrintable(QStringLiteral("docs/%1 not found").arg(name)));
-        const QString updated = withGenerated(document, generated);
+        QFETCH(QString, marker);
+        const QString updated = withGenerated(document, generated, marker);
         QVERIFY2(!updated.isEmpty(), qPrintable(QStringLiteral("docs/%1 has lost the marker line of its "
                                                                "generated part").arg(name)));
         QVERIFY2(updated == document, qPrintable(QStringLiteral("docs/%1 is out of date: run <build dir>/uidp_reference "

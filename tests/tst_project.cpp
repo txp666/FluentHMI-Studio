@@ -15,11 +15,196 @@
 
 using namespace fhmi;
 
+namespace {
+Project automationProject()
+{
+    Project project;
+    project.widgets = {QJsonObject{{"type", "TcpConfigCard"}, {"id", "plc"},
+                                   {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}},
+                       QJsonObject{{"type", "S7ConfigCard"}, {"id", "s7"}},
+                       QJsonObject{{"type", "TabWidget"}, {"id", "tabs"},
+                                   {"properties", QJsonObject{{"tabNames", "Manual\nAuto"}}},
+                                   {"children", QJsonArray{QJsonObject{{"type", "PushButton"}, {"id", "button"}}}}}};
+    const auto modbus = [](const char *name, const char *area) {
+        return QJsonObject{{"name", name}, {"binding", QJsonObject{{"parseMode", "Modbus"}, {"sourceCardId", "plc"},
+            {"mbArea", area}, {"mbRegIndex", 4}}}};
+    };
+    const auto s7 = [](const char *name, const char *address) {
+        return QJsonObject{{"name", name}, {"binding", QJsonObject{{"parseMode", "S7"}, {"sourceCardId", "s7"},
+            {"s7", QJsonObject{{"address", address}, {"dataType", "BOOL"}}}}}};
+    };
+    project.logic = {{"points", QJsonArray{QJsonObject{{"name", "p"}, {"initialValue", 0}},
+        modbus("coil", "线圈"), modbus("input", "输入寄存器"), s7("output", "DB1.DBX0.1"), s7("sensor", "I0.0")}}};
+    return project;
+}
+
+QJsonObject automationAction(QString kind = "setParameter", QString target = "p", QString expression = "1")
+{
+    return {{"kind", kind}, {"target", target}, {"expression", expression}};
+}
+
+QJsonObject automationRule(QString trigger = "startup")
+{
+    return {{"name", "rule"}, {"trigger", trigger}, {"actions", QJsonArray{automationAction()}}};
+}
+} // namespace
+
 class TestProject : public QObject
 {
     Q_OBJECT
 
   private slots:
+
+    void automationRulesValidateAndRoundTrip()
+    {
+        auto project = automationProject();
+        QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.3"));
+        project.logic.insert("rules", QJsonArray{});
+        QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.3"));
+        QJsonArray rules;
+        for (const auto &trigger : AutomationTrigger::options()) {
+            auto rule = automationRule(trigger.key);
+            rule.insert("name", trigger.key);
+            if (AutomationTrigger::isPage(trigger.key)) {
+                rule.insert("tabWidgetId", "tabs");
+                rule.insert("tabIndex", 1);
+            }
+            if (AutomationTrigger::isEdge(trigger.key))
+                rule.insert("condition", "T['p'] > 0");
+            rule.insert("actions", QJsonArray{automationAction(), automationAction("writePoint", "coil", "T['p']"),
+                                              automationAction("writePoint", "output"), QJsonObject{{"kind", "triggerButton"}, {"target", "button"}}});
+            rules.append(rule);
+        }
+        project.logic.insert("rules", rules);
+        auto doc = project.toJson();
+        QCOMPARE(doc.value("version").toString(), QStringLiteral("1.4"));
+        QString error;
+        Project loaded;
+        QVERIFY2(Project::validate(doc, &error, false, &loaded), qPrintable(error));
+        QCOMPARE(loaded.toJson().value("logic").toObject().value("rules").toArray(), rules);
+        doc.insert("version", "1.3");
+        QVERIFY(!Project::fromJson(doc, &loaded, &error));
+        for (int ms : {50, 86400000}) {
+            auto rule = automationRule("periodic");
+            rule.insert("intervalMs", ms);
+            rule.insert("tabWidgetId", "tabs");
+            rule.insert("tabIndex", 0);
+            rule.insert("condition", "T['p'] == 0");
+            project.logic.insert("rules", QJsonArray{rule});
+            QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+        }
+    }
+
+    void automationRulesRejectInvalidDefinitions_data()
+    {
+        QTest::addColumn<QJsonValue>("rules");
+        QTest::addColumn<bool>("needsWidgets");
+        const auto reject = [](const char *test, const QJsonObject &rule, bool widgets = false) {
+            QTest::newRow(test) << QJsonValue(QJsonArray{rule}) << widgets;
+        };
+        const auto field = [&](const char *test, QString key, QJsonValue value, QString trigger = "startup") {
+            auto rule = automationRule(trigger);
+            rule.insert(key, value);
+            reject(test, rule);
+        };
+        QTest::newRow("rules not array") << QJsonValue(QJsonObject{}) << false;
+        QTest::newRow("rule not object") << QJsonValue(QJsonArray{7}) << false;
+        auto duplicate = automationRule();
+        duplicate.insert("name", " rule ");
+        QTest::newRow("duplicate trimmed name") << QJsonValue(QJsonArray{automationRule(), duplicate}) << false;
+        field("empty name", "name", " ");
+        field("enabled not boolean", "enabled", 1);
+        field("unknown trigger", "trigger", "click");
+        field("missing rising condition", "condition", " ", "conditionRising");
+        field("missing falling condition", "condition", "", "conditionFalling");
+        field("condition not text", "condition", true);
+        field("optional condition syntax", "condition", "T[");
+        field("optional condition uses value", "condition", "value > 1");
+        field("condition unknown point", "condition", "T['typo']");
+        field("period too short", "intervalMs", 49, "periodic");
+        field("period too long", "intervalMs", 86400001, "periodic");
+        field("fractional period", "intervalMs", 50.5, "periodic");
+        field("string period", "intervalMs", "100", "periodic");
+        field("no page scope", "tabWidgetId", "", "pageEnter");
+        field("no page index", "tabWidgetId", "tabs", "pageLeave");
+        for (const auto &trigger : {"pageEnter", "pageLeave", "periodic"}) {
+            auto rule = automationRule(trigger);
+            rule.insert("tabWidgetId", "button");
+            rule.insert("tabIndex", 0);
+            reject(qPrintable(QString(trigger) + "-not-a-tab"), rule, true);
+            rule.insert("tabWidgetId", "tabs");
+            rule.insert("tabIndex", 2);
+            reject(qPrintable(QString(trigger) + "-out-of-range"), rule, true);
+            rule.insert("tabIndex", 0.5);
+            reject(qPrintable(QString(trigger) + "-fractional-index"), rule);
+        }
+        field("empty actions", "actions", QJsonArray{});
+        field("actions not array", "actions", QJsonObject{});
+        field("non-object action", "actions", QJsonArray{1});
+        const auto action = [&](const char *test, const QJsonObject &item, bool widgets = false) {
+            auto rule = automationRule();
+            rule.insert("actions", QJsonArray{item});
+            reject(test, rule, widgets);
+        };
+        action("bad action kind", automationAction("send"));
+        action("set device as parameter", automationAction("setParameter", "coil"));
+        action("set absent parameter", automationAction("setParameter", "missing"));
+        action("write parameter", automationAction("writePoint", "p"));
+        action("write input register", automationAction("writePoint", "input"));
+        action("write S7 input", automationAction("writePoint", "sensor"));
+        for (const auto &kind : {"setParameter", "writePoint"}) {
+            for (const auto &expr : {"", "T[", "T['missing']", "value"}) {
+                action(qPrintable(QString("%1-expression-%2").arg(kind, expr)),
+                       automationAction(kind, QString(kind) == "writePoint" ? "coil" : "p", expr));
+            }
+        }
+        action("empty button target", automationAction("triggerButton", " "));
+        action("missing button", automationAction("triggerButton", "noButton"), true);
+        action("target not button", automationAction("triggerButton", "tabs"), true);
+    }
+
+    void automationRulesRejectInvalidDefinitions()
+    {
+        QFETCH(QJsonValue, rules);
+        QFETCH(bool, needsWidgets);
+        auto project = automationProject();
+        project.logic.insert("rules", rules);
+        QCOMPARE(projectLogicProblem(project.logic).isEmpty(), needsWidgets);
+        QString error;
+        QVERIFY(!Project::validate(project.toJson(), &error));
+        QVERIFY(!error.isEmpty());
+        Project loaded;
+        QVERIFY(!Project::fromJson(project.toJson(), &loaded, &error));
+    }
+
+    void automationRuleReferencesFollowRenames()
+    {
+        auto project = automationProject();
+        auto rule = automationRule("conditionRising");
+        rule.insert("condition", "T[\"p\"] > T['coil']");
+        rule.insert("actions", QJsonArray{automationAction("setParameter", "p", "T['coil'] + T['p']"),
+            automationAction("writePoint", "coil", "T['p']"), automationAction("triggerButton", "p")});
+        project.logic.insert("rules", QJsonArray{rule});
+        const auto references = dataPointReferences(project, "p");
+        QCOMPARE(references.size(), 1);
+        QVERIFY(references.first().contains("rule"));
+        renameDataPoint(&project, "p", "newP");
+        renameDataPoint(&project, "coil", "newCoil");
+        const auto changed = project.logic.value("rules").toArray().first().toObject();
+        QVERIFY(dataPointReferences(project, "p").isEmpty());
+        QVERIFY(dataPointReferences(project, "coil").isEmpty());
+        QCOMPARE(dataPointReferences(project, "newP"), references);
+        QCOMPARE(dataPointReferences(project, "newCoil"), references);
+        const auto actions = changed.value("actions").toArray();
+        QCOMPARE(Expression::references(changed.value("condition").toString()).size(), 2);
+        QVERIFY(Expression::references(changed.value("condition").toString()).contains("newCoil"));
+        QVERIFY(Expression::references(changed.value("condition").toString()).contains("newP"));
+        QCOMPARE(actions.at(0).toObject().value("target").toString(), QStringLiteral("newP"));
+        QVERIFY(Expression::references(actions.at(0).toObject().value("expression").toString()).contains("newCoil"));
+        QCOMPARE(actions.at(1).toObject().value("target").toString(), QStringLiteral("newCoil"));
+        QVERIFY(Expression::references(actions.at(1).toObject().value("expression").toString()).contains("newP"));
+        QCOMPARE(actions.at(2).toObject().value("target").toString(), QStringLiteral("p"));
+    }
 
     void buttonAndConditionalVersions_data()
     {

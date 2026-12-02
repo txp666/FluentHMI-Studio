@@ -232,6 +232,8 @@ add_library(fhmi_runtime STATIC
     src/runtime/project_data.h
     src/runtime/project_data_view.cpp
     src/runtime/project_data_view.h
+    src/runtime/automation_engine.cpp
+    src/runtime/automation_engine.h
     src/runtime/runtime_context.cpp
     src/runtime/runtime_context.h
     src/runtime/periodic_sender.cpp
@@ -285,6 +287,8 @@ add_library(fhmi_designer STATIC
     src/designer/frame_template_editor.h
     src/designer/design_scene.cpp
     src/designer/design_scene.h
+    src/designer/automation_rule_editor.cpp
+    src/designer/automation_rule_editor.h
     src/designer/project_logic_dialog.cpp
     src/designer/project_logic_dialog.h
     src/designer/project_can_signals.cpp
@@ -500,7 +504,7 @@ if(FHMI_BUILD_TESTS)
     add_executable(tst_runtime tests/tst_runtime.cpp src/studio/export_service.cpp src/studio/designer_page.cpp
         src/studio/ai_assistant_panel.cpp src/studio/ai_service.cpp
         src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
-    target_link_libraries(tst_runtime PRIVATE fhmi_designer Qt6::Test)
+    target_link_libraries(tst_runtime PRIVATE fhmi_designer snap7 Qt6::Test)
     target_compile_definitions(tst_runtime PRIVATE
         FHMI_VERSION="${FHMI_APPLICATION_VERSION}"
         FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"

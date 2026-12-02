@@ -1,6 +1,8 @@
 #include "runtime/widgets/container_widgets.h"
 
 #include "runtime/widgets/display_widgets.h"
+#include "runtime/automation_engine.h"
+#include "runtime/runtime_context.h"
 
 #include <FluentQtWidgets/Navigation/Pivot.h>
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
@@ -159,7 +161,11 @@ TabContainerWidget::TabContainerWidget(const WidgetMeta &meta, QWidget *parent) 
     m_tabs->tabBar()->setDrawBase(false);
     m_tabs->tabBar()->setExpanding(false);
     layout->addWidget(m_tabs);
-    connect(m_tabs, &QTabWidget::currentChanged, this, &TabContainerWidget::syncNavigation);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        syncNavigation(index);
+        if (context())
+            context()->automation()->pagesChanged();
+    });
     restyle();
     connect(FluentQt::ThemeManager::instance(), &FluentQt::ThemeManager::effectiveThemeChanged, this,
             &TabContainerWidget::restyle);

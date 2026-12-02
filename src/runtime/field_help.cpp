@@ -174,6 +174,12 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("边界示例"), QT_TR_NOOP("低电量填 20、预警填 40。20% 用低电量色，40% 用预警色，超过 40% 用正常色。")},
         },
         "uidp/industrial.md#文字锁定与电池颜色"}, // i18n: ignore
+    {FieldHelpTopic::AutomationRules, "project.rules", QT_TR_NOOP("联动规则"),
+        QT_TR_NOOP("选择触发时机和目标，按表格顺序执行动作。条件与动作表达式都读取工程数据点的当前有效值。"),
+        {{QT_TR_NOOP("心跳参数每次加一，到 100 时回到 0"), "(T[\"hb\"] + 1) % 100"}},
+        {{QT_TR_NOOP("条件变化"), QT_TR_NOOP("首次为真或从假变真时触发「条件成立」。已知为真再变假时触发「条件恢复」。数据暂时无效时保留上次状态。")},
+         {QT_TR_NOOP("页签范围"), QT_TR_NOOP("只有所选页及其所有上级页签都在显示时，页内的定时循环才运行。工程停止时先执行离开页签，再执行工程停止规则。")}},
+        "uidp/alarms.md#联动规则", "guide.en.md#automation-rules"}, // i18n: ignore
     {FieldHelpTopic::ProjectLogic, "project.logic", QT_TR_NOOP("工程数据与报警"),
         QT_TR_NOOP("打开设计器的「数据与报警」。从设备读值用数据点，供操作员输入的设定值用工程参数。"),
         {
