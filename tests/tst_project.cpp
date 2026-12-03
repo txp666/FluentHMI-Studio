@@ -1567,6 +1567,54 @@ class TestProject : public QObject
         QCOMPARE(routed.toJson().value("version").toString(), QStringLiteral("1.2"));
     }
 
+    void modbusMapBindingFields()
+    {
+        Project project;
+        project.widgets = {QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},
+            {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}}};
+        const auto setBinding = [&](const QJsonObject &fields) {
+            auto binding = fields;
+            binding.insert("parseMode", "Modbus"); binding.insert("sourceCardId", "plc");
+            project.logic.insert("points", QJsonArray{QJsonObject{{"name", "Setpoint"}, {"binding", binding}}});
+        };
+        const QJsonObject fields{{"mbScale", 1.0}, {"mbOffset", 0}, {"mbAccess", "W"}, {"mbWriteFunc", 16}, {"mbMapKey", "temp"}};
+        QString error;
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            setBinding({{it.key(), it.value()}});
+            auto doc = project.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.4"));
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+            doc["version"] = "1.3";
+            QVERIFY(!Project::validate(doc, &error));
+        }
+        for (const QJsonObject &bad : QList<QJsonObject>{{{"mbScale", 0}}, {{"mbScale", "2"}},
+                {{"mbOffset", false}}, {{"mbAccess", "RO"}}, {{"mbMapKey", 3}}, {{"mbAccess", QJsonValue()}},
+                {{"mbWriteFunc", 16.5}}, {{"mbWriteFunc", "16"}}, {{"mbWriteFunc", 0}}, {{"mbWriteFunc", 15}},
+                {{"mbWriteFunc", 5}}, {{"mbWriteFunc", 6}, {"mbDataType", "int32"}}, {{"mbAccess", "W"}, {"mbArea", "输入寄存器"}}}) {
+            setBinding(bad);
+            QVERIFY(!Project::validate(project.toJson(), &error));
+        }
+
+        const QJsonObject props{{"commandMode", "Modbus"}, {"mbWritePoint", "Setpoint"}};
+        setBinding({{"mbAccess", "R"}});
+        QVERIFY(automationWriteProperties(findDataPoint(project.logic, "Setpoint")).isEmpty());
+        QVERIFY(!resolvePointWrite(props, project.logic, project.widgets, project.parserType(), &error));
+        QVERIFY(error.contains(QStringLiteral("该数据点为只读")));
+        setBinding({{"mbAccess", "RW"}, {"mbWriteFunc", 16}, {"mbScale", 0.1}, {"mbOffset", -40}});
+        QCOMPARE(automationWriteProperties(findDataPoint(project.logic, "Setpoint")).value("mbFunc").toString(),
+                 QStringLiteral("16 写多个寄存器"));
+        for (int fn : {0, 6, 16}) {
+            auto settings = props;
+            if (fn)
+                settings.insert("mbFunc", CommandEncoder::functionOptions({fn}).first());
+            const auto resolved = resolvePointWrite(settings, project.logic, project.widgets, project.parserType(), &error);
+            QVERIFY2(resolved, qPrintable(error));
+            QCOMPARE(CommandEncoder::functionCode(resolved->value("mbFunc").toString()), fn ? fn : 16);
+            QCOMPARE(resolved->value("mbScale").toDouble(), 0.1);
+            QCOMPARE(resolved->value("mbOffset").toDouble(), -40.0);
+        }
+    }
+
     void modbus64BitPointWriteResolution()
     {
         const QJsonArray widgets{QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},

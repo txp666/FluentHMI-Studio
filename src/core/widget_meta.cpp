@@ -277,7 +277,8 @@ QJsonObject normalizedWidgetProperties(const QString &typeName, QJsonObject prop
     if (typeName == QLatin1String("PushButton")) {
         // Materialize the button's default FC03 for both edges. Generic Modbus writes default to FC06.
         if (CommandEncoder::usesMomentaryRelease(props) && props.value(QStringLiteral("commandMode")).toString() == u"Modbus" &&
-            !props.contains(QStringLiteral("mbFunc")) && CommandEncoder::modbusBit(props) == CommandEncoder::WholeRegister)
+            !props.contains(QStringLiteral("mbFunc")) && props.value("mbWritePoint").toString().isEmpty() &&
+            CommandEncoder::modbusBit(props) == CommandEncoder::WholeRegister)
             props.insert(QStringLiteral("mbFunc"), CommandEncoder::functionOptions({0x03}).first());
         const QString previous = QStringLiteral("mbWriteInputs");
         const QString current = QStringLiteral("commandInputs");

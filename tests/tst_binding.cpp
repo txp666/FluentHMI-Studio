@@ -297,6 +297,28 @@ class TestBinding : public QObject
         QVERIFY(!e->extractFromParsed(Message{{"slave", 1}, {"fc", 3}, {"hr0", 1}}).isValid());
     }
 
+    void modbusPhysicalValuesPrecedeExpressions()
+    {
+        for (const auto &area : {ModbusArea::HoldingRegisters, QStringLiteral("输入寄存器")}) {
+            auto entry = BindingEntry::fromWidget(widget("NumericDisplay", {{"parseMode", "Modbus"}, {"mbArea", area},
+                {"mbScale", 0.1}, {"mbOffset", -40}, {"expression", "value * 2"}, {"mbAccess", "RW"},
+                {"mbMapKey", "temp"}, {"mbWriteFunc", 16}}));
+            QVERIFY(entry);
+            QCOMPARE(entry->mbAccess, QStringLiteral("RW"));
+            QCOMPARE(entry->mbWriteFunc, 16);
+            QCOMPARE(entry->mbMapKey, QStringLiteral("temp"));
+            Message sample{{ModbusArea::prefix(area) + u'0', 653}};
+            const auto value = entry->extractFromParsed(sample);
+            QCOMPARE(value.typeId(), QMetaType::Double);
+            QCOMPARE(value.toDouble(), 25.3);
+            QCOMPARE(entry->evaluate(value).toDouble(), 50.6);
+            entry->mbBit = 1;
+            QCOMPARE(entry->extractFromParsed(sample), QVariant(0LL));
+            entry->mbBit = -1; entry->mbArea = QStringLiteral("线圈");
+            QCOMPARE(entry->extractFromParsed({{"co0", true}}), QVariant(true));
+        }
+    }
+
     void modbusExtendedRegisterOrders()
     {
         auto entry = BindingEntry::fromWidget(widget("NumericDisplay",

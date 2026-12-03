@@ -31,7 +31,7 @@ bool isBitTable(const QString &table) { return table == QLatin1String("co") || t
 
 std::optional<ModbusNeed> modbusNeed(const BindingEntry &binding)
 {
-    if (binding.parseMode != ParseMode::Modbus) {
+    if (binding.parseMode != ParseMode::Modbus || binding.mbAccess == u"W") {
         return std::nullopt;
     }
     const QString table = ModbusArea::prefix(binding.mbArea);

@@ -91,6 +91,37 @@ class TestModbus : public QObject
     Q_OBJECT
 
   private slots:
+    void scaledPointMasterAndSlaveFrames()
+    {
+        FakeLink link;
+        QVERIFY(link.setParser(QStringLiteral("modbus"), {}));
+        auto *master = link.modbusMaster();
+        ModbusSlave slave({1}, ModbusSlaveStore({{QStringLiteral("hr"), {0, 16}}}, {}));
+        const auto binding = BindingEntry::fromWidget({{"type", "NumericDisplay"}, {"binding", QJsonObject{
+            {"parseMode", "Modbus"}, {"mbRegIndex", 10}, {"mbScale", 0.1}, {"mbOffset", -40}}}});
+        QVERIFY(binding);
+        auto writeOnly = *binding;
+        writeOnly.mbAccess = "W";
+        QVERIFY(!modbusNeed(writeOnly));
+        for (int fn : {6, 16}) {
+            QVERIFY(slave.write("hr", 10, {0}));
+            const auto command = CommandEncoder::modbusFromProperties({{"mbAddress", 10}, {"mbValue", "25.3"},
+                {"mbScale", 0.1}, {"mbOffset", -40}, {"mbFunc", CommandEncoder::functionOptions({fn}).first()}});
+            QVERIFY2(command.command, qPrintable(command.error));
+            Results results;
+            master->enqueue(command.command->modbus, 1000, ModbusMaster::Priority::Write, results.done());
+            const auto frame = link.sent.last();
+            QCOMPARE(frame, fn == 6 ? rtu("0106000a028d") : rtu("0110000a000102028d"));
+            link.inject(slave.request(ModbusFraming::Rtu, frame).reply);
+            QCOMPARE(slave.store().value("hr", 10), quint16(653));
+            master->enqueue(request(1, 3, 10, 1), 1000, ModbusMaster::Priority::Read, results.done());
+            link.inject(slave.request(ModbusFraming::Rtu, link.sent.last()).reply);
+            QCOMPARE(results.list.size(), 2);
+            QVERIFY(results.list.first().ok && results.list.last().ok);
+            QCOMPARE(binding->extractFromParsed(results.list.last().message).toDouble(), 25.3);
+        }
+    }
+
     // The golden vectors both programs plan by.
     void planMatchesTheGoldenVectors()
     {

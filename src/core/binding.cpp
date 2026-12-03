@@ -269,6 +269,8 @@ QJsonObject chartCurveBinding(const QJsonObject &props, int curve)
         {QStringLiteral("canSigned"), field("canSigned", false)},
         {QStringLiteral("canValueType"), field("canValueType", QString())},
     };
+    for (const auto *key : {"mbScale", "mbOffset", "mbAccess", "mbWriteFunc", "mbMapKey"})
+        binding.insert(QLatin1String(key), props.value(QStringLiteral("_curve_%1_%2").arg(curve).arg(QLatin1String(key))));
     // Factor and offset are left out when unset (Undefined removes the key), so the signal's 1 and 0 apply.
     binding.insert(QStringLiteral("canFactor"), field("canFactor", QJsonValue(QJsonValue::Undefined)));
     binding.insert(QStringLiteral("canOffset"), field("canOffset", QJsonValue(QJsonValue::Undefined)));
@@ -438,6 +440,11 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     entry.mbDataType = binding.value(QStringLiteral("mbDataType")).toString(QStringLiteral("uint16"));
     entry.mbRegOrder =
         binding.value(QStringLiteral("mbRegOrder")).toString(QStringLiteral("大端(AB CD)")); // i18n: value
+    entry.mbScale = binding.value("mbScale").toDouble(1);
+    entry.mbOffset = binding.value("mbOffset").toDouble();
+    entry.mbAccess = binding.value("mbAccess").toString();
+    entry.mbMapKey = binding.value("mbMapKey").toString();
+    entry.mbWriteFunc = binding.value("mbWriteFunc").toInt();
     entry.mbFcFilter = binding.value(QStringLiteral("mbFcFilter")).toInt(-1);
     entry.mbArea = binding.value(QStringLiteral("mbArea")).toString(ModbusArea::HoldingRegisters);
     entry.mbPeriod = binding.value(QStringLiteral("mbPeriod")).toInt(0);
@@ -530,6 +537,8 @@ QString ModbusArea::prefix(const QString &area)
 
 QVariant BindingEntry::extractModbus(const Message &data) const
 {
+    if (mbAccess == u"W")
+        return {};
     if (mbSlaveFilter >= 0 && data.value(QStringLiteral("slave")).toLongLong() != mbSlaveFilter) {
         return {};
     }
@@ -575,31 +584,36 @@ QVariant BindingEntry::extractModbus(const Message &data) const
     if (!bits)
         return {};
     const quint64 word = *bits;
+    const auto physical = [this](auto raw) -> QVariant {
+        if (mbScale == 1.0 && mbOffset == 0.0)
+            return QVariant(raw);
+        return double(static_cast<long double>(raw) * mbScale + mbOffset);
+    };
     if (mbDataType == QLatin1String("uint16")) {
-        return qlonglong(word);
+        return physical(qlonglong(word));
     }
     if (mbDataType == QLatin1String("int16")) {
-        return qlonglong(qint16(word));
+        return physical(qlonglong(qint16(word)));
     }
     if (mbDataType == QLatin1String("uint32")) {
-        return qlonglong(word);
+        return physical(qlonglong(word));
     }
     if (mbDataType == QLatin1String("int32")) {
-        return qlonglong(qint32(word));
+        return physical(qlonglong(qint32(word)));
     }
     if (mbDataType == QLatin1String("float32")) {
-        return double(floatFromBits(quint32(word)));
+        return physical(double(floatFromBits(quint32(word))));
     }
     if (mbDataType == QLatin1String("int64")) {
-        return qlonglong(qint64(word));
+        return physical(qlonglong(qint64(word)));
     }
     if (mbDataType == QLatin1String("uint64")) {
-        return word <= quint64(std::numeric_limits<qint64>::max()) ? QVariant(qlonglong(word))
-                                                                 : QVariant(qulonglong(word));
+        return word <= quint64(std::numeric_limits<qint64>::max()) ? physical(qlonglong(word))
+                                                                 : physical(qulonglong(word));
     }
     double number = 0;
     std::memcpy(&number, &word, sizeof number);
-    return number;
+    return physical(number);
 }
 
 const QStringList &rawBindingDataTypes()

@@ -102,6 +102,10 @@ add_library(fhmi_core STATIC
     src/core/tcp_targets.h
     src/core/dbc.cpp
     src/core/dbc.h
+    src/core/xlsx_reader.h src/core/xlsx_reader.cpp
+    src/core/modbus_map.h src/core/modbus_map.cpp
+    src/core/modbus_map_table.cpp
+    src/core/modbus_map_sync.cpp
     src/core/value_text.cpp
     src/core/value_text.h
     src/core/widget_rules.cpp
@@ -480,7 +484,7 @@ if(FHMI_BUILD_TESTS)
     target_link_libraries(tst_s7 PRIVATE fhmi_comm snap7 Qt6::Test)
     add_test(NAME s7 COMMAND tst_s7)
     set_tests_properties(s7 PROPERTIES TIMEOUT 20)
-    foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file)
+    foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file modbus_map)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)
         target_link_libraries(tst_${test_name} PRIVATE fhmi_core Qt6::Test)
         target_compile_definitions(tst_${test_name} PRIVATE

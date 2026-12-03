@@ -146,6 +146,9 @@ class BindingEntry
     int mbSlaveFilter = -1;
     QString mbDataType = QStringLiteral("uint16");
     QString mbRegOrder = QStringLiteral("大端(AB CD)"); // i18n: value
+    double mbScale = 1.0, mbOffset = 0.0;
+    QString mbAccess, mbMapKey;
+    int mbWriteFunc = 0; // 0 inherits the function appropriate to the point.
     int mbFcFilter = -1;
     QString mbArea = ModbusArea::HoldingRegisters; // mbRegIndex is a register address in this table
     int mbPeriod = 0; // how often automatic polling reads it, in ms; 0: the default period

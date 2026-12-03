@@ -30,6 +30,8 @@ Modbus 回读线圈或离散输入时直接使用位值。读取保持或输入�
 
 `Label` 把结果写入 `text`，`NumericDisplay`、`GaugeMeter`、`ProgressBar` 和 `ProgressRingDisplay` 写入 `value`。`LEDIndicator` 按 `onValue` / `offValue` 判亮灭，默认分别为 `"1"` / `"0"`。`ToggleSwitch` 写入 `checked`，`Slider` 和 `SpinBox` 写入 `value`。设备反馈可以更新这三种输入控件，只有用户操作才触发它们的发送命令。
 
+整寄存器绑定可设置「缩放系数」与「偏移量」。`mbScale` 默认为 1，`mbOffset` 默认为 0。使用默认值时保留原始整数或浮点类型。`mbAccess` 可取 `R/RW/W`，`mbWriteFunc` 可取 5、6 或 16，`mbMapKey` 标识导入来源。上述任一字段均使用 UIDP 1.4。[Modbus 设备点表](modbus-map.md)
+
 ## 转换表达式
 
 普通绑定填 `binding.expression`，曲线填 `_curve_0_expression` 等。`value` 是刚提取的值，每条曲线在记录采样前换算一次。普通显示和曲线在表达式为空或计算失败时沿用原值。工程数据点的换算失败会标记质量，供工程公式、报警和发送判定。不同曲线可以绑定同一个键，分别换算。

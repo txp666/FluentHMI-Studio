@@ -21,6 +21,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <locale>
+#include <sstream>
 
 namespace fhmi::CommandEncoder {
 
@@ -895,6 +897,18 @@ bool usesRegisterOrder(QStringView dataType)
     return registerCount(dataType) > 1;
 }
 
+bool acceptsPointWriteFunction(QStringView area, int bit, QStringView dataType, int function)
+{
+    if (function == 5)
+        return area == u"co" && bit == WholeRegister;
+    if (area != u"hr")
+        return false;
+    if (bit != WholeRegister)
+        return bit >= 0 && bit <= 15 && function == 6;
+    const int words = registerCount(dataType);
+    return (function == 6 && words == 1) || (function == 16 && words > 0);
+}
+
 int modbusBit(const QJsonObject &props)
 {
     const auto bit = integerProp(props, "mbBit", WholeRegister);
@@ -913,7 +927,7 @@ ModbusBitAction bitAction(const QString &option)
 }
 
 std::optional<QList<quint16>> modbusRegisters(const QString &value, const QString &dataType,
-                                              const QString &regOrder, QString *error)
+                                              const QString &regOrder, QString *error, double scale, double offset)
 {
     const auto fail = [error](const QString &message) {
         if (error) {
@@ -933,33 +947,57 @@ std::optional<QList<quint16>> modbusRegisters(const QString &value, const QStrin
     const auto &range = type->range;
     const QString invalid = QCoreApplication::translate("fhmi", "Modbus 值无效或超出 %1 的范围").arg(dataType);
     quint64 bits = 0;
-    const bool isFloat32 = dataType == QLatin1String("float32");
-    if (isFloat32 || dataType == QLatin1String("float64")) {
-        bool ok = false;
-        const double d = value.trimmed().toDouble(&ok);
-        if (!ok || !std::isfinite(d) || d < range.minimum || d > range.maximum) {
+    const bool scaled = scale != 1.0 || offset != 0.0;
+    const auto text = value.trimmed();
+    long double raw = 0;
+    if (scaled) {
+        if (!std::isfinite(scale) || scale == 0 || !std::isfinite(offset))
             return fail(invalid);
+        std::istringstream stream(text.toStdString());
+        stream.imbue(std::locale::classic());
+        long double physical;
+        if (!(stream >> physical) || !stream.eof())
+            return fail(invalid);
+        raw = (physical - offset) / scale;
+        if (!std::isfinite(raw))
+            return fail(invalid);
+    }
+    if (dataType == u"float32" || dataType == u"float64") {
+        if (!scaled) {
+            bool ok = false;
+            raw = text.toDouble(&ok);
+            if (!ok)
+                return fail(invalid);
         }
-        if (isFloat32) {
-            const float number = float(d);
+        if (!std::isfinite(raw) || raw < range.minimum || raw > range.maximum)
+            return fail(invalid);
+        if (dataType == u"float32") {
+            const float number = static_cast<float>(raw);
             quint32 word = 0;
             std::memcpy(&word, &number, sizeof word);
             bits = word;
         } else {
-            std::memcpy(&bits, &d, sizeof bits);
+            const double number = static_cast<double>(raw);
+            std::memcpy(&bits, &number, sizeof bits);
         }
-    } else if (dataType == QLatin1String("uint64")) {
-        const QString text = value.trimmed();
+    } else if (scaled) {
+        const bool unsignedType = dataType.startsWith(u"uint");
+        const long double rounded = std::round(raw);
+        // An exclusive power-of-two upper bound also works where long double is binary64.
+        const long double end = std::ldexp(1.0L, count * 16 - (unsignedType ? 0 : 1));
+        if (rounded < (unsignedType ? 0.0L : -end) || rounded >= end)
+            return fail(invalid);
+        bits = unsignedType ? static_cast<quint64>(rounded) : quint64(std::llround(raw));
+    } else if (dataType == u"uint64") {
         bool ok = false;
         bits = text.toULongLong(&ok);
         if (!ok || text.startsWith(u'-'))
             return fail(invalid);
     } else {
-        const auto number = integerText(value);
+        const auto number = integerText(text);
         // The signed 64-bit parser enforces its exact bounds. Only smaller integers use the double range.
-        if (!number || (count < 4 && (*number < range.minimum || *number > range.maximum))) {
+        if (!number || (count < 4 && (*number < range.minimum || *number > range.maximum)))
             return fail(invalid);
-        }
         bits = quint64(*number);
     }
     QList<quint16> registers;
@@ -1020,7 +1058,8 @@ std::optional<ModbusRequest> modbusRequest(qint64 slave, qint64 func, qint64 add
 }
 
 std::optional<ModbusRequest> modbusRequest(qint64 slave, qint64 func, qint64 address, const QString &value,
-                                           const QString &dataType, const QString &regOrder, QString *error)
+                                           const QString &dataType, const QString &regOrder, QString *error,
+                                           double scale, double offset)
 {
     const auto fail = [error](const QString &message) {
         if (error) {
@@ -1046,7 +1085,7 @@ std::optional<ModbusRequest> modbusRequest(qint64 slave, qint64 func, qint64 add
         if (count == 4)
             return fail(QCoreApplication::translate("fhmi", "64 位数据占四个寄存器，请用 16 写多个寄存器"));
     }
-    const auto registers = modbusRegisters(value, dataType, regOrder, error);
+    const auto registers = modbusRegisters(value, dataType, regOrder, error, scale, offset);
     if (!registers) {
         return std::nullopt;
     }
@@ -1133,7 +1172,8 @@ CommandResult modbusFromProperties(const QJsonObject &props, const std::optional
     }
     const auto request = modbusRequest(*slave, func, *address, value.value_or(amount),
                                        prop(props, "mbDataType", QStringLiteral("uint16")),
-                                       prop(props, "mbRegOrder", registerOrders().first()), &error);
+                                       prop(props, "mbRegOrder", registerOrders().first()), &error,
+                                       props.value("mbScale").toDouble(1), props.value("mbOffset").toDouble());
     if (!request) {
         return CommandResult::failure(error);
     }
@@ -1144,6 +1184,9 @@ static int modbusSwitchFunction(const QJsonObject &props)
 {
     // Projects without mbArea write a coil, just like projects that select the coil explicitly.
     const QString area = prop(props, "mbArea", {});
+    if (area == ModbusArea::HoldingRegisters && !props.value(ModbusWritePoint).toString().isEmpty() &&
+        functionCode(props.value("mbFunc").toString()) == 0x10)
+        return 0x10;
     return area == ModbusArea::HoldingRegisters || area == ModbusArea::HoldingRegisterBit ? 0x06 : 0x05;
 }
 
@@ -1152,7 +1195,8 @@ CommandResult modbusSwitchFromProperties(const QJsonObject &props, bool checked)
     QJsonObject write = props;
     const QString area = prop(props, "mbArea", {});
     write.insert(QStringLiteral("mbFunc"), functionOptions({modbusSwitchFunction(props)}).first());
-    write.insert(QStringLiteral("mbDataType"), QStringLiteral("uint16"));
+    if (props.value(ModbusWritePoint).toString().isEmpty())
+        write.insert(QStringLiteral("mbDataType"), QStringLiteral("uint16"));
     if (area != ModbusArea::HoldingRegisterBit) {
         write.remove(QStringLiteral("mbBit"));
     } else if (!write.contains(QStringLiteral("mbBit"))) {
@@ -1434,7 +1478,10 @@ CommandResult modbusWriteFromInputs(const QJsonObject &props, const QList<Comman
             return missingInput(values.size(), input);
         QString error;
         value->value = value->value.trimmed();
-        const auto words = modbusRegisters(value->value, input.dataType, order, &error);
+        // mbWritePoint identifies the first value of a contiguous FC16 list. Later rows are independent.
+        const double scale = registers.isEmpty() ? props.value("mbScale").toDouble(1) : 1.0;
+        const double offset = registers.isEmpty() ? props.value("mbOffset").toDouble() : 0.0;
+        const auto words = modbusRegisters(value->value, input.dataType, order, &error, scale, offset);
         if (!words)
             return CommandResult::failure(tr("%1 的写入值无效：%2").arg(value->name, error));
         value->address = int(*address + registers.size());

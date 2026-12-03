@@ -342,6 +342,17 @@ QString writePointKey(QStringView mode)
     return {};
 }
 
+static QString modbusPointWriteFunction(const BindingEntry &binding)
+{
+    const auto area = ModbusArea::prefix(binding.mbArea);
+    if (area == u"co")
+        return CommandEncoder::functionOptions({5}).first();
+    if (area != u"hr")
+        return {};
+    const bool multiple = binding.mbBit < 0 && (binding.mbWriteFunc == 16 || CommandEncoder::registerCount(binding.mbDataType) > 1);
+    return CommandEncoder::functionOptions({multiple ? 16 : 6}).first();
+}
+
 QJsonObject automationWriteProperties(const QJsonObject &point)
 {
     if (!isDeviceDataPoint(point))
@@ -353,16 +364,10 @@ QJsonObject automationWriteProperties(const QJsonObject &point)
     const auto name = point.value(QStringLiteral("name"));
     if (binding->s7 && binding->s7->address.area != S7::MemoryArea::Input)
         return {{QStringLiteral("commandMode"), ParseMode::S7}, {S7WritePoint, name}};
-    if (binding->parseMode != ParseMode::Modbus)
+    if (binding->parseMode != ParseMode::Modbus || binding->mbAccess == u"R")
         return {};
-    const auto area = ModbusArea::prefix(binding->mbArea);
-    QString function;
-    if (area == u"co")
-        function = QStringLiteral("05 写单线圈"); // i18n: value
-    else if (area == u"hr")
-        function = binding->mbBit < 0 && CommandEncoder::registerCount(binding->mbDataType) > 1
-            ? QStringLiteral("16 写多个寄存器") : QStringLiteral("06 写单寄存器"); // i18n: value
-    else
+    const auto function = modbusPointWriteFunction(*binding);
+    if (function.isEmpty())
         return {};
     return {{QStringLiteral("commandMode"), ParseMode::Modbus}, {ModbusWritePoint, name},
             {QStringLiteral("mbFunc"), function}};
@@ -390,6 +395,8 @@ std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJs
          {QStringLiteral("binding"), point.value(QStringLiteral("binding"))}});
     if (!binding || binding->parseMode != mode)
         return fail(tr("请选择同一协议的可写设备数据点"));
+    if (mode == ParseMode::Modbus && binding->mbAccess == u"R")
+        return fail(tr("该数据点为只读"));
     QString problem;
     const auto route = resolveProjectRoute(widgets, projectParser, bindingRouteTransport(mode), binding->route(),
                                            RoutePurpose::DataPoint, &problem, parserChoice);
@@ -420,6 +427,9 @@ std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJs
             output.remove(QStringLiteral("mbBit"));
         }
     }
+    const bool inheritFunction = output.value("mbFunc").toString().isEmpty();
+    if (inheritFunction)
+        output.insert("mbFunc", modbusPointWriteFunction(*binding));
     const int function = CommandEncoder::sendRouteFilter(output, widgetType).modbus->function;
     if ((function == 5 && area != QLatin1String("co")) ||
         ((function == 6 || function == 16) && area != QLatin1String("hr")) ||
@@ -449,6 +459,18 @@ std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJs
         output.insert(QStringLiteral("mbBit"), isBit ? binding->mbBit : CommandEncoder::WholeRegister);
     if (function != 5 && !isBit && !CommandEncoder::modbusFunctionSpec(function).dataTypes.contains(binding->mbDataType))
         return fail(tr("数据点的类型需要使用写多个寄存器"));
+    if (!isBit && function != 5) {
+        output.insert("mbScale", binding->mbScale);
+        output.insert("mbOffset", binding->mbOffset);
+    }
+    // A linked button can choose a single value source before its point supplies the function.
+    // FC16 encodes input sources as typed rows, even for a single register.
+    const auto rows = props.value(props.contains("commandInputs") ? "commandInputs" : "mbWriteInputs");
+    if (inheritFunction && function == 16 && !props.value("mbInputId").toString().isEmpty() &&
+        (rows.isUndefined() || (rows.isArray() && rows.toArray().isEmpty()))) {
+        output.insert("commandInputs", QJsonArray{QJsonObject{{"inputId", props.value("mbInputId")},
+                                                             {"dataType", binding->mbDataType}}});
+    }
     const auto inputs = CommandEncoder::commandInputs(output);
     if (function == 16 && !inputs.isEmpty() && inputs.first().dataType != binding->mbDataType)
         return fail(tr("写入列表首项的数据类型应为 %1").arg(binding->mbDataType));
