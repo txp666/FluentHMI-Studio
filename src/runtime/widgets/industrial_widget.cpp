@@ -559,7 +559,7 @@ QByteArray IndustrialWidget::renderedSvg() const
                             known && (quint32(value) & (1u << i)) ? QStringLiteral("1") : QStringLiteral("0")}});
         }
     } else if (typeName() == QLatin1String("BmsCellMatrix") && known) {
-        const int count = m_cells.size(), columns = std::min(count, int(std::ceil(std::sqrt(2.0 * count)))),
+        const int count = int(m_cells.size()), columns = std::min(count, int(std::ceil(std::sqrt(2.0 * count)))),
                   rows = (count + columns - 1) / columns;
         const double cellW = 304.0 / columns, cellH = 144.0 / rows, gap = std::min(2.0, .1 * std::min(cellW, cellH)),
                      w = cellW - gap, h = cellH - gap;

@@ -12,6 +12,8 @@
 
 namespace fhmi {
 
+struct ModbusMap;
+
 // The role a serial, TCP or UDP card plays on Modbus (modbusRole).
 namespace ModbusRole {
 inline const QString Master = QStringLiteral("主站"); // i18n: value
@@ -38,6 +40,9 @@ class ModbusSlaveStore
     ModbusSlaveStore(const QHash<QString, Area> &areas, const QString &init);
     // From a link card's slaveCoStart … slaveIrCount and slaveInit; a missing property takes its default.
     static ModbusSlaveStore fromProperties(const QJsonObject &props);
+    // Build a complete card edit from a validated map. A default outside its wire type fails the edit.
+    // A span wider than the store is clamped, with the affected area reported in detail.
+    static std::optional<QJsonObject> propertiesForMap(const ModbusMap &map, QString *detail = nullptr);
     QString initialValues() const;
 
     // co, di, hr, ir: the order the start messages come in.
@@ -143,6 +148,7 @@ class ModbusSlave : public QObject
         int slave = 1;          // modbusSlave
         int delayMs = 0;        // modbusDelay: how long after a request its reply goes out
         bool exceptions = true; // modbusExceptions
+        QString modbusMapFile = {};
     };
 
     // From a link card's modbusSlave, modbusDelay, modbusExceptions and table properties.

@@ -3,6 +3,8 @@
 #include "comm/modbus_master.h"
 #include "comm/modbus_slave.h"
 #include "core/hex_utils.h"
+#include "core/modbus_map.h"
+#include "core/tcp_targets.h"
 #include "core/project.h"
 
 #include <QtCore/QFile>
@@ -91,6 +93,73 @@ class TestModbus : public QObject
     Q_OBJECT
 
   private slots:
+    void attachmentSchemaAndTargetFallback()
+    {
+        for (const auto *type : {"SerialConfigCard", "TcpConfigCard", "UdpConfigCard", "MqttConfigCard"}) {
+            Project project;
+            project.widgets = {QJsonObject{{"type", type}, {"id", "device"}, {"properties", QJsonObject{{"modbusMapFile", "device.mbmap.json"}}}}};
+            auto json = project.toJson();
+            QCOMPARE(json.value("version").toString(), "1.4");
+            QString error;
+            Project loaded;
+            QVERIFY2(Project::fromJson(json, &loaded, &error), qPrintable(error));
+            json.insert("version", "1.3");
+            QVERIFY(!Project::fromJson(json, &loaded, &error));
+        }
+        QJsonObject first{{"host", "localhost"}, {"port", 502}};
+        auto second = first;
+        second.insert("port", 503);
+        second.insert("modbusMapFile", "drive.mbmap.json");
+        QJsonObject props{{"modbusMapFile", "base.mbmap.json"}, {"tcpTargets", QJsonArray{first, second}}};
+        QCOMPARE(modbusMapFileForEndpoint(props, "localhost:502"), "base.mbmap.json");
+        QCOMPARE(modbusMapFileForEndpoint(props, "localhost:503"), "drive.mbmap.json");
+        second.insert("modbusMapFile", 42);
+        props.insert("tcpTargets", QJsonArray{second});
+        Project project;
+        project.widgets = {QJsonObject{{"type", "TcpConfigCard"}, {"id", "device"}, {"properties", props}}};
+        QString error;
+        Project loaded;
+        QVERIFY(!Project::fromJson(project.toJson(), &loaded, &error));
+        QVERIFY(error.contains("modbusMapFile"));
+    }
+
+    void mapInitializesWordsAndBounds()
+    {
+        QString error;
+        auto map = ModbusMap::load(QStringLiteral(FHMI_TEST_DATA_DIR "/device.mbmap.json"), &error);
+        QVERIFY2(map, qPrintable(error));
+        const auto props = ModbusSlaveStore::propertiesForMap(*map, &error);
+        QVERIFY2(props && error.isEmpty(), qPrintable(error));
+        QCOMPARE(props->value("modbusSlave").toInt(), 7);
+        QCOMPARE(props->value("slaveInit").toString(), "co3=1\ndi12=0\nhr100=653\nhr105=10\nir65534=0\nir65535=16712");
+        const auto store = ModbusSlaveStore::fromProperties(*props);
+        QCOMPARE(store.area("hr").start, 100);
+        QCOMPARE(store.area("hr").count, 6);
+        QCOMPARE(store.area("ir").start, 65534);
+        QCOMPARE(store.area("ir").count, 2);
+        QCOMPARE(store.area("co").count, 1);
+        QCOMPARE(store.area("di").count, 1);
+        map->points[0].address = 65535;
+        const auto sparse = ModbusSlaveStore::propertiesForMap(*map, &error);
+        QVERIFY(sparse && !error.isEmpty());
+        QCOMPARE(sparse->value("slaveHrCount").toInt(), 10000);
+        map->points[0].defaultValue = 1e30;
+        QVERIFY(!ModbusSlaveStore::propertiesForMap(*map, &error));
+        QVERIFY(error.contains(map->points.first().name));
+    }
+
+    void mapGapCountsUnreadAddresses()
+    {
+        const QList<ModbusNeed> needs{{"a", 1, "hr", 0, 4, 0, true, {}}, {"b", 1, "hr", 3, 2, 0, true, {}},
+                                      {"c", 1, "hr", 5, 1, 0, true, {}}, {"d", 1, "hr", 14, 1, 0, true, {}},
+                                      {"e", 1, "hr", 24, 1, 0, true, {}}};
+        QCOMPARE(planBlocks(needs, 500, 0), (QList<ModbusBlock>{{1,3,0,6,500}, {1,3,14,1,500}, {1,3,24,1,500}}));
+        QCOMPARE(planBlocks(needs, 500, 8), (QList<ModbusBlock>{{1,3,0,15,500}, {1,3,24,1,500}}));
+        const QList<ModbusNeed> coils{{"a", 1, "co", 0, 1, 0, true, {}}, {"b", 1, "co", 64, 1, 0, true, {}}};
+        QCOMPARE(planBlocks(coils, 500).size(), 1);
+        QCOMPARE(planBlocks(coils, 500, 0).size(), 2);
+    }
+
     void scaledPointMasterAndSlaveFrames()
     {
         FakeLink link;

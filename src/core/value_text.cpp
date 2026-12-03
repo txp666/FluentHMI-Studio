@@ -5,6 +5,18 @@
 #include <cmath>
 
 namespace fhmi {
+
+QString importEnumTable(const QString &original, const QJsonObject &source, QJsonObject &destination)
+{
+    const auto mapping = source.value(original);
+    QString name = original;
+    for (int n = 2; (destination.contains(name) && destination.value(name) != mapping) ||
+                    (source.contains(name) && source.value(name) != mapping); ++n)
+        name = QStringLiteral("%1 (%2)").arg(original).arg(n);
+    destination.insert(name, mapping);
+    return name;
+}
+
 QString valueTextKey(const QVariant &value)
 {
     if (value.typeId() == QMetaType::LongLong)
@@ -45,7 +57,7 @@ QList<EnumEntry> orderedEnumEntries(const QString &text, QString *error)
         const QString line = lines[i].trimmed();
         if (line.isEmpty())
             continue;
-        const int equal = line.indexOf(QLatin1Char('='));
+        const auto equal = line.indexOf(QLatin1Char('='));
         const QString code = line.left(equal).trimmed();
         const QString key = valueTextKey(code);
         const auto parts = line.mid(equal + 1).split(QLatin1Char('|'));

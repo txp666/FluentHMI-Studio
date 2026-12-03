@@ -53,7 +53,7 @@ void ExpressionTrial::setExpression(const QString &expression, const QJsonObject
             previous.insert(m_dependencies.at(i), m_inputs->item(i, 1)->text());
         const QSignalBlocker block(m_inputs);
         m_dependencies = names;
-        m_inputs->setRowCount(names.size());
+        m_inputs->setRowCount(int(names.size()));
         for (int i = 0; i < names.size(); ++i) {
             auto *name = new QTableWidgetItem(names.at(i));
             name->setFlags(name->flags() & ~Qt::ItemIsEditable);
@@ -72,7 +72,7 @@ void ExpressionTrial::setExpression(const QString &expression, const QJsonObject
 void ExpressionTrial::evaluate()
 {
     const auto result = Expression::evaluate(m_expression, {}, [this](const QString &name) {
-        const int row = m_dependencies.indexOf(name);
+        const int row = int(m_dependencies.indexOf(name));
         return row < 0 ? QVariant{} : scalarValue(m_inputs->item(row, 1)->text()).toVariant();
     });
     m_result->setText(result.isValid() ? tr("试算结果 %1").arg(displayString(result)) : tr("表达式无法得出有效结果"));

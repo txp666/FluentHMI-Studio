@@ -45,6 +45,7 @@
 适用于 `SerialConfigCard`、`TcpConfigCard`、`UdpConfigCard`、`MqttConfigCard`。
 
 - `defaultParser`（默认解析模式，选项）默认 `"项目设置"`，可选 `"项目设置"` `"line"` `"hex"` `"modbus"` `"modbus_tcp"` `"modbus_ascii"`
+- `modbusMapFile`（Modbus 点表，文本）默认 `""`，关联 .mbmap.json 点表，供选点、轮询分块、从站初始化与导出打包使用
 - `modbusPeriod`（默认轮询(ms)，整数）默认 `500`，范围 10–60000
 - `modbusTimeout`（响应超时(ms)，整数）默认 `1000`，范围 10–60000
 - `modbusSlave`（默认从站，整数）默认 `1`，范围 1–247
@@ -90,7 +91,7 @@
 - `bold`（加粗，true/false）默认 `false`
 - `alignment`（对齐，选项）默认 `"Left"`，可选 `"Left"` `"Center"` `"Right"`
 - `displayFormat`（显示格式，选项）默认 `"自动"`，可选 `"自动"` `"十进制"` `"十六进制(HEX)"` `"二进制(BIN)"`
-- `decimals`（小数位数，选项）默认 `"自动"`，可选 `"自动"` `"0"` `"1"` `"2"` `"3"` `"4"`
+- `decimals`（小数位数，选项）默认 `"自动"`，可选 `"自动"` `"0"` `"1"` `"2"` `"3"` `"4"` `"5"` `"6"`
 
 #### `LineEdit` 输入框
 
@@ -289,7 +290,7 @@
 - `unknownText`（未匹配文字，文本）默认 `""`
 - `enumTable`（工程枚举表，文本）默认 `""`
 - `unknownColor`（未匹配颜色，颜色）默认 `"#d13438"`
-- `decimals`（小数位数，选项）默认 `"自动"`，可选 `"自动"` `"0"` `"1"` `"2"` `"3"` `"4"`
+- `decimals`（小数位数，选项）默认 `"自动"`，可选 `"自动"` `"0"` `"1"` `"2"` `"3"` `"4"` `"5"` `"6"`
 - `colorRanges`（区间颜色，数组）默认 `[]`
 
 #### `ProgressBar` 进度条

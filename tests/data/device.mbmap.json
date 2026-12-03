@@ -1,0 +1,13 @@
+{
+  "schema": "fluenthmi.modbus-map/v1",
+  "device": {"defaultSlave": 7, "defaultRegOrder": "CD AB", "defaultPollMs": 250, "maxGapRegisters": 0},
+  "points": [
+    {"key": "outlet", "name": "出水温度", "area": "hr", "address": 100, "dataType": "int16", "scale": 0.1, "offset": -40, "decimals": 1, "unit": "°C", "access": "RW", "writeFunction": 16, "defaultValue": 25.3},
+    {"key": "run", "name": "Running", "area": "hr", "address": 105, "bit": 1, "defaultValue": 1, "enumTable": "State"},
+    {"key": "alarm", "name": "Alarm", "area": "hr", "address": 105, "bit": 3, "defaultValue": 1},
+    {"key": "flow", "name": "Flow", "area": "ir", "address": 65534, "dataType": "float32", "unit": "L/s", "decimals": 1, "defaultValue": 12.5},
+    {"key": "enable", "name": "Enable", "area": "co", "address": 3, "defaultValue": 1},
+    {"key": "ready", "name": "Ready", "area": "di", "address": 12, "defaultValue": 0}
+  ],
+  "enums": {"State": "0=Off\n1=On"}
+}

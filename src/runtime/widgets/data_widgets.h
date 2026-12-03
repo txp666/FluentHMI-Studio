@@ -2,6 +2,7 @@
 
 #include "comm/modbus_slave.h"
 #include "core/can_frame.h"
+#include "core/modbus_map.h"
 #include "runtime/hmi_widget.h"
 
 #include <QtGui/QTextBlock>
@@ -154,6 +155,7 @@ class ModbusSlaveTableWidget : public HmiWidget
     const ModbusSlaveStore *store() const;
     void bindSlave();
     void rebuild();
+    void updateAnnotation(int address);
     QString display(quint16 value) const;
     // A value typed in the current format; nullopt for anything it cannot be.
     std::optional<quint16> parse(const QString &text) const;
@@ -162,6 +164,8 @@ class ModbusSlaveTableWidget : public HmiWidget
 
     FluentQt::TableWidget *m_table = nullptr;
     std::optional<ModbusSlaveStore> m_design;
+    std::optional<ModbusMap> m_map;
+    QHash<int, QList<qsizetype>> m_pointsByWord;
     QPointer<ModbusSlave> m_slave;
     QMetaObject::Connection m_slaveConnection;
     bool m_ambiguousSource = false;

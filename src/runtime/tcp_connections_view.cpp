@@ -13,6 +13,8 @@
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 
+#include <QtCore/QDir>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
@@ -170,7 +172,7 @@ class ConnectionsDialog : public AppDialog
         dialog->setObjectName(QStringLiteral("tcpEditAddressesDialog"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         const bool single = rows.size() == 1;
-        dialog->setPreferredSize(single ? QSize(488, 320) : QSize(488, 530));
+        dialog->setPreferredSize(single ? QSize(540, 380) : QSize(488, 530));
         m_editDialog = dialog;
         m_actions->setEnabled(false);
         m_table->setEnabled(false);
@@ -192,6 +194,7 @@ class ConnectionsDialog : public AppDialog
         hint->setWordWrap(true);
         dialog->viewLayout()->addWidget(hint);
         FluentQt::LineEdit *address = nullptr;
+        FluentQt::LineEdit *mapFile = nullptr;
         FluentQt::PlainTextEdit *addresses = nullptr;
         FluentQt::SpinBox *port = nullptr;
         if (single) {
@@ -213,6 +216,23 @@ class ConnectionsDialog : public AppDialog
             form->setSpacing(12);
             form->addRow(addressLabel, address);
             form->addRow(portLabel, port);
+            mapFile = new FluentQt::LineEdit(dialog);
+            mapFile->setObjectName(QStringLiteral("tcpEditModbusMapFile"));
+            mapFile->setClearButtonEnabled(true);
+            mapFile->setText(target.modbusMapFile);
+            mapFile->setPlaceholderText(tr("跟随卡片"));
+            auto *browse = new FluentQt::ToolButton(FluentQt::icon(FluentQt::FluentIcon::Folder), dialog);
+            const QDir base(m_card->assetBaseDir());
+            connect(browse, &QToolButton::clicked, dialog, [dialog, mapFile, base] {
+                const auto file = QFileDialog::getOpenFileName(dialog, tr("选择点表文件…"), base.absoluteFilePath(mapFile->text()),
+                                                               tr("JSON 点表 (*.mbmap.json *.json)"));
+                if (!file.isEmpty())
+                    mapFile->setText(base.relativeFilePath(file));
+            });
+            auto *files = new QHBoxLayout;
+            files->addWidget(mapFile, 1);
+            files->addWidget(browse);
+            form->addRow(tr("Modbus 点表"), files);
             dialog->viewLayout()->addLayout(form);
         } else {
             auto *instructions = new FluentQt::BodyLabel(
@@ -232,7 +252,7 @@ class ConnectionsDialog : public AppDialog
         problem->setWordWrap(true);
         problem->hide();
         dialog->viewLayout()->addWidget(problem);
-        dialog->setValidator([this, manager = QPointer(this), rows, address, addresses, port, problem] {
+        dialog->setValidator([this, manager = QPointer(this), rows, address, addresses, port, mapFile, problem] {
             if (!manager || !m_card || m_closing)
                 return false;
             auto hosts = address ? QStringList{address->text()} : addresses->toPlainText().split(u'\n');
@@ -250,6 +270,8 @@ class ConnectionsDialog : public AppDialog
                     target.host = hosts.at(i);
                     if (port)
                         target.port = port->value();
+                    if (mapFile)
+                        target.modbusMapFile = mapFile->text().trimmed();
                     edits.insert(rows.at(i), target);
                 }
                 error = m_card->setTargetAddresses(edits);

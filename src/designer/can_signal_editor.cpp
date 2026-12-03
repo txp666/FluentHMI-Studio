@@ -1172,7 +1172,7 @@ FluentQt::TableWidget *pairTable(AppDialog &dialog, const QStringList &columns)
 {
     auto *table = new FluentQt::TableWidget(dialog.widget());
     configureTablePanel(table);
-    table->setColumnCount(columns.size());
+    table->setColumnCount(int(columns.size()));
     table->setHorizontalHeaderLabels(columns);
     table->horizontalHeader()->setMinimumSectionSize(64);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);

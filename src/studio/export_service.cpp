@@ -78,8 +78,11 @@ QString assetName(const QString &source, QSet<QString> &used)
 {
     const QFileInfo info(source);
     QString name = info.fileName();
+    constexpr QStringView mapSuffix = u".mbmap.json";
+    const QString stem = name.endsWith(mapSuffix, Qt::CaseInsensitive) ? name.chopped(mapSuffix.size()) : info.completeBaseName();
+    const QString suffix = name.mid(stem.size());
     for (int n = 1; used.contains(name); ++n) {
-        name = QStringLiteral("%1_%2.%3").arg(info.completeBaseName()).arg(n).arg(info.suffix());
+        name = QStringLiteral("%1_%2%3").arg(stem).arg(n).arg(suffix);
     }
     used.insert(name);
     return name;
@@ -121,13 +124,20 @@ struct BundledAssetKind
     const char *property;
     const char *unreadable;
     const char *uncopyable;
+    const char *rows = nullptr;
 };
 
+constexpr auto mapUnreadable = QT_TRANSLATE_NOOP("fhmi", "Modbus 点表不存在或不可读: %1");
+constexpr auto mapUncopyable = QT_TRANSLATE_NOOP("fhmi", "无法复制 Modbus 点表: %1");
 constexpr BundledAssetKind kBundledAssetKinds[] = {
     {"ImageDisplay", "imagePath", QT_TRANSLATE_NOOP("fhmi", "图片不存在或不可读: %1"),
      QT_TRANSLATE_NOOP("fhmi", "无法复制图片: %1")},
     {"CanConfigCard", "dbcFile", QT_TRANSLATE_NOOP("fhmi", "DBC 文件不存在或不可读: %1"),
-     QT_TRANSLATE_NOOP("fhmi", "无法复制 DBC 文件: %1")},
+     QT_TRANSLATE_NOOP("fhmi", "无法复制 DBC 文件: %1"), "canChannels"},
+    {"SerialConfigCard", "modbusMapFile", mapUnreadable, mapUncopyable},
+    {"TcpConfigCard", "modbusMapFile", mapUnreadable, mapUncopyable, "tcpTargets"},
+    {"UdpConfigCard", "modbusMapFile", mapUnreadable, mapUncopyable},
+    {"MqttConfigCard", "modbusMapFile", mapUnreadable, mapUncopyable},
 };
 
 template <typename Map>
@@ -151,16 +161,17 @@ bool mapAssetPaths(QJsonObject &widget, const Map &map)
         };
         if (!apply(props))
             return false;
-        if (type == u"CanConfigCard") {
-            auto channels = props.value(QStringLiteral("canChannels")).toArray();
-            for (qsizetype row = 0; row < channels.size(); ++row) {
-                auto channel = channels.at(row).toObject();
-                if (!apply(channel))
+        if (kind.rows) {
+            const auto key = QLatin1String(kind.rows);
+            auto rows = props.value(key).toArray();
+            for (qsizetype i = 0; i < rows.size(); ++i) {
+                auto row = rows.at(i).toObject();
+                if (!apply(row))
                     return false;
-                channels[row] = channel;
+                rows[i] = row;
             }
-            if (!channels.isEmpty())
-                props.insert(QStringLiteral("canChannels"), channels);
+            if (!rows.isEmpty())
+                props.insert(key, rows);
         }
     }
     if (props != original)
@@ -185,9 +196,8 @@ bool validateAssets(const QJsonArray &widgets, const QDir &base, QString *error)
     });
 }
 
-// Copies every file the project's widgets use (an ImageDisplay's image, a CanConfigCard's DBC) into assets/ and
-// points the widgets at the copies.
-bool bundleImages(QJsonArray &widgets, const QDir &base, const QDir &assets, QSet<QString> &used, QString *error)
+// Copy referenced assets and point the exported widgets at the copies.
+bool bundleAssets(QJsonArray &widgets, const QDir &base, const QDir &assets, QSet<QString> &used, QString *error)
 {
     for (int i = 0; i < widgets.size(); ++i) {
         QJsonObject widget = widgets.at(i).toObject();
@@ -206,7 +216,7 @@ bool bundleImages(QJsonArray &widgets, const QDir &base, const QDir &assets, QSe
             return false;
         QJsonArray children = widget.value(QStringLiteral("children")).toArray();
         if (!children.isEmpty()) {
-            if (!bundleImages(children, base, assets, used, error)) {
+            if (!bundleAssets(children, base, assets, used, error)) {
                 return false;
             }
             widget.insert(QStringLiteral("children"), children);
@@ -358,14 +368,14 @@ bool rebrandInfoPlist(const QString &plistPath, const QString &appName, const QS
     file.close();
     const auto setKey = [&plist](const QString &key, const QString &value) {
         const QString tag = QStringLiteral("<key>%1</key>").arg(key);
-        const int at = plist.indexOf(tag);
+        const auto at = plist.indexOf(tag);
         const QString entry = QStringLiteral("<string>%1</string>").arg(plistEscape(value));
         if (at < 0) {
             plist.replace(QStringLiteral("</dict>\n</plist>"), QStringLiteral("\t%1\n\t%2\n</dict>\n</plist>").arg(tag, entry));
             return;
         }
-        const int start = plist.indexOf(QStringLiteral("<string>"), at);
-        const int end = plist.indexOf(QStringLiteral("</string>"), start);
+        const auto start = plist.indexOf(QStringLiteral("<string>"), at);
+        const auto end = plist.indexOf(QStringLiteral("</string>"), start);
         if (start >= 0 && end > start) {
             plist.replace(start, end + 9 - start, entry);
         }
@@ -965,7 +975,7 @@ QString ExportService::exportApplication(const Project &project, const QString &
         return abort(QString());
     }
     QSet<QString> used;
-    if (!bundleImages(widgets, QDir(project.assetBaseDir()), QDir(QDir(stagedResources).filePath(QStringLiteral("assets"))),
+    if (!bundleAssets(widgets, QDir(project.assetBaseDir()), QDir(QDir(stagedResources).filePath(QStringLiteral("assets"))),
                       used, error)) {
         return abort(QString());
     }

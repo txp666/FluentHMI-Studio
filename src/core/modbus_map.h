@@ -42,6 +42,10 @@ struct ModbusMapPoint
     int pollMs = 0;
     std::optional<double> defaultValue, min, max;
     QString description;
+
+    int registerCount() const;
+    QString effectiveRegOrder(const ModbusMapDevice &device) const;
+    void applyToBinding(QJsonObject &binding, const ModbusMapDevice &device) const;
 };
 
 struct ModbusMapIssue
@@ -66,6 +70,7 @@ struct ModbusMap
                                              QList<ModbusMapIssue> *decodingIssues = nullptr);
     static std::optional<ModbusMap> load(const QString &path, QString *error = nullptr,
                                          QList<ModbusMapIssue> *decodingIssues = nullptr);
+    static std::optional<ModbusMap> loadAttachment(const QString &baseDir, const QString &file);
     bool save(const QString &path, QString *error = nullptr) const;
 
     QByteArray toCsv() const;

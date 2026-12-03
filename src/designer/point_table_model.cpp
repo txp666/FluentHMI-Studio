@@ -158,7 +158,7 @@ bool PointTableModel::update(const Project &project, const QList<ProjectIssue> &
         updated.append(std::move(row));
     }
     int first = 0;
-    int oldEnd = rows.size(), newEnd = updated.size();
+    int oldEnd = int(rows.size()), newEnd = int(updated.size());
     while (first < oldEnd && first < newEnd && rows.at(first).name == updated.at(first).name)
         ++first;
     while (oldEnd > first && newEnd > first && rows.at(oldEnd - 1).name == updated.at(newEnd - 1).name) {

@@ -5,6 +5,7 @@
 #include "core/project.h"
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
+#include "core/tcp_targets.h"
 #include "designer/can_signal_editor.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
@@ -866,7 +867,55 @@ class TestStudio : public QObject
         QVERIFY(floating.isNull());
     }
 
-    void exportBundlesDbcsFromCanChannels()
+    void saveAsAndPasteRebaseNestedModbusMaps()
+    {
+        QTemporaryDir source, destination;
+        QVERIFY(QDir(source.path()).mkpath("maps"));
+        const auto fixture = QFINDTESTDATA("data/device.mbmap.json");
+        QVERIFY(QFile::copy(fixture, source.filePath("maps/card.mbmap.json")));
+        QVERIFY(QFile::copy(fixture, source.filePath("maps/device.mbmap.json")));
+        const QJsonArray targets{QJsonObject{{"host", "localhost"}, {"port", 502}, {"modbusMapFile", "maps/device.mbmap.json"}},
+                                 QJsonObject{{"host", "localhost"}, {"port", 503}}};
+        QJsonObject props{{"modbusMapFile", "maps/card.mbmap.json"}, {"tcpTargets", targets}};
+        Project project;
+        project.widgets = {QJsonObject{{"type","GroupBox"}, {"id","group"}, {"children",QJsonArray{
+            QJsonObject{{"type","TcpConfigCard"}, {"id","plc"}, {"properties",props}}}}}};
+        QString error;
+        const auto original = source.filePath("panel.uidp");
+        const auto moved = destination.filePath("moved.uidp");
+        QVERIFY2(project.save(original, &error), qPrintable(error));
+        DesignerPage designer;
+        QVERIFY(designer.openProject(original));
+        designer.findChild<DesignScene *>()->findItem("group")->setSelected(true);
+        designer.copy();
+        chooseMapFile(&designer, moved);
+        QVERIFY(designer.saveAs());
+        const auto verifyPaths = [&](const QJsonObject &card) {
+            const QDir base(destination.path());
+            QCOMPARE(card.value("modbusMapFile").toString(), base.relativeFilePath(source.filePath("maps/card.mbmap.json")));
+            const auto rows = card.value("tcpTargets").toArray();
+            QCOMPARE(rows.first().toObject().value("modbusMapFile").toString(), base.relativeFilePath(source.filePath("maps/device.mbmap.json")));
+            QCOMPARE(rows.last(), targets.last());
+        };
+        const auto live = designer.findChild<DesignScene *>()->findItem("plc")->properties();
+        verifyPaths(live);
+        Project disk;
+        QVERIFY2(Project::load(moved, &disk, &error), qPrintable(error));
+        QCOMPARE(disk.toJson(), designer.snapshot().toJson());
+        designer.findChild<DesignScene *>()->clearSelection();
+        designer.paste();
+        int cards = 0;
+        visitWidgets(designer.snapshot().widgets, [&](const QJsonObject &widget) {
+            if (widget.value("type").toString() == u"TcpConfigCard") {
+                ++cards;
+                verifyPaths(widget.value("properties").toObject());
+            }
+            return true;
+        });
+        QCOMPARE(cards, 2);
+    }
+
+    void exportBundlesDbcsAndModbusMaps()
     {
         QTemporaryDir source, output;
         QVERIFY(source.isValid() && output.isValid());
@@ -883,12 +932,27 @@ class TestStudio : public QObject
         project.appName = QStringLiteral("Multichannel export");
         project.widgets = {QJsonObject{{"type", "GroupBox"}, {"id", "group"}, {"children", QJsonArray{
             card({{"defaultAdapter", CanAdapter::Virtual}, {"dbcFile", "default.dbc"}, {"canChannels", channels}})}}}};
+        const auto fixture = QFINDTESTDATA("data/device.mbmap.json");
+        QVERIFY(QFile::copy(fixture, source.filePath("bus0/device.mbmap.json")));
+        for (const auto *type : {"TcpConfigCard", "SerialConfigCard", "UdpConfigCard", "MqttConfigCard"}) {
+            QJsonObject properties{{"modbusMapFile", "bus0/device.mbmap.json"}};
+            if (QLatin1String(type) == u"TcpConfigCard")
+                properties.insert("tcpTargets", QJsonArray{
+                    QJsonObject{{"host", "localhost"}, {"port", 502}, {"modbusMapFile", "bus1/device.mbmap.json"}},
+                    QJsonObject{{"host", "localhost"}, {"port", 503}}});
+            project.widgets.append(QJsonObject{{"type", type}, {"id", type}, {"properties", properties}});
+        }
         const auto original = project.toJson();
         QString error;
         QVERIFY(ExportService::exportApplication(project, output.path(), &error).isEmpty());
         QVERIFY2(error.contains("network.dbc"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(ExportService::targetPath(project, output.path()) + QStringLiteral(".partial")));
         QVERIFY(writeFixture(source.filePath("bus1/network.dbc"), fdDbc));
+        QVERIFY(ExportService::exportApplication(project, output.path(), &error).isEmpty());
+        QVERIFY2(error.contains("device.mbmap.json"), qPrintable(error));
+        ModbusMap overrideMap;
+        overrideMap.device.maxGapRegisters = 8;
+        QVERIFY(overrideMap.save(source.filePath("bus1/device.mbmap.json")));
         const QString exportedPath = ExportService::exportApplication(project, output.path(), &error);
         QVERIFY2(!exportedPath.isEmpty(), qPrintable(error));
         QCOMPARE(project.toJson(), original);
@@ -918,6 +982,20 @@ class TestStudio : public QObject
             QFile file(resources.filePath(path));
             QVERIFY(file.open(QIODevice::ReadOnly));
             QCOMPARE(file.readAll(), QByteArray(channel.id == u"CAN1" ? fdDbc : classicDbc));
+        }
+        const auto checkMap = [&](const QString &path, int gap) {
+            QVERIFY(path.startsWith("assets/") && path.endsWith(".mbmap.json"));
+            const auto map = ModbusMap::load(resources.filePath(path), &error);
+            QVERIFY2(map, qPrintable(error));
+            QCOMPARE(map->device.maxGapRegisters, gap);
+        };
+        for (qsizetype i = 1; i < exported.widgets.size(); ++i) {
+            const auto row = exported.widgets.at(i).toObject().value("properties").toObject();
+            checkMap(row.value("modbusMapFile").toString(), 0);
+            if (i == 1) {
+                checkMap(modbusMapFileForEndpoint(row, "localhost:502"), 8);
+                checkMap(modbusMapFileForEndpoint(row, "localhost:503"), 0);
+            }
         }
     }
 
@@ -1313,7 +1391,17 @@ class TestStudio : public QObject
         QCOMPARE(first.enumTables.value("State").toString(), "0=Off\n1=On");
         QVERIFY(!first.enumTables.contains("Unused"));
         QVERIFY(findDataPoint(first.logic, "Spare").isEmpty());
-        QCOMPARE(first.widgets, original.widgets);
+        auto expectedCards = original.widgets;
+        auto expectedPlc = expectedCards.at(1).toObject();
+        auto associated = tcp;
+        auto targets = associated.value("tcpTargets").toArray();
+        auto driveB = targets.at(1).toObject();
+        driveB.insert("modbusMapFile", "source.mbmap.json");
+        targets[1] = driveB;
+        associated.insert("tcpTargets", targets);
+        expectedPlc.insert("properties", associated);
+        expectedCards[1] = expectedPlc;
+        QCOMPARE(first.widgets, expectedCards);
         QCOMPARE(view->selectionModel()->selectedRows().size(), 2);
         auto saved = ModbusMap::load(standard, &error);
         QVERIFY2(saved, qPrintable(error));
@@ -1328,6 +1416,8 @@ class TestStudio : public QObject
             "run,Running,40011.2,bool,,,,R,,State,\"0:Off, 1:On\",Drive,Motor state,\n"
             "bad,Invalid,invalid,uint16,,,,R,,,,Service,,"));
         inModbusDialog(workspace, "modbusPointImportDialog", [&](AppDialog *dlg) {
+            QCOMPARE(dlg->findChild<QLabel *>("modbusImportSourceLabel")->text(), "source.mbmap.json");
+            QCOMPARE(dlg->findChild<QTableWidget *>("modbusImportTable")->rowCount(), 3);
             dlg->findChild<QPushButton *>("pasteModbusClipboard")->click();
             auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
             QCOMPARE(table->rowCount(), 3);
@@ -1355,7 +1445,7 @@ class TestStudio : public QObject
         import->click();
         const auto revised = designer.snapshot();
         QCOMPARE(revised.logic.value("points").toArray().size(), 3);
-        QCOMPARE(revised.widgets, original.widgets);
+        QCOMPARE(revised.widgets, first.widgets);
         QCOMPARE(designer.findChild<DesignScene *>()->findItem("display")->binding().value("key").toString(), "Panel.Temp");
         QCOMPARE(findDataPoint(revised.logic, "Running"), findDataPoint(first.logic, "Running"));
         const auto revisedBinding = findDataPoint(revised.logic, "Panel.Temp").value("binding").toObject();
@@ -1415,6 +1505,62 @@ class TestStudio : public QObject
         QCOMPARE(designer.snapshot().enumTables.value("State").toString(), enumOnly.enums.value("State"));
         designer.undo();
         QCOMPARE(designer.snapshot().toJson(), revised.toJson());
+    }
+
+    void modbusWizardAttachesSelectedAndSavedMaps()
+    {
+        QTemporaryDir dir;
+        const auto source = dir.filePath("original.mbmap.json");
+        const auto copy = dir.filePath("copy.mbmap.json");
+        QVERIFY(QFile::copy(QFINDTESTDATA("data/device.mbmap.json"), source));
+        QVERIFY(QFile::copy(source, copy));
+        Project project;
+        project.filePath = dir.filePath("panel.uidp");
+        project.widgets = {QJsonObject{{"id", "port"}, {"type", "SerialConfigCard"},
+                                       {"properties", QJsonObject{{"defaultParser", "modbus"}}}}};
+        const ProjectEdits edits{[&] { return project; },
+            [&](const ProjectEdits::Mutation &edit, const QString &) { edit(project); }};
+        QWidget host;
+        host.show();
+        const auto path = [&] {
+            return project.widgets.first().toObject().value("properties").toObject().value("modbusMapFile").toString();
+        };
+        const auto run = [&](std::function<void(AppDialog *)> inspect) {
+            inModbusDialog(&host, "modbusPointImportDialog", inspect);
+            return importModbusPoints(edits, {"port", {}}, &host);
+        };
+        const auto imported = run([&](AppDialog *dlg) {
+            chooseMapFile(dlg, source);
+            dlg->findChild<QPushButton *>("browseModbusMap")->click();
+            QVERIFY(path().isEmpty());
+            // A concurrent project edit refreshes the plan while keeping the chosen file.
+            project.logic.insert("points", QJsonArray{QJsonObject{{"name", "Unrelated"}}});
+            dlg->yesButton()->click();
+            QVERIFY(dlg->isVisible());
+            QCOMPARE(dlg->findChild<QLabel *>("modbusImportSourceLabel")->text(), "original.mbmap.json");
+            dlg->yesButton()->click();
+        });
+        QVERIFY(!imported.isEmpty());
+        QCOMPARE(path(), "original.mbmap.json");
+        const auto logic = project.logic;
+        run([&](AppDialog *dlg) {
+            chooseMapFile(dlg, copy);
+            dlg->findChild<QPushButton *>("browseModbusMap")->click();
+            QCOMPARE(dlg->findChild<QTableWidget *>("modbusImportTable")->item(0, 7)->text(), tr("无变化（跳过）"));
+            QVERIFY(dlg->yesButton()->isEnabled());
+            dlg->yesButton()->click();
+        });
+        QCOMPARE(path(), "copy.mbmap.json");
+        run([&](AppDialog *dlg) {
+            QCOMPARE(dlg->findChild<QLabel *>("modbusImportSourceLabel")->text(), "copy.mbmap.json");
+            chooseMapFile(dlg, dir.filePath("saved.mbmap.json"));
+            dlg->findChild<QPushButton *>("saveAsModbusMap")->click();
+            QCOMPARE(path(), "saved.mbmap.json");
+            dlg->cancelButton()->click();
+        });
+        QCOMPARE(project.logic, logic);
+        QCOMPARE(path(), "saved.mbmap.json");
+        QVERIFY(ModbusMap::load(dir.filePath(path())));
     }
 
     void modbusWorkbookColumnMappingAndGroups()

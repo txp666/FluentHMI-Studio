@@ -47,7 +47,7 @@ std::optional<CanInitialState> CanInitialState::build(const CanSignalSet &signal
             return invalid(tr("应为 目标报文=反馈报文，例如 HMI=IO"));
         }
         const auto splitReference = [](const QString &reference) {
-            const int dot = reference.lastIndexOf(QLatin1Char('.'));
+            const auto dot = reference.lastIndexOf(QLatin1Char('.'));
             return dot < 0 ? qMakePair(reference.trimmed(), QString())
                            : qMakePair(reference.left(dot).trimmed(), reference.mid(dot + 1).trimmed());
         };
@@ -122,7 +122,7 @@ std::optional<CanInitialState> CanInitialState::build(const CanSignalSet &signal
                 return invalid(why);
             }
         } else {
-            const int previous = rule.bindings.size();
+            const auto previous = rule.bindings.size();
             for (const CanSignalDef *output : target->signalDefs) {
                 for (const CanSignalDef *input : source->signalDefs) {
                     if (input->name == output->name && !addBinding(*output, *input)) {

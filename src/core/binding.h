@@ -116,6 +116,10 @@ struct BindingByteRange
     qsizetype size;
 };
 
+// Decode a complete Modbus register span in wire order, preserving exact unscaled 64-bit integers.
+QVariant decodeModbusRegisters(QList<quint16> registers, const QString &dataType, const QString &order,
+                               double scale, double offset);
+
 // One binding: a data source in the incoming stream -> one widget property.
 class BindingEntry
 {

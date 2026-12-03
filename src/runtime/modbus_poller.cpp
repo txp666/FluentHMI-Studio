@@ -96,7 +96,7 @@ void ModbusPoller::replan(Channel &channel, const QList<ModbusNeed> &needs)
         need.period = std::max(0, need.period);
         active.append(need);
     }
-    const auto blocks = planBlocks(active, std::max(1, channel.settings.defaultPeriod));
+    const auto blocks = planBlocks(active, std::max(1, channel.settings.defaultPeriod), channel.settings.maxGapRegisters);
     if (blocks == channel.blocks) {
         if (blocks.isEmpty()) describe(channel, tr("没有 Modbus 绑定"));
         return;

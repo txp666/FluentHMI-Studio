@@ -354,7 +354,7 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
         if (!objectRows(props, key, {"inputId", "dataType", "variable"}, id, error))
             return false;
     if (!objectRows(props, QStringLiteral("recordColumns"), {"field", "label"}, id, error) ||
-        !objectRows(props, QStringLiteral("tcpTargets"), {"name", "host"}, id, error) ||
+        !objectRows(props, QStringLiteral("tcpTargets"), {"name", "host", "modbusMapFile"}, id, error) ||
         !objectRows(props, QStringLiteral("canChannels"), {"id", "name", "channel", "bitrate", "dataBitrate",
             "dbcFile", "canTransport", "canLocalAddress", "canIsoTpRole"}, id, error) ||
         !objectRows(props, FrameTemplates::SendSequence, {"sendFrameTemplateId"}, id, error))
@@ -523,6 +523,9 @@ bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
     return !visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
+        // A TCP target list already requires 1.4, including lists with a per-target map override.
+        if (supportsRouteTransport(type, RouteTransport::Modbus) && !props.value("modbusMapFile").toString().trimmed().isEmpty())
+            return false;
         if (type == u"PushButton") {
             const auto bitAction = props.value(QStringLiteral("releaseMbBitAction")).toString();
             if (CommandEncoder::buttonTriggerMode(props) != ButtonTrigger::Click ||

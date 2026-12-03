@@ -113,7 +113,7 @@ const QRegularExpression &signalPattern()
 // CanSignalDef
 // ---------------------------------------------------------------------------
 
-bool CanSignalDef::fits(int dataLength) const
+bool CanSignalDef::fits(qsizetype dataLength) const
 {
     return start >= 0 && start <= J1939::MaxSignalBit && length >= 1 &&
            length <= (valueType == ValueType::Ascii ? MaxAsciiBits : 64) && bytesNeeded() <= dataLength;
@@ -162,7 +162,7 @@ void CanSignalDef::putRawBits(QByteArray &data, quint64 bits) const
 
 QVariant CanSignalDef::decode(const QByteArray &data) const
 {
-    if (!fits(int(data.size()))) {
+    if (!fits(data.size())) {
         return QVariant();
     }
     if (valueType == ValueType::Ascii) {
@@ -202,7 +202,7 @@ QVariant CanSignalDef::decode(const QByteArray &data) const
 
 QString CanSignalDef::valueText(const QByteArray &data) const
 {
-    if (valueDescriptions.isEmpty() || valueType != ValueType::Integer || !fits(int(data.size()))) {
+    if (valueDescriptions.isEmpty() || valueType != ValueType::Integer || !fits(data.size())) {
         return QString();
     }
     return valueDescriptions.value(signedRaw(*this, rawBits(data)));
@@ -768,7 +768,7 @@ std::optional<CanSignalSet::Payload> CanSignalSet::preparePayload(const CanComma
     const bool isoTp = isoTpRules && isoTpRules->managesFrame(resolved->id);
     payload.targetName = resolved->name.isEmpty() ? Can::idText(resolved->id) : resolved->name;
     payload.periodMs = command.cycleMs.value_or(resolved->cycleTime);
-    const auto checkLength = [&](int length) -> QString {
+    const auto checkLength = [&](qsizetype length) -> QString {
         if (isoTp) {
             if (length > IsoTp::MaxPayloadBytes)
                 return QCoreApplication::translate("fhmi", "ISO-TP 报文最大支持 16384 字节");

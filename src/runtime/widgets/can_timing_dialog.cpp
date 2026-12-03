@@ -137,7 +137,7 @@ void CanTimingDialog::calculate()
     m_candidates = valid ? zlg::sjaTimingCandidates(value, m_sample->value() / 100, m_sjw->value(),
                                                     int(std::llround(m_error->value() * 10000)))
                          : QList<zlg::SjaTimingCandidate>{};
-    m_table->setRowCount(m_candidates.size());
+    m_table->setRowCount(int(m_candidates.size()));
     for (int row = 0; row < m_candidates.size(); ++row) {
         const auto &candidate = m_candidates.at(row);
         const auto &timing = candidate.timing;

@@ -201,6 +201,7 @@ void DesignScene::setAssetBaseDir(const QString &dir)
     for (CanvasItem *item : topLevelItems()) {
         item->setAssetBaseDir(dir);
     }
+    refreshSlaveTables();
 }
 
 void DesignScene::setProjectParser(const QString &parser)

@@ -30,6 +30,7 @@ QString normalizeTcpTargets(QList<TcpTarget> &targets)
         if (!url.isValid() || url.host().isEmpty() || target.port < 1 || target.port > 65535)
             return targetAddressProblem(row);
         target.host = url.host();
+        target.modbusMapFile = target.modbusMapFile.trimmed();
         const auto endpoint = target.endpoint();
         if (endpoints.contains(endpoint))
             return QCoreApplication::translate("fhmi", "重复的 TCP 目标地址 %1").arg(endpoint);
@@ -54,10 +55,14 @@ QList<TcpTarget> parseTcpTargets(const QJsonValue &value, QString *error)
     for (const auto &item : value.toArray()) {
         const auto row = item.toObject();
         const auto name = row.value(QStringLiteral("name"));
+        const auto map = row.value(QStringLiteral("modbusMapFile"));
+        if (!map.isUndefined() && !map.isString())
+            return fail(QCoreApplication::translate("fhmi", "第 %1 行的 %2 无效")
+                            .arg(targets.size() + 1).arg(QStringLiteral("modbusMapFile")));
         if (!name.isUndefined() && !name.isString())
             return fail(targetAddressProblem(targets.size()));
         targets.append(TcpTarget{name.toString().trimmed(), row.value(QStringLiteral("host")).toString(),
-                                 row.value(QStringLiteral("port")).toInt()});
+                                 row.value(QStringLiteral("port")).toInt(), map.toString()});
     }
     if (const auto problem = normalizeTcpTargets(targets); !problem.isEmpty())
         return fail(problem);
@@ -69,6 +74,24 @@ QList<TcpTarget> clientTcpTargets(const QJsonObject &properties)
     if (properties.value(QStringLiteral("defaultMode")).toString() == QStringLiteral("服务端")) // i18n: value
         return {};
     return parseTcpTargets(properties.value(QStringLiteral("tcpTargets")));
+}
+
+QString effectiveTcpTargetMap(const QJsonObject &properties, const TcpTarget &target)
+{
+    return target.modbusMapFile.isEmpty() ? properties.value("modbusMapFile").toString().trimmed() : target.modbusMapFile;
+}
+
+QString modbusMapFileForEndpoint(const QJsonObject &properties, const QString &endpoint)
+{
+    if (!endpoint.isEmpty()) {
+        const auto targets = clientTcpTargets(properties);
+        for (const auto &target : targets)
+            if (target.endpoint() == endpoint)
+                return effectiveTcpTargetMap(properties, target);
+        if (!targets.isEmpty())
+            return {};
+    }
+    return properties.value("modbusMapFile").toString().trimmed();
 }
 
 } // namespace fhmi

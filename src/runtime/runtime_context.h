@@ -59,6 +59,7 @@ class RuntimeContext : public QObject
     void addBinding(BindingEntry binding);
     void clear();
     void configureData(const Project &project);
+    const QString &projectBaseDir() const { return m_projectBaseDir; }
     ProjectData *projectData() const { return m_data; }
     const QJsonObject &frameTemplates() const { return m_frameTemplates; }
     std::function<void(const QJsonObject &, const QString &)> receivePointAction();
@@ -175,6 +176,7 @@ class RuntimeContext : public QObject
     ReplyWaits m_replyWaits;
     QHash<QString, QPointer<HmiWidget>> m_widgets;
     QString m_projectPreferencesGroup;
+    QString m_projectBaseDir;
     QJsonArray m_connectionCards;
     QJsonObject m_projectLogic;
     QString m_projectParser = QStringLiteral("line");

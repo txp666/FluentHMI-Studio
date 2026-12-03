@@ -1,4 +1,5 @@
 #include "runtime/widgets/link_cards.h"
+#include "core/modbus_map.h"
 
 #include "comm/modbus_slave.h"
 #include "comm/mqtt_link.h"
@@ -149,19 +150,21 @@ void LinkCardBase::onDetached()
     m_errorNotice.clear();
 }
 
-ModbusPoller::Settings LinkCardBase::pollingSettings() const
+ModbusPoller::Settings LinkCardBase::pollingSettings(const QString &mapFile) const
 {
     ModbusPoller::Settings settings;
     settings.defaultPeriod = std::clamp(integer("modbusPeriod"), 10, 60000);
     settings.timeoutMs = std::clamp(integer("modbusTimeout"), 10, 60000);
     settings.fallbackSlave = std::clamp(integer("modbusSlave"), 1, 247);
+    if (const auto map = ModbusMap::loadAttachment(context()->projectBaseDir(), mapFile))
+        settings.maxGapRegisters = map->device.maxGapRegisters;
     return settings;
 }
 
 void LinkCardBase::updatePolling()
 {
     if (isLive()) {
-        context()->modbusPoller()->setLinkCard(this, currentLink(), pollingSettings());
+        context()->modbusPoller()->setLinkCard(this, currentLink(), pollingSettings(text("modbusMapFile")));
         showStatus();
     }
 }
@@ -552,9 +555,9 @@ void TcpConfigCardWidget::apply()
     resetParserSelection();
     updatePolling();
     if (isGroup() && isLive()) {
-        for (const auto &session : std::as_const(m_sessions)) {
-            if (session.link)
-                context()->modbusPoller()->setLinkCard(session.link, session.link, pollingSettings());
+        for (qsizetype row = 0; row < m_sessions.size(); ++row) {
+            if (auto *link = m_sessions.at(row).link)
+                context()->modbusPoller()->setLinkCard(link, link, pollingSettings(effectiveTcpTargetMap(properties(), m_targets.at(row))));
         }
     }
     clearFields();
@@ -630,6 +633,7 @@ QString TcpConfigCardWidget::setTargetAddresses(const QMap<int, TcpTarget> &edit
             return tr("请先断开要修改的连接。");
         targets[row].host = edit->host;
         targets[row].port = edit->port;
+        targets[row].modbusMapFile = edit->modbusMapFile;
     }
     if (const auto problem = normalizeTcpTargets(targets); !problem.isEmpty())
         return problem;
@@ -758,7 +762,7 @@ void TcpConfigCardWidget::connectEndpoint(int row)
     m_sessions[row] = Session{link, {}};
     context()->hub()->addLink(link, property("fhmiWidgetId").toString());
     if (isGroup())
-        context()->modbusPoller()->setLinkCard(link, link, pollingSettings());
+        context()->modbusPoller()->setLinkCard(link, link, pollingSettings(effectiveTcpTargetMap(properties(), target)));
     else
         updatePolling();
     const auto finishClient = [this, row, client = QPointer(qobject_cast<TcpClientLink *>(link))] {

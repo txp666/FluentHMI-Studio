@@ -580,34 +580,42 @@ QVariant BindingEntry::extractModbus(const Message &data) const
             return {};
         registers.append(*word);
     }
-    const auto bits = CommandEncoder::modbusRegisterBits(std::move(registers), mbRegOrder);
+    return decodeModbusRegisters(std::move(registers), mbDataType, mbRegOrder, mbScale, mbOffset);
+}
+
+QVariant decodeModbusRegisters(QList<quint16> registers, const QString &dataType, const QString &order,
+                               double scale, double offset)
+{
+    if (registers.isEmpty() || registers.size() != CommandEncoder::registerCount(dataType))
+        return {};
+    const auto bits = CommandEncoder::modbusRegisterBits(std::move(registers), order);
     if (!bits)
         return {};
     const quint64 word = *bits;
-    const auto physical = [this](auto raw) -> QVariant {
-        if (mbScale == 1.0 && mbOffset == 0.0)
+    const auto physical = [scale, offset](auto raw) -> QVariant {
+        if (scale == 1.0 && offset == 0.0)
             return QVariant(raw);
-        return double(static_cast<long double>(raw) * mbScale + mbOffset);
+        return double(static_cast<long double>(raw) * scale + offset);
     };
-    if (mbDataType == QLatin1String("uint16")) {
+    if (dataType == QLatin1String("uint16")) {
         return physical(qlonglong(word));
     }
-    if (mbDataType == QLatin1String("int16")) {
+    if (dataType == QLatin1String("int16")) {
         return physical(qlonglong(qint16(word)));
     }
-    if (mbDataType == QLatin1String("uint32")) {
+    if (dataType == QLatin1String("uint32")) {
         return physical(qlonglong(word));
     }
-    if (mbDataType == QLatin1String("int32")) {
+    if (dataType == QLatin1String("int32")) {
         return physical(qlonglong(qint32(word)));
     }
-    if (mbDataType == QLatin1String("float32")) {
+    if (dataType == QLatin1String("float32")) {
         return physical(double(floatFromBits(quint32(word))));
     }
-    if (mbDataType == QLatin1String("int64")) {
+    if (dataType == QLatin1String("int64")) {
         return physical(qlonglong(qint64(word)));
     }
-    if (mbDataType == QLatin1String("uint64")) {
+    if (dataType == QLatin1String("uint64")) {
         return word <= quint64(std::numeric_limits<qint64>::max()) ? physical(qlonglong(word))
                                                                  : physical(qulonglong(word));
     }

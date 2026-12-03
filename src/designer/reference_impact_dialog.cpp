@@ -48,8 +48,8 @@ static void addReferences(AppDialog &dialog, const QString &message, const QList
     table->horizontalHeader()->resizeSection(0, 120);
     table->horizontalHeader()->resizeSection(1, 240);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setRowCount(rows.size());
-    for (qsizetype row = 0; row < rows.size(); ++row) {
+    table->setRowCount(int(rows.size()));
+    for (int row = 0; row < table->rowCount(); ++row) {
         const auto &reference = rows.at(row);
         table->setItem(row, 0, new QTableWidgetItem(reference.category));
         table->setItem(row, 1, new QTableWidgetItem(reference.name));

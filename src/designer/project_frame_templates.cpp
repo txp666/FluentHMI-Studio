@@ -929,7 +929,7 @@ FrameTemplateLibrary::FrameTemplateLibrary(ProjectEdits edits, QWidget *parent, 
         const auto library = edits.read().frameTemplates;
         const QSignalBlocker blocker(table);
         const auto ids = sortedIds(library);
-        table->setRowCount(ids.size());
+        table->setRowCount(int(ids.size()));
         for (int row = 0; row < ids.size(); ++row) {
             const auto &id = ids.at(row);
             const auto entry = *FrameTemplates::find(library, id);
@@ -942,7 +942,7 @@ FrameTemplateLibrary::FrameTemplateLibrary(ProjectEdits edits, QWidget *parent, 
             name->setData(Qt::UserRole, id);
             table->item(row, 1)->setText(formatLabel(entry.format.type));
         }
-        table->setCurrentCell(ids.indexOf(current), 0);
+        table->setCurrentCell(int(ids.indexOf(current)), 0);
         sync();
     };
     const auto editTemplate = [edits, page, fill, seed](QString id) {

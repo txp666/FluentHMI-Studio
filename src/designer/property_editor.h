@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/project.h"
+#include "core/modbus_map.h"
 #include "core/widget_meta.h"
 #include "designer/project_edits.h"
 
@@ -90,6 +91,8 @@ class PropertyEditor : public FluentQt::ScrollArea
     void addS7Rows(QFormLayout *form, const PropDef &def);
     void addPageRows(QFormLayout *form);
     void buildBindingForm(QFormLayout *form);
+    void updateModbusMapPicker(const QJsonArray &widgets, const DataRoute &route, bool active);
+    void selectModbusMapPoint(int index);
     void addCanBindingRow(QFormLayout *form, bool curve);
     void updateCanBindingRow(const QJsonObject &binding, bool curve);
     void showSendPreview();
@@ -138,6 +141,8 @@ class PropertyEditor : public FluentQt::ScrollArea
     DesignScene *m_scene = nullptr;
     Project *m_project = nullptr;
     ProjectEdits m_routeEdits;
+    std::optional<ModbusMap> m_signalMap;
+    QString m_signalMapPath;
     QString m_bitProfileName = QStringLiteral("default");
     QWidget *m_content = nullptr;
     QVBoxLayout *m_layout = nullptr;

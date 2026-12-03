@@ -193,7 +193,7 @@ class FrameSequenceEditor : public QWidget
             if (index <= 0)
                 return;
             append(selectedValue(add), {});
-            refreshOrder(m_entries.size() - 1);
+            refreshOrder(int(m_entries.size()) - 1);
             const QSignalBlocker blocker(add);
             add->setCurrentIndex(0);
         });
@@ -1071,7 +1071,7 @@ class FrameTemplateEditor : public AppDialog
             columns = {fhmi::tr("字段来源"), fhmi::tr("字节 / 类型")};
         else
             columns = {fhmi::tr("信号"), fhmi::tr("值来源"), fhmi::tr("固定值 / 示例")};
-        m_table->setColumnCount(columns.size());
+        m_table->setColumnCount(int(columns.size()));
         m_table->setHorizontalHeaderLabels(columns);
         m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         m_editors->addWidget(m_table);

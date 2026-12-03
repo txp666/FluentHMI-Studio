@@ -40,18 +40,7 @@ QJsonObject mergedPoint(QJsonObject point, const QString &name, const ModbusMapP
     binding.insert("parseMode", ParseMode::Modbus);
     binding.insert("sourceCardId", route.connectionId);
     binding.insert("sourceEndpoint", route.endpoint.isEmpty() ? absent : QJsonValue(route.endpoint));
-    binding.insert("mbMapKey", p.key);
-    binding.insert("mbArea", bindingArea(p.area));
-    binding.insert("mbRegIndex", p.address);
-    binding.insert("mbBit", p.bit);
-    binding.insert("mbDataType", p.dataType == u"bool" ? QStringLiteral("uint16") : p.dataType);
-    binding.insert("mbRegOrder", modbusMapRegOrder(p.regOrder.isEmpty() ? device.defaultRegOrder : p.regOrder));
-    binding.insert("mbSlaveFilter", device.defaultSlave);
-    binding.insert("mbPeriod", p.pollMs ? p.pollMs : device.defaultPollMs);
-    binding.insert("mbAccess", modbusAccessCode(p.access));
-    binding.insert("mbWriteFunc", p.writeFunction ? QJsonValue(p.writeFunction) : absent);
-    binding.insert("mbScale", p.scale == 1 ? absent : QJsonValue(p.scale));
-    binding.insert("mbOffset", p.offset == 0 ? absent : QJsonValue(p.offset));
+    p.applyToBinding(binding, device);
     point.insert("binding", binding);
     point.insert("name", name);
     point.insert("group", p.group.isEmpty() ? absent : QJsonValue(p.group));
@@ -75,6 +64,23 @@ struct Index
     }
 };
 } // namespace
+
+void ModbusMapPoint::applyToBinding(QJsonObject &binding, const ModbusMapDevice &device) const
+{
+    const QJsonValue absent(QJsonValue::Undefined);
+    binding.insert("mbMapKey", key);
+    binding.insert("mbArea", bindingArea(area));
+    binding.insert("mbRegIndex", address);
+    binding.insert("mbBit", bit);
+    binding.insert("mbDataType", dataType == u"bool" ? QStringLiteral("uint16") : dataType);
+    binding.insert("mbRegOrder", effectiveRegOrder(device));
+    binding.insert("mbSlaveFilter", device.defaultSlave);
+    binding.insert("mbPeriod", pollMs ? pollMs : device.defaultPollMs);
+    binding.insert("mbAccess", modbusAccessCode(access));
+    binding.insert("mbWriteFunc", writeFunction ? QJsonValue(writeFunction) : absent);
+    binding.insert("mbScale", scale == 1 ? absent : QJsonValue(scale));
+    binding.insert("mbOffset", offset == 0 ? absent : QJsonValue(offset));
+}
 
 int modbusRouteDefaultSlave(const Project &project, const DataRoute &route)
 {
