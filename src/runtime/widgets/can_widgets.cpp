@@ -1433,10 +1433,7 @@ class CanMonitorModel : public QAbstractTableModel
         }
         const Row &row = m_rows.at(index.row());
         if (role == Qt::TextAlignmentRole) {
-            return index.column() == Sequence || index.column() == Length || index.column() == Period ||
-                           index.column() == Count
-                       ? QVariant(Qt::AlignRight | Qt::AlignVCenter)
-                       : QVariant(Qt::AlignLeft | Qt::AlignVCenter);
+            return QVariant(Qt::AlignLeft | Qt::AlignVCenter);
         }
         if (role == LinesRole) {
             return row.lines();

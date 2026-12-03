@@ -482,6 +482,13 @@ void installWrappingTableDelegate(QTableView *table)
     table->setWordWrap(true);
     table->setTextElideMode(Qt::ElideNone);
     table->setItemDelegate(new WrappingTableDelegate(table));
+    if (auto *header = table->horizontalHeader()) {
+        header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        // Match the left inset used by itemTextRect() for plain cells.
+        const QString qss =
+            QStringLiteral("QHeaderView::section:horizontal { padding-left: 12px; padding-right: 8px; }");
+        FluentQt::FluentStyleSheet::setCustomStyleSheet(header, qss, qss);
+    }
     table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     for (auto *delegate : table->findChildren<FluentQt::SmoothScrollDelegate *>(Qt::FindDirectChildrenOnly))
         delegate->setSmoothMode(FluentQt::SmoothMode::NoSmooth);
@@ -517,7 +524,6 @@ void configureTablePanel(FluentQt::TableWidget *table, int rowHeight)
     table->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     table->verticalHeader()->hide();
     enableTableWordWrap(table, rowHeight);
-    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 }
 
 void setEditorTableCell(FluentQt::TableWidget *table, int row, int column, QWidget *editor, Qt::Alignment alignment)

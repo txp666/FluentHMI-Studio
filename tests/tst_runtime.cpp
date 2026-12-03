@@ -121,6 +121,7 @@
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSpinBox>
+#include <QtWidgets/QStyleOptionHeader>
 #include <QtWidgets/QTabBar>
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QTableView>
@@ -10443,11 +10444,22 @@ class TestRuntime : public QObject
         const CanFrame bsd{2568746740U & 0x1FFFFFFFU, true, false, false, false, false,
                            QByteArray::fromHex("32400168014B50"), 1700000001000LL};
         emit ctx.hub()->canFrames(&link, {bsd}, false, link.dataSource());
-        QTRY_COMPARE(view->model()->rowCount(), 1);
+        const auto *model = view->model();
+        QTRY_COMPARE(model->rowCount(), 1);
+        const auto alignment = Qt::AlignLeft | Qt::AlignVCenter;
+        auto *header = view->horizontalHeader();
+        QCOMPARE(header->defaultAlignment(), alignment);
+        for (int column = 0; column < model->columnCount(); ++column)
+            QCOMPARE(model->index(0, column).data(Qt::TextAlignmentRole).toInt(), int(alignment));
+        QStyleOptionHeader section;
+        section.initFrom(header);
+        section.state |= QStyle::State_Horizontal;
+        section.rect.setWidth(header->sectionSize(0));
+        QCOMPARE(header->style()->subElementRect(QStyle::SE_HeaderLabel, &section, header).left(), 12);
         const int baseHeight = view->verticalHeader()->defaultSectionSize();
         QVERIFY(view->columnWidth(10) < view->columnWidth(9)); // Channel leaves more space for Signals.
         // Narrowing Signals forces the 7-byte BSD row's signal text onto multiple lines and grows row 0's height.
-        view->horizontalHeader()->resizeSection(11, 180);
+        header->resizeSection(11, 180);
         QTRY_VERIFY(view->rowHeight(0) > baseHeight);
 
         QWidget host;
@@ -10489,6 +10501,7 @@ class TestRuntime : public QObject
         emit surface.context()->hub()->messageReceived(kvMsg, {});
         auto *kvTable = surface.context()->registeredWidget(QStringLiteral("kv"))->findChild<QTableWidget *>();
         QVERIFY(kvTable && kvTable->rowCount() == 1);
+        QCOMPARE(kvTable->horizontalHeader()->defaultAlignment(), alignment);
         QTRY_VERIFY(kvTable->rowHeight(0) > kvTable->verticalHeader()->defaultSectionSize());
         surface.clear();
         mon->detach();
