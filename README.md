@@ -1,66 +1,127 @@
+<p align="center"><img src="resources/logo.png" width="108" alt="FluentHMI Studio logo"></p>
+<h1 align="center">FluentHMI Studio</h1>
+<p align="center">A native C++/Qt workbench for designing HMI screens, testing device protocols, and shipping standalone desktop applications.</p>
 <p align="center">
-  <img src="resources/logo.png" width="110" alt="FluentHMI Studio">
-  <h1 align="center">FluentHMI Studio</h1>
-  <p align="center">A native Qt visual HMI designer for hardware engineers</p>
-  <p align="center"><a href="README_zh.md">简体中文</a> · <a href="docs/guide.en.md">User guide</a> · <a href="https://hmi.modusignal.cn/">Website</a> · <a href="https://github.com/txp666/FluentHMI-Studio/releases">Downloads</a></p>
+  <a href="https://github.com/txp666/FluentHMI-Studio/releases/latest"><img src="https://img.shields.io/github/v/release/txp666/FluentHMI-Studio?label=release" alt="GitHub release"></a>
+  <a href="https://github.com/txp666/FluentHMI-Studio/actions/workflows/ci.yml"><img src="https://github.com/txp666/FluentHMI-Studio/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
+  <a href="docs/build.en.md#install"><img src="https://img.shields.io/static/v1?label=platforms&amp;message=Windows%20x64%20%7C%20macOS%20universal%20%7C%20Linux%20x64%2Farm64&amp;color=496577" alt="Windows x64 | macOS universal | Linux x64/arm64"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
+</p>
+<p align="center">
+  <a href="README_zh.md">简体中文</a> ·
+  <a href="docs/guide.en.md">User guide</a> ·
+  <a href="examples/tutorials/README.md">Examples &amp; Tutorials</a> ·
+  <a href="docs/release-notes/v0.10.4.md#english">v0.10.4 Release notes</a> ·
+  <a href="https://hmi.modusignal.cn/">Website</a> ·
+  <a href="https://github.com/txp666/FluentHMI-Studio/releases">Downloads</a>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/designer-en-dark.jpg">
+    <img src="docs/images/designer-en-light.jpg" alt="Design view of a battery and cooling test bench. The charge gauge is selected and its data binding is open in Properties.">
+  </picture>
 </p>
 
-Drag a display onto the canvas, bind it to a device reading, and add a button to send a command. Studio supports serial, TCP, UDP, MQTT, CAN / CAN FD, Modbus, and classic S7. Run the project in Preview, then export a standalone desktop app with the same controls and connections.
+## How It Works
 
-## Get started
+### Visual Canvas & Multi-Protocol Access
 
-[v0.10.4 release notes](docs/release-notes/v0.10.4.md#english)
+Place a connection card on the canvas, then bind a display to a reading and choose a command target for each control. On the bench above, CAN0 carries pack voltage, current, and state of charge. CAN1 carries cell voltages. A Modbus RTU slave supplies coolant temperatures and accepts pump commands. Each control keeps its own route. [Canvas walkthrough](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Connections and routing](docs/guide.en.md#connections-and-routing)
 
-Install Studio for Windows x64, macOS universal, or Linux x64/arm64. The package includes the examples. [Installation](docs/build.en.md#install)
+### Scalable Project Data & Logic Workspace
 
-1. Open [Lesson 17](examples/tutorials/17-数据收发与帧模板.uidp). Choose **Preview → Run preview**, then connect the simulated device on the right and the HMI on the left.
-2. Use the speed input on the left and click **发送转速** (Send speed). Confirm. The simulated device should read `1500 rpm`.
-3. Click **回送设备反馈** (Return device feedback) and confirm. The HMI should show `1500 rpm` and plot it. These two button labels are part of the Chinese example project. [Step-by-step guide](docs/guide.en.md#first-run)
+Open **Project data** to browse points by business group or connection, search the point table, and edit the selected point. The bench computes cell voltage spread from the highest and lowest cell readings. Enter `3674` and `3633` mV in the expression trial to get `41` mV, then follow the references to the display and alarm that use the result. The workspace can open on a second screen and shares Save, Undo, and Redo with the canvas. [Project data and alarms](docs/guide.en.md#project-data-and-alarms)
 
-![Lesson 17 after sending a target speed and reading it back. Both TCP cards are connected and both displays read 1500 rpm.](docs/images/v0.10.1/17-preview-en.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-en-dark.jpg">
+  <img src="docs/images/workspace-en-light.jpg" alt="Four groups and ten project points. Cell spread is selected, with two trial inputs, the 41 mV result, and its upstream and downstream references.">
+</picture>
 
-## Learn and configure
+### Live Preview, Packet Diagnostics & Standalone Export
 
-Open **Help** in Studio's sidebar or press **F1**. [Help window](docs/images/v0.10.1/help-en.png)
+Run the project in **Preview**. Watch inlet and outlet temperatures on the same chart, check sample quality in **Project data monitor**, and inspect the running CAN heartbeat under **Periodic tasks**. To trace a missing reading, enable **Wire bytes** on a receive card and inspect the selected frame. The CAN monitor can record both raw frames and reassembled messages to CSV. [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot)
 
-| I want to | Start here |
+**Export app** packages the same runtime with the project, referenced assets, and appearance settings for the target platform. [Exported apps](docs/build.en.md#exported-apps)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-en-dark.jpg">
+  <img src="docs/images/preview-en-light.jpg" alt="Running bench with two virtual CAN channels, Modbus coolant readings, two temperature traces, pump feedback, and alarm records.">
+</picture>
+
+## Protocols and Capabilities
+
+| Area | What you can configure | Reference |
+| --- | --- | --- |
+| Serial and network | Serial ports, multi-device TCP clients with IPv4 or IPv6 endpoints, TCP servers, UDP peers, and MQTT publish/subscribe topics. | [Connections](docs/guide.en.md#connections-and-routing) · [Multi-device TCP](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) |
+| CAN and diagnostics | Classic CAN and CAN FD with PCAN, ZLG, or SocketCAN on supported platforms. Route up to eight channels (`CAN0`–`CAN7`) or join shared in-process Virtual CAN buses (`vcan0`–`vcan3`). Decode DBC signals, edit bit maps, inspect SAE J1939 and GB/T 27930 multi-frame traffic, and run UDS diagnostics over ISO-TP. | [Channels](docs/uidp/can.md#can-multichannel) · [Bit-map lab](docs/tutorials/can-bit-map.en.md#inspect-the-signal-layout) · [Multi-frame transport](docs/uidp/can.md#can-multiframe) |
+| Modbus and Siemens PLCs | Modbus RTU/TCP master polling and a slave simulator with coils and register tables. Map 16-, 32-, and 64-bit values with four byte/word orders. Read and write classic Siemens S7comm addresses. | [Register lab](docs/tutorials/17-frame-io.en.md#176-mixed-modbus-registers) · [S7 connections](docs/s7.md) |
+| Frames and commands | Share HEX, ASCII, and JSON frame templates between reception and transmission. Configure momentary jog or latching controls, verify a reply against success/failure conditions, or schedule periodic sends. | [Frame templates](docs/guide.en.md#shared-frame-templates) · [Commands and reply handling](docs/guide.en.md#commands-confirmation-and-periodic-tasks) |
+| Project data and logic | Three-pane workspace with a floating window for dual-screen editing. Browse groups or topology, migrate routes in batches, import DBC signals in bulk, and set alarms. Seven rule triggers cover startup, shutdown, page entry and exit, rising and falling conditions, and periodic execution. | [Workspace and batch operations](docs/guide.en.md#project-data-and-alarms) · [Rule triggers](docs/uidp/alarms.md#触发时机与执行动作) |
+| Widgets and appearance | 35+ Fluent and industrial widgets, multi-page containers, shared enum labels and indicator colors, range colors for numeric readings, and light/dark themes. | [Pages and appearance](docs/guide.en.md#pages-and-widget-appearance) · [Widget reference](docs/uidp-widgets.md) |
+
+## Quick Start
+
+Install the Windows x64 ZIP, macOS universal app, or Linux x64/arm64 DEB. The package includes the example projects under `examples/tutorials`. Open one in Studio, then choose **Preview → Run preview**. These three labs run without hardware. [Installation and example locations](docs/build.en.md#install)
+
+| Lab | Try it | Expected result |
+| --- | --- | --- |
+| [17 · TCP loopback and frame templates](examples/tutorials/17-数据收发与帧模板.uidp) | Connect the simulated device on the right, then the HMI on the left. Send `1500` with **发送转速** and return it with **回送设备反馈**. Confirm each send. | Both displays read `1500 rpm`, and the chart gains a sample. [Walkthrough](docs/tutorials/17-frame-io.en.md#17-share-one-frame-template) |
+| [18 · Virtual CAN and UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) | Connect Virtual CAN on the first tab and send the BMV cell-voltage message. On the diagnostic tab, connect, request the VIN, then send the simulated pending and positive replies. | Four transport packets reconstruct the cell voltages. The `0x78` reply extends the UDS wait, and the final reply supplies the VIN. |
+| [19 · Jog, latch, and automation](examples/tutorials/19-点动自锁与联动规则.uidp) | Hold and release the conveyor jog button. With automatic exhaust enabled, raise the simulated temperature to 62 °C. | The motor stops on release. The temperature crossing trips the exhaust rule once. |
+
+Validate a saved project and export it from the command line. Copy the complete export to a machine with the matching OS and architecture. [CLI and deployment](docs/build.en.md#exported-apps)
+
+```sh
+FluentHMIRuntime project.uidp --check
+FluentHMIStudio --export out project.uidp
+```
+
+## Widget Gallery
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/widgets-en-dark.jpg">
+  <img src="docs/images/widgets-en-light.jpg" alt="Fluent inputs, indicators, page containers, charts, connection cards, and alarms in the editable widget gallery.">
+</picture>
+
+The animated project drives pumps, tanks, a conveyor, a battery, and digital timing traces from a sample stream. Open either gallery to inspect the bindings. [English widget project](docs/images/widgets-en.uidp) · [Chinese widget project](docs/images/widgets.uidp) · [Dynamic industrial project](examples/industrial/动态控件全景.uidp)
+
+![Industrial widgets responding to a recorded sample stream](docs/images/widgets-dynamic-en.gif)
+
+## Learn by Task
+
+Press **F1** or choose **Help** in Studio’s sidebar to open the bundled guide.
+
+| Task | Guide or lab |
 | --- | --- |
-| Design my first screen and connect a device | [Start a blank project](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Choose a connection](docs/guide.en.md#connections-and-routing) |
-| Connect several TCP devices or multiple CAN channels | [Set up a multi-device TCP card](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) · [Multi-channel CAN](docs/uidp/can.md#can-multichannel) |
-| Display a reading, wait for a reply, or share state codes | [Bind a reading](docs/guide.en.md#bind-a-device-reading) · [Send from controls](docs/guide.en.md#commands-confirmation-and-periodic-tasks) · [Colors and indicators](docs/guide.en.md#pages-and-widget-appearance) |
-| Organize data points, set alarms, automate rules, or find a missing reading | [Project data and alarms](docs/guide.en.md#project-data-and-alarms) · [Automation rules](docs/guide.en.md#automation-rules) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
-| Practice on a simulator or use a real adapter | [All examples](examples/tutorials/README.md) · [Frames and Modbus labs](docs/tutorials/17-frame-io.en.md) · [S7 tutorial](docs/tutorials/13-s7-plc.en.md) · [CAN signals](docs/tutorials/can-bit-map.en.md) · [Lesson 18 multi-frame & UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [Lesson 19 jog & rules](examples/tutorials/19-点动自锁与联动规则.uidp) · [Adapter drivers](docs/build.en.md#can-adapters) |
-| Export for another computer or update Studio | [Deployment guide](docs/build.en.md) · [Release notes](https://github.com/txp666/FluentHMI-Studio/releases) |
-| Edit the project JSON or build Studio | [UIDP format](docs/uidp-format.md) · [Widget properties](docs/uidp-widgets.md) · [Architecture](docs/architecture.md) |
+| Build a screen and bind the first device reading | [Blank-project walkthrough](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Bind a reading](docs/guide.en.md#bind-a-device-reading) |
+| Decode a packet or find a missing field | [Mixed receive templates](docs/tutorials/17-frame-io.en.md#1710-mixed-receive-templates) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
+| Bring up a CAN adapter or a Siemens PLC | [Adapter drivers](docs/build.en.md#can-adapters) · [CAN FD bit-map lab](docs/tutorials/can-bit-map.en.md#inspect-a-12-byte-can-fd-sample) · [S7 simulator lab](docs/tutorials/13-s7-plc.en.md) |
+| Trace a formula, an alarm, or an interlock | [Project data and alarms](docs/guide.en.md#project-data-and-alarms) · [Automation rules](docs/guide.en.md#automation-rules) |
+| Deploy an operator station or build Studio | [Deployment](docs/build.en.md#exported-apps) · [Build from source](docs/build.en.md#build-from-source) · [Architecture](docs/architecture.md) |
 
-## Widget gallery
+## Build a UIDP Project with AI
 
-Inputs, readouts, charting, communication cards, and page containers support light and dark themes. The gallery illustrates their shared style, and the dynamic project shows pump, tank, conveyor, battery, and timing feedback. [Widget gallery project](docs/images/widgets-en.uidp) · [Dynamic widget project](examples/industrial/动态控件全景.uidp)
+In **Settings → AI Assistant**, test an OpenAI-compatible endpoint or a local Ollama model. In **Design → AI Assistant**, select a widget and provide the device protocol, a sample frame, and the expected reading. Review the proposed diff, choose **Apply to project**, and test it in Preview. **Undo** reverses the applied change. [Assistant guide](docs/guide.en.md#edit-a-project-with-the-ai-assistant)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/widgets-en-dark.jpg"><img src="docs/images/widgets-en-light.jpg" alt="Gallery of Fluent input, feedback, chart, alarm, and connection widgets"></picture>
-
-![Industrial widgets moving in response to a recorded sample stream](docs/images/widgets-dynamic-en.gif)
-
-## Build a UIDP project with an assistant
-
-In **Settings → AI Assistant**, select and test your model. Then open the assistant in **Design**, give it a sample device message, review its proposed changes, and click **Apply to project**. [Built-in assistant guide](docs/guide.en.md#edit-a-project-with-the-ai-assistant)
-
-For an external assistant, provide the device protocol, a sample message, and the UIDP reference. A `.uidp` is an editable UTF-8 JSON file.
+A `.uidp` project is editable UTF-8 JSON. Give an external LLM the raw format reference below together with the sample frame. Run `FluentHMIRuntime project.uidp --check` on its output, then verify the decoded value and command target in Preview. [Format and working example](docs/uidp-format.md)
 
 ```text
 https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.md
 ```
 
-Check a generated file with `FluentHMIRuntime monitor.uidp --check`, then open it in Studio and verify the route and expected traffic before exporting. [UIDP template](docs/uidp-format.md) · [Using the runtime from the command line](docs/build.en.md#exported-apps)
-
 <a id="compared-with-the-python-version"></a>
 
-## Related tools and project compatibility
+## Related Tools and Project Compatibility
 
-FluentHMI Studio uses FluentQtWidgets and exports a native runtime. PyQt UI Designer exports editable Python source or builds with Nuitka. Projects using features common to both tools can be exchanged. For Studio-specific features, distribute the app with the runtime produced by Studio's export. [FluentQtWidgets](https://github.com/txp666/FluentQtWidgets) · [PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer)
+Studio v0.10.4 reads UIDP 1.0 through 1.4. Point groups alone use UIDP 1.3. Multi-channel CAN and automation rules use UIDP 1.4. Re-export older standalone apps with v0.10.4 to use group filtering in the runtime monitor. [Format compatibility](docs/release-notes/v0.10.4.md#english)
 
-[modusignal's Custom Device](https://modusignal.cn/#custom) runs supported projects in a browser. It uses Web Serial for serial devices and WebSocket endpoints for network connections. [FluentPLC Simulator](https://github.com/txp666/FluentPLC-Simulator) provides a separate classic S7 server for local testing.
+| Tool | Relationship to Studio |
+| --- | --- |
+| FluentQtWidgets | The native C++/Qt widget library used by the designer and exported runtime. [FluentQtWidgets](https://github.com/txp666/FluentQtWidgets) |
+| PyQt UI Designer | Exchanges UIDP projects that use the features both designers support. The Python designer exports editable Python or packages it with Nuitka. For Studio-specific features, ship the runtime from Studio’s export. [PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer) |
+| modusignal Custom Device | Runs supported projects in a browser using Web Serial for serial devices and WebSocket endpoints for network connections. [Custom Device](https://modusignal.cn/#custom) |
+| FluentPLC Simulator | Provides a classic S7 server for local PLC read/write tests. [FluentPLC Simulator](https://github.com/txp666/FluentPLC-Simulator) |
 
 ## License
 
-[GPL-3.0](LICENSE). See [Snap7 notices](third_party/SNAP7-NOTICE.md) for the bundled S7 library.
+FluentHMI Studio is licensed under GPL-3.0. Studio and exported runtimes dynamically link Snap7 1.4.3 under LGPL-3.0-or-later. [Studio license](LICENSE) · [Snap7 notices, source, and patches](third_party/SNAP7-NOTICE.md)
