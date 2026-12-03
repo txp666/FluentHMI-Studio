@@ -2283,6 +2283,7 @@ class TestRuntime : public QObject
 
     void slowModbusChannelDoesNotDelayAnotherChannel()
     {
+        qint64 now = 0;
         RuntimeContext context;
         FakeLink slow, fast;
         QVERIFY(slow.setParser("modbus_tcp",{})); QVERIFY(fast.setParser("modbus_tcp",{}));
@@ -2291,7 +2292,8 @@ class TestRuntime : public QObject
         poller->setLinkCard(&slow,&slow,{500,5000,1}); poller->setLinkCard(&fast,&fast,{50,100,2});
         ModbusNeed need; need.table="hr"; need.address=100;
         context.setCurveNeeds(this,{need});
-        qint64 now=0; context.setClock([&] { return now; }); context.setActive(true);
+        context.setClock([&] { return now; });
+        context.setActive(true);
         QCOMPARE(slow.sent.size(),1); QCOMPARE(fast.sent.size(),1);
         QCOMPARE(quint8(slow.sent.first().at(6)),quint8(1));
         QCOMPARE(quint8(fast.sent.first().at(6)),quint8(2));
@@ -2303,6 +2305,7 @@ class TestRuntime : public QObject
 
     void modbusFailureInvalidatesOnlyItsOwnProjectPoints()
     {
+        qint64 now = 0;
         const auto point = [](const char *name, const char *source, int address) {
             return QJsonObject{{"name", name}, {"binding", QJsonObject{{"parseMode", "Modbus"},
                 {"sourceCardId", source}, {"mbRegIndex", address}}}};
@@ -2317,7 +2320,6 @@ class TestRuntime : public QObject
         QVERIFY(b.setParser("modbus_tcp", {}));
         context.hub()->addLink(&a, "A");
         context.hub()->addLink(&b, "B");
-        qint64 now = 0;
         context.setClock([&] { return now; });
         context.setActive(true);
         QCOMPARE(a.sent.size(), 1);
@@ -6492,6 +6494,7 @@ class TestRuntime : public QObject
     // 1000 ms); a link that goes down leaves the poller waiting, and it starts again on connecting.
     void plcTutorialPollsOnConnecting()
     {
+        qint64 now = 0;
         Project project;
         QString error;
         QVERIFY2(Project::load(QStringLiteral(FHMI_EXAMPLES_DIR "/tutorials/10-PLC恒压供水.uidp"), &project, &error),
@@ -6502,7 +6505,6 @@ class TestRuntime : public QObject
         RuntimeSurface surface;
         surface.build(project);
         surface.show();
-        qint64 now = 0;
         surface.context()->setClock([&now]() { return now; });
         ModbusPoller *poller = surface.context()->modbusPoller();
         surface.context()->hub()->addLink(&link, QStringLiteral("plc_link"));
@@ -6600,6 +6602,7 @@ class TestRuntime : public QObject
     // later, and that block waited for the next tick, a whole period late.
     void pollerReadsABlockDueBetweenTicksWhenDue()
     {
+        qint64 now = 0;
         Project project;
         QString error;
         QVERIFY2(Project::load(QStringLiteral(FHMI_EXAMPLES_DIR "/tutorials/10-PLC恒压供水.uidp"), &project, &error),
@@ -6609,7 +6612,6 @@ class TestRuntime : public QObject
         RuntimeSurface surface;
         surface.build(project);
         surface.show();
-        qint64 now = 0;
         surface.context()->setClock([&now]() { return now; });
         const auto reply = [&link](int index) { link.inject(plcReply(link.sent.at(index), {})); };
         const QByteArray coils = QByteArray::fromHex("0100000004");
@@ -6692,6 +6694,7 @@ class TestRuntime : public QObject
     // poller's status, with the blocks as its tooltip; disconnected, the defaults apply again.
     void linkCardSetsUpThePoller()
     {
+        qint64 now = 0; // stands still: after the first round nothing is due
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost, 0));
         const QJsonObject props{{"defaultHost", "127.0.0.1"},    {"defaultPort", server.serverPort()},
@@ -6703,7 +6706,6 @@ class TestRuntime : public QObject
         RuntimeSurface surface;
         surface.build(project);
         surface.show();
-        qint64 now = 0; // stands still: after the first round nothing is due
         surface.context()->setClock([&now]() { return now; });
         ModbusPoller *poller = surface.context()->modbusPoller();
         QCOMPARE(poller->settings(), ModbusPoller::Settings{}); // the card's link is not connected yet
@@ -6768,6 +6770,7 @@ class TestRuntime : public QObject
     // shows the poller's status.
     void modbusLinkCardsKeepTheirOwnPollingSettings()
     {
+        qint64 now = 0;
         QTcpServer first, second, lines;
         for (QTcpServer *server : {&first, &second, &lines}) {
             QVERIFY(server->listen(QHostAddress::LocalHost, 0));
@@ -6789,7 +6792,6 @@ class TestRuntime : public QObject
         RuntimeSurface surface;
         surface.build(project);
         surface.show();
-        qint64 now = 0;
         surface.context()->setClock([&now]() { return now; });
         ModbusPoller *poller = surface.context()->modbusPoller();
         const QList<QWidget *> cards = surface.findChildren<QWidget *>(QStringLiteral("TcpConfigCard"));
@@ -6887,6 +6889,7 @@ class TestRuntime : public QObject
     // of its own is read at the default 500 ms.
     void pollerReadsEachBlockAtItsPeriod()
     {
+        qint64 now = 0;
         Project project;
         project.widgets = QJsonArray{
             QJsonObject{{"id", "tabs"},
@@ -6900,7 +6903,6 @@ class TestRuntime : public QObject
         RuntimeSurface surface;
         surface.build(project);
         surface.show();
-        qint64 now = 0;
         surface.context()->setClock([&now]() { return now; });
         ModbusPoller *poller = surface.context()->modbusPoller();
         QSignalSpy statuses(poller, &ModbusPoller::statusChanged);

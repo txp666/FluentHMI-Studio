@@ -6,6 +6,7 @@
 #include "designer/project_edits.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QList>
 #include <QtCore/QPointer>
 #include <FluentQtWidgets/Widgets/ScrollArea.h>
 
@@ -35,6 +36,7 @@ class PropertyEditor : public FluentQt::ScrollArea
 
   public:
     explicit PropertyEditor(QWidget *parent = nullptr);
+    ~PropertyEditor() override;
 
     void setScene(DesignScene *scene) { m_scene = scene; }
     void setProject(Project *project);
@@ -63,6 +65,7 @@ class PropertyEditor : public FluentQt::ScrollArea
     void message(const QString &title, const QString &content, bool error);
 
   private:
+    class InteractionScope;
     enum class ReceiveTarget { Defaults, Connection, Binding, Curve, Observer };
     using Commit = std::function<void(const QJsonValue &)>;
     using ConfigRead = std::function<QJsonObject()>;
@@ -72,6 +75,9 @@ class PropertyEditor : public FluentQt::ScrollArea
     void rebuild();
     void editModbusConnection(const QString &preferred);
     void clearContent();
+    void retireContent(QWidget *old);
+    void scheduleRetireFlush();
+    void flushRetiredContent();
     QFormLayout *addSection(const QString &title);
     void addRow(QFormLayout *form, const QString &key, const QString &label, QWidget *editor,
                 const QString &helpKey = {});
@@ -145,6 +151,9 @@ class PropertyEditor : public FluentQt::ScrollArea
     QString m_signalMapPath;
     QString m_bitProfileName = QStringLiteral("default");
     QWidget *m_content = nullptr;
+    int m_interactionDepth = 0;
+    bool m_retireFlushPending = false;
+    QList<QPointer<QWidget>> m_retiredContent;
     QVBoxLayout *m_layout = nullptr;
     QHash<QString, QPair<QWidget *, QWidget *>> m_rows;
     QHash<QString, QToolButton *> m_helpButtons;
