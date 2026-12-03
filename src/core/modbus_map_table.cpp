@@ -1,6 +1,7 @@
 #include "core/binding.h"
 #include "core/modbus_map.h"
 #include "core/protocol_parser.h"
+#include "core/value_text.h"
 #include "core/xlsx_reader.h"
 
 #include <QtCore/QCoreApplication>
@@ -283,7 +284,10 @@ std::optional<ModbusMapAddress> parseModbusMapAddress(QString text, QString area
 }
 
 namespace ModbusTable {
-std::optional<ModbusMap> fromRows(const Rows &rows, const ModbusTableOptions &options, QString *error)
+qsizetype headerRow(const Rows &rows) { return header(rows).index; }
+
+std::optional<ModbusMap> fromRows(const Rows &rows, const ModbusTableOptions &options, QString *error,
+                                  QList<ModbusMapIssue> *decodingIssues)
 {
     const auto fail = [&](const QString &message) -> std::optional<ModbusMap> {
         if (error)
@@ -301,13 +305,15 @@ std::optional<ModbusMap> fromRows(const Rows &rows, const ModbusTableOptions &op
         return fail(tr("数据起始行超出表格范围"));
     QJsonObject device, enums;
     QJsonArray points;
+    QList<ModbusMapIssue> issues;
     for (qsizetype i = first; i < rows.size(); ++i) {
         const auto &row = rows[i];
         if (blank(row))
             continue;
         const auto rawCell = [&](const QString &key) { return row.value(columns.value(key, -1)); };
         const auto cell = [&](const QString &key) { return rawCell(key).trimmed(); };
-        const auto invalid = [&](const QString &key) { return fail(tr("点表第 %1 行的 %2 无效").arg(i + 1).arg(key)); };
+        const auto invalid = [&](const QString &key) { return tr("点表第 %1 行的 %2 无效").arg(i + 1).arg(key); };
+        const auto rowIssue = [&](const QString &key) { issues.append({points.size(), key, invalid(key)}); };
         for (const char *key : {"deviceName", "vendor", "defaultRegOrder"}) {
             if (!rawCell(key).isEmpty())
                 device.insert(QLatin1String(key) == u"deviceName" ? QStringLiteral("name") : QString::fromLatin1(key),
@@ -318,14 +324,14 @@ std::optional<ModbusMap> fromRows(const Rows &rows, const ModbusTableOptions &op
                 bool ok = false;
                 const int n = cell(key).toInt(&ok);
                 if (!ok)
-                    return invalid(key);
+                    return fail(invalid(key));
                 device.insert(key, n);
             }
         }
         if (!cell("enumDefinitions").isEmpty()) {
             const auto json = QJsonDocument::fromJson(cell("enumDefinitions").toUtf8());
             if (!json.isObject())
-                return invalid("enumDefinitions");
+                return fail(invalid("enumDefinitions"));
             const auto tables = json.object();
             for (auto it = tables.begin(); it != tables.end(); ++it)
                 enums.insert(it.key(), it.value());
@@ -335,13 +341,15 @@ std::optional<ModbusMap> fromRows(const Rows &rows, const ModbusTableOptions &op
             cell("name").isEmpty() && cell("address").isEmpty())
             continue;
         auto addr = parseModbusMapAddress(cell("address"), cell("area"), options.addressBase);
-        if (!addr)
-            return invalid("address");
+        if (!addr) {
+            rowIssue("address");
+            addr = ModbusMapAddress{cell("area"), -1, -1};
+        }
         if (!cell("bit").isEmpty()) {
             bool ok = false;
             const int bit = cell("bit").toInt(&ok);
             if (!ok || (addr->bit >= 0 && addr->bit != bit))
-                return invalid("bit");
+                rowIssue("bit");
             addr->bit = bit;
         }
         QJsonObject p{{"area", addr->area}, {"address", addr->address}, {"bit", addr->bit}};
@@ -359,36 +367,45 @@ std::optional<ModbusMap> fromRows(const Rows &rows, const ModbusTableOptions &op
                 continue;
             bool ok = false;
             double number = cell(key).toDouble(&ok);
-            if (!ok || !std::isfinite(number))
-                return invalid(key);
-            if (QLatin1String(key) == u"scale" && options.scaleMode == ModbusScaleMode::Divide) {
-                if (number == 0)
-                    return invalid(key);
-                number = 1.0 / number;
+            const bool divide = QLatin1String(key) == u"scale" && options.scaleMode == ModbusScaleMode::Divide;
+            if (!ok || !std::isfinite(number) || (divide && number == 0)) {
+                rowIssue(key);
+                continue;
             }
+            if (divide)
+                number = 1.0 / number;
             p.insert(key, number);
         }
         const auto states = cell("enum");
         if (!states.isEmpty()) {
             const auto mapping = inlineEnum(states);
-            if (mapping.isEmpty())
-                return invalid("enum");
             const auto name = p.value("enumTable").toString(p.value("key").toString());
-            if (enums.contains(name) && enums.value(name).toString() != mapping)
-                return invalid("enumTable");
-            enums.insert(name, mapping);
+            if (orderedEnumEntries(mapping).isEmpty())
+                rowIssue("enum");
+            else if (name.trimmed().isEmpty() || name != name.trimmed() ||
+                     (enums.contains(name) && enums.value(name).toString() != mapping))
+                rowIssue("enumTable");
+            else
+                enums.insert(name, mapping);
             p.insert("enumTable", name);
         }
+        if (!decodingIssues && !issues.isEmpty())
+            return fail(issues.first().message);
         points.append(p);
     }
-    return ModbusMap::fromJson({{"schema", QStringLiteral("fluenthmi.modbus-map/v1")},
-                                {"device", device},
-                                {"enums", enums},
-                                {"points", points}},
-                               error);
+    if (!options.defaultRegOrder.isEmpty())
+        device.insert("defaultRegOrder", options.defaultRegOrder);
+    auto map = ModbusMap::fromJson({{"schema", QStringLiteral("fluenthmi.modbus-map/v1")},
+                                    {"device", device},
+                                    {"enums", enums},
+                                    {"points", points}},
+                                   error, decodingIssues);
+    if (decodingIssues)
+        decodingIssues->append(issues);
+    return map;
 }
 
-std::optional<ModbusMap> parse(const QByteArray &bytes, const ModbusTableOptions &options, QString *error)
+Rows readRows(const QByteArray &bytes)
 {
     const QString text =
         bytes.isValidUtf8() ? QString::fromUtf8(bytes) : LineParser::decode(bytes, QStringLiteral("gbk"));
@@ -408,7 +425,12 @@ std::optional<ModbusMap> parse(const QByteArray &bytes, const ModbusTableOptions
             best = std::move(*rows);
         }
     }
-    return fromRows(best, options, error);
+    return best;
+}
+
+std::optional<ModbusMap> parse(const QByteArray &bytes, const ModbusTableOptions &options, QString *error)
+{
+    return fromRows(readRows(bytes), options, error);
 }
 
 std::optional<ModbusMap> load(const QString &path, const ModbusTableOptions &options, QString *error,

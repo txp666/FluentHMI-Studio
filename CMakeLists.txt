@@ -305,6 +305,8 @@ add_library(fhmi_designer STATIC
     src/designer/data_points_page.h
     src/designer/dbc_point_import_dialog.h
     src/designer/dbc_point_import_dialog.cpp
+    src/designer/modbus_point_import_dialog.h
+    src/designer/modbus_point_import_dialog.cpp
     src/designer/route_migration_dialog.h
     src/designer/route_migration_dialog.cpp
     src/designer/point_table_model.cpp

@@ -4,6 +4,7 @@
 #include "core/project_route_migration.h"
 #include "designer/point_details.h"
 #include "designer/dbc_point_import_dialog.h"
+#include "designer/modbus_point_import_dialog.h"
 #include "designer/route_migration_dialog.h"
 #include "designer/point_table_model.h"
 #include "designer/reference_impact_dialog.h"
@@ -340,6 +341,19 @@ QWidget *DataPointsPage::buildTable()
         const auto created = importDbcPoints(m_edits, preferred, window());
         if (!created.isEmpty())
             selectNames(created, true);
+    });
+    const auto preferredRoute = [this] {
+        return m_node.value(0) == u"card" ? DataRoute{m_node.value(1), m_node.value(2)} : DataRoute{};
+    };
+    auto *importMap = button(bar, tr("导入 Modbus 点表…"), "importModbusPoints");
+    connect(importMap, &QPushButton::clicked, this, [this, preferredRoute] {
+        const auto names = importModbusPoints(m_edits, preferredRoute(), window());
+        if (!names.isEmpty())
+            selectNames(names, true);
+    });
+    auto *exportMap = button(bar, tr("导出 Modbus 点表…"), "exportModbusPoints");
+    connect(exportMap, &QPushButton::clicked, this, [this, preferredRoute] {
+        exportModbusPoints(m_view, preferredRoute(), window());
     });
     box->addLayout(bar);
     connect(add, &QPushButton::clicked, this, [this] { addPoint(); });
@@ -684,7 +698,7 @@ void DataPointsPage::deletePoints()
         if (!replacement.isEmpty() && findDataPoint(p.logic, replacement).isEmpty())
             return;
         auto points = p.logic.value("points").toArray();
-        for (int i = points.size() - 1; i >= 0; --i)
+        for (qsizetype i = points.size() - 1; i >= 0; --i)
             if (names.contains(points.at(i).toObject().value("name").toString()))
                 points.removeAt(i);
         p.logic.insert("points", points);

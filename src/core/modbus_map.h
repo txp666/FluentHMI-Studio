@@ -56,11 +56,16 @@ struct ModbusMap
     QList<ModbusMapPoint> points;
     QHash<QString, QString> enums;
 
-    QList<ModbusMapIssue> diagnose() const;
+    // Rows with decoding errors cannot claim a key, name, or register in the preview.
+    QList<ModbusMapIssue> diagnose(const QList<ModbusMapIssue> &decodingIssues = {}) const;
     bool validate(QString *error = nullptr) const;
     QJsonObject toJson() const;
-    static std::optional<ModbusMap> fromJson(const QJsonObject &json, QString *error = nullptr);
-    static std::optional<ModbusMap> load(const QString &path, QString *error = nullptr);
+    // For an interactive preview, collect row decoding errors and retain the rows for diagnose().
+    // Without decodingIssues, loading requires a valid map.
+    static std::optional<ModbusMap> fromJson(const QJsonObject &json, QString *error = nullptr,
+                                             QList<ModbusMapIssue> *decodingIssues = nullptr);
+    static std::optional<ModbusMap> load(const QString &path, QString *error = nullptr,
+                                         QList<ModbusMapIssue> *decodingIssues = nullptr);
     bool save(const QString &path, QString *error = nullptr) const;
 
     QByteArray toCsv() const;
@@ -102,11 +107,14 @@ struct ModbusTableOptions
     QHash<QString, int> columns;
     // Zero-based first data row. With an override, a headerless table can start at row 0.
     std::optional<qsizetype> firstDataRow;
+    QString defaultRegOrder; // Empty respects device metadata in the table.
 };
 
 namespace ModbusTable {
+QList<QStringList> readRows(const QByteArray &bytes);
+qsizetype headerRow(const QList<QStringList> &rows); // -1 if automatic detection found no header
 std::optional<ModbusMap> fromRows(const QList<QStringList> &rows, const ModbusTableOptions &options = {},
-                                  QString *error = nullptr);
+                                  QString *error = nullptr, QList<ModbusMapIssue> *decodingIssues = nullptr);
 std::optional<ModbusMap> parse(const QByteArray &bytes, const ModbusTableOptions &options = {},
                                QString *error = nullptr);
 std::optional<ModbusMap> load(const QString &path, const ModbusTableOptions &options = {}, QString *error = nullptr,
@@ -117,7 +125,8 @@ enum class ModbusSyncAction
 {
     Create,
     Update,
-    SkipUnchanged
+    SkipUnchanged,
+    Invalid
 };
 
 struct ModbusPointChange
@@ -133,9 +142,14 @@ struct ModbusPointSyncPlan
     QList<ModbusPointChange> changes;
     QJsonObject enumUpdates;
 };
+// In preview mode, seed rowIssues with decoding errors. Validation and matching append diagnostics,
+// and Invalid entries retain the same row indices as the source. Map-wide errors still stop planning.
 std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, const ModbusMap &map,
-                                                       const DataRoute &route, QString *error = nullptr);
+                                                       const DataRoute &route, QString *error = nullptr,
+                                                       QList<ModbusMapIssue> *rowIssues = nullptr);
 bool applyModbusPointSync(Project &project, const ModbusMap &map, const DataRoute &route, QString *error = nullptr);
+int modbusRouteDefaultSlave(const Project &project, const DataRoute &route);
+int modbusPointSlave(const QJsonObject &binding, int routeDefault);
 std::optional<ModbusMap> extractModbusMapFromProject(const Project &project, const DataRoute &route,
-                                                     QString *error = nullptr);
+                                                     QString *error = nullptr, std::optional<int> slave = std::nullopt);
 } // namespace fhmi

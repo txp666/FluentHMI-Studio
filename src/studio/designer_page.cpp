@@ -741,15 +741,17 @@ void DesignerPage::applyProjectEdit(const ProjectEdits::Mutation &mutation, cons
     const auto before = snapshot();
     auto draft = before;
     mutation(draft);
+    const bool enumsChanged = draft.enumTables != before.enumTables;
     if (draft.logic == before.logic && draft.serial == before.serial && draft.frameTemplates == before.frameTemplates &&
-        draft.widgets == before.widgets)
+        draft.widgets == before.widgets && !enumsChanged)
         return;
     if (before.logic != draft.logic && !draft.logic.isEmpty() && !draft.logic.contains("id"))
         draft.logic.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_properties->applyProjectDraft(draft);
-    if (before.serial != draft.serial || before.parserType() != draft.parserType())
+    m_project.enumTables = draft.enumTables;
+    if (enumsChanged || before.serial != draft.serial || before.parserType() != draft.parserType())
         applyProjectSettings();
-    if (before.widgets != draft.widgets || before.frameTemplates != draft.frameTemplates ||
+    if (enumsChanged || before.widgets != draft.widgets || before.frameTemplates != draft.frameTemplates ||
         dataPointNames(before.logic) != dataPointNames(draft.logic))
         m_properties->refreshForm();
     recordChange(mergeKey);

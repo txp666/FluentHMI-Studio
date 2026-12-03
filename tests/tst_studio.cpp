@@ -1,12 +1,14 @@
 #include "core/binding.h"
 #include "core/can_channels.h"
 #include "core/frame_templates.h"
+#include "core/modbus_map.h"
 #include "core/project.h"
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
 #include "designer/can_signal_editor.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
+#include "designer/modbus_point_import_dialog.h"
 #include "designer/point_table_model.h"
 #include "designer/project_logic_workspace.h"
 #include "designer/property_editor.h"
@@ -39,6 +41,7 @@
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
+#include <QtGui/QClipboard>
 #include <QtGui/QDropEvent>
 #include <QtTest/QAbstractItemModelTester>
 #include <QtTest/QtTest>
@@ -86,6 +89,31 @@ QTreeWidgetItem *groupNode(QTreeWidget *tree, const QString &name)
             return node;
     }
     return nullptr;
+}
+
+void inModbusDialog(QWidget *host, const QString &name, std::function<void(AppDialog *)> inspect)
+{
+    QTimer::singleShot(0, host, [host, name, inspect] {
+        auto *dialog = host->window()->findChild<AppDialog *>(name);
+        QVERIFY(dialog);
+        QTimer::singleShot(6000, dialog, &QDialog::reject);
+        inspect(dialog);
+    });
+}
+
+void chooseMapFile(QWidget *parent, const QString &path, const QString &filter = {})
+{
+    QTimer::singleShot(0, parent, [path, filter] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        QTimer::singleShot(4000, dialog, &QDialog::reject);
+        if (!filter.isEmpty())
+            dialog->selectNameFilter(filter);
+        const QFileInfo file(path);
+        dialog->setDirectory(file.absolutePath());
+        dialog->selectFile(file.fileName());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection));
+    });
 }
 } // namespace
 
@@ -1158,6 +1186,418 @@ class TestStudio : public QObject
         designer.undo();
         QCOMPARE(designer.snapshot().toJson(), original);
         QVERIFY(!designer.canUndo());
+    }
+
+    void workspaceImportsAndExportsModbusPoints()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("drive.uidp");
+        const QJsonObject tcp{{"defaultParser", "modbus_tcp"}, {"tcpTargets", QJsonArray{
+            QJsonObject{{"name", "Drive A"}, {"host", "192.0.2.10"}, {"port", 502}},
+            QJsonObject{{"name", "Drive B"}, {"host", "192.0.2.11"}, {"port", 502}}}}};
+        const DataRoute route{"plc", "192.0.2.11:502"};
+        const QJsonObject displayBinding{{"parseMode", ParseMode::DataPoint}, {"key", "Panel.Temp"}};
+        Project project;
+        project.widgets = {QJsonObject{{"id", "port"}, {"type", "SerialConfigCard"}},
+                           QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"}, {"properties", tcp}},
+                           QJsonObject{{"id", "display"}, {"type", "NumericDisplay"}, {"binding", displayBinding}}};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Temperature"}, {"initialValue", 0}}}}};
+        QString error;
+        QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1400, 900);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *workspace = designer.findChild<ProjectLogicWorkspace *>();
+        auto *import = workspace->findChild<QPushButton *>("importModbusPoints");
+        auto *exportMap = workspace->findChild<QPushButton *>("exportModbusPoints");
+        auto *view = workspace->findChild<QTableView *>("projectDataPoints");
+        QVERIFY(import && exportMap && view);
+        const auto original = designer.snapshot();
+
+        workspace->findChild<FluentQt::ComboBox *>("pointNavigationMode")->setCurrentIndex(1);
+        auto *tree = workspace->findChild<QTreeWidget *>("pointGroups");
+        const QStringList node{"card", route.connectionId, route.endpoint};
+        const auto selectEndpoint = [&] {
+            for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                if ((*it)->data(0, Qt::UserRole).toStringList() == node) {
+                    tree->setCurrentItem(*it);
+                    return true;
+                }
+            return false;
+        };
+        QVERIFY(selectEndpoint());
+        QApplication::clipboard()->setText(QStringLiteral(
+            "key\tname\taddress\tdataType\tscale\toffset\tunit\taccess\twriteFunction\tenumTable\tenum\tgroup\tdescription\n"
+            "tmp\tTemperature\t40101\tint16\t10\t-40\t°C\tRW\t16\t\t\tDrive\tOutlet sensor\n"
+            "run\tRunning\t40011.2\tbool\t\t\t\tR\t\tState\t0=Off;1=On\tDrive\tMotor state\n"
+            "sp\tSpare\t40031\tfloat32\t\t\t\tR\t\tUnused\t0=Idle\tService\tSpare input"));
+        const auto standard = dir.filePath("source.mbmap.json");
+        inModbusDialog(workspace, "modbusPointImportDialog", [&](AppDialog *dlg) {
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            auto *base = dlg->findChild<FluentQt::ComboBox *>("modbusAddressBase");
+            auto *bar = dlg->findChild<QWidget *>("modbusTableOptionsBar");
+            auto *sheet = dlg->findChild<FluentQt::ComboBox *>("modbusImportSheet");
+            auto *save = dlg->findChild<QPushButton *>("saveAsModbusMap");
+            QVERIFY(table && base && bar && sheet && save);
+            QCOMPARE(selectedValue(dlg->findChild<FluentQt::ComboBox *>("modbusImportCard")), route.connectionId);
+            QCOMPARE(selectedValue(dlg->findChild<FluentQt::ComboBox *>("modbusImportEndpoint")), route.endpoint);
+            QVERIFY(!bar->isVisible() && !sheet->isVisible() && !dlg->yesButton()->isEnabled());
+            dlg->findChild<QPushButton *>("pasteModbusClipboard")->click();
+            QVERIFY(bar->isVisible() && !sheet->isVisible() && save->isEnabled());
+            QCOMPARE(table->columnCount(), 8);
+            QCOMPARE(table->rowCount(), 3);
+            QCOMPARE(table->item(0, 0)->text(), "Temperature");
+            QVERIFY(table->item(0, 0)->toolTip().contains("tmp") && table->item(0, 0)->toolTip().contains("Outlet sensor"));
+            QCOMPARE(table->item(0, 1)->text(), "HR 100 (0x0064)");
+            base->setCurrentIndex(1);
+            QCOMPARE(table->item(0, 1)->text(), "HR 40101 (0x9ca5)");
+            base->setCurrentIndex(2);
+            QCOMPARE(table->item(0, 1)->text(), "HR 40100 (0x9ca4)");
+            base->setCurrentIndex(3);
+            QCOMPARE(table->item(0, 1)->text(), "HR 100 (0x0064)");
+            QCOMPARE(table->item(1, 1)->text(), "HR 10.2");
+            QCOMPARE(table->item(0, 2)->text(), "int16");
+            QCOMPARE(table->item(1, 2)->text(), "bool");
+            QCOMPARE(table->item(2, 2)->text(), "float32 · AB CD");
+            dlg->findChild<FluentQt::ComboBox *>("modbusDefaultOrder")->setCurrentIndex(1);
+            QCOMPARE(table->item(2, 2)->text(), "float32 · CD AB");
+            QCOMPARE(table->item(0, 3)->text(), "×10 −40 · °C");
+            dlg->findChild<FluentQt::ComboBox *>("modbusScaleMode")->setCurrentIndex(1);
+            QCOMPARE(table->item(0, 3)->text(), "×0.1 −40 · °C");
+            QCOMPARE(table->item(1, 3)->text(), tr("枚举: %1").arg("State"));
+            QCOMPARE(table->item(0, 4)->text(), "RW · FC16");
+            QCOMPARE(table->item(0, 5)->text(), "Temperature_2");
+            QCOMPARE(table->item(0, 6)->text(), "Drive");
+            QCOMPARE(table->item(0, 7)->text(), tr("新增"));
+            QVERIFY(table->item(0, 5)->flags().testFlag(Qt::ItemIsEditable));
+            table->item(0, 5)->setText("Temperature");
+            QVERIFY(!dlg->yesButton()->isEnabled());
+            table->editItem(table->item(0, 5));
+            auto *editor = table->findChild<QLineEdit *>();
+            QVERIFY(editor);
+            editor->selectAll();
+            QTest::keyClicks(editor, "Panel.Temp");
+            QTest::keyClick(editor, Qt::Key_Return);
+            QTRY_COMPARE(table->item(0, 5)->text(), "Panel.Temp");
+            QVERIFY(dlg->yesButton()->isEnabled());
+            auto *search = dlg->findChild<QLineEdit *>("modbusImportSearch");
+            dlg->findChild<QPushButton *>("modbusClearSelection")->click();
+            search->setText("40101");
+            QVERIFY(!table->isRowHidden(0) && table->isRowHidden(1) && table->isRowHidden(2));
+            search->setText("Drive");
+            QVERIFY(table->isRowHidden(2));
+            dlg->findChild<QPushButton *>("modbusSelectVisible")->click();
+            search->clear();
+            QCOMPARE(table->item(0, 0)->checkState(), Qt::Checked);
+            QCOMPARE(table->item(1, 0)->checkState(), Qt::Checked);
+            QCOMPARE(table->item(2, 0)->checkState(), Qt::Unchecked);
+            chooseMapFile(dlg, dir.filePath("source"));
+            save->click();
+            QVERIFY(QFileInfo::exists(standard));
+            dlg->yesButton()->click();
+        });
+        import->click();
+        const auto first = designer.snapshot();
+        const auto temp = findDataPoint(first.logic, "Panel.Temp");
+        const auto binding = temp.value("binding").toObject();
+        QCOMPARE(binding.value("mbMapKey").toString(), "tmp");
+        QCOMPARE(binding.value("sourceEndpoint").toString(), route.endpoint);
+        QCOMPARE(binding.value("mbRegIndex").toInt(), 100);
+        QCOMPARE(binding.value("mbScale").toDouble(), 0.1);
+        QCOMPARE(binding.value("mbOffset").toInt(), -40);
+        QCOMPARE(binding.value("mbWriteFunc").toInt(), 16);
+        QCOMPARE(temp.value("unit").toString(), "°C");
+        QCOMPARE(temp.value("group").toString(), "Drive");
+        QCOMPARE(first.enumTables.value("State").toString(), "0=Off\n1=On");
+        QVERIFY(!first.enumTables.contains("Unused"));
+        QVERIFY(findDataPoint(first.logic, "Spare").isEmpty());
+        QCOMPARE(first.widgets, original.widgets);
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 2);
+        auto saved = ModbusMap::load(standard, &error);
+        QVERIFY2(saved, qPrintable(error));
+        QCOMPARE(saved->points.size(), 3);
+        QCOMPARE(saved->points.first().name, "Temperature");
+        QCOMPARE(saved->points.first().scale, 0.1);
+
+        QVERIFY(selectEndpoint());
+        QApplication::clipboard()->setText(QStringLiteral(
+            "key,name,address,dataType,scale,offset,unit,access,writeFunction,enumTable,enum,group,description,defaultRegOrder\n"
+            "tmp,Outlet V2,40103,int16,0.2,-30,°C,RW,16,,,Drive,Revised outlet,CD AB\n"
+            "run,Running,40011.2,bool,,,,R,,State,\"0:Off, 1:On\",Drive,Motor state,\n"
+            "bad,Invalid,invalid,uint16,,,,R,,,,Service,,"));
+        inModbusDialog(workspace, "modbusPointImportDialog", [&](AppDialog *dlg) {
+            dlg->findChild<QPushButton *>("pasteModbusClipboard")->click();
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            QCOMPARE(table->rowCount(), 3);
+            QCOMPARE(table->item(0, 0)->text(), "Outlet V2");
+            QCOMPARE(table->item(0, 5)->text(), "Panel.Temp");
+            QCOMPARE(table->item(0, 7)->text(), tr("更新已有"));
+            QCOMPARE(table->item(0, 0)->checkState(), Qt::Checked);
+            QVERIFY(!table->item(0, 5)->flags().testFlag(Qt::ItemIsEditable));
+            QCOMPARE(table->item(1, 5)->text(), "Running");
+            QCOMPARE(table->item(1, 7)->text(), tr("无变化（跳过）"));
+            QVERIFY(table->item(2, 7)->text().contains("address"));
+            for (int row : {1, 2}) {
+                QCOMPARE(table->item(row, 0)->checkState(), Qt::Unchecked);
+                QVERIFY(!table->item(row, 0)->flags().testFlag(Qt::ItemIsUserCheckable));
+                QVERIFY(!table->item(row, 5)->flags().testFlag(Qt::ItemIsEditable));
+            }
+            QVERIFY(!dlg->findChild<QPushButton *>("saveAsModbusMap")->isEnabled());
+            auto *filter = dlg->findChild<FluentQt::ComboBox *>("modbusSyncFilter");
+            filter->setCurrentIndex(3);
+            QVERIFY(table->isRowHidden(0) && table->isRowHidden(1) && !table->isRowHidden(2));
+            filter->setCurrentIndex(2);
+            QVERIFY(!table->isRowHidden(0) && table->isRowHidden(1) && table->isRowHidden(2));
+            dlg->yesButton()->click();
+        });
+        import->click();
+        const auto revised = designer.snapshot();
+        QCOMPARE(revised.logic.value("points").toArray().size(), 3);
+        QCOMPARE(revised.widgets, original.widgets);
+        QCOMPARE(designer.findChild<DesignScene *>()->findItem("display")->binding().value("key").toString(), "Panel.Temp");
+        QCOMPARE(findDataPoint(revised.logic, "Running"), findDataPoint(first.logic, "Running"));
+        const auto revisedBinding = findDataPoint(revised.logic, "Panel.Temp").value("binding").toObject();
+        QCOMPARE(revisedBinding.value("mbRegIndex").toInt(), 102);
+        QCOMPARE(revisedBinding.value("mbScale").toDouble(), 0.2);
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 1);
+        QCOMPARE(view->selectionModel()->selectedRows().first().data(Qt::UserRole).toString(), "Panel.Temp");
+        const auto extracted = extractModbusMapFromProject(revised, route, &error);
+        QVERIFY2(extracted, qPrintable(error));
+        QCOMPARE(extracted->points.size(), 2);
+        for (bool csv : {false, true}) {
+            const auto filename = dir.filePath(csv ? "round-trip.csv" : "round-trip.mbmap.json");
+            chooseMapFile(workspace, csv ? dir.filePath("round-trip") : filename, csv ? tr("CSV 点表 (*.csv)") : QString());
+            exportMap->click();
+            const auto result = csv ? ModbusTable::load(filename, {}, &error) : ModbusMap::load(filename, &error);
+            QVERIFY2(result, qPrintable(error));
+            QCOMPARE(result->toJson(), extracted->toJson());
+        }
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), first.toJson());
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), original.toJson());
+        QVERIFY(!designer.canUndo());
+        designer.redo();
+        designer.redo();
+        QCOMPARE(designer.snapshot().toJson(), revised.toJson());
+
+        // A revised enum definition alone is an importable, undoable change.
+        auto enumOnly = *extracted;
+        enumOnly.enums["State"] = "0=Stopped\n1=Running";
+        auto both = enumOnly;
+        both.points[0].description = "New sensor";
+        QApplication::clipboard()->setText(QString::fromUtf8(both.toCsv()));
+        QVERIFY(selectEndpoint());
+        inModbusDialog(workspace, "modbusPointImportDialog", [&](AppDialog *dlg) {
+            dlg->findChild<QPushButton *>("pasteModbusClipboard")->click();
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            QCOMPARE(table->item(1, 7)->text(), tr("更新已有"));
+            table->item(1, 0)->setCheckState(Qt::Unchecked);
+            dlg->yesButton()->click();
+        });
+        import->click();
+        QCOMPARE(findDataPoint(designer.snapshot().logic, "Panel.Temp").value("description").toString(), "New sensor");
+        QCOMPARE(designer.snapshot().enumTables, revised.enumTables);
+        designer.undo();
+        QApplication::clipboard()->setText(QString::fromUtf8(enumOnly.toCsv()));
+        QVERIFY(selectEndpoint());
+        inModbusDialog(workspace, "modbusPointImportDialog", [&](AppDialog *dlg) {
+            dlg->findChild<QPushButton *>("pasteModbusClipboard")->click();
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            QCOMPARE(table->item(0, 7)->text(), tr("无变化（跳过）"));
+            QCOMPARE(table->item(1, 7)->text(), tr("更新已有"));
+            dlg->yesButton()->click();
+        });
+        import->click();
+        QCOMPARE(designer.snapshot().logic, revised.logic);
+        QCOMPARE(designer.snapshot().enumTables.value("State").toString(), enumOnly.enums.value("State"));
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), revised.toJson());
+    }
+
+    void modbusWorkbookColumnMappingAndGroups()
+    {
+        QTemporaryDir dir;
+        const auto workbook = QFINDTESTDATA("data/modbus-map-stored.xlsx");
+        QVERIFY(!workbook.isEmpty());
+        const auto vendor = dir.filePath("vendor.tsv");
+        QVERIFY(writeFixture(vendor, "Sensor register list\nTitle\tCode\tFactor\tNotes\nOutlet\t40101\t0.25\t\"Coolant\noutlet\"\n"));
+        Project project;
+        project.filePath = dir.filePath("mapping.uidp");
+        project.widgets = {card({}), QJsonObject{{"id", "port"}, {"type", "SerialConfigCard"}},
+                           QJsonObject{{"id", "container"}, {"type", "CardWidget"}, {"children", QJsonArray{
+                               QJsonObject{{"id", "udp"}, {"type", "UdpConfigCard"}, {"properties", QJsonObject{{"defaultParser", "modbus_ascii"}}}},
+                               QJsonObject{{"id", "mqtt"}, {"type", "MqttConfigCard"}}}}}};
+        addDataPointGroup(project, "Cooling");
+        const ProjectEdits edits{[&] { return project; }, [&](const ProjectEdits::Mutation &edit, const QString &) { edit(project); }};
+        QWidget host;
+        host.resize(1280, 850);
+        host.show();
+        const auto run = [&](std::function<void(AppDialog *)> callback, const DataRoute &target = {}) {
+            inModbusDialog(&host, "modbusPointImportDialog", callback);
+            return importModbusPoints(edits, target, &host);
+        };
+        const auto standard = dir.filePath("vendor.mbmap.json");
+        const auto mapped = run([&](AppDialog *dlg) {
+            auto *cards = dlg->findChild<FluentQt::ComboBox *>("modbusImportCard");
+            auto *sheet = dlg->findChild<FluentQt::ComboBox *>("modbusImportSheet");
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            auto *bar = dlg->findChild<QWidget *>("modbusTableOptionsBar");
+            auto *browse = dlg->findChild<QPushButton *>("browseModbusMap");
+            auto *save = dlg->findChild<QPushButton *>("saveAsModbusMap");
+            QCOMPARE(cards->count(), 3);
+            QCOMPARE(selectedValue(cards), "udp");
+            chooseMapFile(dlg, workbook);
+            browse->click();
+            QVERIFY(sheet->isVisible() && bar->isVisible());
+            QCOMPARE(sheet->count(), 2);
+            sheet->setCurrentIndex(1);
+            QCOMPARE(table->rowCount(), 1);
+            QCOMPARE(table->item(0, 0)->text(), "泵温度");
+            chooseMapFile(dlg, vendor);
+            browse->click();
+            QVERIFY(!sheet->isVisible() && bar->isVisible());
+            QCOMPARE(table->rowCount(), 0);
+            QVERIFY(!save->isEnabled());
+            inModbusDialog(dlg, "modbusColumnMapDialog", [&](AppDialog *mapping) {
+                auto *first = mapping->findChild<QSpinBox *>("modbusFirstDataRow");
+                first->setValue(3);
+                const auto map = [&](const QString &field, int col) {
+                    auto *edit = mapping->findChild<FluentQt::ComboBox *>(QStringLiteral("modbusColumn_") + field);
+                    QVERIFY(edit);
+                    edit->setCurrentIndex(edit->findData(col));
+                };
+                map("name", 0);
+                map("address", 1);
+                map("scale", 2);
+                map("description", 3);
+                map("unit", -1);
+                QCOMPARE(mapping->findChild<FluentQt::ComboBox *>("modbusColumn_address")->currentText(),
+                         tr("第 %1 列: %2").arg(2).arg("Code"));
+                mapping->yesButton()->click();
+            });
+            dlg->findChild<QPushButton *>("configureModbusColumns")->click();
+            QCOMPARE(table->rowCount(), 1);
+            QCOMPARE(table->item(0, 0)->text(), "Outlet");
+            QVERIFY(table->item(0, 0)->toolTip().contains("Coolant\noutlet"));
+            QCOMPARE(table->item(0, 1)->text(), "HR 100 (0x0064)");
+            QCOMPARE(table->item(0, 3)->text(), "×0.25");
+            QVERIFY(save->isEnabled());
+            chooseMapFile(dlg, standard);
+            save->click();
+            chooseMapFile(dlg, standard);
+            browse->click();
+            QVERIFY(!sheet->isVisible() && !bar->isVisible() && save->isEnabled());
+            auto *group = dlg->findChild<FluentQt::EditableComboBox *>("modbusImportGroup");
+            QVERIFY(!group->isEnabled());
+            dlg->findChild<QCheckBox *>("modbusKeepGroup")->setChecked(false);
+            QVERIFY(group->isEnabled() && group->findText("Cooling") >= 0);
+            group->setCurrentText("Cooling");
+            QCOMPARE(table->item(0, 6)->text(), "Cooling");
+            dlg->yesButton()->click();
+        });
+        QCOMPARE(mapped, QStringList{"Outlet"});
+        QCOMPARE(findDataPoint(project.logic, "Outlet").value("group").toString(), "Cooling");
+
+        // A bad structured row remains inspectable without preventing a valid row on a preferred non-Modbus card.
+        QString error;
+        auto source = ModbusMap::load(standard, &error);
+        QVERIFY2(source, qPrintable(error));
+        auto json = source->toJson();
+        auto points = json.value("points").toArray();
+        auto bad = points.first().toObject();
+        auto replacement = bad;
+        replacement.insert("key", "replacement");
+        points[0] = replacement;
+        bad.insert("name", "Broken");
+        bad.insert("access", "invalid");
+        points.prepend(bad); // The invalid row must not reserve the valid row's register.
+        json.insert("points", points);
+        const auto invalid = dir.filePath("mixed.mbmap.json");
+        QVERIFY(writeFixture(invalid, QJsonDocument(json).toJson()));
+        const auto partial = run([&](AppDialog *dlg) {
+            QCOMPARE(selectedValue(dlg->findChild<FluentQt::ComboBox *>("modbusImportCard")), "mqtt");
+            chooseMapFile(dlg, invalid);
+            dlg->findChild<QPushButton *>("browseModbusMap")->click();
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            QCOMPARE(table->item(1, 5)->text(), "Outlet_2");
+            QCOMPARE(table->item(0, 0)->checkState(), Qt::Unchecked);
+            QVERIFY(!table->item(0, 0)->flags().testFlag(Qt::ItemIsUserCheckable));
+            QVERIFY(!dlg->findChild<QPushButton *>("saveAsModbusMap")->isEnabled());
+            dlg->yesButton()->click();
+        }, {"mqtt", {}});
+        QCOMPARE(partial, QStringList{"Outlet_2"});
+        QCOMPARE(project.logic.value("points").toArray().size(), 2);
+        const auto before = project.toJson();
+        run([&](AppDialog *dlg) {
+            chooseMapFile(dlg, invalid);
+            dlg->findChild<QPushButton *>("browseModbusMap")->click();
+            auto *table = dlg->findChild<QTableWidget *>("modbusImportTable");
+            // The rejected row has the original UDP point's stable key. The replacement
+            // sharing its name and address must not take over that existing point.
+            QCOMPARE(table->item(1, 7)->text(), tr("新增"));
+            QCOMPARE(table->item(1, 5)->text(), "Outlet_3");
+            dlg->cancelButton()->click();
+        }, {"udp", {}});
+        QCOMPARE(project.toJson(), before);
+    }
+
+    void modbusExportChoosesRouteAndSlave()
+    {
+        QTemporaryDir dir;
+        Project project;
+        project.filePath = dir.filePath("slaves.uidp");
+        QWidget host;
+        host.resize(1250, 850);
+        host.show();
+        inModbusDialog(&host, "modbusMapNotice", [&](AppDialog *dlg) {
+            QVERIFY(!dlg->cancelButton()->isVisible());
+            dlg->yesButton()->click();
+        });
+        QVERIFY(!exportModbusPoints(project, {}, &host));
+        const ProjectEdits edits{[&] { return project; }, [&](const ProjectEdits::Mutation &edit, const QString &) { edit(project); }};
+        inModbusDialog(&host, "modbusPointImportDialog", [&](AppDialog *dlg) {
+            QCOMPARE(dlg->findChild<QLabel *>("modbusImportSummary")->text(), tr("请先在画布添加串口、TCP、UDP 或 MQTT 连接卡"));
+            QVERIFY(!dlg->yesButton()->isEnabled());
+            dlg->cancelButton()->click();
+        });
+        QVERIFY(importModbusPoints(edits, {}, &host).isEmpty());
+
+        const DataRoute route{"rs485", {}};
+        project.widgets = {QJsonObject{{"id", route.connectionId}, {"type", "SerialConfigCard"},
+                                       {"properties", QJsonObject{{"modbusSlave", 7}}}}};
+        auto source = ModbusTable::parse("name,address,defaultSlave\nTemperature,40001,7");
+        QVERIFY(source);
+        QVERIFY(applyModbusPointSync(project, *source, route));
+        auto legacy = findDataPoint(project.logic, "Temperature");
+        auto binding = legacy.value("binding").toObject();
+        binding.remove("mbSlaveFilter"); // Inherit the card's unit.
+        legacy.insert("binding", binding);
+        project.logic.insert("points", QJsonArray{legacy});
+        source->device.defaultSlave = 8;
+        QVERIFY(applyModbusPointSync(project, *source, route));
+        QVERIFY(applyModbusPointSync(project, *source, {"other", "peer"}));
+        QCOMPARE(project.logic.value("points").toArray().size(), 3);
+        QVERIFY(!extractModbusMapFromProject(project, route));
+        const auto path = dir.filePath("unit8.csv");
+        inModbusDialog(&host, "modbusExportRouteDialog", [&](AppDialog *dlg) {
+            auto *routes = dlg->findChild<FluentQt::ComboBox *>("modbusExportRoute");
+            QCOMPARE(routes->count(), 3);
+            QCOMPARE(routes->currentText(), tr("%1 · 从站 %2").arg("rs485").arg(7));
+            routes->setCurrentText(tr("%1 · 从站 %2").arg("rs485").arg(8));
+            connect(dlg, &QDialog::accepted, &host, [&] { chooseMapFile(&host, path); });
+            dlg->yesButton()->click();
+        });
+        QVERIFY(exportModbusPoints(project, route, &host));
+        QString error;
+        const auto file = ModbusTable::load(path, {}, &error);
+        QVERIFY2(file, qPrintable(error));
+        QCOMPARE(file->points.size(), 1);
+        QCOMPARE(file->device.defaultSlave, 8);
+        QCOMPARE(file->points.first().key, "Temperature");
+        QCOMPARE(file->points.first().name, "Temperature_2");
     }
 
     void topologyAndBatchMigrationEntries_data()
