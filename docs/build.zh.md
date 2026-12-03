@@ -170,4 +170,4 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 
 Studio 与运行器共用 Qt。脚本会用打包后的 Studio 导出示例并检查导出的应用能否启动。macOS 的运行器在 `Contents/Helpers/FluentHMIRuntime.app`，Windows 和 Linux 的运行器在 Studio 同目录。Linux 打包用 patchelf 配置库路径，还会检查最终 DEB 和导出包的实际动态库依赖。可在桌面会话中运行，或在 Linux 使用 `xvfb-run -a`。
 
-软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [0.10.4 发布说明](release-notes/v0.10.4.md) 对应 `v0.10.4`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
+软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [0.10.5 发布说明](release-notes/v0.10.5.md) 对应 `v0.10.5`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
