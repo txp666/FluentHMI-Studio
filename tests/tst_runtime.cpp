@@ -672,6 +672,121 @@ class TestRuntime : public QObject
         QCOMPARE(data->values().value("count").toInt(), 17);
     }
 
+    void scaledModbusPointWrites_data()
+    {
+        QTest::addColumn<bool>("local");
+        QTest::addColumn<int>("function");
+        QTest::newRow("master-FC06") << false << 6;
+        QTest::newRow("master-FC16") << false << 16;
+        QTest::newRow("local-FC06") << true << 6;
+        QTest::newRow("local-FC16") << true << 16;
+    }
+
+    void scaledModbusPointWrites()
+    {
+        QFETCH(bool, local);
+        QFETCH(int, function);
+        QJsonObject card{{"defaultParser", "modbus_tcp"}, {"slaveHrCount", 16}, {"slaveInit", "hr10=653"}};
+        if (local)
+            card.insert("modbusRole", "从站");
+        auto point = modbusPoint("Temperature", "plc", 10);
+        auto binding = point.value("binding").toObject();
+        binding.insert("mbScale", 0.1); binding.insert("mbOffset", -40);
+        binding.insert("mbWriteFunc", function); binding.insert("mbAccess", "RW"); binding.insert("mbPeriod", 25);
+        point.insert("binding", binding);
+        // Both controls omit mbFunc: their different widget defaults must yield to the same point.
+        const QJsonObject send{{"commandMode", "Modbus"}, {"mbWritePoint", "Temperature"}};
+        auto buttonProps = send;
+        buttonProps.insert("mbValue", "25.3");
+        auto inputProps = send;
+        inputProps.insert("mbInputId", pointInputId("setpoint"));
+        Project project;
+        project.widgets = {tcpCard("plc", 0, card),
+            QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", buttonProps}},
+            QJsonObject{{"id", "entry"}, {"type", "LineEdit"}, {"properties", send}},
+            QJsonObject{{"id", "sendInput"}, {"type", "PushButton"}, {"properties", inputProps}}};
+        project.logic = {{"points", QJsonArray{point, parameter("armed"), parameter("setpoint", 25.3)}}, {"rules",
+            QJsonArray{rule("set temperature", "conditionRising", {writePoint("Temperature", "25.3")}, "T['armed']")}}};
+        QString error;
+        Project loaded;
+        QVERIFY2(Project::fromJson(project.toJson(), &loaded, &error), qPrintable(error));
+
+        ModbusSlave remote({1}, ModbusSlaveStore::fromProperties(card));
+        FakeLink link;
+        QVERIFY(link.setParser("modbus_tcp", {}));
+        RuntimeSurface surface;
+        surface.build(loaded);
+        auto *context = surface.context();
+        auto *data = context->projectData();
+        auto *slave = &remote;
+        if (local) {
+            QCOMPARE(context->hub()->modbusSlaves().size(), 1);
+            slave = context->hub()->modbusSlaves().first();
+        } else {
+            // Drive the real master, slave and poller over an in-memory TCP ADU transport.
+            connect(&link, &Link::bytesSent, &link, [&](const QByteArray &adu) {
+                link.inject(remote.request(ModbusFraming::Tcp, adu).reply);
+            }, Qt::QueuedConnection);
+            context->hub()->addLink(&link, "plc");
+        }
+        auto *button = surface.widgets().at(1)->findChild<QPushButton *>();
+        auto *edit = surface.widgets().at(2)->findChild<QLineEdit *>();
+        auto *inputButton = surface.widgets().at(3)->findChild<QPushButton *>();
+        QVERIFY(button && edit && inputButton);
+        QTRY_VERIFY(qFuzzyCompare(data->sample("Temperature").value.toDouble(), 25.3));
+        const double initial = data->sample("Temperature").value.toDouble();
+        const auto expected = QByteArray::fromHex(function == 6 ? "06000a028d" : "10000a000102028d");
+        const auto verifyWrite = [&](auto invoke) {
+            QVERIFY(slave->write("hr", 10, {0}));
+            QTRY_COMPARE(data->sample("Temperature").value.toDouble(), -40.0);
+            link.sent.clear();
+            invoke();
+            QTRY_COMPARE(slave->store().value("hr", 10), quint16(653));
+            QTRY_COMPARE(data->sample("Temperature").value.toDouble(), initial);
+            if (!local)
+                QCOMPARE(pdus(link.sent).count(expected), 1);
+        };
+        verifyWrite([&] { button->click(); });
+        verifyWrite([&] { inputButton->click(); });
+        verifyWrite([&] {
+            edit->setText("25.3");
+            QVERIFY(QMetaObject::invokeMethod(edit, "returnPressed"));
+        });
+        verifyWrite([&] { QVERIFY(data->setParameter("armed", "1")); });
+    }
+
+    void modbusScalePropertyEditors()
+    {
+        Project project;
+        const QJsonObject widget{{"type", "NumericDisplay"}, {"id", "display"},
+                                 {"binding", QJsonObject{{"parseMode", "Modbus"}}}};
+        std::unique_ptr<CanvasItem> item(CanvasItem::fromJson(widget, QString()));
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.showItem(item.get());
+        editor.show();
+        auto *scale = editor.findChild<QLineEdit *>("binding.mbScale");
+        auto *offset = editor.findChild<QLineEdit *>("binding.mbOffset");
+        QVERIFY(scale && offset);
+        QVERIFY(scale->isVisible() && offset->isVisible());
+        scale->setText("0.1"); offset->setText("-40");
+        QCOMPARE(item->binding().value("mbScale").toDouble(), 0.1);
+        QCOMPARE(item->binding().value("mbOffset").toDouble(), -40.0);
+        scale->setText("0");
+        QCOMPARE(item->binding().value("mbScale").toDouble(), 0.1);
+        scale->setText("1"); offset->setText("0");
+        QVERIFY(!item->binding().contains("mbScale") && !item->binding().contains("mbOffset"));
+        auto *bit = qobject_cast<QSpinBox *>(fieldFor(&editor, QStringLiteral("位号")));
+        QVERIFY(bit);
+        bit->setValue(3);
+        QVERIFY(scale->isHidden() && offset->isHidden());
+        bit->setValue(-1);
+        auto *area = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("读取区")));
+        QVERIFY(area);
+        area->setCurrentIndex(area->findData(QStringLiteral("线圈")));
+        QVERIFY(scale->isHidden() && offset->isHidden());
+    }
+
     void automationStartupWritesLocalModbusTable()
     {
         Project project;

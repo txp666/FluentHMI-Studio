@@ -1,0 +1,84 @@
+# Modbus 设备点表
+
+`.mbmap.json` 用一份点表描述一个从站的地址、数据类型、单位、读写权限和工程量换算。相同设备可以同步到不同的工程连接或子通道。以下温控器用保持寄存器 10 保存温度，原始值 653 对应 25.3 °C。
+
+```json
+{
+  "schema": "fluenthmi.modbus-map/v1",
+  "device": {
+    "name": "温控器",
+    "defaultSlave": 1,
+    "defaultRegOrder": "AB CD",
+    "defaultPollMs": 250,
+    "maxGapRegisters": 8
+  },
+  "points": [
+    {
+      "key": "temperature",
+      "name": "温度设定",
+      "group": "温控",
+      "area": "hr",
+      "address": 10,
+      "dataType": "uint16",
+      "access": "RW",
+      "writeFunction": 16,
+      "scale": 0.1,
+      "offset": -40,
+      "decimals": 1,
+      "unit": "°C",
+      "defaultValue": 25.3
+    },
+    {
+      "key": "running",
+      "name": "运行状态",
+      "area": "ir",
+      "address": 0,
+      "bit": 3,
+      "dataType": "bool",
+      "access": "R",
+      "enumTable": "运行状态"
+    }
+  ],
+  "enums": {
+    "运行状态": "0=停机|#808080\n1=运行|#008040"
+  }
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `device` | `name`、`vendor` 为设备信息。`defaultSlave` 范围 1–247，默认 1。`defaultPollMs` 为 0 或至少 20 ms，0 跟随连接。`maxGapRegisters` 保存设备建议的寄存器合并间隔，范围 0–120，默认 8。 |
+| `key`、`name` | 标识和名称在同一张点表内分别唯一。修改设备点名称或地址时保留原标识，可继续匹配已同步的数据点。 |
+| `area`、`address`、`bit` | 区域为 `co/di/hr/ir`。JSON 地址为 0–65535 的线上地址。省略位号或设为 −1 表示整个值。保持和输入寄存器可设定位号 0–15。 |
+| `dataType` | 线圈、离散输入和寄存器位取 `bool`。整寄存器支持 `uint16/int16/uint32/int32/float32/uint64/int64/float64`。同区可分别使用一个寄存器的不同位。多字寄存器占用的所有地址都参与冲突检查。 |
+| `regOrder` | 留空时继承 `device.defaultRegOrder`。文件写出 `AB CD`、`CD AB`、`BA DC`、`DC BA`。读取时也接受工程中的中文寄存器序。`BE` 对应 `AB CD`，`LE` 对应 FluentHMI 的小端字序 `CD AB`。 |
+| `access`、`writeFunction` | 权限取 `R`、`RW`、`W`，默认 `R`。`di` 和 `ir` 只读。`writeFunction` 默认 0，自动选择功能码。线圈用 5，保持寄存器用 6 或 16，多字数值用 16，位写用 6。 |
+| `scale`、`offset` | 整寄存器的工程量为 `raw * scale + offset`，默认系数 1、偏移量 0。两项均须有限，系数可为负数，不能为 0。 |
+| `group`、`unit`、`description`、`decimals` | 分类、单位、说明和显示小数位数。−1 表示自动，其他可选值为 0–6。 |
+| `pollMs`、`defaultValue`、`min`、`max` | 点的采集周期为 0 时继承设备设置。后三项可省略，记录工程量的默认值和上下限。 |
+| `enumTable`、`enums` | 点通过名称引用共享枚举。定义可用每行一个 `数值=文字\|#RRGGBB` 的文本，也接受以数值为键、文字及可选颜色为值的 JSON 对象。 |
+
+## 从寄存器表导入
+
+核心接口 `ModbusTable::parse` 接收 CSV 或剪贴板 TSV 的字节，自动识别 UTF-8、UTF-8 BOM 和 GBK。逗号、分号和制表符均可作为分隔符。双引号内可以包含换行或分隔符，连续两个双引号表示文字中的一个双引号。`XlsxReader` 按工作簿顺序列出工作表，`ModbusTable::load` 可按从 0 开始的序号导入其中一张。公式单元格读取工作簿保存的计算结果。
+
+前 10 个非空行内，首个含至少两个已知列名的行用作表头。名称和地址为必需列。若只有英文 `Offset` 可作地址列，则按地址读取。若已有 `Address` 或 `Reg` 列，`Offset` 表示工程量偏移。无表头或自定义表头可通过 `ModbusTableOptions.columns` 和 `firstDataRow` 指定从 0 开始的列号与数据起始行。
+
+| 输入地址 | Auto 模式预览 |
+| --- | --- |
+| `40001`、`400101` | HR 0、HR 100 |
+| `30002`、`00005`、`10003` | IR 1、CO 4、DI 2 |
+| `465536` | HR 65535 |
+| `0x0064`、`0064H`、`HR100` | HR 100 |
+| `4x0100` | HR 99（4x 表区内的第 100 个寄存器） |
+| `40011.2`、`HR10.2`、`10:2`、`10.bit2` | HR 10.2 |
+
+选用 `ZeroBased` 或 `OneBased` 可将十进制地址统一按从 0 或从 1 开始的偏移读取。`Modicon` 用地址首位选择表区，其余数字从 1 开始。倍率列为除数时选 `Divide`，导入后将倒数保存到 `scale`。`Enum` 列支持 `0=停机; 1=运行` 或 `0:OFF, 1:ON`。标准 CSV 带 UTF-8 BOM，使用十六进制线上地址，首条记录附带设备默认值和共享枚举，可再次导入。
+
+## 与工程同步
+
+`planModbusPointSync` 预览指定连接及子通道内的新增、更新和未变化项。`applyModbusPointSync` 按当前工程重新比对后一次应用，依次匹配 `binding.mbMapKey`、工程点名称和区域/地址/位号。更新沿用已有的工程点名称，控件、报警表达式和联动规则继续引用该名称。新点若与其他连接或参数重名，会追加数字后缀。表中缺少的旧点继续保留。
+
+`extractModbusMapFromProject` 从所选路由提取设备点、有效寄存器序、采集周期和实际引用的工程枚举。设备厂商及建议合并间隔属于源点表元数据。提取的路由含多个从站地址时会报告错误。
+
+同步产生的绑定使用 UIDP 1.4。整寄存器先换算工程量，再运行绑定的 `expression`。按钮、输入框和联动规则通过 `mbWritePoint` 写入时，按 `(工程量 - mbOffset) / mbScale` 还原原始值。整数按最接近的整数取整，恰好半个单位时向远离 0 的方向取整，结果越界时返回错误。示例中写入 25.3 °C 后，从站的 HR 10 保存 653，FC16 的寄存器数量为 1。

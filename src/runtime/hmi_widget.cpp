@@ -391,6 +391,9 @@ HmiWidget *createHmiWidget(const QString &typeName, const QJsonObject &props, QW
     for (auto it = saved.begin(); it != saved.end(); ++it) {
         merged.insert(it.key(), it.value());
     }
+    // A linked sender inherits the point's write function when the project omitted mbFunc.
+    if (!saved.value("mbWritePoint").toString().isEmpty() && !saved.contains("mbFunc"))
+        merged.remove("mbFunc");
     widget->setProperties(merged);
     widget->blockSignals(false);
     widget->resize(widget->sizeForGeometry(

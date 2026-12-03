@@ -194,6 +194,8 @@ QStringList dataTypes();
 QStringList registerOrders();
 int registerCount(QStringView dataType);
 bool usesRegisterOrder(QStringView dataType);
+// The area is a wire prefix (co/di/hr/ir). FC06 on a bit performs a read/modify/write.
+bool acceptsPointWriteFunction(QStringView area, int bit, QStringView dataType, int function);
 
 // The bit of a holding register an FC 06 write changes (mbBit): 0–15, or -1 for the whole register.
 inline constexpr int WholeRegister = -1;
@@ -204,7 +206,8 @@ ModbusBitAction bitAction(const QString &option);
 
 // Pack one, two or four registers according to the data type and register order.
 std::optional<QList<quint16>> modbusRegisters(const QString &value, const QString &dataType,
-                                              const QString &regOrder, QString *error = nullptr);
+                                              const QString &regOrder, QString *error = nullptr,
+                                              double scale = 1.0, double offset = 0.0);
 // Recover the bits of one, two or four registers read in the selected order.
 std::optional<quint64> modbusRegisterBits(QList<quint16> registers, QStringView regOrder);
 
@@ -218,7 +221,7 @@ std::optional<ModbusRequest> modbusRequest(qint64 slave, qint64 func, qint64 add
 // (FC 06 also takes an int16), and for FC 16 the registers holding the typed value.
 std::optional<ModbusRequest> modbusRequest(qint64 slave, qint64 func, qint64 address, const QString &value,
                                            const QString &dataType, const QString &regOrder,
-                                           QString *error = nullptr);
+                                           QString *error = nullptr, double scale = 1.0, double offset = 0.0);
 QByteArray rtuFrame(const ModbusRequest &request);
 QByteArray tcpFrame(const ModbusRequest &request, int transaction);
 // ':', the RTU frame's bytes as uppercase hex with an LRC in place of the CRC, CR LF.

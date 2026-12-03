@@ -1,5 +1,6 @@
 #include "core/binding.h"
 #include "core/industrial_catalog.h"
+#include "core/modbus_map.h"
 #include "core/project.h"
 #include "core/widget_meta.h"
 #include "core/widget_reference.h"
@@ -202,6 +203,22 @@ class TestDocs : public QObject
             }
         }
         QVERIFY2(hasTemplate, "the guide should link to a working example project");
+    }
+
+    void modbusMapExampleIsValid()
+    {
+        const auto text = doc("uidp/modbus-map.md");
+        const auto parts = text.split(QStringLiteral("```json\n"));
+        QCOMPARE(parts.size(), 2);
+        const auto block = parts.last().section(QStringLiteral("\n```"), 0, 0);
+        QString error;
+        const auto map = ModbusMap::fromJson(QJsonDocument::fromJson(block.toUtf8()).object(), &error);
+        QVERIFY2(map, qPrintable(error));
+        QCOMPARE(map->points.size(), 2);
+        QCOMPARE(map->points.first().writeFunction, 16);
+        QCOMPARE(map->points.first().address, 10);
+        QCOMPARE(map->points.first().scale, 0.1);
+        QCOMPARE(map->points.first().offset, -40.0);
     }
 
     // The example is what an AI copies from first, so it must load and use only real names and values:

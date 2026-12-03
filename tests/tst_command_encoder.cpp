@@ -850,6 +850,40 @@ class TestCommandEncoder : public QObject
         QCOMPARE(CommandEncoder::encode(props, "10").command->bytes, QByteArray::fromHex("0141200000"));
     }
 
+    void modbusInverseScaling()
+    {
+        using namespace CommandEncoder;
+        QString error;
+        const auto words = [&](const QString &value, const QString &type, double scale, double offset) {
+            return modbusRegisters(value, type, {}, &error, scale, offset);
+        };
+        QCOMPARE(*words("25.3", "uint16", 0.1, -40), QList<quint16>{653});
+        QCOMPARE(*words("-2.5", "int16", 2, 0.5), QList<quint16>{0xfffe}); // -1.5 rounds away from zero
+        QCOMPARE(*words("12.5", "uint16", -2, 17.5), QList<quint16>{3});
+        QCOMPARE(*words("1", "float32", 2, 0), (QList<quint16>{0x3f00, 0}));
+        QCOMPARE(*words("1", "float64", 2, 0), (QList<quint16>{0x3fe0, 0, 0, 0}));
+        QCOMPARE(*words("-18446744073709551616", "int64", 2, 0), (QList<quint16>{0x8000, 0, 0, 0}));
+        QCOMPARE(*words("18446744073709551616", "uint64", 2, 0), (QList<quint16>{0x8000, 0, 0, 0}));
+        const QList<QPair<QString, QString>> outside{{"uint16", "-2"}, {"uint16", "131071"},
+            {"int16", "-65538"}, {"int32", "4294967296"}, {"uint32", "8589934592"},
+            {"int64", "18446744073709551616"}, {"uint64", "36893488147419103232"}, {"float32", "1e50"}};
+        for (const auto &[type, value] : outside) {
+            error.clear();
+            QVERIFY(!words(value, type, 2, 0));
+            QVERIFY(error.contains(type));
+        }
+        QVERIFY(!words("25.3junk", "uint16", 0.1, -40));
+        QVERIFY(!words("25.3", "uint16", 0, -40));
+        const QJsonObject props{{"commandMode", "Modbus"}, {"mbFunc", "16 写多个寄存器"}, {"mbScale", 0.1},
+            {"mbOffset", -40}, {"commandInputs", QJsonArray{QJsonObject{{"inputId", "a"}, {"dataType", "uint16"}},
+                                                          QJsonObject{{"inputId", "b"}, {"dataType", "uint16"}}}}};
+        const auto result = buttonFromProperties(props, [](const QString &id) -> std::optional<InputValue> {
+            return InputValue{id == u"a" ? QStringLiteral("25.3") : QStringLiteral("20"), id};
+        });
+        QVERIFY2(result.command, qPrintable(result.error));
+        QCOMPARE(result.command->modbus.registers, (QList<quint16>{653, 20}));
+    }
+
     void modbusFromWidget()
     {
         const QJsonObject props{{"commandMode", "Modbus"}, {"mbSlave", 2}, {"mbFunc", "06 写单寄存器"},

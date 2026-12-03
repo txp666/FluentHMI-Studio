@@ -74,6 +74,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace fhmi {
 
@@ -1188,8 +1189,13 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
     }
     if (def.name == QLatin1String("mbValue")) {
         using CommandEncoder::ModbusArgument;
-        const auto spec = CommandEncoder::modbusFunctionSpec(
-            CommandEncoder::functionCode(m_item->propertyValue(QStringLiteral("mbFunc")).toString()));
+        auto settings = m_item->properties();
+        if (m_project && !settings.value(ModbusWritePoint).toString().isEmpty()) {
+            settings = resolvePointWrite(settings, m_project->logic, currentWidgets(m_project, m_scene),
+                m_project->parserType(), nullptr, m_item->typeName(), ModbusParserChoice::OnConnect).value_or(settings);
+        }
+        const auto spec = CommandEncoder::modbusFunctionSpec(CommandEncoder::functionCode(
+            settings.value("mbFunc").toString(m_item->propertyValue(QStringLiteral("mbFunc")).toString())));
         const QString stored = value.toVariant().toString();
         if (spec.argument == ModbusArgument::ReadCount) {
             auto *count = new FluentQt::SpinBox(m_content);
@@ -1211,8 +1217,12 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
         }
         auto *edit = new FluentQt::LineEdit(m_content);
         edit->setText(stored);
-        const QString type = m_item->propertyValue(QStringLiteral("mbDataType")).toString();
-        if (type == u"uint64" || type == u"int64") {
+        const QString type = settings.value("mbDataType").toString(m_item->propertyValue(QStringLiteral("mbDataType")).toString());
+        if (settings.value("mbScale").toDouble(1) != 1 || settings.value("mbOffset").toDouble() != 0) {
+            auto *validator = new QDoubleValidator(edit);
+            validator->setLocale(QLocale::c());
+            edit->setValidator(validator);
+        } else if (type == u"uint64" || type == u"int64") {
             edit->setValidator(new ModbusIntegerValidator(type, edit));
         } else if (const auto range = CommandEncoder::modbusValueRange(type)) {
             const int decimals = type == u"float64" ? -1 : type == u"float32" ? 15 : 0;
@@ -4124,13 +4134,23 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     add("mbRegOrder", tr("寄存器序"),
         combo(CommandEncoder::registerOrders(),
               value("mbRegOrder", CommandEncoder::registerOrders().first()).toString()));
+    const auto addNumber = [&](const char *key, const QString &label, double fallback) {
+        auto *edit = line(QString::number(value(key, fallback).toDouble(), 'g', QLocale::FloatingPointShortest), {});
+        auto *validator = new QDoubleValidator(edit);
+        validator->setLocale(QLocale::c());
+        edit->setValidator(validator);
+        edit->setObjectName(QStringLiteral("binding.") + QLatin1String(key));
+        add(key, label, edit);
+    };
+    addNumber("mbScale", tr("缩放系数"), 1.0);
+    addNumber("mbOffset", tr("偏移量"), 0.0);
     auto *function = makeModbusFcCombo(m_content, value("mbFcFilter", -1).toInt());
     function->setObjectName(QStringLiteral("bindingMbFcFilter"));
     add("mbFcFilter", tr("功能码过滤"), function);
     auto *station = spin(-1, 247, value("mbSlaveFilter", -1).toInt());
     station->setSpecialValueText(tr("连接默认从站"));
     add("mbSlaveFilter", tr("从站过滤"), station);
-    auto *period = spin(0, 60000, value("mbPeriod", 0).toInt());
+    auto *period = spin(0, binding.contains("mbMapKey") ? std::numeric_limits<int>::max() : 60000, value("mbPeriod", 0).toInt());
     period->setSpecialValueText(tr("默认周期"));
     add("mbPeriod", tr("采集周期(ms)"), period);
     add("problem", QString(), newProblemLabel(m_content));
@@ -4175,6 +4195,17 @@ void PropertyEditor::commitBinding(const QString &field)
     };
     // Visual CAN settings live in the binding, alongside the fields in this form.
     auto binding = m_item->binding();
+    if (field == u"mbScale" || field == u"mbOffset") {
+        auto *edit = qobject_cast<FluentQt::LineEdit *>(m_bindingEditors.value(field));
+        bool ok = false;
+        const double number = edit->text().toDouble(&ok);
+        const bool valid = ok && std::isfinite(number) && (field != u"mbScale" || number != 0);
+        edit->setError(!valid);
+        if (!valid)
+            return;
+        const double fallback = field == u"mbScale" ? 1.0 : 0.0;
+        binding.insert(field, number == fallback ? QJsonValue(QJsonValue::Undefined) : QJsonValue(number));
+    }
     binding.insert(QStringLiteral("parseMode"), textOf("parseMode"));
     for (const char *key : {"key", "jsonPath", "dataType", "byteOrder", "frameHeader", "frameTail",
                             "mbDataType", "mbRegOrder", "mbArea", "sourceCardId"})
@@ -4401,10 +4432,10 @@ void PropertyEditor::updateVisibility()
             }
         }
         using CommandEncoder::InputListMode;
-        const auto listMode = sends && meta.prop(QStringLiteral("commandInputs")) ? CommandEncoder::inputListMode(props)
+        const auto listMode = sends && meta.prop(QStringLiteral("commandInputs")) ? CommandEncoder::inputListMode(effective)
                                                                                  : InputListMode::None;
         const auto inputs = listMode == InputListMode::None ? QList<CommandEncoder::CommandInput>{}
-                                                           : CommandEncoder::commandInputs(props);
+                                                           : CommandEncoder::commandInputs(effective);
         const bool batch = !inputs.isEmpty() || CommandEncoder::usesFrameFields(props);
         if (auto *interval = qobject_cast<QSpinBox *>(m_rows.value(CommandEncoder::SendInterval).second)) {
             const bool usesCanSettings = mode == QLatin1String("CAN") && meta.typeName != QLatin1String("DataSendCard") &&
@@ -4446,8 +4477,10 @@ void PropertyEditor::updateVisibility()
             setRowVisible(QStringLiteral("canCycle"), click && !batch && CommandEncoder::periodicSendInterval(props) == 0);
         }
         if (sends && mode == QLatin1String("Modbus") && meta.prop(QStringLiteral("mbFunc"))) {
-            const int function = CommandEncoder::functionCode(m_item->propertyValue(QStringLiteral("mbFunc")).toString());
-            const QString dataType = m_item->propertyValue(QStringLiteral("mbDataType")).toString();
+            const int function = CommandEncoder::functionCode(effective.value("mbFunc").toString(
+                m_item->propertyValue(QStringLiteral("mbFunc")).toString()));
+            const QString dataType = effective.value("mbDataType").toString(
+                m_item->propertyValue(QStringLiteral("mbDataType")).toString());
             const auto spec = CommandEncoder::modbusFunctionSpec(function);
             const bool registers = spec.argument == CommandEncoder::ModbusArgument::Register;
             const bool isFc06 = function == 0x06;
@@ -4762,6 +4795,7 @@ void PropertyEditor::updateVisibility()
             setRowVisible(QStringLiteral("binding.") + QLatin1String(field), mode == ParseMode::Modbus);
         }
         bool showMbSpan = false;
+        bool showMbScale = false;
         if (mode == ParseMode::Modbus) {
             setModbusReadFields(m_item->binding(), QStringLiteral("binding.mbBit"), QStringLiteral("binding.mbDataType"),
                                 QStringLiteral("binding.mbRegOrder"));
@@ -4770,6 +4804,7 @@ void PropertyEditor::updateVisibility()
             const int bit = binding.value(QStringLiteral("mbBit")).toInt(CommandEncoder::WholeRegister);
             const QString dataType = binding.value(QStringLiteral("mbDataType")).toString(QStringLiteral("uint16"));
             const int count = CommandEncoder::registerCount(dataType);
+            showMbScale = registers && bit < 0;
             showMbSpan = registers && (bit < 0 || bit > 15) && count > 1;
             if (showMbSpan) {
                 const int reg = binding.value(QStringLiteral("mbRegIndex")).toInt(0);
@@ -4779,6 +4814,8 @@ void PropertyEditor::updateVisibility()
             }
         }
         setRowVisible(QStringLiteral("binding.mbSpan"), showMbSpan);
+        setRowVisible(QStringLiteral("binding.mbScale"), showMbScale);
+        setRowVisible(QStringLiteral("binding.mbOffset"), showMbScale);
         setRowVisible(QStringLiteral("binding.savePoint"), usesSource && BindingEntry::fromWidget(m_item->toJson()).has_value());
         setRowVisible(QStringLiteral("binding.example"), mode != ParseMode::None);
         if (m_rows.contains(QStringLiteral("binding.localWrite"))) {

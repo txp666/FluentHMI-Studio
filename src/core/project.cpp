@@ -99,6 +99,32 @@ bool validateChoice(const QJsonObject &fields, const QString &key, const QString
                            .arg(id, key, options.join(QCoreApplication::translate("fhmi", "、"))));
 }
 
+bool validModbusMapBinding(const QJsonObject &binding, const QString &owner, QString *error)
+{
+    const auto scale = binding.value("mbScale"), offset = binding.value("mbOffset");
+    if (!scale.isUndefined() && (!scale.isDouble() || !std::isfinite(scale.toDouble()) || scale.toDouble() == 0))
+        return fail(error, owner + QStringLiteral(" · ") + QCoreApplication::translate("fhmi", "缩放系数必须为有限非零数值"));
+    if (!offset.isUndefined() && (!offset.isDouble() || !std::isfinite(offset.toDouble())))
+        return fail(error, owner + QStringLiteral(" · ") + QCoreApplication::translate("fhmi", "偏移量必须为有限数值"));
+    const auto access = binding.value("mbAccess");
+    if (!access.isUndefined() && (access.toString() != u"R" && access.toString() != u"RW" && access.toString() != u"W"))
+        return fail(error, owner + QStringLiteral(" · ") + QCoreApplication::translate("fhmi", "无效的 Modbus 访问权限"));
+    if (binding.contains("mbMapKey") && !binding.value("mbMapKey").isString())
+        return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(owner, QStringLiteral("mbMapKey")));
+    const auto fn = binding.value("mbWriteFunc");
+    if (!fn.isUndefined() && fn.toInt() != 5 && fn.toInt() != 6 && fn.toInt() != 16)
+        return fail(error, QCoreApplication::translate("fhmi", "%1 的 mbWriteFunc 必须为 5、6 或 16").arg(owner));
+    if (binding.value("parseMode").toString() == ParseMode::Modbus && (!access.isUndefined() || !fn.isUndefined())) {
+        const auto area = ModbusArea::prefix(binding.value("mbArea").toString(ModbusArea::HoldingRegisters));
+        if ((area == u"di" || area == u"ir") && (access.toString() == u"RW" || access.toString() == u"W"))
+            return fail(error, owner + QStringLiteral(" · ") + QCoreApplication::translate("fhmi", "输入寄存器和离散输入只允许读取"));
+        if (!fn.isUndefined() && !CommandEncoder::acceptsPointWriteFunction(area, binding.value("mbBit").toInt(-1),
+                binding.value("mbDataType").toString(QStringLiteral("uint16")), fn.toInt()))
+            return fail(error, owner + QStringLiteral(" · ") + QCoreApplication::translate("fhmi", "写入功能码与区域或寄存器宽度不匹配"));
+    }
+    return true;
+}
+
 bool validateModbus(const QJsonObject &item, QString *error)
 {
     const QString id = item.value(QStringLiteral("id")).toString();
@@ -122,10 +148,15 @@ bool validateModbus(const QJsonObject &item, QString *error)
     };
     const QString onlyAreas = areas.join(QCoreApplication::translate("fhmi", "、"));
     const QJsonObject binding = item.value(QStringLiteral("binding")).toObject();
+    if (!validModbusMapBinding(binding, id, error))
+        return false;
     if (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Modbus) {
         if (badArea(binding.value(QStringLiteral("mbArea"))))
             return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbArea 只能是 %2").arg(id, onlyAreas));
-        if (badPeriod(binding.value(QStringLiteral("mbPeriod"))))
+        const auto period = binding.value(QStringLiteral("mbPeriod"));
+        if (binding.contains("mbMapKey") && !period.isUndefined() && (!isStrictInt(period) || period.toInt(-1) < 0))
+            return fail(error, QCoreApplication::translate("fhmi", "数据点 %1 的采集周期必须为非负整数").arg(id));
+        if (!binding.contains("mbMapKey") && badPeriod(period))
             return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbPeriod 必须是 0–60000 的整数").arg(id));
         if (badBit(binding.value(QStringLiteral("mbBit")), CommandEncoder::WholeRegister))
             return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 mbBit 必须是 -1–15 的整数").arg(id));
@@ -165,6 +196,8 @@ bool validateModbus(const QJsonObject &item, QString *error)
             const QString area = prefix + QStringLiteral("mbArea");
             if (props.value(prefix + QStringLiteral("parseMode")).toString() != ParseMode::Modbus)
                 continue;
+            if (!validModbusMapBinding(chartCurveBinding(props, curve), id, error))
+                return false;
             if (badArea(props.value(area))) {
                 return fail(error,
                             QCoreApplication::translate("fhmi", "控件 %1 的 %2 只能是 %3").arg(id, area, onlyAreas));
@@ -201,6 +234,8 @@ bool fieldsHaveType(const QJsonObject &object, QJsonValue::Type type, std::initi
 
 bool bindingFieldTypes(const QJsonObject &binding, const QString &owner, QString *error)
 {
+    if (!validModbusMapBinding(binding, owner, error))
+        return false;
     // PyQt UIDP files use null for an absent single-binding conversion.
     const auto expression = binding.value(QStringLiteral("expression"));
     if (!expression.isNull() && !fieldsHaveType(binding, QJsonValue::String, {"expression"}, owner, error))
@@ -452,6 +487,9 @@ bool usesV14ModbusFields(const QJsonObject &fields)
 
 bool usesV14ModbusBinding(const QJsonObject &binding)
 {
+    for (const auto *key : {"mbScale", "mbOffset", "mbAccess", "mbWriteFunc", "mbMapKey"})
+        if (binding.contains(QLatin1String(key)))
+            return true;
     return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Modbus && usesV14ModbusFields(binding);
 }
 

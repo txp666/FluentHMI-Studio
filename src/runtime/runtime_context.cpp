@@ -1081,7 +1081,7 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
     if (id.isEmpty())
         return;
     for (const BindingEntry &binding : m_bindings) {
-        if (binding.widgetId != id || binding.parseMode != ParseMode::Modbus ||
+        if (binding.widgetId != id || binding.parseMode != ParseMode::Modbus || binding.mbAccess == u"R" ||
             !binding.expression.trimmed().isEmpty())
             continue;
         const QString table = ModbusArea::prefix(binding.mbArea);
@@ -1097,6 +1097,14 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
                 binding.mbBit >= 0 && binding.mbBit <= 15) {
                 slave->writeBit(table, binding.mbRegIndex, binding.mbBit,
                                 value != 0 ? ModbusBitAction::Set : ModbusBitAction::Clear);
+            } else if ((table == u"hr" || table == u"ir") && (binding.mbScale != 1.0 || binding.mbOffset != 0.0)) {
+                QString error;
+                const auto words = CommandEncoder::modbusRegisters(QString::number(value, 'g', 17), binding.mbDataType,
+                    binding.mbRegOrder, &error, binding.mbScale, binding.mbOffset);
+                if (words)
+                    slave->write(table, binding.mbRegIndex, *words);
+                else
+                    notify(tr("提示"), error, NotifyType::Warning);
             } else {
                 slave->writeValue(table, binding.mbRegIndex, value, binding.mbDataType, binding.mbRegOrder);
             }
