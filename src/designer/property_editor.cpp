@@ -56,6 +56,8 @@
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringListModel>
+#include <QtCore/QTimer>
+#include <QtCore/QtAlgorithms>
 #include <QtGui/QActionEvent>
 #include <QtGui/QStandardItemModel>
 #include <QtGui/QPainter>
@@ -76,6 +78,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace fhmi {
 
@@ -895,12 +898,34 @@ FluentQt::ComboBox *makeModbusFcCombo(QWidget *parent, int current)
 
 } // namespace
 
+class PropertyEditor::InteractionScope
+{
+  public:
+    explicit InteractionScope(PropertyEditor *editor) : m_editor(editor) { ++m_editor->m_interactionDepth; }
+
+    ~InteractionScope()
+    {
+        if (--m_editor->m_interactionDepth == 0 && !m_editor->m_retiredContent.isEmpty())
+            m_editor->scheduleRetireFlush();
+    }
+
+  private:
+    Q_DISABLE_COPY(InteractionScope)
+    PropertyEditor *m_editor;
+};
+
 PropertyEditor::PropertyEditor(QWidget *parent) : FluentQt::ScrollArea(parent)
 {
     setWidgetResizable(true);
     setFrameShape(QFrame::NoFrame);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     rebuild();
+}
+
+PropertyEditor::~PropertyEditor()
+{
+    qDeleteAll(m_retiredContent);
+    m_retiredContent.clear();
 }
 
 void PropertyEditor::setProject(Project *project)
@@ -973,7 +998,7 @@ void PropertyEditor::clearContent()
         spin = nullptr;
     }
     if (QWidget *old = takeWidget()) {
-        old->deleteLater();
+        retireContent(old);
     }
     m_content = new QWidget;
     m_content->setAttribute(Qt::WA_TranslucentBackground);
@@ -982,6 +1007,46 @@ void PropertyEditor::clearContent()
     m_layout->setSpacing(8);
     setWidget(m_content);
     enableTransparentBackground();
+}
+
+void PropertyEditor::retireContent(QWidget *old)
+{
+    // A dialog's nested event loop can deliver DeferredDelete while a control in this form is still emitting signals.
+    if (m_interactionDepth > 0 || QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
+        old->hide();
+        old->setParent(nullptr);
+        m_retiredContent.append(old);
+        if (m_interactionDepth == 0)
+            scheduleRetireFlush();
+    } else {
+        old->deleteLater();
+    }
+}
+
+void PropertyEditor::scheduleRetireFlush()
+{
+    if (m_retireFlushPending || m_retiredContent.isEmpty())
+        return;
+    m_retireFlushPending = true;
+    const bool canFlush =
+        m_interactionDepth == 0 && !QApplication::activeModalWidget() && !QApplication::activePopupWidget();
+    QTimer::singleShot(canFlush ? 0 : 16, this, &PropertyEditor::flushRetiredContent);
+}
+
+void PropertyEditor::flushRetiredContent()
+{
+    m_retireFlushPending = false;
+    if (m_interactionDepth > 0)
+        return;
+    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
+        scheduleRetireFlush();
+        return;
+    }
+    const auto retired = std::exchange(m_retiredContent, {});
+    for (const auto &widget : retired) {
+        if (widget)
+            widget->deleteLater();
+    }
 }
 
 void PropertyEditor::rebuild()
@@ -1118,6 +1183,7 @@ void PropertyEditor::updateRouteEndpoint(const QString &connection, const QStrin
 
 void PropertyEditor::editModbusConnection(const QString &preferred)
 {
+    const InteractionScope scope(this);
     Project before = *m_project;
     before.widgets = currentWidgets(m_project, m_scene);
     AppDialog dialog(tr("配置 Modbus 连接"), window());
@@ -1750,6 +1816,7 @@ void PropertyEditor::buildProjectForm()
 
 void PropertyEditor::editProjectLogic()
 {
+    const InteractionScope scope(this);
     emit workspaceRequested({}, {});
 }
 
@@ -2271,6 +2338,7 @@ void PropertyEditor::addDataPoint(QJsonObject binding, const QString &suggestedN
 {
     if (!m_project)
         return;
+    const InteractionScope scope(this);
     Project draft = *m_project;
     draft.widgets = currentWidgets(m_project, m_scene);
     auto points = draft.logic.value(QStringLiteral("points")).toArray();
@@ -3272,8 +3340,12 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
         if (name == u"modbusMapFile") {
             if (m_routeEdits.apply) {
                 auto *import = new FluentQt::TransparentPushButton(tr("导入/生成点表…"), m_content);
-                addRow(form, QStringLiteral("importModbusMap"), {}, import);
+                import->setObjectName(QStringLiteral("importModbusMap"));
+                addRow(form, import->objectName(), {}, import);
                 connect(import, &QPushButton::clicked, this, [this] {
+                    if (!m_item)
+                        return;
+                    const InteractionScope scope(this);
                     importModbusPoints(m_routeEdits, {m_item->widgetId(), {}}, window());
                 });
             }
@@ -3282,6 +3354,9 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
                 init->setObjectName(QStringLiteral("applyModbusMapToSlave"));
                 addRow(form, init->objectName(), {}, init);
                 connect(init, &QPushButton::clicked, this, [this] {
+                    if (!m_item)
+                        return;
+                    const InteractionScope scope(this);
                     const auto base = m_project ? m_project->assetBaseDir() : m_item->widget()->assetBaseDir();
                     const auto map = ModbusMap::loadAttachment(base, m_item->propertyValue("modbusMapFile").toString());
                     if (!map) {
@@ -3531,6 +3606,7 @@ void PropertyEditor::commitCardRoutes(const QString &field, const QJsonArray &ro
 {
     if (m_loading || !m_item)
         return;
+    const InteractionScope scope(this);
     if (m_item->properties().value(field) != expected) {
         FluentQt::InfoBar::warning(tr("批量迁移连接与子通道"), tr("连接配置已变化，请重新预览"), Qt::Horizontal, true,
                                    4000, FluentQt::InfoBarPosition::TopRight, window());
@@ -3574,6 +3650,7 @@ void PropertyEditor::commitCardRoutes(const QString &field, const QJsonArray &ro
 
 void PropertyEditor::editCanChannels()
 {
+    const InteractionScope scope(this);
     const QPointer<CanvasItem> item = m_item;
     const auto properties = item->properties();
     auto channels = parseCanChannels(properties.value(QStringLiteral("canChannels")));
@@ -3707,6 +3784,7 @@ void PropertyEditor::editCanChannels()
 
 void PropertyEditor::editPropertyRows(const PropDef &def)
 {
+    const InteractionScope scope(this);
     const QPointer<CanvasItem> item = m_item;
     const auto existing = itemValue(def).toArray();
     const bool editingOptions = def.name == QLatin1String("options");
@@ -4271,6 +4349,7 @@ void PropertyEditor::selectModbusMapPoint(int index)
 {
     if (m_loading || !m_item || !m_signalMap || index < 0 || index >= m_signalMap->points.size())
         return;
+    const InteractionScope scope(this);
     const auto &point = m_signalMap->points.at(index);
     auto binding = m_item->binding();
     point.applyToBinding(binding, m_signalMap->device);

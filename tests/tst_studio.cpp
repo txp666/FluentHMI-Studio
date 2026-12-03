@@ -1067,14 +1067,19 @@ class TestStudio : public QObject
     void cardMigrationPreset_data()
     {
         QTest::addColumn<QString>("action");
-        QTest::newRow("migrate") << QStringLiteral("appDialogAccept");
-        QTest::newRow("defer") << QStringLiteral("applyCardOnly");
-        QTest::newRow("cancel") << QStringLiteral("appDialogCancel");
+        QTest::addColumn<bool>("fromMenu");
+        QTest::newRow("migrate") << QStringLiteral("appDialogAccept") << false;
+        QTest::newRow("defer") << QStringLiteral("applyCardOnly") << false;
+        QTest::newRow("cancel") << QStringLiteral("appDialogCancel") << false;
+        QTest::newRow("menu-migrate") << QStringLiteral("appDialogAccept") << true;
+        QTest::newRow("menu-defer") << QStringLiteral("applyCardOnly") << true;
+        QTest::newRow("menu-cancel") << QStringLiteral("appDialogCancel") << true;
     }
 
     void cardMigrationPreset()
     {
         QFETCH(QString, action);
+        QFETCH(bool, fromMenu);
         QTemporaryDir dir;
         const auto path = dir.filePath("card.uidp");
         Project p;
@@ -1095,10 +1100,19 @@ class TestStudio : public QObject
         designer.revealCanvasItem("can");
         const auto original = designer.snapshot().toJson();
         auto *editor = designer.findChild<PropertyEditor *>();
+        QVERIFY(editor);
+        QPointer<QWidget> oldForm = editor->widget();
         auto preset = [&] { return editor->widget()->findChild<FluentQt::ComboBox *>("canChannelPreset"); };
         QVERIFY(preset());
+        QSignalSpy activated(preset(), &FluentQt::ComboBox::activated);
+        QSignalSpy textActivated(preset(), &FluentQt::ComboBox::textActivated);
+        if (fromMenu) {
+            preset()->click();
+            QVERIFY(preset()->dropMenu());
+            QVERIFY(preset()->dropMenu()->menuActions().size() >= 2);
+        }
         bool reviewed = false;
-        QTimer::singleShot(0, &designer, [&] {
+        QTimer::singleShot(20, &designer, [&] {
             auto *dlg = designer.findChild<AppDialog *>("cardRouteMigrationDialog");
             QVERIFY(dlg);
             auto close = qScopeGuard([dlg] { dlg->reject(); });
@@ -1110,24 +1124,46 @@ class TestStudio : public QObject
             QVERIFY(selectValue(endpoint, "CAN1"));
             QCOMPARE(designer.snapshot().toJson(), original);
             QVERIFY(dlg->yesButton()->isEnabled());
+            auto *button = dlg->findChild<QPushButton *>(action);
+            QVERIFY(button && button->isEnabled());
             reviewed = true;
             close.dismiss();
-            dlg->findChild<QPushButton *>(action)->click();
+            button->click();
         });
-        QVERIFY(selectValue(preset(), "2"));
+        if (fromMenu) {
+            const auto expectedText = preset()->itemText(action == u"appDialogCancel" ? 0 : 1);
+            QPointer<FluentQt::ComboBoxMenu> menu = preset()->dropMenu();
+            // RoundMenu hides before triggering the action and closes after the action returns.
+            menu->hide();
+            menu->menuActions().at(1)->trigger();
+            QVERIFY(menu);
+            menu->close();
+            QCOMPARE(activated.size(), 1);
+            QCOMPARE(activated.first().first().toInt(), 1);
+            QCOMPARE(textActivated.size(), 1);
+            QCOMPARE(textActivated.first().first().toString(), expectedText);
+        } else {
+            QVERIFY(selectValue(preset(), "2"));
+        }
         QVERIFY(reviewed);
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         if (action == u"appDialogCancel") {
+            QCOMPARE(editor->widget(), oldForm.data());
             QCOMPARE(designer.snapshot().toJson(), original);
             QCOMPARE(selectedValue(preset()), "0");
             QVERIFY(!designer.canUndo());
             return;
         }
+        QTRY_VERIFY(oldForm.isNull());
         const auto item = [&](const char *id) { return designer.findChild<DesignScene *>()->findItem(id); };
         QCOMPARE(configuredCanChannels(item("can")->properties()).size(), 2);
         const auto migrated = designer.snapshot();
         const auto point = findDataPoint(migrated.logic, "Speed").value("binding").toObject();
         if (action == u"applyCardOnly") {
             QVERIFY(point.value("sourceEndpoint").toString().isEmpty());
+            QVERIFY(item("button")->propertyValue("commandEndpoint").toString().isEmpty());
+            QVERIFY(item("chart")->propertyValue("_curve_0_sourceEndpoint").toString().isEmpty());
             const auto issues = collectProjectIssues(migrated);
             QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const auto &i) { return i.ownerKey == u"Speed" && i.code == u"point.source"; }));
         } else {
@@ -1264,6 +1300,51 @@ class TestStudio : public QObject
         designer.undo();
         QCOMPARE(designer.snapshot().toJson(), original);
         QVERIFY(!designer.canUndo());
+    }
+
+    void propertyEditorImportsModbusCsv()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("panel.uidp");
+        const auto csv = dir.filePath("points.csv");
+        QVERIFY(writeFixture(csv, "key,name,address,dataType\nspeed,Speed,40003,uint16\n"));
+        Project project;
+        project.widgets = {QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},
+            {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}, {"defaultPort", 502}}}}};
+        QString error;
+        QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
+        DesignerPage designer;
+        designer.resize(1300, 800);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.revealCanvasItem("plc");
+        auto *editor = designer.findChild<PropertyEditor *>();
+        QVERIFY(editor);
+        QPointer<QWidget> oldForm = editor->widget();
+        QPointer<QPushButton> import = oldForm->findChild<QPushButton *>("importModbusMap");
+        QVERIFY(import);
+        QTRY_VERIFY(import && import->isVisible());
+        QSignalSpy clicked(import, &QPushButton::clicked);
+        inModbusDialog(&designer, "modbusPointImportDialog", [&](AppDialog *dialog) {
+            auto *browse = dialog->findChild<QPushButton *>("browseModbusMap");
+            QVERIFY(browse);
+            chooseMapFile(dialog, csv);
+            browse->click();
+            QVERIFY(dialog->yesButton()->isEnabled());
+            dialog->yesButton()->click();
+            QVERIFY(editor->widget() != oldForm.data());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QVERIFY(oldForm);
+        });
+        import->click();
+        QCOMPARE(clicked.size(), 1);
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QTRY_VERIFY(oldForm.isNull());
+        const auto binding = findDataPoint(designer.snapshot().logic, "Speed").value("binding").toObject();
+        QCOMPARE(binding.value("sourceCardId").toString(), "plc");
+        QCOMPARE(binding.value("mbMapKey").toString(), "speed");
+        QCOMPARE(binding.value("mbRegIndex").toInt(-1), 2);
     }
 
     void workspaceImportsAndExportsModbusPoints()
