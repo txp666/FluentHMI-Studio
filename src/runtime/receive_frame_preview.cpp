@@ -296,7 +296,7 @@ ReceivePreview::ReceivePreview(bool binary, QWidget *parent) : QWidget(parent), 
         ? QStringList{fhmi::tr("字段"), fhmi::tr("类型"), fhmi::tr("整帧偏移"), QStringLiteral("HEX"), fhmi::tr("解析值")}
         : QStringList{fhmi::tr("字段或 JSON 路径"), fhmi::tr("解析值")};
     m_table->setObjectName(binary ? QStringLiteral("receiveFrameFields") : QStringLiteral("receiveTextFields"));
-    m_table->setColumnCount(headers.size());
+    m_table->setColumnCount(int(headers.size()));
     m_table->setHorizontalHeaderLabels(headers);
     auto *header = m_table->horizontalHeader();
     header->setMinimumSectionSize(52);
@@ -814,7 +814,7 @@ FluentQt::TableWidget *packetTable(const QStringList &columns, QWidget *parent)
 {
     auto *table = new FluentQt::TableWidget(parent);
     configureTablePanel(table, 30);
-    table->setColumnCount(columns.size());
+    table->setColumnCount(int(columns.size()));
     table->setHorizontalHeaderLabels(columns);
     auto *header = table->horizontalHeader();
     header->setMinimumSectionSize(52);
@@ -917,7 +917,7 @@ void openCanPacketPreview(const CanFrame &frame, std::shared_ptr<const CanSignal
     dialog->viewLayout()->addLayout(content, 1);
     const auto showSignal = [bits, fields, definitions = std::move(definitions), payload = frame.data](int row) {
         const auto *signal = fields.value(row);
-        bits->setCanSignal(payload.size(), &payload, signal, signal ? signal->start : -1);
+        bits->setCanSignal(int(payload.size()), &payload, signal, signal ? signal->start : -1);
     };
     QObject::connect(table, &QTableWidget::currentCellChanged, bits, showSignal);
     QObject::connect(bits, &BitMapView::bitClicked, table, [table, fields](int bit) {
@@ -951,8 +951,8 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
     dialog->setPreferredSize(QSize(860, 585));
     const QByteArray bytes = ascii ? parseHex(QString::fromLatin1(packet).trimmed().mid(1)).value_or(QByteArray{}) : packet;
     const int start = tcp ? 6 : 0;
-    const int end = bytes.size() - (tcp ? 0 : ascii ? 1 : 2);
-    const auto word = [&bytes](int offset) { return int(qFromBigEndian<quint16>(bytes.constData() + offset)); };
+    const auto end = bytes.size() - (tcp ? 0 : ascii ? 1 : 2);
+    const auto word = [&bytes](qsizetype offset) { return int(qFromBigEndian<quint16>(bytes.constData() + offset)); };
     const bool valid = end >= start + 2 && (tcp ? word(2) == 0 && word(4) == end - start
         : ascii ? modbusAsciiBody(packet).has_value() : modbusCrc(packet.left(end)) == packet.right(2));
     if (!valid) {
@@ -965,7 +965,7 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
     diagram->setMinimumHeight(86);
     auto *table = packetTable({tr("字段"), tr("字节"), tr("解析值")}, dialog);
     QList<FrameByteSpan> spans;
-    const auto add = [&](const QString &label, int offset, int length, const QString &value, FrameByteKind kind) {
+    const auto add = [&](const QString &label, qsizetype offset, qsizetype length, const QString &value, FrameByteKind kind) {
         packetRow(table, {label, toHexString(bytes.mid(offset, length)), value});
         spans.append({QString::number(table->rowCount() - 1), label, offset, length, kind});
     };
@@ -979,7 +979,7 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
     add(tr("从站地址"), start, 1, QString::number(unit), FrameByteKind::Field);
     add(tr("功能码"), start + 1, 1, QStringLiteral("0x%1").arg(fc, 2, 16, u'0').toUpper(), FrameByteKind::Fixed);
     const int body = start + 2;
-    int data = body;
+    qsizetype data = body;
     if (end >= body + 4 && ((request && fc >= 1 && fc <= 4) || fc == 5 || fc == 6 || fc == 15 || fc == 16)) {
         add(tr("起始地址"), data, 2, QString::number(word(data)), FrameByteKind::Field);
         add((fc == 5 || fc == 6) ? tr("写入值") : tr("数量"), data + 2, 2, QString::number(word(data + 2)),
@@ -1010,7 +1010,8 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
         const auto address = writeRegisters ? QVariant(word(body)) : decoded.value(QStringLiteral("start"));
         add(tr("数据字节数"), data, 1, QString::number(quint8(bytes.at(data))), FrameByteKind::Length);
         firstValue = table->rowCount();
-        for (int i = data + 1, index = 0; i < end; i += 2, ++index) {
+        int index = 0;
+        for (auto i = data + 1; i < end; i += 2, ++index) {
             const QString key = address.isValid()
                 ? prefix.toUpper() + QString::number(address.toInt() + index)
                 : tr("寄存器值 %1").arg(index + 1);
@@ -1021,7 +1022,7 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
         data = end;
     } else if (coils) {
         const auto address = decoded.value(QStringLiteral("start"));
-        const int capacity = (end - body - 1) * 8;
+        const int capacity = quint8(bytes.at(body)) * 8;
         coilCount = capacity;
         if (address.isValid()) {
             coilCount = 0;
@@ -1071,7 +1072,7 @@ void openModbusPacketPreview(const QByteArray &packet, const QString &parser, bo
             const int bit = row - firstValue;
             const QList<BitRange> marked = bit >= 0 && bit < coilCount
                 ? QList<BitRange>{{bit, 1, frameByteColor(FrameByteKind::Field, 1)}} : QList<BitRange>{};
-            bitmap->setBits(coilBytes.size(), &coilBytes, marked, marked.isEmpty() ? -1 : bit);
+            bitmap->setBits(int(coilBytes.size()), &coilBytes, marked, marked.isEmpty() ? -1 : bit);
         };
         QObject::connect(table, &QTableWidget::currentCellChanged, bitmap, showBit);
         QObject::connect(bitmap, &BitMapView::bitClicked, table, [table, firstValue, coilCount](int bit) {

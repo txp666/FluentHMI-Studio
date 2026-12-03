@@ -307,7 +307,7 @@ void renameDataPointGroup(Project *project, const QString &previous, const QStri
     const auto to = current.trimmed();
     if (project->logic.contains("dataPointGroups")) {
         auto groups = project->logic.value("dataPointGroups").toArray().toVariantList();
-        const int index = groups.indexOf(from);
+        const auto index = groups.indexOf(from);
         if (index >= 0) {
             groups.removeAt(index);
             if (!to.isEmpty() && !groups.contains(to))

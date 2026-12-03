@@ -1320,7 +1320,10 @@ const ModbusSlaveStore *ModbusSlaveTableWidget::store() const
 
 void ModbusSlaveTableWidget::apply()
 {
-    rebuild();
+    if (isLive())
+        bindSlave();
+    else
+        rebuild();
 }
 
 void ModbusSlaveTableWidget::showDesign(const QJsonObject *cardProperties, bool ambiguous, bool editInitialValues)
@@ -1329,8 +1332,10 @@ void ModbusSlaveTableWidget::showDesign(const QJsonObject *cardProperties, bool 
     m_editInitialValues = editInitialValues;
     if (cardProperties) {
         m_design = ModbusSlaveStore::fromProperties(*cardProperties);
+        m_map = ModbusMap::loadAttachment(assetBaseDir(), cardProperties->value("modbusMapFile").toString());
     } else {
         m_design.reset();
+        m_map.reset();
     }
     rebuild();
 }
@@ -1351,6 +1356,7 @@ void ModbusSlaveTableWidget::onDetached()
 {
     disconnect(m_slaveConnection);
     m_slave.clear();
+    m_map.reset();
     m_ambiguousSource = false;
     rebuild();
 }
@@ -1361,10 +1367,12 @@ void ModbusSlaveTableWidget::bindSlave()
     m_ambiguousSource = slaves.size() > 1;
     ModbusSlave *first = slaves.size() == 1 ? slaves.first() : nullptr;
     if (first == m_slave && m_slave) {
+        rebuild();
         return;
     }
     disconnect(m_slaveConnection);
     m_slave = first;
+    m_map = first ? ModbusMap::loadAttachment(context()->projectBaseDir(), first->settings().modbusMapFile) : std::nullopt;
     if (first) {
         m_slaveConnection = connect(first, &ModbusSlave::changed, this, &ModbusSlaveTableWidget::showChange);
     }
@@ -1426,6 +1434,10 @@ void ModbusSlaveTableWidget::rebuild()
     m_filling = true;
     m_table->clearSpans();
     m_table->setRowCount(0);
+    m_pointsByWord.clear();
+    m_table->setColumnCount(m_map ? 3 : 2);
+    if (m_map)
+        m_table->setHorizontalHeaderItem(2, new QTableWidgetItem(tr("点名 / 物理值")));
     const ModbusSlaveStore *source = store();
     if (!source) {
         m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1441,6 +1453,14 @@ void ModbusSlaveTableWidget::rebuild()
         ? QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed : QAbstractItemView::NoEditTriggers);
     const QString t = table();
     const ModbusSlaveStore::Area area = source->area(t);
+    if (m_map) {
+        for (qsizetype i = 0; i < m_map->points.size(); ++i) {
+            const auto &point = m_map->points.at(i);
+            if (point.area == t && source->contains(t, point.address))
+                for (int word = 0; word < point.registerCount(); ++word)
+                    m_pointsByWord[point.address + word].append(i);
+        }
+    }
     m_table->setRowCount(area.count);
     for (int row = 0; row < area.count; ++row) {
         auto *address = new QTableWidgetItem(QString::number(area.start + row));
@@ -1449,8 +1469,50 @@ void ModbusSlaveTableWidget::rebuild()
         auto *value = new QTableWidgetItem(display(source->value(t, area.start + row)));
         value->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
         m_table->setItem(row, 1, value);
+        if (m_map) {
+            auto *annotation = new QTableWidgetItem;
+            annotation->setFlags(address->flags());
+            m_table->setItem(row, 2, annotation);
+            updateAnnotation(area.start + row);
+        }
     }
     m_filling = false;
+}
+
+void ModbusSlaveTableWidget::updateAnnotation(int address)
+{
+    const auto points = m_pointsByWord.constFind(address);
+    if (points == m_pointsByWord.cend())
+        return;
+    const auto *source = store();
+    const auto t = table();
+    QStringList labels;
+    for (const auto index : *points) {
+        const auto &point = m_map->points.at(index);
+        if (point.address != address)
+            continue;
+        QString label = point.name;
+        if (source->contains(t, address, point.registerCount())) {
+            QList<quint16> words;
+            for (int i = 0; i < point.registerCount(); ++i)
+                words.append(source->value(t, address + i));
+            if (point.bit >= 0)
+                words[0] = quint16((words.first() >> point.bit) & 1);
+            const auto value = decodeModbusRegisters(words, point.dataType == u"bool" ? QStringLiteral("uint16") : point.dataType,
+                                                     point.effectiveRegOrder(m_map->device), point.scale, point.offset);
+            const auto places = point.decimals < 0 ? QString() : QString::number(point.decimals);
+            label += QStringLiteral(" · ") + bindingDecimals(value, places).toString();
+            if (!point.unit.isEmpty())
+                label += u' ' + point.unit;
+        }
+        labels.append(label);
+    }
+    if (labels.isEmpty())
+        return;
+    const int row = address - source->area(t).start;
+    auto *item = m_table->item(row, 2);
+    item->setText(labels.join(u'\n'));
+    item->setToolTip(item->text());
 }
 
 void ModbusSlaveTableWidget::showChange(const Message &message)
@@ -1461,6 +1523,7 @@ void ModbusSlaveTableWidget::showChange(const Message &message)
         return;
     }
     const int start = source->area(t).start;
+    QSet<int> annotations;
     m_filling = true;
     for (auto it = message.constBegin(); it != message.constEnd(); ++it) {
         if (!it.key().startsWith(t)) {
@@ -1470,8 +1533,14 @@ void ModbusSlaveTableWidget::showChange(const Message &message)
         const int address = it.key().mid(t.size()).toInt(&ok);
         if (QTableWidgetItem *item = ok ? m_table->item(address - start, 1) : nullptr) {
             item->setText(display(source->value(t, address)));
+            const auto points = m_pointsByWord.constFind(address);
+            if (points != m_pointsByWord.cend())
+                for (const auto index : *points)
+                    annotations.insert(m_map->points.at(index).address);
         }
     }
+    for (const auto address : annotations)
+        updateAnnotation(address);
     m_filling = false;
 }
 
@@ -1486,6 +1555,7 @@ void ModbusSlaveTableWidget::edited(QTableWidgetItem *item)
     const std::optional<quint16> value = parse(item->text());
     if (value && m_editInitialValues && !isLive()) {
         m_design->write(t, address, {*value});
+        showChange(m_design->changeMessage(1, t, {address}));
         return;
     }
     if (!value || !m_slave->write(t, address, {*value})) {

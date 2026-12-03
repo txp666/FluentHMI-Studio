@@ -2,8 +2,10 @@
 
 #include "core/hex_utils.h"
 #include "core/i18n.h"
+#include "core/modbus_map.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
 
 #include <algorithm>
@@ -19,6 +21,12 @@ namespace {
 const QString kInfo = QStringLiteral("info");
 const QString kOk = QStringLiteral("ok");
 const QString kWarn = QStringLiteral("warn");
+constexpr int MaxAreaCount = 10000;
+
+QString areaPropertyPrefix(const QString &table)
+{
+    return QStringLiteral("slave") + table.front().toUpper() + table.back();
+}
 
 quint16 u16(const QByteArray &bytes, int at)
 {
@@ -239,7 +247,7 @@ ModbusSlaveStore::ModbusSlaveStore(const QHash<QString, Area> &areas, const QStr
         const Area wanted = areas.value(tables().at(i));
         Table &table = m_tables[i];
         table.area.start = std::clamp(wanted.start, 0, 65535);
-        table.area.count = std::min({std::max(wanted.count, 0), 10000, 65536 - table.area.start});
+        table.area.count = std::min({std::max(wanted.count, 0), MaxAreaCount, 65536 - table.area.start});
         table.values = QList<quint16>(table.area.count, 0);
     }
     // Lines as Python's str.splitlines() breaks them, read as both designers read them.
@@ -276,17 +284,63 @@ ModbusSlaveStore::ModbusSlaveStore(const QHash<QString, Area> &areas, const QStr
 
 ModbusSlaveStore ModbusSlaveStore::fromProperties(const QJsonObject &props)
 {
-    static const QHash<QString, QString> names = {{QStringLiteral("co"), QStringLiteral("Co")},
-                                                  {QStringLiteral("di"), QStringLiteral("Di")},
-                                                  {QStringLiteral("hr"), QStringLiteral("Hr")},
-                                                  {QStringLiteral("ir"), QStringLiteral("Ir")}};
     QHash<QString, Area> areas;
     for (const QString &table : tables()) {
-        const QString name = QStringLiteral("slave") + names.value(table);
+        const auto name = areaPropertyPrefix(table);
         areas.insert(table, {props.value(name + QStringLiteral("Start")).toInt(0),
                              props.value(name + QStringLiteral("Count")).toInt(100)});
     }
     return ModbusSlaveStore(areas, props.value(QStringLiteral("slaveInit")).toString());
+}
+
+std::optional<QJsonObject> ModbusSlaveStore::propertiesForMap(const ModbusMap &map, QString *detail)
+{
+    QJsonObject properties{{"modbusSlave", map.device.defaultSlave}};
+    QStringList lines, clipped;
+    for (const auto &table : tables()) {
+        int start = 65536, end = 0;
+        QMap<int, quint16> words;
+        for (const auto &point : map.points) {
+            if (point.area != table)
+                continue;
+            start = std::min(start, point.address);
+            end = std::max(end, point.address + point.registerCount());
+            if (!point.defaultValue)
+                continue;
+            const bool boolean = point.dataType == u"bool";
+            const bool unscaledInteger = point.scale == 1 && point.offset == 0 && !point.dataType.startsWith(u"float");
+            const auto value = unscaledInteger ? QString::number(std::round(*point.defaultValue), 'f', 0)
+                                               : QString::number(*point.defaultValue, 'g', 17);
+            const auto registers = CommandEncoder::modbusRegisters(value, boolean ? QStringLiteral("uint16") : point.dataType,
+                                    point.effectiveRegOrder(map.device), nullptr, point.scale, point.offset);
+            if (!registers || (boolean && registers->first() > 1)) {
+                if (detail)
+                    *detail = QCoreApplication::translate("fhmi", "%1 的默认值超出原始数据类型范围").arg(point.name);
+                return {};
+            }
+            if (point.bit >= 0)
+                words[point.address] |= quint16(registers->first() << point.bit);
+            else
+                for (int i = 0; i < registers->size(); ++i)
+                    words.insert(point.address + i, registers->at(i));
+        }
+        if (end == 0)
+            start = 0;
+        const int count = std::min(end - start, MaxAreaCount);
+        if (end - start > count)
+            clipped.append(table.toUpper());
+        const auto key = areaPropertyPrefix(table);
+        properties.insert(key + QStringLiteral("Start"), start);
+        properties.insert(key + QStringLiteral("Count"), count);
+        for (auto it = words.cbegin(); it != words.cend(); ++it)
+            lines.append(QStringLiteral("%1%2=%3").arg(table).arg(it.key()).arg(it.value()));
+    }
+    properties.insert("slaveInit", lines.join(u'\n'));
+    if (detail)
+        *detail = clipped.isEmpty() ? QString() :
+            QCoreApplication::translate("fhmi", "%1 的地址跨度超过 %2，仅前 %2 个地址可用")
+                .arg(clipped.join(QStringLiteral(", "))).arg(MaxAreaCount);
+    return properties;
 }
 
 QString ModbusSlaveStore::initialValues() const
@@ -558,6 +612,7 @@ ModbusSlave::Settings ModbusSlave::settingsFromProperties(const QJsonObject &pro
     settings.slave = std::clamp(props.value(QStringLiteral("modbusSlave")).toInt(1), 1, 247);
     settings.delayMs = std::clamp(props.value(QStringLiteral("modbusDelay")).toInt(0), 0, 5000);
     settings.exceptions = props.value(QStringLiteral("modbusExceptions")).toBool(true);
+    settings.modbusMapFile = props.value(QStringLiteral("modbusMapFile")).toString().trimmed();
     return settings;
 }
 

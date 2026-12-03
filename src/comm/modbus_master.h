@@ -59,7 +59,9 @@ int modbusReadFunction(const QString &table);
 // block while it starts at most 8 registers (64 bits) past the block's end and the block stays within 120
 // registers (1000 bits). A block's period is the smallest of its members', 0 taken as `defaultPeriod`.
 // Blocks come in (slave, fc, start) order.
-QList<ModbusBlock> planBlocks(const QList<ModbusNeed> &needs, int defaultPeriod);
+// A supplied gap limits unread addresses between spans, including bit addresses for FC 1/2.
+QList<ModbusBlock> planBlocks(const QList<ModbusNeed> &needs, int defaultPeriod,
+                              std::optional<int> maxGapRegisters = std::nullopt);
 
 // "异常 02 非法数据地址" for an exception response, empty for any other message.
 QString modbusException(const Message &message);

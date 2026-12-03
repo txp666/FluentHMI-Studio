@@ -65,7 +65,7 @@ class LinkCardBase : public HmiWidget
     void setConnectedUi(bool connected, const QString &status, const QString &toolTip = QString());
     // Tells the poller the card's link and settings again: after apply() and whenever the link changes.
     void updatePolling();
-    ModbusPoller::Settings pollingSettings() const;
+    ModbusPoller::Settings pollingSettings(const QString &mapFile) const;
     // A labelled row; `small` labels it in the caption size, as a row of several fields is.
     void addField(const QString &label, QWidget *field, bool small = false);
     // Empties the field grid; the fields themselves stay owned by the card.

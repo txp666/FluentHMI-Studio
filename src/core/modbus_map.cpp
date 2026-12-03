@@ -4,6 +4,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
+#include <QtCore/QDir>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QSaveFile>
@@ -75,6 +76,22 @@ bool writeFile(const QString &path, const QByteArray &bytes, QString *error)
     return false;
 }
 } // namespace
+
+int ModbusMapPoint::registerCount() const
+{
+    return dataType == u"bool" ? 1 : CommandEncoder::registerCount(dataType);
+}
+
+QString ModbusMapPoint::effectiveRegOrder(const ModbusMapDevice &device) const
+{
+    return modbusMapRegOrder(regOrder.isEmpty() ? device.defaultRegOrder : regOrder);
+}
+
+std::optional<ModbusMap> ModbusMap::loadAttachment(const QString &baseDir, const QString &file)
+{
+    const auto path = file.trimmed();
+    return path.isEmpty() ? std::nullopt : load(QDir(baseDir).absoluteFilePath(path));
+}
 
 QString modbusMapRegOrder(QStringView text)
 {

@@ -48,7 +48,7 @@ void editLogicEntry(Project &project, const QString &collection, const QString &
 
 QString nextPointName(QString name, const QStringList &used)
 {
-    int start = name.size();
+    auto start = name.size();
     while (start && name.at(start - 1) >= u'0' && name.at(start - 1) <= u'9')
         --start;
     auto digits = name.mid(start);
@@ -56,7 +56,7 @@ QString nextPointName(QString name, const QStringList &used)
     // Increment the decimal string directly, including padded or arbitrarily long device addresses.
     QString candidate;
     do {
-        int pos = digits.size();
+        auto pos = digits.size();
         while (pos && digits.at(pos - 1) == u'9')
             digits[--pos] = u'0';
         if (pos)

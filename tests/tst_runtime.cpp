@@ -48,6 +48,7 @@
 #include "runtime/widgets/digital_timing_widget.h"
 #include "runtime/widgets/display_widgets.h"
 #include "runtime/widgets/industrial_widget.h"
+#include "runtime/widgets/link_cards.h"
 #include "studio/ai_assistant_panel.h"
 #include "studio/ai_service.h"
 #include "studio/designer_page.h"
@@ -2519,14 +2520,14 @@ class TestRuntime : public QObject
         const auto files=QDir(directory.path()).entryList({"*.csv"},QDir::Files,QDir::Name);
         QCOMPARE(files.size(),3);
         QStringList records;
-        QList<int> fileRows;
+        QList<qsizetype> fileRows;
         for(const auto &name:files) {
             QFile file(QDir(directory.path()).filePath(name)); QVERIFY(file.open(QIODevice::ReadOnly));
             const auto lines=QString::fromUtf8(file.readAll()).split("\r\n",Qt::SkipEmptyParts);
             QVERIFY(lines.first().contains("connection_id")); records+=lines.mid(1);
             fileRows.append(lines.size()-1);
         }
-        QCOMPARE(fileRows,QList<int>({3,3,2})); // changing display rows must neither rotate nor resize capture files
+        QCOMPARE(fileRows,QList<qsizetype>({3,3,2})); // changing display rows must neither rotate nor resize capture files
         QCOMPARE(records.size(),8);
         QVERIFY(records.at(0).contains("\"A\"")); QVERIFY(records.at(4).contains("\"B\""));
         QFile blocked(directory.filePath("not-a-directory")); QVERIFY(blocked.open(QIODevice::WriteOnly)); blocked.close();
@@ -4787,7 +4788,7 @@ class TestRuntime : public QObject
         QVERIFY(table);
         for (qsizetype i = 0; i < ids.size(); ++i) {
             QVERIFY(addExistingCommandInput(listDialog, ids.at(i)));
-            auto *type = table->cellWidget(i, 1)->findChild<FluentQt::ComboBox *>();
+            auto *type = table->cellWidget(int(i), 1)->findChild<FluentQt::ComboBox *>();
             QVERIFY(type);
             const int typeIndex = type->findData(QStringLiteral("float32"));
             QVERIFY(typeIndex >= 0);
@@ -8212,6 +8213,171 @@ class TestRuntime : public QObject
         QCOMPARE(selectedValue(chartOrder), order);
     }
 
+    void attachedMapInitializesSlaveAndAnnotatesLiveWords()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QFile::copy(QStringLiteral(FHMI_TEST_DATA_DIR "/device.mbmap.json"), dir.filePath("device.mbmap.json")));
+        Project project;
+        project.filePath = dir.filePath("panel.uidp");
+        project.widgets = {QJsonObject{{"type", "ModbusSlaveTable"}, {"id", "table"}, {"properties", QJsonObject{{"sourceCardId", "plc"}}}},
+                           tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}, {"modbusRole", ModbusRole::Slave},
+                                              {"modbusMapFile", "device.mbmap.json"}})};
+        QString error;
+        QVERIFY2(project.save(project.filePath, &error), qPrintable(error));
+        DesignerPage designer;
+        QVERIFY(designer.openProject(project.filePath));
+        auto *scene = designer.findChild<DesignScene *>();
+        auto *editor = designer.findChild<PropertyEditor *>();
+        scene->findItem("plc")->setSelected(true);
+        auto *initialize = editor->findChild<QPushButton *>("applyModbusMapToSlave");
+        QVERIFY(initialize && !initialize->isHidden());
+        const auto original = designer.snapshot();
+        initialize->click();
+        const auto configured = designer.snapshot();
+        QCOMPARE(scene->findItem("plc")->propertyValue("modbusSlave").toInt(), 7);
+        auto *preview = scene->findItem("table")->widget()->findChild<QTableWidget *>();
+        QCOMPARE(preview->columnCount(), 3);
+        QCOMPARE(preview->rowCount(), 6);
+        QCOMPARE(preview->item(0, 2)->text(), QStringLiteral("出水温度 · 25.3 °C"));
+        designer.undo();
+        QCOMPARE(designer.snapshot().toJson(), original.toJson());
+        designer.redo();
+        QCOMPARE(designer.snapshot().toJson(), configured.toJson());
+
+        RuntimeSurface surface;
+        surface.build(configured);
+        auto *context = surface.context();
+        auto *view = context->registeredWidget("table");
+        auto *table = view->findChild<QTableWidget *>();
+        QCOMPARE(table->columnCount(), 3);
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("出水温度 · 25.3 °C"));
+        const auto slaves = context->hub()->modbusSlaves({"plc", {}});
+        QCOMPARE(slaves.size(), 1);
+        QVERIFY(slaves.first()->write("hr", 100, {700}));
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("出水温度 · 30.0 °C"));
+        QVERIFY(slaves.first()->write("hr", 105, {2}));
+        QCOMPARE(table->item(5, 2)->text(), QStringLiteral("Running · 1\nAlarm · 0"));
+        view->setProperties({{"sourceCardId", "plc"}, {"mbArea", "输入寄存器"}});
+        QCOMPARE(table->item(0, 2)->text(), "Flow · 12.5 L/s");
+        QVERIFY(slaves.first()->write("ir", 65535, {0x41a0}));
+        QCOMPARE(table->item(0, 2)->text(), "Flow · 20.0 L/s");
+        QVERIFY(!(table->item(0, 2)->flags() & Qt::ItemIsEditable));
+        project.widgets[1] = tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}, {"modbusRole", ModbusRole::Slave}});
+        surface.build(project);
+        QCOMPARE(context->registeredWidget("table")->findChild<QTableWidget *>()->columnCount(), 2);
+    }
+
+    void directModbusMapPickerUsesTargetAndPreservesPresentation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QFile::copy(QStringLiteral(FHMI_TEST_DATA_DIR "/device.mbmap.json"), dir.filePath("drive.mbmap.json")));
+        Project project;
+        project.filePath = dir.filePath("panel.uidp");
+        project.enumTables = {{"State", "1=Other"}};
+        const QJsonArray targets{QJsonObject{{"host", "localhost"}, {"port", 502}},
+                                 QJsonObject{{"host", "localhost"}, {"port", 503}, {"modbusMapFile", "drive.mbmap.json"}}};
+        project.widgets = {tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}, {"modbusMapFile", "missing.json"}, {"tcpTargets", targets}})};
+        CanvasItem item("NumericDisplay", {{"unit", "custom"}}, "value");
+        item.setBinding({{"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"}, {"sourceEndpoint", "localhost:503"},
+                         {"mbBit", 4}, {"mbFcFilter", 4}, {"expression", "value + 1"}});
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.showItem(&item);
+        const auto picker = [&] { return editor.widget()->findChild<FluentQt::EditableComboBox *>("binding.mbMapSignal"); };
+        QVERIFY(picker() && !picker()->isHidden());
+        QVERIFY(picker()->completer());
+        picker()->setCurrentIndex(picker()->findData("outlet"));
+        const auto binding = item.binding();
+        QCOMPARE(binding.value("mbMapKey").toString(), "outlet");
+        QCOMPARE(binding.value("mbArea").toString(), ModbusArea::HoldingRegisters);
+        QCOMPARE(binding.value("mbRegIndex").toInt(), 100);
+        QCOMPARE(binding.value("mbBit").toInt(), -1);
+        QCOMPARE(binding.value("mbRegOrder").toString(), modbusMapRegOrder(u"CD AB"));
+        QCOMPARE(binding.value("mbSlaveFilter").toInt(), 7);
+        QCOMPARE(binding.value("mbDataType").toString(), "int16");
+        QCOMPARE(binding.value("mbAccess").toString(), "RW");
+        QCOMPARE(binding.value("mbWriteFunc").toInt(), 16);
+        QCOMPARE(binding.value("mbScale").toDouble(), 0.1);
+        QCOMPARE(binding.value("mbOffset").toInt(), -40);
+        QCOMPARE(binding.value("mbPeriod").toInt(), 250);
+        QCOMPARE(binding.value("expression").toString(), "value + 1");
+        QVERIFY(!binding.contains("mbFcFilter"));
+        QCOMPARE(item.propertyValue("decimals").toString(), "1");
+        QCOMPARE(item.propertyValue("unit").toString(), "custom");
+        picker()->setCurrentIndex(picker()->findData("run"));
+        QCOMPARE(item.binding().value("mbBit").toInt(), 1);
+        QCOMPARE(item.propertyValue("enumTable").toString(), "State (2)");
+        QCOMPARE(project.enumTables.value("State (2)").toString(), "0=Off\n1=On");
+        auto other = item.binding();
+        other.insert("sourceEndpoint", "localhost:502");
+        item.setBinding(other);
+        editor.refreshForm();
+        QVERIFY(picker()->isHidden());
+    }
+
+    void pollerUsesGapFromAttachedMap()
+    {
+        QTemporaryDir dir;
+        ModbusMap map;
+        Project project;
+        project.filePath = dir.filePath("panel.uidp");
+        const auto path = dir.filePath("device.mbmap.json");
+        project.widgets = {QJsonObject{{"type","SerialConfigCard"}, {"id","plc"}, {"properties",QJsonObject{
+            {"defaultParser","modbus"}, {"modbusMapFile","device.mbmap.json"}}}}};
+        project.logic = {{"points", QJsonArray{modbusPoint("a", "plc", 10), modbusPoint("b", "plc", 19)}}};
+        for (const int gap : {0, 8}) {
+            map.device.maxGapRegisters = gap;
+            QVERIFY(map.save(path));
+            FakeLink wire;
+            RuntimeSurface surface;
+            surface.build(project);
+            auto *context = surface.context();
+            auto *poller = context->modbusPoller();
+            auto *port = context->registeredWidget("plc")->findChild<SerialLink *>();
+            QVERIFY(port);
+            const auto settings = poller->settings(port);
+            QCOMPARE(settings.maxGapRegisters, std::optional<int>(gap));
+            QVERIFY(wire.setParser("modbus", {}));
+            poller->setLinkCard(&wire, &wire, settings);
+            context->hub()->addLink(&wire, "plc");
+            QCOMPARE(poller->blocks().size(), gap == 0 ? 2 : 1);
+            QCOMPARE(poller->blocks().first().count, gap == 0 ? 1 : 10);
+        }
+    }
+
+    void tcpPollerUsesTargetMapOverride()
+    {
+        QTemporaryDir dir;
+        ModbusMap map;
+        map.device.maxGapRegisters = 0;
+        QVERIFY(map.save(dir.filePath("card.mbmap.json")));
+        map.device.maxGapRegisters = 8;
+        QVERIFY(map.save(dir.filePath("drive.mbmap.json")));
+        const QJsonArray targets{
+            QJsonObject{{"host", "127.0.0.1"}, {"port", 1}},
+            QJsonObject{{"host", "127.0.0.1"}, {"port", 2}, {"modbusMapFile", "drive.mbmap.json"}},
+            QJsonObject{{"host", "127.0.0.1"}, {"port", 3}, {"modbusMapFile", "missing.mbmap.json"}}};
+        Project project;
+        project.filePath = dir.filePath("panel.uidp");
+        project.widgets = {tcpCard("plcs", 0, {{"defaultParser", "modbus_tcp"}, {"tcpTargets", targets},
+                                                {"modbusMapFile", "card.mbmap.json"}})};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        auto *card = qobject_cast<TcpConfigCardWidget *>(context->registeredWidget("plcs"));
+        QVERIFY(card);
+        const QList<std::optional<int>> expected{0, 8, std::nullopt};
+        for (int row = 0; row < expected.size(); ++row) {
+            const auto previous = card->findChildren<TcpClientLink *>();
+            card->connectEndpoint(row); // Settings are registered before the asynchronous socket connection.
+            auto links = card->findChildren<TcpClientLink *>();
+            for (auto *link : previous)
+                links.removeOne(link);
+            QCOMPARE(links.size(), 1);
+            QCOMPARE(context->modbusPoller()->settings(links.first()).maxGapRegisters, expected.at(row));
+        }
+    }
+
     void modbus64BitPointReadAndWriteOverTcp()
     {
         const QString order = QStringLiteral("小端字节交换(DC BA)");
@@ -9016,7 +9182,7 @@ class TestRuntime : public QObject
 
         const auto peerTransfer = [](quint32 pgn, const QByteArray &payload) {
             const qint64 now = Can::monotonicMs();
-            const int packets = (payload.size() + 6) / 7;
+            const auto packets = (payload.size() + 6) / 7;
             const auto control = [&](quint32 id, const QByteArray &head) {
                 auto bytes = head.leftJustified(8, char(0xFF));
                 J1939::writePgn(bytes.data() + 5, pgn);

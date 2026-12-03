@@ -6,6 +6,7 @@
 #include "core/project_logic.h"
 #include "core/project_route_migration.h"
 #include "core/protocol_parser.h"
+#include "core/tcp_targets.h"
 #include "core/xlsx_reader.h"
 #include "designer/reference_impact_dialog.h"
 #include "runtime/app_dialog.h"
@@ -23,6 +24,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QUuid>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtWidgets/QFileDialog>
@@ -70,7 +72,7 @@ void notice(QWidget *parent, const QString &title, const QString &message)
     dialog.exec();
 }
 
-bool saveMap(const ModbusMap &map, const QString &directory, QWidget *parent, bool allowCsv)
+QString saveMap(const ModbusMap &map, const QString &directory, QWidget *parent, bool allowCsv)
 {
     const auto title = allowCsv ? QObject::tr("导出 Modbus 点表…") : QObject::tr("另存为标准点表 (.mbmap.json)…");
     const auto csvFilter = QObject::tr("CSV 点表 (*.csv)");
@@ -78,7 +80,7 @@ bool saveMap(const ModbusMap &map, const QString &directory, QWidget *parent, bo
     const auto filters = allowCsv ? filter + QStringLiteral(";;") + csvFilter : filter;
     const auto chosen = QFileDialog::getSaveFileName(parent, title, directory, filters, &filter);
     if (chosen.isEmpty())
-        return false;
+        return {};
     auto path = chosen;
     const bool jsonSuffix = path.endsWith(u".json", Qt::CaseInsensitive);
     const bool csv = allowCsv && (path.endsWith(u".csv", Qt::CaseInsensitive) || (!jsonSuffix && filter == csvFilter));
@@ -97,13 +99,36 @@ bool saveMap(const ModbusMap &map, const QString &directory, QWidget *parent, bo
         label->setWordWrap(true);
         replace.viewLayout()->addWidget(label);
         if (replace.exec() != QDialog::Accepted)
-            return false;
+            return {};
     }
     QString error;
     const bool saved = csv ? map.saveCsv(path, &error) : map.save(path, &error);
     if (!saved)
         notice(parent, title, error);
-    return saved;
+    return saved ? path : QString();
+}
+
+bool associateMap(Project &project, const QJsonObject &card, const DataRoute &route, const QString &file)
+{
+    const auto props = card.value("properties").toObject();
+    auto field = QStringLiteral("modbusMapFile");
+    QJsonValue replacement(QDir(project.assetBaseDir()).relativeFilePath(file));
+    if (!route.endpoint.isEmpty()) {
+        field = QStringLiteral("tcpTargets");
+        const auto targets = clientTcpTargets(props);
+        const auto it = std::find_if(targets.cbegin(), targets.cend(),
+                                     [&](const TcpTarget &target) { return target.endpoint() == route.endpoint; });
+        if (it == targets.cend())
+            return false;
+        const auto i = it - targets.cbegin();
+        auto rows = props.value(field).toArray();
+        auto row = rows.at(i).toObject();
+        row.insert("modbusMapFile", replacement);
+        rows[i] = row;
+        replacement = rows;
+    }
+    return replaceCardProperty(project.widgets, route.connectionId, card.value("type").toString(), field,
+                               props.value(field), replacement);
 }
 
 bool configureColumns(QWidget *parent, const QList<QStringList> &rows, ModbusTableOptions &options)
@@ -309,7 +334,7 @@ class ImportDialog : public AppDialog
         connect(m_card, &ComboBox::currentIndexChanged, this, [this] { setEndpoints({}); });
         connect(m_endpoint, &ComboBox::currentIndexChanged, this, [this] {
             resetEdits();
-            rebuild();
+            loadConfiguredMap();
         });
         connect(m_sheet, &ComboBox::currentIndexChanged, this, [this](int index) {
             if (index >= 0) {
@@ -450,11 +475,41 @@ class ImportDialog : public AppDialog
             rebuild();
         });
         connect(m_group, &FluentQt::EditableComboBox::currentTextChanged, this, [this] { rebuild(); });
-        connect(m_save, &QPushButton::clicked, this,
-                [this] { saveMap(*m_map, m_project.assetBaseDir(), this, false); });
+        connect(m_save, &QPushButton::clicked, this, [this] {
+            const auto file = saveMap(*m_map, m_project.assetBaseDir(), this, false);
+            if (file.isEmpty() || m_card->currentIndex() < 0)
+                return;
+            const auto target = route();
+            auto &card = m_cards[m_card->currentIndex()];
+            bool attached = false;
+            m_edits.change([&](Project &project) {
+                attached = associateMap(project, card, target, file);
+            }, m_undoKey);
+            if (attached) {
+                associateMap(m_project, card, target, file);
+                visitWidgets(m_project.widgets, [&](const QJsonObject &updated) {
+                    if (updated.value("id").toString() != target.connectionId)
+                        return true;
+                    card = updated;
+                    return false;
+                });
+                m_selectedFile.clear(); // Already associated. Preserve checked rows and edited point names.
+                updateSelection();
+            } else {
+                refreshProject(target);
+                m_summary->setText(tr("工程已变化，请重新核对预览"));
+            }
+        });
     }
 
-    void setCards(const DataRoute &preferred)
+    void refreshProject(const DataRoute &target)
+    {
+        const auto previousMap = configuredMapPath();
+        m_project = m_edits.read();
+        setCards(target, previousMap);
+    }
+
+    void setCards(const DataRoute &preferred, std::optional<QString> previousMap = {})
     {
         const QSignalBlocker block(m_card);
         m_card->clear();
@@ -477,10 +532,10 @@ class ImportDialog : public AppDialog
         for (const auto &name : dataPointNames(m_project.logic))
             m_existingNames.insert(name.trimmed());
         const bool sameCard = selectedValue(m_card) == preferred.connectionId;
-        setEndpoints(sameCard ? preferred.endpoint : QString(), sameCard);
+        setEndpoints(sameCard ? preferred.endpoint : QString(), sameCard ? previousMap : std::nullopt);
     }
 
-    void setEndpoints(const QString &preferred, bool keepEdits = false)
+    void setEndpoints(const QString &preferred, std::optional<QString> previousMap = {})
     {
         const QSignalBlocker block(m_endpoint);
         m_endpoint->clear();
@@ -493,9 +548,39 @@ class ImportDialog : public AppDialog
                 m_endpoint->addItem(tr("默认端点"), {}, QString());
             selectValue(m_endpoint, preferred);
         }
-        if (!keepEdits || selectedValue(m_endpoint) != preferred)
-            resetEdits();
-        rebuild();
+        if (previousMap && selectedValue(m_endpoint) == preferred && configuredMapPath() == *previousMap)
+            rebuild();
+        else
+            loadConfiguredMap();
+    }
+
+    QString configuredMapPath() const
+    {
+        const auto props = m_cards.value(m_card->currentIndex()).value("properties").toObject();
+        const auto path = modbusMapFileForEndpoint(props, route().endpoint);
+        return path.isEmpty() ? QString() : QDir(m_project.assetBaseDir()).absoluteFilePath(path);
+    }
+
+    void loadConfiguredMap()
+    {
+        const auto path = configuredMapPath();
+        if (!path.isEmpty()) {
+            loadSource(path, false);
+        } else {
+            resetMapping();
+            m_selectedFile.clear();
+            m_rows.clear();
+            m_sheets.clear();
+            m_map.reset();
+            m_loadError.clear();
+            m_decodingIssues.clear();
+            m_sourceLabel->setText(tr("尚未选择点表"));
+            m_sourceLabel->setToolTip({});
+            m_sheetLabel->hide();
+            m_sheet->hide();
+            m_optionsBar->hide();
+            sourceParsed();
+        }
     }
 
     void resetEdits()
@@ -512,7 +597,7 @@ class ImportDialog : public AppDialog
         m_options.defaultRegOrder.clear();
     }
 
-    void loadSource(const QString &path)
+    void loadSource(const QString &path, bool explicitlySelected = true)
     {
         const QSignalBlocker block(m_sheet);
         m_sheet->clear();
@@ -524,6 +609,7 @@ class ImportDialog : public AppDialog
         resetMapping();
         const bool clipboard = path.isEmpty();
         const bool tabular = !path.endsWith(u".json", Qt::CaseInsensitive);
+        m_selectedFile = explicitlySelected && !tabular ? path : QString();
         if (clipboard) {
             const auto text = QGuiApplication::clipboard()->text();
             if (text.trimmed().isEmpty())
@@ -736,7 +822,9 @@ class ImportDialog : public AppDialog
                                                      .arg(invalid)
                                                      .arg(selected)
                                                : m_problem);
-        yesButton()->setEnabled(selected > 0 && validNames && m_problem.isEmpty());
+        const bool attachOnly = unchanged > 0 && unchanged == m_table->rowCount() &&
+                                !m_selectedFile.isEmpty() && m_save->isEnabled();
+        yesButton()->setEnabled((selected > 0 || attachOnly) && validNames && m_problem.isEmpty());
     }
 
     bool commit()
@@ -747,6 +835,7 @@ class ImportDialog : public AppDialog
         const auto target = route();
         QString error;
         bool stale = false;
+        bool attached = false;
         m_edits.change([&](Project &project) {
             // A modal dialog can run nested event loops. Never apply preview indices to a changed point list.
             const auto original = m_project.logic.value("points");
@@ -762,7 +851,9 @@ class ImportDialog : public AppDialog
                 found = supportsRouteTransport(card.value("type").toString(), RouteTransport::Modbus) &&
                         (endpoints.isEmpty() ? target.endpoint.isEmpty() : endpoints.contains(target.endpoint)) &&
                         card.value("properties").toObject().value("modbusSlave").toInt(1) ==
-                            modbusRouteDefaultSlave(m_project, target);
+                            modbusRouteDefaultSlave(m_project, target) &&
+                        modbusMapFileForEndpoint(card.value("properties").toObject(), target.endpoint) ==
+                            modbusMapFileForEndpoint(m_cards.at(m_card->currentIndex()).value("properties").toObject(), target.endpoint);
                 return false;
             });
             if (!found) {
@@ -802,7 +893,17 @@ class ImportDialog : public AppDialog
                 names.append(source.name);
                 selectedMap.points.append(std::move(source));
             }
-            if (names.isEmpty() || !selectedMap.validate(&error))
+            if (!names.isEmpty() && !selectedMap.validate(&error))
+                return;
+            // A partially valid file may supply selected points, but cannot serve as a runtime map.
+            if (!m_selectedFile.isEmpty() && m_save->isEnabled()) {
+                attached = associateMap(project, m_cards.at(m_card->currentIndex()), target, m_selectedFile);
+                if (!attached) {
+                    stale = true;
+                    return;
+                }
+            }
+            if (names.isEmpty())
                 return;
             project.logic.insert("points", points);
             for (const auto &point : std::as_const(selectedMap.points))
@@ -817,18 +918,19 @@ class ImportDialog : public AppDialog
                     project.enumTables.insert(table, m_plan->enumUpdates.value(table));
             }
             imported = names;
-        });
+        }, m_undoKey);
         if (stale) {
-            m_project = m_edits.read();
-            setCards(target);
+            refreshProject(target);
             if (m_problem.isEmpty())
                 m_summary->setText(tr("工程已变化，请重新核对预览"));
         } else if (!error.isEmpty())
             m_summary->setText(error);
-        return !imported.isEmpty();
+        return attached || !imported.isEmpty();
     }
 
     ProjectEdits m_edits;
+    const QString m_undoKey = QUuid::createUuid().toString();
+    QString m_selectedFile;
     Project m_project;
     QList<QJsonObject> m_cards;
     QSet<QString> m_existingNames;
@@ -915,6 +1017,6 @@ bool exportModbusPoints(const Project &project, const DataRoute &preferred, QWid
         notice(parent, QObject::tr("导出 Modbus 点表…"), error);
         return false;
     }
-    return saveMap(*map, snapshot.assetBaseDir(), parent, true);
+    return !saveMap(*map, snapshot.assetBaseDir(), parent, true).isEmpty();
 }
 } // namespace fhmi

@@ -441,7 +441,7 @@ class TestCanInitialState : public QObject
         QVERIFY(!filtered.open(settings(), fixture.file, {}, QStringLiteral("00000124"), &error));
         QCOMPARE(filtered.opens, 0);
         const auto original = fixtureDbc();
-        const int hmi = original.indexOf("BO_ 2147483940 HMI");
+        const auto hmi = original.indexOf("BO_ 2147483940 HMI");
         auto incompatible =
             original.left(hmi) + QByteArray(original.mid(hmi)).replace("36|1@1+ (1,0)", "36|1@1+ (2,0)");
         const auto definitions = signalSet(incompatible);

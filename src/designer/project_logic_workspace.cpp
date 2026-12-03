@@ -50,7 +50,7 @@ ProjectLogicWorkspace::ProjectLogicWorkspace(ProjectEdits edits, QWidget *parent
     connect(m_alarms, &AlarmsPage::pointRequested, this, [this](const QString &id) { open("points", id); });
     connect(m_tabs, &FluentQt::SegmentedWidget::currentItemChanged, this, [this](const QString &key) {
         const QStringList keys{"points", "alarms", "frames", "rules"};
-        m_stack->setCurrentIndex(keys.indexOf(key));
+        m_stack->setCurrentIndex(int(keys.indexOf(key)));
     });
     m_tabs->setCurrentItem("points");
     refresh();

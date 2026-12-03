@@ -30,11 +30,12 @@ class ModbusPoller : public QObject
         int defaultPeriod = 500; // ms, for needs without a period of their own (mbPeriod 0, curves)
         int timeoutMs = 1000;    // how long a read waits for its reply
         int fallbackSlave = 1;   // the slave of bindings whose mbSlaveFilter is <= 0
+        std::optional<int> maxGapRegisters = std::nullopt;
 
         bool operator==(const Settings &other) const
         {
             return defaultPeriod == other.defaultPeriod && timeoutMs == other.timeoutMs &&
-                   fallbackSlave == other.fallbackSlave;
+                   fallbackSlave == other.fallbackSlave && maxGapRegisters == other.maxGapRegisters;
         }
         bool operator!=(const Settings &other) const { return !(*this == other); }
     };

@@ -86,7 +86,7 @@ class FrameFieldInputsEditor : public QWidget
     InputValues sampleValues() const;
     PendingCommandInputs pendingInputs() const;
     QString validate() const;
-    int fieldRow(const QString &name) const { return m_fields.indexOf(name); }
+    int fieldRow(const QString &name) const { return int(m_fields.indexOf(name)); }
     void selectField(const QString &name);
 
   signals:

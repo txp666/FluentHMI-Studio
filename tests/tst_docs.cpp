@@ -173,6 +173,7 @@ class TestDocs : public QObject
         QVERIFY(!groups["command-properties"].contains("dataType"));
         QVERIFY(!groups["command-properties"].contains("mbFunc"));
         QVERIFY(groups["link-properties"].contains("modbusPeriod"));
+        QVERIFY(groups["link-properties"].contains("modbusMapFile"));
         QVERIFY(!groups["link-properties"].contains("modbusRole"));
     }
 

@@ -164,7 +164,7 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
         columns.append(tr("数据类型"));
     if (m_registers)
         columns.append({tr("寄存器范围"), tr("示例值")});
-    m_table->setColumnCount(columns.size());
+    m_table->setColumnCount(int(columns.size()));
     m_table->setHorizontalHeaderLabels(columns);
     auto *header = m_table->horizontalHeader();
     header->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -222,7 +222,7 @@ void CommandInputsEditor::append(const QString &id)
         ++next;
     m_rows.append({id, m_sourceTypes.value(id, QStringLiteral("uint16")), CommandEncoder::defaultInputVariable(next)});
     populate();
-    m_table->setCurrentCell(m_rows.size() - 1, 0);
+    m_table->setCurrentCell(m_table->rowCount() - 1, 0);
     m_table->scrollTo(m_table->currentIndex());
     emit changed({}, {});
 }

@@ -1770,8 +1770,8 @@ class TestProject : public QObject
         QVERIFY(parser >= 0);
         const QStringList modbus =
             type == QLatin1String("MqttConfigCard")
-                ? QStringList{"defaultParser", "modbusPeriod", "modbusTimeout", "modbusSlave", "parserConfig"}
-                : QStringList{"defaultParser", "modbusRole",       "modbusPeriod", "modbusTimeout", "modbusSlave",
+                ? QStringList{"defaultParser", "modbusMapFile", "modbusPeriod", "modbusTimeout", "modbusSlave", "parserConfig"}
+                : QStringList{"defaultParser", "modbusRole", "modbusMapFile", "modbusPeriod", "modbusTimeout", "modbusSlave",
                               "modbusDelay",   "modbusExceptions", "slaveCoStart", "slaveCoCount",  "slaveDiStart",
                               "slaveDiCount",  "slaveHrStart",     "slaveHrCount", "slaveIrStart",  "slaveIrCount",
                               "slaveInit",     "parserConfig"};

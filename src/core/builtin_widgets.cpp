@@ -119,7 +119,8 @@ const QStringList kNotifyTypes = {QStringLiteral("成功"), QStringLiteral("信�
 const QStringList kDisplayFormats = {QStringLiteral("自动"), QStringLiteral("十进制"),                    // i18n: value
                                      QStringLiteral("十六进制(HEX)"), QStringLiteral("二进制(BIN)")};     // i18n: value
 const QStringList kDecimals = {QStringLiteral("自动"), QStringLiteral("0"), QStringLiteral("1"),          // i18n: value
-                               QStringLiteral("2"),    QStringLiteral("3"), QStringLiteral("4")};
+                               QStringLiteral("2"),    QStringLiteral("3"), QStringLiteral("4"),
+                               QStringLiteral("5"),    QStringLiteral("6")};
 const QStringList kLinkParsers = {
     LinkParser::Inherit,       QStringLiteral("line"),        QStringLiteral("hex"),
     QStringLiteral("modbus"),   QStringLiteral("modbus_tcp"), QStringLiteral("modbus_ascii")};
@@ -138,7 +139,9 @@ QList<PropDef> linkParsing(bool slave)
                                       {QStringLiteral("主站"), QStringLiteral("从站")}).withHelp("modbus.addressing"),                 // i18n: value
                                QStringLiteral("从站：解析模式为 modbus 或 modbus_tcp 时应答外部主站"))); // i18n: ignore
     }
-    props += {integer(QStringLiteral("modbusPeriod"), QT_TR_NOOP("默认轮询(ms)"), 500, 10, 60000),
+    props += {described(str(QStringLiteral("modbusMapFile"), QT_TR_NOOP("Modbus 点表"), QString()),
+                        QT_TR_NOOP("关联 .mbmap.json 点表，供选点、轮询分块、从站初始化与导出打包使用")),
+              integer(QStringLiteral("modbusPeriod"), QT_TR_NOOP("默认轮询(ms)"), 500, 10, 60000),
               integer(QStringLiteral("modbusTimeout"), QT_TR_NOOP("响应超时(ms)"), 1000, 10, 60000),
               integer(QStringLiteral("modbusSlave"), QT_TR_NOOP("默认从站"), 1, 1, 247)};
     if (slave) {
@@ -704,7 +707,8 @@ QList<WidgetMeta> commWidgets()
                  rows(QStringLiteral("tcpTargets"), QT_TR_NOOP("目标设备"), {},
                       {{QStringLiteral("name"), QT_TR_NOOP("设备名称")},
                        {QStringLiteral("host"), QT_TR_NOOP("地址")},
-                       {QStringLiteral("port"), QT_TR_NOOP("端口")}})
+                       {QStringLiteral("port"), QT_TR_NOOP("端口")},
+                       {QStringLiteral("modbusMapFile"), QT_TR_NOOP("Modbus 点表")}})
                      .withHelp("tcp.targets")
                      .visibleWhen("defaultMode", {QStringLiteral("服务端")}, true)} + // i18n: value
                  linkParsing(true),

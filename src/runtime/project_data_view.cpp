@@ -164,7 +164,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
     auto rows = std::make_shared<QList<RowMeta>>();
     auto rowByName = std::make_shared<QHash<QString, int>>();
     rows->reserve(points.size());
-    table->setRowCount(points.size());
+    table->setRowCount(int(points.size()));
     for (qsizetype row = 0; row < points.size(); ++row) {
         const QJsonObject point = points.at(row).toObject();
         RowMeta meta;

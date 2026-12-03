@@ -57,7 +57,7 @@ int modbusReadFunction(const QString &table)
     return codes.value(table);
 }
 
-QList<ModbusBlock> planBlocks(const QList<ModbusNeed> &needs, int defaultPeriod)
+QList<ModbusBlock> planBlocks(const QList<ModbusNeed> &needs, int defaultPeriod, std::optional<int> maxGapRegisters)
 {
     using Item = std::tuple<int, int, int>;                  // address, count, period
     std::map<std::pair<int, int>, std::vector<Item>> groups; // (slave, fc), in that order
@@ -72,7 +72,7 @@ QList<ModbusBlock> planBlocks(const QList<ModbusNeed> &needs, int defaultPeriod)
     for (auto &[key, items] : groups) {
         const auto [slave, fc] = key;
         const bool bits = fc == 1 || fc == 2;
-        const int maxGap = bits ? 64 : 8;
+        const int maxGap = std::max(0, maxGapRegisters.value_or(bits ? 64 : 8));
         const int maxLength = bits ? 1000 : 120;
         std::sort(items.begin(), items.end());
         const auto [firstAddress, firstCount, firstPeriod] = items.front();
@@ -81,7 +81,7 @@ QList<ModbusBlock> planBlocks(const QList<ModbusNeed> &needs, int defaultPeriod)
         for (size_t i = 1; i < items.size(); ++i) {
             const auto [address, count, period] = items[i];
             const int needEnd = address + count;
-            if (address <= end + maxGap && needEnd - block.start <= maxLength) {
+            if (address - end <= maxGap && needEnd - block.start <= maxLength) {
                 end = std::max(end, needEnd);
                 block.period = std::min(block.period, period);
                 continue;

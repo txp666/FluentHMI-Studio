@@ -119,14 +119,14 @@ QList<QByteArray> RawFrameBuffer::feed(const QByteArray &data)
     m_buf += data;
     QList<QByteArray> frames;
     while (!m_buf.isEmpty()) {
-        const int start = m_buf.indexOf(m_header);
+        const auto start = m_buf.indexOf(m_header);
         if (start < 0) {
-            const int keep = m_header.size() - 1;
+            const auto keep = m_header.size() - 1;
             m_buf = keep ? m_buf.right(keep) : QByteArray();
             break;
         }
         m_buf.remove(0, start);
-        int end = m_buf.indexOf(m_footer, m_header.size());
+        auto end = m_buf.indexOf(m_footer, m_header.size());
         if (end < 0) {
             if (m_buf.size() > m_maxBuffer) {
                 m_buf.remove(0, 1);
@@ -967,17 +967,17 @@ int fieldSize(const QString &type)
 
 namespace {
 
-quint64 readUnsigned(const char *bytes, int size, bool littleEndian)
+quint64 readUnsigned(const char *bytes, qsizetype size, bool littleEndian)
 {
     quint64 value = 0;
-    for (int i = 0; i < size; ++i) {
-        const int at = littleEndian ? size - 1 - i : i;
+    for (qsizetype i = 0; i < size; ++i) {
+        const auto at = littleEndian ? size - 1 - i : i;
         value = (value << 8) | quint8(bytes[at]);
     }
     return value;
 }
 
-QByteArray encodeUnsigned(quint16 value, int size, bool littleEndian)
+QByteArray encodeUnsigned(quint16 value, qsizetype size, bool littleEndian)
 {
     if (size == 1)
         return QByteArray(1, char(value));

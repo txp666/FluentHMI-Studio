@@ -128,7 +128,7 @@ bool encodeValue(const QVariant &value, const DataType &type, QByteArray *bytes,
     return true;
 }
 
-QVariant decodeValue(const char *bytes, int size, const DataType &type, int bit)
+QVariant decodeValue(const char *bytes, qsizetype size, const DataType &type, int bit)
 {
     if (!bytes || size < type.byteCount || (type.isBool() && (bit < 0 || bit > 7))) return {};
     const quint8 first = quint8(static_cast<unsigned char>(bytes[0]));

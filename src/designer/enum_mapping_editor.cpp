@@ -70,7 +70,7 @@ class MappingDialog final : public AppDialog
         QStringList headers{tr("数值"), tr("文字"), tr("颜色")};
         if (m_led)
             headers.append(tr("灯效"));
-        m_rows->setColumnCount(headers.size());
+        m_rows->setColumnCount(int(headers.size()));
         m_rows->setHorizontalHeaderLabels(headers);
         auto *header = m_rows->horizontalHeader();
         header->setSectionResizeMode(QHeaderView::Stretch);

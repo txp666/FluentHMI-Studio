@@ -5,6 +5,7 @@
 #include "designer/connection_source_edit.h"
 #include "designer/enum_mapping_editor.h"
 #include "designer/frame_template_editor.h"
+#include "designer/modbus_point_import_dialog.h"
 #include "designer/project_can_signals.h"
 #include "designer/project_logic_dialog.h"
 #include "designer/project_frame_templates.h"
@@ -963,6 +964,8 @@ void PropertyEditor::refreshForm()
 
 void PropertyEditor::clearContent()
 {
+    m_signalMap.reset();
+    m_signalMapPath.clear();
     m_rows.clear();
     m_helpButtons.clear();
     m_bindingEditors.clear();
@@ -1476,8 +1479,13 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
     }
     connect(edit, &QLineEdit::textChanged, this, [commit](const QString &t) { commit(t); });
     const bool dbc = def.name == QLatin1String("dbcFile");
-    if (def.name != QLatin1String("imagePath") && !dbc) {
+    const bool map = def.name == u"modbusMapFile";
+    if (def.name != QLatin1String("imagePath") && !dbc && !map) {
         return edit;
+    }
+    if (map) {
+        edit->setObjectName(QStringLiteral("modbusMapFile"));
+        edit->setClearButtonEnabled(true);
     }
     auto *row = new QWidget(m_content);
     auto *layout = new QHBoxLayout(row);
@@ -1488,9 +1496,12 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
     keepSquareBeside(browse, edit);
     layout->addWidget(edit, 1);
     layout->addWidget(browse);
-    connect(browse, &QToolButton::clicked, this, [this, edit, dbc]() {
+    connect(browse, &QToolButton::clicked, this, [this, edit, dbc, map]() {
+        const QDir base(m_project ? m_project->assetBaseDir() : QString());
         const QString path =
-            dbc ? QFileDialog::getOpenFileName(this, tr("选择 DBC 文件"), QString(), tr("DBC 文件 (*.dbc)"))
+            map ? QFileDialog::getOpenFileName(this, tr("选择点表文件…"), base.absoluteFilePath(edit->text()),
+                                               tr("JSON 点表 (*.mbmap.json *.json)"))
+                : dbc ? QFileDialog::getOpenFileName(this, tr("选择 DBC 文件"), QString(), tr("DBC 文件 (*.dbc)"))
                 : QFileDialog::getOpenFileName(this, tr("选择图片"), QString(),
                                                tr("图片 (*.png *.jpg *.jpeg *.bmp *.gif *.svg)"));
         if (path.isEmpty()) {
@@ -1498,7 +1509,9 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
         }
         // Relative to a saved project, so the project folder can move as a whole.
         QString stored = path;
-        if (m_project && !m_project->filePath.isEmpty()) {
+        if (map && m_project) {
+            stored = base.relativeFilePath(path);
+        } else if (m_project && !m_project->filePath.isEmpty()) {
             const QString relative = QDir(m_project->assetBaseDir()).relativeFilePath(path);
             if (!relative.startsWith(QLatin1String(".."))) {
                 stored = relative;
@@ -3194,6 +3207,7 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
                 dialog.viewLayout()->addWidget(hint);
                 auto *table = new ModbusSlaveTableWidget(*WidgetRegistry::instance().find(QStringLiteral("ModbusSlaveTable")),
                                                          dialog.widget());
+                table->setAssetBaseDir(m_project ? m_project->assetBaseDir() : item->widget()->assetBaseDir());
                 const auto update = [table, area] {
                     table->setProperties({{QStringLiteral("mbArea"), selectedValue(area)}});
                 };
@@ -3254,6 +3268,38 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
                       : argument == CommandEncoder::ModbusArgument::Coil ? tr("写入状态") : tr("写入值");
             }
             addRow(form, name, label, editor, def->helpKey);
+        }
+        if (name == u"modbusMapFile") {
+            if (m_routeEdits.apply) {
+                auto *import = new FluentQt::TransparentPushButton(tr("导入/生成点表…"), m_content);
+                addRow(form, QStringLiteral("importModbusMap"), {}, import);
+                connect(import, &QPushButton::clicked, this, [this] {
+                    importModbusPoints(m_routeEdits, {m_item->widgetId(), {}}, window());
+                });
+            }
+            if (m_item->meta().prop(QStringLiteral("slaveInit"))) {
+                auto *init = new FluentQt::PushButton(tr("按点表初始化从站"), m_content);
+                init->setObjectName(QStringLiteral("applyModbusMapToSlave"));
+                addRow(form, init->objectName(), {}, init);
+                connect(init, &QPushButton::clicked, this, [this] {
+                    const auto base = m_project ? m_project->assetBaseDir() : m_item->widget()->assetBaseDir();
+                    const auto map = ModbusMap::loadAttachment(base, m_item->propertyValue("modbusMapFile").toString());
+                    if (!map) {
+                        updateVisibility();
+                        return;
+                    }
+                    QString detail;
+                    const auto properties = ModbusSlaveStore::propertiesForMap(*map, &detail);
+                    if (properties) {
+                        for (auto it = properties->begin(); it != properties->end(); ++it)
+                            m_item->setPropertyValue(it.key(), it.value());
+                        emit modified({});
+                        refreshForm();
+                    }
+                    if (!detail.isEmpty())
+                        emit message(tr("按点表初始化从站"), detail, !properties);
+                });
+            }
         }
         if (name == QLatin1String("defaultParser") && m_project) {
             addReceiveTemplateRow(form, QStringLiteral("connection.receiveTemplate"), ReceiveTarget::Connection);
@@ -3324,7 +3370,7 @@ void PropertyEditor::addCanBindingRow(QFormLayout *form, bool curve)
             const auto source = chartCurveBinding(props, editorCurve(*item));
             const DataRoute route{source.value(QStringLiteral("sourceCardId")).toString(),
                                   source.value(QStringLiteral("sourceEndpoint")).toString()};
-            const auto selected = chooseCanSignals(m_project, currentWidgets(m_project, m_scene), route, free.size(), batch);
+            const auto selected = chooseCanSignals(m_project, currentWidgets(m_project, m_scene), route, int(free.size()), batch);
             if (selected.isEmpty() || !item || item != m_item)
                 return;
             int firstAdded = -1;
@@ -3574,7 +3620,7 @@ void PropertyEditor::editCanChannels()
         remove->setEnabled(table->currentRow() >= 0);
     };
     const auto populate = [&](int selected) {
-        table->setRowCount(channels.size());
+        table->setRowCount(int(channels.size()));
         for (int row = 0; row < channels.size(); ++row) {
             const auto &target = channels.at(row);
             const auto resolved = resolveCanChannelSettings(settings, properties, target, row);
@@ -3674,7 +3720,7 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
     const int previousIndex = editingOptions ? item->propertyValue(QStringLiteral("currentIndex")).toInt() : -1;
     auto *dialog = new AppDialog(translated(def.label), window());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setPreferredSize(tcpTargets ? QSize(620, 650) : QSize(560, 430));
+    dialog->setPreferredSize(tcpTargets ? QSize(800, 650) : QSize(560, 430));
     auto *table = new FluentQt::TableWidget(dialog);
     table->setObjectName(def.name + QStringLiteral("Rows"));
     if (ranges) {
@@ -3688,7 +3734,7 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
         dialog->viewLayout()->addWidget(hint);
     }
     configureTablePanel(table, tcpTargets ? 32 : 38);
-    table->setColumnCount(def.columns.size());
+    table->setColumnCount(int(def.columns.size()));
     QStringList labels;
     for (const auto &column : def.columns)
         labels.append(translated(column.second));
@@ -3756,13 +3802,25 @@ void PropertyEditor::editPropertyRows(const PropDef &def)
             for (int column = 0; column < columns.size(); ++column) {
                 const auto &name = columns.at(column).first;
                 const auto value = table->item(row, column)->text().trimmed();
-                values.insert(name, tcpTargets && name == u"port" ? QJsonValue(value.toInt()) : QJsonValue(value));
+                if (name != u"modbusMapFile" || !value.isEmpty())
+                    values.insert(name, tcpTargets && name == u"port" ? QJsonValue(value.toInt()) : QJsonValue(value));
             }
             rows.append(values);
         }
         return rows;
     };
     if (tcpTargets) {
+        auto *browse = new FluentQt::PushButton(tr("选择点表文件…"), dialog);
+        actions->addWidget(browse);
+        const QDir base(m_project ? m_project->assetBaseDir() : item->widget()->assetBaseDir());
+        connect(browse, &QPushButton::clicked, dialog, [table, dialog, base] {
+            if (auto *cell = table->item(table->currentRow(), 3)) {
+                const auto path = QFileDialog::getOpenFileName(dialog, tr("选择点表文件…"), base.absoluteFilePath(cell->text()),
+                                                              tr("JSON 点表 (*.mbmap.json *.json)"));
+                if (!path.isEmpty())
+                    cell->setText(base.relativeFilePath(path));
+            }
+        });
         auto *paste = new FluentQt::PushButton(tr("批量填地址…"), dialog);
         paste->setObjectName(QStringLiteral("tcpBatchEndpoints"));
         actions->addWidget(paste);
@@ -4055,6 +4113,17 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     source->setSources(m_project, m_scene, bindingRouteTransport(mode), value("sourceCardId", QString()).toString());
     add("sourceCardId", tr("来源连接"), source, QStringLiteral("data.routing"));
     add("sourceEndpoint", tr("来源子通道"), line(value("sourceEndpoint", QString()).toString(), {}));
+    auto *mapPicker = new FluentQt::EditableComboBox(m_content);
+    mapPicker->setObjectName(QStringLiteral("binding.mbMapSignal"));
+    mapPicker->setPlaceholderText(tr("搜索点名、标识或地址"));
+    mapPicker->setMaxVisibleItems(12);
+    addRow(form, mapPicker->objectName(), tr("点表信号"), mapPicker);
+    connect(mapPicker, &FluentQt::EditableComboBox::currentIndexChanged, this, &PropertyEditor::selectModbusMapPoint);
+    connect(mapPicker, &FluentQt::EditableComboBox::activated, this, [this, mapPicker](int index) {
+        // Reselecting the current point restores its fields after a manual edit.
+        if (m_rows.value(mapPicker->objectName()).second == mapPicker)
+            selectModbusMapPoint(index);
+    });
     addReceiveEditorRow(form, QStringLiteral("binding.receiveFormat"), ReceiveTarget::Binding);
     auto *s7AddressEdit = line(s7.value(QStringLiteral("address")).toString(QStringLiteral("DB1.DBD4")),
                                QStringLiteral("DB1.DBD4"));
@@ -4161,6 +4230,73 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
         local->setWordWrap(true);
         addRow(form, QStringLiteral("binding.localWrite"), {}, local);
     }
+}
+
+void PropertyEditor::updateModbusMapPicker(const QJsonArray &widgets, const DataRoute &route, bool active)
+{
+    const auto key = QStringLiteral("binding.mbMapSignal");
+    auto *picker = static_cast<FluentQt::EditableComboBox *>(m_rows.value(key).second);
+    QString path;
+    if (active && m_project) {
+        const auto resolved = resolveProjectRoute(widgets, m_project->parserType(), RouteTransport::Modbus, route,
+                                                 RoutePurpose::Binding, nullptr, ModbusParserChoice::OnConnect);
+        if (resolved && !resolved->connectionId.isEmpty()) {
+            const auto props = widgetById(widgets, resolved->connectionId).value("properties").toObject();
+            const auto file = modbusMapFileForEndpoint(props, resolved->endpoint);
+            if (!file.isEmpty())
+                path = QDir(m_project->assetBaseDir()).absoluteFilePath(file);
+        }
+    }
+    if (path != m_signalMapPath) {
+        m_signalMapPath = path;
+        m_signalMap = path.isEmpty() ? std::nullopt : ModbusMap::load(path);
+        const QSignalBlocker block(picker);
+        picker->clear();
+        QStringList labels;
+        if (m_signalMap) {
+            for (const auto &point : m_signalMap->points) {
+                const auto address = ModbusMapAddress{point.area, point.address, point.bit}.preview();
+                const auto label = QStringLiteral("%1 · %2 · %3").arg(point.name, point.key, address);
+                picker->addItem(label, {}, point.key);
+                labels.append(label);
+            }
+        }
+        complete(picker, labels);
+        picker->setCurrentIndex(picker->findData(m_item->binding().value("mbMapKey").toString()));
+    }
+    setRowVisible(key, m_signalMap && !m_signalMap->points.isEmpty());
+}
+
+void PropertyEditor::selectModbusMapPoint(int index)
+{
+    if (m_loading || !m_item || !m_signalMap || index < 0 || index >= m_signalMap->points.size())
+        return;
+    const auto &point = m_signalMap->points.at(index);
+    auto binding = m_item->binding();
+    point.applyToBinding(binding, m_signalMap->device);
+    binding.remove("mbFcFilter");
+    m_item->setBinding(binding);
+    const auto props = m_item->properties();
+    const auto &meta = m_item->meta();
+    if (!m_bindingOnly && !point.unit.isEmpty() && meta.prop("unit") && props.value("unit").toString().isEmpty())
+        m_item->setPropertyValue("unit", point.unit);
+    const auto precision = props.value("decimals");
+    if (const auto *def = meta.prop("decimals"); !m_bindingOnly && def && point.decimals >= 0 &&
+        (precision.isUndefined() || precision.toString() == QStringLiteral("自动"))) { // i18n: value
+        m_item->setPropertyValue("decimals", def->type == PropType::Int ? QJsonValue(point.decimals)
+                                                                       : QJsonValue(QString::number(point.decimals)));
+    }
+    if (!m_bindingOnly && !point.enumTable.isEmpty() && meta.prop("enumTable") && props.value("enumTable").toString().isEmpty()) {
+        QJsonObject source;
+        for (auto it = m_signalMap->enums.cbegin(); it != m_signalMap->enums.cend(); ++it)
+            source.insert(it.key(), it.value());
+        const auto name = importEnumTable(point.enumTable, source, m_project->enumTables);
+        m_item->setPropertyValue("enumTable", name);
+        if (m_scene)
+            m_scene->setEnumTables(m_project->enumTables);
+    }
+    emit modified({});
+    refreshForm();
 }
 
 void PropertyEditor::commitBinding(const QString &field)
@@ -4351,7 +4487,13 @@ void PropertyEditor::updateVisibility()
         const QString effective = frameFormat(m_project, m_item->properties()).type;
         const bool modbus = isModbusParser(effective);
         const bool supportsSlave = LinkParser::supportsModbusSlave(effective);
-        const bool slave = supportsSlave && m_item->propertyValue(QStringLiteral("modbusRole")).toString() == ModbusRole::Slave;
+        const bool slaveRole = m_item->propertyValue(QStringLiteral("modbusRole")).toString() == ModbusRole::Slave;
+        const bool slave = supportsSlave && slaveRole;
+        setRowVisible(QStringLiteral("modbusMapFile"), modbus);
+        setRowVisible(QStringLiteral("importModbusMap"), modbus);
+        const auto base = m_project ? m_project->assetBaseDir() : m_item->widget()->assetBaseDir();
+        setRowVisible(QStringLiteral("applyModbusMapToSlave"), modbus && slaveRole &&
+                      ModbusMap::loadAttachment(base, m_item->propertyValue("modbusMapFile").toString()).has_value());
         setRowVisible(QStringLiteral("modbusRole"), supportsSlave);
         setRowVisible(QStringLiteral("modbusSlave"), modbus);
         for (const char *field : {"modbusPeriod", "modbusTimeout"}) {
@@ -4597,7 +4739,7 @@ void PropertyEditor::updateVisibility()
         if (auto *row = m_rows.value(QStringLiteral("canChannels")).second) {
             auto *preset = row->findChild<FluentQt::ComboBox *>(QStringLiteral("canChannelPreset"));
             const QSignalBlocker blocker(preset);
-            int count = channels.size();
+            int count = int(channels.size());
             if (multi && count != 2 && count != 4)
                 count = -1;
             for (int i = 0; i < count; ++i) {
@@ -4743,6 +4885,7 @@ void PropertyEditor::updateVisibility()
         const QString sourceId = selectedValue(source);
         const DataRoute route{sourceId, binding.value(QStringLiteral("sourceEndpoint")).toString()};
         const auto widgets = currentWidgets(m_project, m_scene);
+        updateModbusMapPicker(widgets, route, mode == ParseMode::Modbus);
         source->setSources(m_project, m_scene, bindingRouteTransport(mode), sourceId);
         auto *key = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("key")));
         if (mode == ParseMode::JsonPath) {

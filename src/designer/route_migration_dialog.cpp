@@ -247,7 +247,7 @@ class MigrationDialog : public AppDialog
         m_plan = planRouteMigration(m_before, spec, &m_staged);
         const QSignalBlocker block(m_table);
         m_table->clearContents();
-        m_table->setRowCount(m_plan.changes.size() + m_plan.followers.size());
+        m_table->setRowCount(int(m_plan.changes.size() + m_plan.followers.size()));
         int row = 0;
         const auto append = [&](const QStringList &cells, bool direct) {
             m_table->setRowHidden(row, false);
@@ -289,7 +289,7 @@ class MigrationDialog : public AppDialog
             if (change.kind == RouteUseKind::DevicePoint)
                 origins.insert(change.owner, &change);
         }
-        int row = m_plan.changes.size();
+        int row = int(m_plan.changes.size());
         for (const auto &follow : std::as_const(m_plan.followers)) {
             QStringList names, before, after;
             for (const auto &name : follow.origins) {

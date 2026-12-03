@@ -649,7 +649,7 @@ std::optional<ReceiveFrameEdit> editReceiveFrameFormat(LinkParser::Format format
             }
             hexConfig = *updated;
             refresh();
-            hex->selectHexField(index >= 0 ? index : fields.size());
+            hex->selectHexField(index >= 0 ? index : int(fields.size()));
         }
     };
     QObject::connect(add, &QPushButton::clicked, &dialog, [&] { changeField(-1); });

@@ -49,7 +49,7 @@ struct CanSignalDef
     std::optional<double> startValue;        // GenSigStartValue, a raw value
 
     // Whether every bit lies inside `dataLength` bytes.
-    bool fits(int dataLength) const;
+    bool fits(qsizetype dataLength) const;
     // The data length that holds every bit.
     int bytesNeeded() const;
     // Absolute bit indices in wire order for Motorola, or increasing order for Intel.

@@ -22,6 +22,6 @@ bool parseDataType(const QString &text, DataType *type, QString *error = nullptr
 // All non-BOOL multi-byte values use Siemens big-endian wire order. BOOL returns
 // one byte containing 0 or 1; the caller applies the bit mask under its area lock.
 bool encodeValue(const QVariant &value, const DataType &type, QByteArray *bytes, QString *error = nullptr);
-QVariant decodeValue(const char *bytes, int size, const DataType &type, int bit = 0);
+QVariant decodeValue(const char *bytes, qsizetype size, const DataType &type, int bit = 0);
 
 } // namespace fhmi::S7

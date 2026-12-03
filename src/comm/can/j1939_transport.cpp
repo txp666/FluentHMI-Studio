@@ -140,7 +140,8 @@ bool J1939Transport::startTransmit(const CanFrame &frame, QString *error)
     TxSession session;
     session.frame = frame;
     session.pgn = id.pgn;
-    session.totalPackets = packetCount(frame.data.size());
+    const int bytes = int(frame.data.size());
+    session.totalPackets = packetCount(bytes);
     session.sent.resize(session.totalPackets + 1);
     if (bam) {
         session.state = TxState::Sending;
@@ -148,7 +149,7 @@ bool J1939Transport::startTransmit(const CanFrame &frame, QString *error)
     }
     m_tx.insert(key, session);
     const auto wire = announceFrame(bam ? J1939::CmBam : J1939::CmRts, sa, id.da, id.pgn,
-                                    frame.data.size(), session.totalPackets);
+                                    bytes, session.totalPackets);
     const QPointer<J1939Transport> alive(this);
     const auto generation = m_generation;
     if (sendPacket(key, wire, error))
@@ -293,13 +294,14 @@ std::optional<CanFrame> J1939Transport::receiveDt(const J1939::Identifier &id, c
         frame.id = m_resolveId ? m_resolveId(it->priority, pgn, id.da, id.sa)
                                : J1939::makeId(it->priority, pgn, id.da, id.sa);
         frame.extended = true;
-        frame.data = it->buffer.left(it->totalBytes);
+        const int bytes = it->totalBytes;
+        frame.data = it->buffer.left(bytes);
         frame.tpPackets = it->totalPackets;
         frame.timestampMs = wire.timestampMs;
         frame.receivedAtMs = wire.receivedAtMs;
         m_rx.erase(it);
         if (active)
-            sendResponse(announceFrame(J1939::CmEndOfMsgAck, id.da, id.sa, pgn, frame.data.size(), frame.tpPackets));
+            sendResponse(announceFrame(J1939::CmEndOfMsgAck, id.da, id.sa, pgn, bytes, frame.tpPackets));
         return frame;
     }
     refreshReceive(key, *it);

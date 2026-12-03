@@ -19,7 +19,7 @@ struct S7TestServer
     {
         word localPort = word(port);
         return Srv_SetParam(native, p_u16_LocalPort, &localPort) == 0 &&
-               Srv_RegisterArea(native, srvAreaDB, 1, db.data(), db.size()) == 0 &&
+               Srv_RegisterArea(native, srvAreaDB, 1, db.data(), int(db.size())) == 0 &&
                Srv_StartTo(native, "127.0.0.1") == 0;
     }
 

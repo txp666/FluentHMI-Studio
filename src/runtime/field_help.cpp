@@ -460,7 +460,7 @@ QDialog *showHelp(const HelpContent &content, QWidget *parent)
         code->setLineWrapMode(QPlainTextEdit::NoWrap);
         code->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         code->setPlainText(text);
-        code->setFixedHeight((text.count(QLatin1Char('\n')) + 1) * code->fontMetrics().lineSpacing() + 36);
+        code->setFixedHeight(code->blockCount() * code->fontMetrics().lineSpacing() + 36);
         cardLayout->addWidget(code);
         QObject::connect(copy, &QPushButton::clicked, dialog, [copy, text]() {
             QGuiApplication::clipboard()->setText(text);

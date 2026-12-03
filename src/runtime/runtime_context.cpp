@@ -365,6 +365,7 @@ bool RuntimeContext::acceptsMessage(const BindingEntry &binding, const Message &
 
 void RuntimeContext::configureData(const Project &project)
 {
+    m_projectBaseDir = project.assetBaseDir();
     const QString path = QFileInfo(project.filePath).canonicalFilePath();
     m_projectPreferencesGroup.clear();
     if (!path.isEmpty()) {
@@ -407,6 +408,7 @@ void RuntimeContext::configureData(const Project &project)
 
 void RuntimeContext::clear()
 {
+    m_projectBaseDir.clear();
     m_automation->configure({});
     m_writeDrainTimer->stop();
     m_pendingLinks.clear();

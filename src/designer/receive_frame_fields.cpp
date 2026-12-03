@@ -268,7 +268,7 @@ void updateReceiveFrameFields(const LinkParser::Format &format, const ShowFrameF
     show(QStringLiteral("lengthEndian"), length && settings.value(QStringLiteral("lengthSize")).toInt(1) == 2);
     show(QStringLiteral("fixedLength"), fixed);
     show(QStringLiteral("maxFrameLength"), !fixed);
-    const int checksum = HexOptions::checksums().indexOf(settings.value(QStringLiteral("checksum")).toString());
+    const auto checksum = HexOptions::checksums().indexOf(settings.value(QStringLiteral("checksum")).toString());
     show(QStringLiteral("checksumStart"), checksum > 0);
     show(QStringLiteral("checksumEndian"), checksum >= int(HexChecksum::Crc16Modbus));
 }

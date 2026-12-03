@@ -1,4 +1,5 @@
 #include "studio/designer_page.h"
+#include "core/value_text.h"
 #include "core/frame_templates.h"
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
@@ -279,6 +280,8 @@ std::optional<QJsonObject> clipboardDocument(const QByteArray &content, bool pla
         selection.insert(QStringLiteral("frameTemplates"), object.value(QStringLiteral("frameTemplates")));
     if (object.contains(QStringLiteral("enumTables")))
         selection.insert(QStringLiteral("enumTables"), object.value(QStringLiteral("enumTables")));
+    if (object.contains(QStringLiteral("assetBaseDir")))
+        selection.insert(QStringLiteral("assetBaseDir"), object.value(QStringLiteral("assetBaseDir")));
     return selection;
 }
 
@@ -302,12 +305,7 @@ QJsonArray importEnumReferences(QJsonArray widgets, const QJsonObject &source, Q
         auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto original = props.value(QStringLiteral("enumTable")).toString();
         if (source.contains(original)) {
-            const auto mapping = source.value(original);
-            QString name = original;
-            for (int n = 2; (destination.contains(name) && destination.value(name) != mapping) ||
-                            (source.contains(name) && source.value(name) != mapping); ++n)
-                name = QStringLiteral("%1 (%2)").arg(original).arg(n);
-            destination.insert(name, mapping);
+            const auto name = importEnumTable(original, source, destination);
             if (name != original) {
                 props.insert(QStringLiteral("enumTable"), name);
                 widget.insert(QStringLiteral("properties"), props);
@@ -364,46 +362,42 @@ QString rebasedPath(const QString &path, const QDir &from, const QDir &to)
     return path.isEmpty() || !QDir::isRelativePath(path) ? path : to.relativeFilePath(from.absoluteFilePath(path));
 }
 
-QJsonArray rebasedChannelDbcs(QJsonArray channels, const QDir &from, const QDir &to)
+QJsonObject rebasedAssetProperties(const QString &type, QJsonObject props, const QDir &from, const QDir &to)
 {
-    const auto key = QStringLiteral("dbcFile");
-    for (qsizetype row = 0; row < channels.size(); ++row) {
-        auto channel = channels.at(row).toObject();
-        const auto path = channel.value(key).toString();
-        if (!path.isEmpty() && QDir::isRelativePath(path)) {
-            channel.insert(key, rebasedPath(path, from, to));
-            channels[row] = channel;
+    const auto rebase = [&](QJsonObject &object, const QString &key) {
+        const auto path = object.value(key).toString();
+        if (!path.isEmpty() && QDir::isRelativePath(path))
+            object.insert(key, rebasedPath(path, from, to));
+    };
+    if (type == u"ImageDisplay")
+        rebase(props, QStringLiteral("imagePath"));
+    const bool can = type == u"CanConfigCard";
+    if (!can && !supportsRouteTransport(type, RouteTransport::Modbus))
+        return props;
+    const auto file = can ? QStringLiteral("dbcFile") : QStringLiteral("modbusMapFile");
+    rebase(props, file);
+    if (can || type == u"TcpConfigCard") {
+        const auto key = can ? QStringLiteral("canChannels") : QStringLiteral("tcpTargets");
+        auto rows = props.value(key).toArray();
+        for (qsizetype i = 0; i < rows.size(); ++i) {
+            auto row = rows.at(i).toObject();
+            rebase(row, file);
+            rows[i] = row;
         }
+        if (!rows.isEmpty())
+            props.insert(key, rows);
     }
-    return channels;
+    return props;
 }
 
 QJsonArray rebasedAssets(QJsonArray widgets, const QDir &from, const QDir &to)
 {
     for (qsizetype i = 0; i < widgets.size(); ++i) {
-        QJsonObject widget = widgets.at(i).toObject();
-        QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
-        const QString type = widget.value(QStringLiteral("type")).toString();
-        bool changed = false;
-        if (type == QLatin1String("ImageDisplay") && props.contains(QStringLiteral("imagePath"))) {
-            props.insert(QStringLiteral("imagePath"),
-                         rebasedPath(props.value(QStringLiteral("imagePath")).toString(), from, to));
-            changed = true;
-        } else if (type == u"CanConfigCard") {
-            if (props.contains(QStringLiteral("dbcFile"))) {
-                props.insert(QStringLiteral("dbcFile"),
-                             rebasedPath(props.value(QStringLiteral("dbcFile")).toString(), from, to));
-                changed = true;
-            }
-            const auto channels = props.value(QStringLiteral("canChannels")).toArray();
-            if (!channels.isEmpty()) {
-                props.insert(QStringLiteral("canChannels"), rebasedChannelDbcs(channels, from, to));
-                changed = true;
-            }
-        }
-        if (changed) {
-            widget.insert(QStringLiteral("properties"), props);
-        }
+        auto widget = widgets.at(i).toObject();
+        const auto props = widget.value(QStringLiteral("properties")).toObject();
+        const auto updated = rebasedAssetProperties(widget.value("type").toString(), props, from, to);
+        if (updated != props)
+            widget.insert(QStringLiteral("properties"), updated);
         if (widget.contains(QStringLiteral("children"))) {
             widget.insert(QStringLiteral("children"),
                           rebasedAssets(widget.value(QStringLiteral("children")).toArray(), from, to));
@@ -1105,6 +1099,7 @@ void DesignerPage::copy()
         return;
     }
     QJsonObject document{{QStringLiteral("version"), Project::formatVersion(widgets)}, {QStringLiteral("widgets"), widgets}};
+    document.insert(QStringLiteral("assetBaseDir"), m_project.assetBaseDir());
     const auto templates = referencedFrameTemplates(m_project.frameTemplates, widgets);
     if (!templates.isEmpty())
         document.insert(QStringLiteral("frameTemplates"), templates);
@@ -1170,6 +1165,9 @@ void DesignerPage::paste()
     m_pasteTarget = target;
     const auto previous = m_project.frameTemplates;
     const auto previousEnums = m_project.enumTables;
+    const auto sourceBase = document->value(QStringLiteral("assetBaseDir")).toString();
+    if (QDir::isAbsolutePath(sourceBase))
+        clipboard.widgets = rebasedAssets(clipboard.widgets, QDir(sourceBase), QDir(m_project.assetBaseDir()));
     clipboard.widgets = importEnumReferences(clipboard.widgets, clipboard.enumTables, m_project.enumTables);
     m_scene->setEnumTables(m_project.enumTables);
     m_project.frameTemplates = importClipboardFrameTemplates(clipboard, previous);
@@ -1292,7 +1290,7 @@ bool DesignerPage::saveAs()
 
 bool DesignerPage::saveTo(const QString &path)
 {
-    // Relative image, DBC, and icon paths follow the project to its new folder. Rebase on the
+    // Relative asset paths follow the project to its new folder. Rebase on the
     // staged copy first so a failed save never mutates the live session.
     const QDir oldBase(m_project.assetBaseDir());
     const QDir newBase(QFileInfo(path).absolutePath());
@@ -1313,25 +1311,15 @@ bool DesignerPage::saveTo(const QString &path)
     if (moved) {
         m_project.icon = project.icon;
         for (CanvasItem *item : m_scene->allItems()) {
-            const auto rebase = [&](const QString &key) {
-                const QString value = item->propertyValue(key).toString();
-                if (!value.isEmpty() && QDir::isRelativePath(value)) {
-                    item->setPropertyValue(key, rebasedPath(value, oldBase, newBase));
-                }
-            };
-            if (item->typeName() == QLatin1String("ImageDisplay")) {
-                rebase(QStringLiteral("imagePath"));
-            } else if (item->typeName() == QLatin1String("CanConfigCard")) {
-                rebase(QStringLiteral("dbcFile"));
-                const auto channels = item->propertyValue(QStringLiteral("canChannels")).toArray();
-                const auto rebased = rebasedChannelDbcs(channels, oldBase, newBase);
-                if (rebased != channels)
-                    item->setPropertyValue(QStringLiteral("canChannels"), rebased);
-            }
+            const auto props = item->properties();
+            const auto updated = rebasedAssetProperties(item->typeName(), props, oldBase, newBase);
+            for (auto it = updated.begin(); it != updated.end(); ++it)
+                if (it.value() != props.value(it.key()))
+                    item->setPropertyValue(it.key(), it.value());
         }
     }
     m_scene->setAssetBaseDir(m_project.assetBaseDir());
-    // The undo steps follow too, so undoing past the save still finds images and DBC files.
+    // The undo steps follow too, so undoing past the save still finds its assets.
     if (moved) {
         for (HistoryStep &step : m_history) {
             QJsonObject &state = step.project;
