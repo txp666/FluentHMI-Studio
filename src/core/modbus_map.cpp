@@ -126,9 +126,12 @@ std::optional<ModbusAccess> parseModbusAccess(QStringView text)
     return {};
 }
 
-QList<ModbusMapIssue> ModbusMap::diagnose() const
+QList<ModbusMapIssue> ModbusMap::diagnose(const QList<ModbusMapIssue> &decodingIssues) const
 {
-    QList<ModbusMapIssue> issues;
+    auto issues = decodingIssues;
+    QSet<qsizetype> undecoded;
+    for (const auto &issue : decodingIssues)
+        undecoded.insert(issue.pointIndex);
     qsizetype index = -1;
     const auto bad = [&](const QString &field, const QString &message) { issues.append({index, field, message}); };
     if (device.defaultSlave < 1 || device.defaultSlave > 247)
@@ -151,12 +154,13 @@ QList<ModbusMapIssue> ModbusMap::diagnose() const
     QHash<QString, QHash<int, quint16>> occupied;
     for (const auto &p : points) {
         ++index;
+        if (undecoded.contains(index))
+            continue;
+        const auto before = issues.size();
         if (p.key.trimmed().isEmpty() || keys.contains(p.key.trimmed()))
             bad("key", tr("点表标识不能为空或重复"));
-        keys.insert(p.key.trimmed());
         if (p.name.trimmed().isEmpty() || names.contains(p.name.trimmed()))
             bad("name", tr("数据点名称不能为空或重复"));
-        names.insert(p.name.trimmed());
         const bool reg = p.area == u"hr" || p.area == u"ir";
         const bool discrete = p.area == u"co" || p.area == u"di";
         const int count = reg && p.bit == -1 ? CommandEncoder::registerCount(p.dataType) : 1;
@@ -168,20 +172,9 @@ QList<ModbusMapIssue> ModbusMap::diagnose() const
             bad("dataType", tr("数据类型与 Modbus 区域或位号不匹配"));
         if (!p.regOrder.isEmpty() && modbusMapRegOrder(p.regOrder).isEmpty())
             bad("regOrder", tr("未知的 Modbus 寄存器序: %1").arg(p.regOrder));
-        if (p.address < 0 || p.address > 65535 || p.address > 65536 - count) {
+        const bool inRange = p.address >= 0 && p.address <= 65535 && p.address <= 65536 - count;
+        if (!inRange)
             bad("address", tr("寄存器地址或占用范围超出 0 到 65535"));
-        } else if ((reg || discrete) && p.bit >= -1 && p.bit <= 15) {
-            const quint16 mask = quint16(p.bit < 0 ? 0xffff : 1 << p.bit);
-            auto &area = occupied[p.area];
-            bool overlap = false;
-            for (int i = 0; i < count; ++i) {
-                auto &used = area[p.address + i];
-                overlap |= (used & mask) != 0;
-                used |= mask;
-            }
-            if (overlap)
-                bad("address", tr("点表地址与其他数据点重叠"));
-        }
         if (modbusAccessCode(p.access).isEmpty())
             bad("access", tr("无效的 Modbus 访问权限"));
         if ((p.area == u"ir" || p.area == u"di") && p.access != ModbusAccess::ReadOnly)
@@ -204,6 +197,21 @@ QList<ModbusMapIssue> ModbusMap::diagnose() const
             bad("min", tr("最小值不能大于最大值"));
         if (!p.enumTable.isEmpty() && !enums.contains(p.enumTable))
             bad("enumTable", tr("枚举表不存在：%1").arg(p.enumTable));
+        if (!inRange || p.bit < -1 || p.bit > 15)
+            continue;
+        const quint16 mask = quint16(p.bit < 0 ? 0xffff : 1 << p.bit);
+        auto &area = occupied[p.area];
+        for (int i = 0; i < count; ++i)
+            if (area.value(p.address + i) & mask) {
+                bad("address", tr("点表地址与其他数据点重叠"));
+                break;
+            }
+        if (issues.size() == before) {
+            keys.insert(p.key.trimmed());
+            names.insert(p.name.trimmed());
+            for (int i = 0; i < count; ++i)
+                area[p.address + i] |= mask;
+        }
     }
     return issues;
 }
@@ -240,8 +248,11 @@ QJsonObject ModbusMap::toJson() const
             {"enums", tables}};
 }
 
-std::optional<ModbusMap> ModbusMap::fromJson(const QJsonObject &json, QString *error)
+std::optional<ModbusMap> ModbusMap::fromJson(const QJsonObject &json, QString *error,
+                                            QList<ModbusMapIssue> *decodingIssues)
 {
+    if (decodingIssues)
+        decodingIssues->clear();
     const auto fail = [&](const QString &message) -> std::optional<ModbusMap> {
         if (error)
             *error = message;
@@ -258,7 +269,10 @@ std::optional<ModbusMap> ModbusMap::fromJson(const QJsonObject &json, QString *e
     d.name = obj.value("name").toString();
     d.vendor = obj.value("vendor").toString();
     d.defaultSlave = integer(obj, "defaultSlave", d.defaultSlave);
-    d.defaultRegOrder = modbusMapRegOrder(obj.value("defaultRegOrder").toString(d.defaultRegOrder));
+    const auto defaultOrder = obj.value("defaultRegOrder").toString(d.defaultRegOrder);
+    d.defaultRegOrder = modbusMapRegOrder(defaultOrder);
+    if (d.defaultRegOrder.isEmpty())
+        d.defaultRegOrder = defaultOrder;
     d.defaultPollMs = integer(obj, "defaultPollMs", d.defaultPollMs);
     d.maxGapRegisters = integer(obj, "maxGapRegisters", d.maxGapRegisters);
     const auto enums = json.value("enums").toObject();
@@ -281,9 +295,21 @@ std::optional<ModbusMap> ModbusMap::fromJson(const QJsonObject &json, QString *e
     const auto rows = json.value("points").toArray();
     for (const auto &row : rows) {
         const auto o = row.toObject();
+        const auto rowIssue = [&](const QString &field, const QString &message) {
+            if (decodingIssues) {
+                decodingIssues->append({map.points.size(), field, message});
+                return true;
+            }
+            if (error)
+                *error = message;
+            return false;
+        };
+        QString problem;
         if (!row.isObject())
-            return fail(tr("无效的 Modbus 点表格式"));
-        if (!validFields(o, defaults, error))
+            problem = tr("无效的 Modbus 点表格式");
+        else
+            validFields(o, defaults, &problem);
+        if (!problem.isEmpty() && !rowIssue("points", problem))
             return {};
         ModbusMapPoint p;
         p.key = o.value("key").toString();
@@ -297,11 +323,11 @@ std::optional<ModbusMap> ModbusMap::fromJson(const QJsonObject &json, QString *e
         const auto order = o.value("regOrder").toString();
         p.regOrder = modbusMapRegOrder(order);
         if (!order.isEmpty() && p.regOrder.isEmpty())
-            return fail(tr("未知的 Modbus 寄存器序: %1").arg(order));
+            p.regOrder = order; // diagnose() reports the unrecognised value.
         const auto access = parseModbusAccess(o.value("access").toString(QStringLiteral("R")));
-        if (!access)
-            return fail(tr("无效的 Modbus 访问权限"));
-        p.access = *access;
+        if (!access && !rowIssue("access", tr("无效的 Modbus 访问权限")))
+            return {};
+        p.access = access.value_or(ModbusAccess::ReadOnly);
         p.writeFunction = integer(o, "writeFunction", 0);
         p.scale = o.value("scale").toDouble(1);
         p.offset = o.value("offset").toDouble();
@@ -313,16 +339,16 @@ std::optional<ModbusMap> ModbusMap::fromJson(const QJsonObject &json, QString *e
             auto value = o.value(QLatin1String(key));
             if (value.isDouble())
                 *dest = value.toDouble();
-            else if (!value.isUndefined() && !value.isNull())
-                return fail(tr("点表字段 %1 的类型无效").arg(key));
+            else if (!value.isUndefined() && !value.isNull() && !rowIssue(key, tr("点表字段 %1 的类型无效").arg(key)))
+                return {};
         }
         p.description = o.value("description").toString();
         map.points.append(std::move(p));
     }
-    return map.validate(error) ? std::optional(std::move(map)) : std::nullopt;
+    return decodingIssues || map.validate(error) ? std::optional(std::move(map)) : std::nullopt;
 }
 
-std::optional<ModbusMap> ModbusMap::load(const QString &path, QString *error)
+std::optional<ModbusMap> ModbusMap::load(const QString &path, QString *error, QList<ModbusMapIssue> *decodingIssues)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -337,7 +363,7 @@ std::optional<ModbusMap> ModbusMap::load(const QString &path, QString *error)
             *error = why.errorString();
         return {};
     }
-    return fromJson(doc.object(), error);
+    return fromJson(doc.object(), error, decodingIssues);
 }
 
 bool ModbusMap::save(const QString &path, QString *error) const

@@ -76,11 +76,42 @@ struct Index
 };
 } // namespace
 
-std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, const ModbusMap &map,
-                                                       const DataRoute &route, QString *error)
+int modbusRouteDefaultSlave(const Project &project, const DataRoute &route)
 {
-    if (!map.validate(error))
+    int slave = 1;
+    visitWidgets(project.widgets, [&](const QJsonObject &card) {
+        if (card.value("id").toString() != route.connectionId)
+            return true;
+        slave = card.value("properties").toObject().value("modbusSlave").toInt(1);
+        return false;
+    });
+    return slave;
+}
+
+int modbusPointSlave(const QJsonObject &binding, int routeDefault)
+{
+    const int filter = binding.value("mbSlaveFilter").toInt(-1);
+    return filter == -1 ? routeDefault : filter;
+}
+
+std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, const ModbusMap &map,
+                                                       const DataRoute &route, QString *error,
+                                                       QList<ModbusMapIssue> *rowIssues)
+{
+    QSet<qsizetype> invalid;
+    if (rowIssues) {
+        *rowIssues = map.diagnose(*rowIssues);
+        for (const auto &issue : std::as_const(*rowIssues)) {
+            if (issue.pointIndex < 0 || issue.pointIndex >= map.points.size()) {
+                if (error)
+                    *error = issue.message;
+                return {};
+            }
+            invalid.insert(issue.pointIndex);
+        }
+    } else if (!map.validate(error))
         return {};
+    const int routeSlave = modbusRouteDefaultSlave(project, route);
     const auto existing = project.logic.value("points").toArray();
     QSet<QString> names;
     Index byKey, byName, byAddress;
@@ -89,7 +120,7 @@ std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, c
         const auto name = point.value("name").toString();
         names.insert(name.trimmed());
         const auto b = point.value("binding").toObject();
-        if (!onRoute(point, b, route))
+        if (!onRoute(point, b, route) || modbusPointSlave(b, routeSlave) != map.device.defaultSlave)
             continue;
         byKey.add(b.value("mbMapKey").toString(), i);
         byName.add(name.trimmed(), i);
@@ -102,13 +133,19 @@ std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, c
     QSet<qsizetype> claimed;
     const auto match = [&](const Index &index, auto keyFor) {
         for (qsizetype i = 0; i < map.points.size(); ++i) {
-            if (matched[i] >= 0)
+            if (matched[i] >= 0 || invalid.contains(i))
                 continue;
             const auto key = keyFor(map.points[i]);
             const auto j = index.rows.value(key, -1);
             if (j == -2) {
+                const auto problem = tr("多个工程数据点匹配 %1").arg(key);
+                if (rowIssues) {
+                    rowIssues->append({i, "binding", problem});
+                    invalid.insert(i);
+                    continue;
+                }
                 if (error)
-                    *error = tr("多个工程数据点匹配 %1").arg(key);
+                    *error = problem;
                 return false;
             }
             if (j >= 0 && !claimed.contains(j)) {
@@ -118,13 +155,29 @@ std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, c
         }
         return true;
     };
-    if (!match(byKey, [](const auto &p) { return p.key; }) || !match(byName, [](const auto &p) { return p.name.trimmed(); }) ||
+    if (!match(byKey, [](const auto &p) { return p.key; }))
+        return {};
+    // A rejected row still owns its existing stable identity. A weaker address or name
+    // match on another row must not redirect the project's bindings to a different point.
+    for (const auto i : std::as_const(invalid)) {
+        const auto j = byKey.rows.value(map.points.at(i).key, -1);
+        if (j >= 0)
+            claimed.insert(j);
+    }
+    if (!match(byName, [](const auto &p) { return p.name.trimmed(); }) ||
         !match(byAddress, [](const auto &p) { return location(p.area, p.address, p.bit); }))
         return {};
 
     ModbusPointSyncPlan plan;
+    for (auto it = map.enums.begin(); it != map.enums.end(); ++it)
+        if (project.enumTables.value(it.key()) != QJsonValue(it.value()))
+            plan.enumUpdates.insert(it.key(), it.value());
     for (qsizetype i = 0; i < map.points.size(); ++i) {
         const auto &p = map.points[i];
+        if (invalid.contains(i)) {
+            plan.changes.append({ModbusSyncAction::Invalid, p.key, -1, {}});
+            continue;
+        }
         const auto j = matched[i];
         const auto original = j >= 0 ? existing[j].toObject() : QJsonObject();
         QString name = original.value("name").toString(p.name);
@@ -134,14 +187,12 @@ std::optional<ModbusPointSyncPlan> planModbusPointSync(const Project &project, c
             names.insert(name.trimmed());
         }
         const auto point = mergedPoint(original, name, p, map.device, route);
-        const auto action = j < 0               ? ModbusSyncAction::Create
-                            : point == original ? ModbusSyncAction::SkipUnchanged
-                                                : ModbusSyncAction::Update;
+        const bool enumChanged = plan.enumUpdates.contains(p.enumTable);
+        const auto action = j < 0 ? ModbusSyncAction::Create
+                            : point != original || enumChanged ? ModbusSyncAction::Update
+                                                               : ModbusSyncAction::SkipUnchanged;
         plan.changes.append({action, p.key, j, point});
     }
-    for (auto it = map.enums.begin(); it != map.enums.end(); ++it)
-        if (project.enumTables.value(it.key()) != QJsonValue(it.value()))
-            plan.enumUpdates.insert(it.key(), it.value());
     return plan;
 }
 
@@ -165,21 +216,19 @@ bool applyModbusPointSync(Project &project, const ModbusMap &map, const DataRout
     return true;
 }
 
-std::optional<ModbusMap> extractModbusMapFromProject(const Project &project, const DataRoute &route, QString *error)
+std::optional<ModbusMap> extractModbusMapFromProject(const Project &project, const DataRoute &route, QString *error,
+                                                     std::optional<int> slaveFilter)
 {
     ModbusMap map;
-    int routeSlave = 1;
-    visitWidgets(project.widgets, [&](const QJsonObject &card) {
-        if (card.value("id").toString() != route.connectionId)
-            return true;
-        routeSlave = card.value("properties").toObject().value("modbusSlave").toInt(1);
-        return false;
-    });
+    const int routeSlave = modbusRouteDefaultSlave(project, route);
     const auto points = project.logic.value("points").toArray();
     for (const auto &value : points) {
         const auto point = value.toObject();
         const auto b = point.value("binding").toObject();
         if (!onRoute(point, b, route))
+            continue;
+        const int slave = modbusPointSlave(b, routeSlave);
+        if (slaveFilter && slave != *slaveFilter)
             continue;
         ModbusMapPoint p;
         p.name = point.value("name").toString();
@@ -193,8 +242,6 @@ std::optional<ModbusMap> extractModbusMapFromProject(const Project &project, con
         const bool discrete = p.area == u"di" || p.area == u"co";
         p.dataType = discrete || p.bit >= 0 ? QStringLiteral("bool") : b.value("mbDataType").toString(p.dataType);
         p.regOrder = b.value("mbRegOrder").toString(ModbusMapDevice{}.defaultRegOrder);
-        const int filter = b.value("mbSlaveFilter").toInt(-1);
-        const int slave = filter == -1 ? routeSlave : filter;
         if (map.points.isEmpty()) {
             map.device.defaultSlave = slave;
             map.device.defaultRegOrder = p.regOrder;
