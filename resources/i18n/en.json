@@ -2129,7 +2129,6 @@
   "远程": "Remote",
   "连接": "Connect",
   "连接 %1 与收发模式不匹配": "Connection %1 does not match the communication mode",
-  "连接 / 通道": "Connection / channel",
   "连接与子通道": "Connections and endpoints",
   "连接中...": "Connecting…",
   "连接卡片先把收到的字节整理成完整记录，再交给控件取值。「项目设置」使用工程的解析模式与帧格式；卡片选择自己的模式时可单独配置。": "The connection card first assembles received bytes into records, then controls extract values. Project settings uses the project parser and frame format; a card with its own mode can configure framing independently.",

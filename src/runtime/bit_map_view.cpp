@@ -4,6 +4,7 @@
 #include "runtime/frame_bytes_view.h"
 
 #include <FluentQtWidgets/StyleSheet.h>
+#include <FluentQtWidgets/Widgets/SmoothScrollDelegate.h>
 #include <QtCore/QAbstractTableModel>
 #include <QtGui/QBrush>
 #include <QtGui/QFontDatabase>
@@ -94,6 +95,7 @@ class BitMapView::Model final : public QAbstractTableModel
 
 BitMapView::BitMapView(QWidget *parent) : FluentQt::TableView(parent), m_bits(new Model(this))
 {
+    scrollDelegate()->setSmoothMode(FluentQt::SmoothMode::NoSmooth);
     setModel(m_bits);
     setAccessibleName(tr("报文位图"));
     setEditTriggers(NoEditTriggers);

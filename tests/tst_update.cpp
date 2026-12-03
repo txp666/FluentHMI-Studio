@@ -5,6 +5,7 @@
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QProcess>
 #include <QtCore/QTemporaryDir>
 #include <QtNetwork/QTcpServer>
@@ -16,6 +17,20 @@ using namespace fhmi;
 namespace {
 
 const QString suffix = QStringLiteral("-windows-x64.zip");
+
+void writeFile(const QString &path, const QByteArray &data)
+{
+    QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+    QFile file(path);
+    QVERIFY2(file.open(QIODevice::WriteOnly | QIODevice::Truncate), qPrintable(path));
+    QCOMPARE(file.write(data), data.size());
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
 
 QByteArray releaseJson(const QString &tag, const QString &base = QStringLiteral("https://example.com/"))
 {
@@ -208,6 +223,90 @@ class TestUpdate : public QObject
         QVERIFY(failed.first().first().toString().contains(QStringLiteral("没有找到")));
     }
 
+    void takesFailureReport_data()
+    {
+        QTest::addColumn<QByteArray>("contents");
+        QTest::addColumn<QString>("strandedDir");
+        QTest::addColumn<QString>("expectedReport");
+        const QString fallback = UpdateInstaller::tr("无法替换旧版本");
+        QTest::newRow("v0.10.4 successful swap") << QByteArray() << QString() << QString();
+        QTest::newRow("reported failure") << QByteArray("move failed\n") << QString() << QStringLiteral("move failed");
+        QTest::newRow("backup left behind") << QByteArray() << QStringLiteral("old-123") << fallback;
+        QTest::newRow("unpacked update left behind") << QByteArray() << QStringLiteral("new") << fallback;
+    }
+
+    void takesFailureReport()
+    {
+        QFETCH(QByteArray, contents);
+        QFETCH(QString, strandedDir);
+        QFETCH(QString, expectedReport);
+
+        QTemporaryDir work;
+        QVERIFY(work.isValid());
+        const QDir staging(work.filePath(QStringLiteral(".fluenthmi-update")));
+        const QString reportPath = staging.filePath(QStringLiteral("update-failed.txt"));
+        writeFile(reportPath, contents);
+        if (!strandedDir.isEmpty()) {
+            QVERIFY(staging.mkdir(strandedDir));
+        }
+
+        QCOMPARE(UpdateInstaller::takeFailureReport(staging.path()), expectedReport);
+        QVERIFY(!QFileInfo::exists(reportPath));
+        if (strandedDir.isEmpty()) {
+            QVERIFY(!QFileInfo::exists(staging.path()));
+        } else {
+            QVERIFY(staging.exists(strandedDir));
+        }
+    }
+
+#if !defined(Q_OS_WIN)
+    void macSwapScriptSwapsCleanlyAndReportsRealFailures_data()
+    {
+        QTest::addColumn<bool>("hasNewBundle");
+        QTest::newRow("successful swap") << true;
+        QTest::newRow("missing new bundle rolls back") << false;
+    }
+
+    void macSwapScriptSwapsCleanlyAndReportsRealFailures()
+    {
+        QFETCH(bool, hasNewBundle);
+        QTemporaryDir work;
+        QVERIFY(work.isValid());
+        const QString root = work.filePath(QStringLiteral("FluentHMI Studio.app"));
+        const QDir staging(work.filePath(QStringLiteral(".fluenthmi-update")));
+        const QString next = staging.filePath(QStringLiteral("new/FluentHMI Studio.app"));
+        const QString backup = staging.filePath(QStringLiteral("old-123"));
+        const QString reportPath = staging.filePath(QStringLiteral("update-failed.txt"));
+        const QString executable = QStringLiteral("/Contents/MacOS/FluentHMIStudio");
+        writeFile(root + executable, "original studio");
+        QVERIFY(staging.mkpath(QStringLiteral("new")));
+        if (hasNewBundle) {
+            writeFile(next + executable, "updated studio");
+        }
+
+        const QString exitedPid = QStringLiteral("2147483647");
+        QProcess sh;
+        sh.start(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), QString::fromUtf8(UpdateInstaller::macSwapScript()),
+                                             QStringLiteral("fluenthmi-update"), exitedPid, root, next, backup,
+                                             staging.path(), QStringLiteral("0")});
+        QVERIFY2(sh.waitForFinished(5000), qPrintable(sh.errorString()));
+        QCOMPARE(sh.exitStatus(), QProcess::NormalExit);
+        if (hasNewBundle) {
+            QCOMPARE(sh.exitCode(), 0);
+            QCOMPARE(readFile(root + executable), QByteArray("updated studio"));
+            QVERIFY(!QFileInfo::exists(staging.path()));
+            QVERIFY(!QFileInfo::exists(reportPath));
+        } else {
+            QCOMPARE(readFile(root + executable), QByteArray("original studio"));
+            QVERIFY(!QFileInfo::exists(backup));
+            const QByteArray report = readFile(reportPath);
+            QVERIFY(report.contains(QFile::encodeName(next)));
+            QVERIFY(report.contains("could not move the new version into place"));
+            QVERIFY(!staging.exists(QStringLiteral("swap.err")));
+        }
+    }
+#endif
+
     void windowsSwapScriptPreservesUserFilesAndDrivers()
     {
         const QByteArray script = UpdateInstaller::windowsSwapScript();
@@ -219,16 +318,6 @@ class TestUpdate : public QObject
         QVERIFY(script.contains("restore-notice.txt"));
 
 #if defined(Q_OS_WIN)
-        const auto writeFile = [](const QString &path, const QByteArray &data) {
-            QDir().mkpath(QFileInfo(path).absolutePath());
-            QFile file(path);
-            QVERIFY2(file.open(QIODevice::WriteOnly | QIODevice::Truncate), qPrintable(path));
-            QCOMPARE(file.write(data), data.size());
-        };
-        const auto readFile = [](const QString &path) {
-            QFile file(path);
-            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
-        };
         const auto runSwap = [&](const QString &root, const QString &next, const QString &staging) {
             const QString ps1 = QDir(staging).filePath(QStringLiteral("swap.ps1"));
             writeFile(ps1, script);
