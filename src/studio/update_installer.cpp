@@ -36,7 +36,8 @@ QString takeReportFile(const QString &staging, const QString &fileName, const QS
     if (staging.isEmpty()) {
         return QString();
     }
-    const QString reportPath = QDir(staging).filePath(fileName);
+    QDir dir(staging);
+    const QString reportPath = dir.filePath(fileName);
     QFile file(reportPath);
     if (!file.open(QIODevice::ReadOnly)) {
         return QString();
@@ -48,7 +49,15 @@ QString takeReportFile(const QString &staging, const QString &fileName, const QS
     }
     QFile::remove(reportPath);
     if (!hasStrandedState(staging)) {
-        QDir(staging).removeRecursively();
+        // The v0.10.4 macOS helper created an empty failure report even after a successful swap.
+        const bool emptyFailure = fileName == FailureFile && report.isEmpty();
+        if (emptyFailure && QFileInfo::exists(dir.filePath(QStringLiteral("new")))) {
+            return fallback;
+        }
+        dir.removeRecursively();
+        if (emptyFailure) {
+            return QString();
+        }
     }
     return report.isEmpty() ? fallback : report;
 }
@@ -172,7 +181,7 @@ if ($done -and $restoreErrors.Count -gt 0) {
     foreach ($err in $restoreErrors) { $lines.Add($err) }
     Set-Content -LiteralPath $restoreLog -Value $lines -Encoding UTF8
 } elseif (-not $done) {
-    Set-Content -LiteralPath $log -Value $script:lastError -Encoding UTF8
+    Set-Content -LiteralPath $log -Value $(if ($script:lastError) { $script:lastError } else { "could not move the new version into place" }) -Encoding UTF8
 }
 if ($Relaunch) { Start-Process -FilePath (Join-Path $Root 'FluentHMIStudio.exe') -WorkingDirectory $Root }
 if ($done -and $restoreErrors.Count -eq 0) {
@@ -187,25 +196,28 @@ if ($done -and $restoreErrors.Count -eq 0) {
 }
 )PS1";
 
-#if defined(Q_OS_MACOS)
 // $1 pid  $2 installation  $3 new installation  $4 backup  $5 staging  $6 relaunch (1/0)
-const char SwapScript[] = R"(pid=$1; root=$2; new=$3; backup=$4; staging=$5; relaunch=$6
+const char MacSwapScript[] = R"(pid=$1; root=$2; new=$3; backup=$4; staging=$5; relaunch=$6
+err="$staging/swap.err"
 log="$staging/update-failed.txt"
+rm -f "$err" "$log"
 n=0
 while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 600 ]; do sleep 0.2; n=$((n + 1)); done
-if mv "$root" "$backup" 2>>"$log"; then
-    if mv "$new" "$root" 2>>"$log"; then
-        [ "$relaunch" = 1 ] && open "$root"
-        rm -rf "$backup" "$staging/new"
+if mv "$root" "$backup" 2>>"$err"; then
+    if mv "$new" "$root" 2>>"$err"; then
+        rm -rf "$backup" "$staging/new" "$err" "$log"
         rmdir "$staging" 2>/dev/null || true
+        [ "$relaunch" = 1 ] && open "$root"
         exit 0
     fi
-    mv "$backup" "$root" 2>>"$log"
+    mv "$backup" "$root" 2>>"$err"
 fi
-echo "could not move the new version into place" >>"$log"
+{ [ -s "$err" ] && cat "$err"; echo "could not move the new version into place"; } >"$log"
+rm -f "$err"
 [ "$relaunch" = 1 ] && open "$root"
 )";
-#elif defined(Q_OS_LINUX)
+
+#if defined(Q_OS_LINUX)
 // Runs as root, through pkexec. It is passed on the command line, so nothing the user could change runs with
 // root's rights, and it reads from the user's cache only once: its copy of the package is root's, checked against
 // the digest the studio verified, and must be this application for this system. Then it waits for the studio to
@@ -353,9 +365,9 @@ bool UpdateInstaller::canInstall(QString *reason)
     return true;
 }
 
-QString UpdateInstaller::takeFailureReport()
+QString UpdateInstaller::takeFailureReport(const QString &staging)
 {
-    return takeReportFile(stagingDir(), FailureFile, tr("无法替换旧版本"));
+    return takeReportFile(staging, FailureFile, tr("无法替换旧版本"));
 }
 
 QString UpdateInstaller::takeRestoreNotice()
@@ -473,6 +485,8 @@ void UpdateInstaller::discard()
     }
 }
 
+QByteArray UpdateInstaller::macSwapScript() { return QByteArray(MacSwapScript); }
+
 QByteArray UpdateInstaller::windowsSwapScript() { return QByteArray(WindowsSwapScript); }
 
 bool UpdateInstaller::launch(bool relaunch, QString *error)
@@ -493,8 +507,8 @@ bool UpdateInstaller::launch(bool relaunch, QString *error)
     helper.setWorkingDirectory(QFileInfo(root).absolutePath());
 #if defined(Q_OS_MACOS)
     helper.setProgram(QStringLiteral("/bin/sh"));
-    helper.setArguments({QStringLiteral("-c"), QString::fromUtf8(SwapScript), QStringLiteral("fluenthmi-update"), pid,
-                         root, m_newRoot, backup, staging, relaunch ? QStringLiteral("1") : QStringLiteral("0")});
+    helper.setArguments({QStringLiteral("-c"), QString::fromUtf8(MacSwapScript), QStringLiteral("fluenthmi-update"),
+                         pid, root, m_newRoot, backup, staging, relaunch ? QStringLiteral("1") : QStringLiteral("0")});
 #elif defined(Q_OS_WIN)
     const QString script = QDir(staging).filePath(QStringLiteral("swap.ps1"));
     QFile file(script);

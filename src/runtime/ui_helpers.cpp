@@ -8,9 +8,11 @@
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 
 #include <FluentQtWidgets/StyleSheet.h>
+#include <FluentQtWidgets/Widgets/SmoothScrollDelegate.h>
 #include <FluentQtWidgets/Widgets/ToolTip.h>
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QEvent>
 #include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
@@ -113,6 +115,65 @@ class HorizontalWheelFilter : public QObject
 
   private:
     QPointer<QAbstractScrollArea> m_area;
+};
+
+class TableWheelFilter : public QObject
+{
+  public:
+    explicit TableWheelFilter(QTableView *table) : QObject(table), m_table(table)
+    {
+        table->viewport()->installEventFilter(this);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() != QEvent::Wheel || !m_table || watched != m_table->viewport())
+            return false;
+        auto *wheel = static_cast<QWheelEvent *>(event);
+        if (wheel->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier))
+            return false;
+
+        const int pixels = wheel->pixelDelta().y();
+        const int angle = wheel->angleDelta().y();
+        const int rawDelta = pixels != 0 ? pixels : angle;
+        QScrollBar *vbar = m_table->verticalScrollBar();
+        if (rawDelta == 0 || !vbar || vbar->maximum() <= vbar->minimum())
+            return false;
+        if ((rawDelta < 0 && vbar->value() >= vbar->maximum()) ||
+            (rawDelta > 0 && vbar->value() <= vbar->minimum())) {
+            m_remainder = 0.0;
+            return false;
+        }
+
+        int step = pixels;
+        if (pixels != 0) {
+            m_remainder = 0.0;
+        } else {
+            const auto *header = m_table->verticalHeader();
+            const int baseRow = std::max(28, header ? header->defaultSectionSize() : 36);
+            const int page = std::max(baseRow, m_table->viewport()->height());
+            const int notchStep = std::min(baseRow * 3, std::max(baseRow, page / 3));
+            if (!m_clock.isValid() || m_clock.elapsed() > 300 || m_remainder * angle < 0)
+                m_remainder = 0.0;
+            m_clock.start();
+            m_remainder += (double(angle) / 120.0) * double(notchStep);
+            step = int(m_remainder);
+            m_remainder -= step;
+        }
+        if (step != 0) {
+            vbar->setValue(std::clamp(vbar->value() - step, vbar->minimum(), vbar->maximum()));
+            if (auto *smooth = m_table->findChild<FluentQt::SmoothScrollDelegate *>(Qt::FindDirectChildrenOnly);
+                smooth && smooth->verticalScrollBar())
+                smooth->verticalScrollBar()->resetValue(vbar->value());
+        }
+        wheel->accept();
+        return true;
+    }
+
+  private:
+    QPointer<QTableView> m_table;
+    QElapsedTimer m_clock;
+    double m_remainder = 0.0;
 };
 
 } // namespace
@@ -421,6 +482,10 @@ void installWrappingTableDelegate(QTableView *table)
     table->setWordWrap(true);
     table->setTextElideMode(Qt::ElideNone);
     table->setItemDelegate(new WrappingTableDelegate(table));
+    table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    for (auto *delegate : table->findChildren<FluentQt::SmoothScrollDelegate *>(Qt::FindDirectChildrenOnly))
+        delegate->setSmoothMode(FluentQt::SmoothMode::NoSmooth);
+    new TableWheelFilter(table);
 }
 
 void enableTableWordWrap(QTableView *table, int minRowHeight)

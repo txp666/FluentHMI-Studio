@@ -10,6 +10,7 @@
 
 #include "comm/can/can_diagnostics.h"
 #include "comm/can/can_link.h"
+#include "comm/can/pcan_api.h"
 #include "comm/can/zlg_timing.h"
 #include "core/can_timing.h"
 #include "core/hex_utils.h"
@@ -86,8 +87,39 @@ QString count(quint64 value)
     return QLocale(QLocale::English, QLocale::UnitedStates).toString(qulonglong(value));
 }
 
+QString shortCanChannel(const CanLink *link, const DataSource &source)
+{
+    if (!source.endpoint.isEmpty())
+        return source.endpoint;
+    if (!link)
+        return source.connectionId;
+
+    const CanSettings &s = link->settings();
+    if (s.adapter == CanAdapter::Zlg) {
+        return s.deviceIndex > 0 ? QStringLiteral("#%1 CAN%2").arg(s.deviceIndex).arg(s.channelIndex)
+                                 : QStringLiteral("CAN%1").arg(s.channelIndex);
+    }
+    const QString channel = s.channel.trimmed();
+    if (s.adapter == CanAdapter::Pcan) {
+        if (channel.startsWith(u"0x", Qt::CaseInsensitive)) {
+            const uint handle = channel.toUInt(nullptr, 16);
+            if (handle >= pcan::PCAN_USBBUS1 && handle <= pcan::PCAN_USBBUS8)
+                return QStringLiteral("USB%1").arg(1 + handle - pcan::PCAN_USBBUS1);
+            if (handle >= pcan::PCAN_USBBUS9 && handle <= pcan::PCAN_USBBUS16)
+                return QStringLiteral("USB%1").arg(9 + handle - pcan::PCAN_USBBUS9);
+        }
+        return channel.isEmpty() ? CanAdapter::Pcan : channel;
+    }
+    if (s.adapter == CanAdapter::Virtual) {
+        const bool loopback = channel.isEmpty() || channel.compare(u"loopback", Qt::CaseInsensitive) == 0;
+        return loopback ? QStringLiteral("vcan") : channel;
+    }
+    return channel.isEmpty() ? link->description() : channel;
+}
+
 constexpr int kStatusRefreshMs = 250;
 constexpr int kMonitorRefreshMs = 100;
+constexpr int kMonitorFullLayoutLimit = 256;
 
 } // namespace
 
@@ -1280,11 +1312,7 @@ class CanMonitorModel : public QAbstractTableModel
         for (const CanFrame &frame : frames) {
             const CanId id{frame.id, frame.extended};
             if (m_scrolling) {
-                Row fresh;
-                fresh.source = source;
-                fresh.channel = link ? link->description() : QString();
-                fresh.sent = sent;
-                fresh.id = id;
+                Row fresh(link, source, id, sent);
                 updateRow(fresh, frame, signalSet);
                 fresh.sequence = ++m_sequence;
                 m_pendingLog.push_back(std::move(fresh));
@@ -1302,13 +1330,7 @@ class CanMonitorModel : public QAbstractTableModel
             } else {
                 auto pending = m_pending.find(key);
                 if (pending == m_pending.end()) {
-                    Row fresh;
-                    fresh.source = source;
-                    fresh.channel = link ? link->description() : QString();
-                    fresh.sent = sent;
-                    fresh.id = id;
-                    fresh.name = signalSet ? signalSet->messageName(id) : QString();
-                    pending = m_pending.insert(key, fresh);
+                    pending = m_pending.insert(key, Row(link, source, id, sent));
                 }
                 row = &*pending;
             }
@@ -1420,6 +1442,14 @@ class CanMonitorModel : public QAbstractTableModel
             return row.lines();
         }
         if (role == Qt::ToolTipRole) {
+            if (index.column() == Connection) {
+                QString provenance = row.source.connectionId;
+                if (!row.source.endpoint.isEmpty())
+                    provenance += QStringLiteral(" · ") + row.source.endpoint;
+                if (row.channel.isEmpty())
+                    return provenance;
+                return provenance.isEmpty() ? row.channel : provenance + QStringLiteral(" / ") + row.channel;
+            }
             if (index.column() == Data && row.frame.data.size() > BytesPerLine * MaxDataLines)
                 return CanLink::tr("双击查看完整报文（%1 字节）").arg(row.frame.data.size());
             if (index.column() == Signals && !row.signalText.isEmpty())
@@ -1464,9 +1494,7 @@ class CanMonitorModel : public QAbstractTableModel
             // Not translated: these are the names the bus tools use.
             return canCsvType(row.frame);
         case Connection:
-            return row.source.connectionId +
-                   (row.source.endpoint.isEmpty() ? QString() : QStringLiteral(" · ") + row.source.endpoint) +
-                   QStringLiteral(" / ") + row.channel;
+            return row.shortChannel;
         case Name:
             return row.name;
         case Length:
@@ -1500,7 +1528,7 @@ class CanMonitorModel : public QAbstractTableModel
         case Type:
             return CanLink::tr("类型");
         case Connection:
-            return CanLink::tr("连接 / 通道");
+            return CanLink::tr("通道");
         case Name:
             return CanLink::tr("名称");
         case Length:
@@ -1520,8 +1548,15 @@ class CanMonitorModel : public QAbstractTableModel
   private:
     struct Row
     {
+        Row(const CanLink *link, const DataSource &source, const CanId &id, bool sent)
+            : source(source), channel(link ? link->description() : QString()), shortChannel(shortCanChannel(link, source)),
+              sent(sent), id(id)
+        {
+        }
+
         DataSource source;
         QString channel;
+        QString shortChannel;
         bool sent = false;
         CanId id;
         QString name;
@@ -1828,7 +1863,9 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     connect(scroll, &QScrollBar::valueChanged, this, [this, scroll](int value) {
         if (!m_viewLayoutRunning)
             m_followLogTail = value == scroll->maximum();
-        scheduleViewLayout();
+        // Only large captures have unmeasured rows entering the viewport on scroll.
+        if (m_sorted->rowCount() > kMonitorFullLayoutLimit)
+            scheduleViewLayout();
     });
     connect(scroll, &QScrollBar::rangeChanged, this, &CanMonitorWidget::scheduleViewLayout);
     // Whatever moves or changes a row (a new one, a longer frame, a sort) can change which height it needs.
@@ -2053,11 +2090,17 @@ bool CanMonitorWidget::fitRowHeights()
     const QFontMetrics itemMetrics(itemFont);
     const int lineHeight = itemMetrics.lineSpacing();
     const int maxHeight = base + (CanMonitorModel::MaxDataLines - 1) * lineHeight;
-    const int first = std::max(0, m_view->rowAt(0));
-    const int bottom = m_view->rowAt(m_view->viewport()->height() - 1);
-    const int last = bottom >= 0 ? bottom
-                                 : std::min(m_sorted->rowCount() - 1,
-                                            first + m_view->viewport()->height() / std::max(1, base) + 1);
+    const int rowCount = m_sorted->rowCount();
+    int first = 0;
+    int last = rowCount - 1;
+    if (rowCount > kMonitorFullLayoutLimit) {
+        // Keep the next few rows ready without measuring an entire large capture.
+        const int viewportHeight = m_view->viewport()->height();
+        first = std::max(0, m_view->rowAt(0));
+        const int bottom = m_view->rowAt(viewportHeight - 1);
+        const int visibleLast = bottom >= 0 ? bottom : first + viewportHeight / std::max(1, base) + 1;
+        last = std::min(rowCount - 1, visibleLast + 12);
+    }
     QStyleOptionViewItem opt;
     opt.initFrom(m_view);
     opt.widget = m_view;
@@ -2152,7 +2195,8 @@ void CanMonitorWidget::apply()
         fit(CanMonitorModel::Period, advance(QStringLiteral("0000.0"))),
         fit(CanMonitorModel::Count, advance(QStringLiteral("0,000,000"))),
         fit(CanMonitorModel::Name, advance(QStringLiteral("MessageName_00"))),
-        fit(CanMonitorModel::Connection, advance(QStringLiteral("CAN_1 / USB CAN0"))),
+        fit(CanMonitorModel::Connection, advance(QStringLiteral("#0 CAN0"))),
+        fit(CanMonitorModel::Signals, advance(QStringLiteral("Signal_A=100.0 V, Signal_B=200.0 A"))),
     };
     m_updatingColumns = true;
     for (int column = 0; column < int(std::size(widths)) && column < m_model->columnCount(); ++column) {

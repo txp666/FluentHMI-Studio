@@ -96,6 +96,7 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextDocument>
+#include <QtGui/QWheelEvent>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 #include <QtTest/QAbstractItemModelTester>
@@ -2512,7 +2513,11 @@ class TestRuntime : public QObject
         auto *view=monitor->findChild<QTableView *>("canMessages");
         QTRY_COMPARE(view->model()->rowCount(),2); // identical IDs stay separate
         QHash<QString,QString> counts;
-        for (int row=0;row<2;++row) counts.insert(view->model()->index(row,10).data().toString().section(" / ",0,0),view->model()->index(row,8).data().toString());
+        for (int row = 0; row < 2; ++row) {
+            const QModelIndex channel = view->model()->index(row, 10);
+            QCOMPARE(channel.data(Qt::ToolTipRole), channel.data(Qt::DisplayRole));
+            counts.insert(channel.data().toString(), view->model()->index(row, 8).data().toString());
+        }
         QCOMPARE(counts.value("A"),QStringLiteral("2")); QCOMPARE(counts.value("B"),QStringLiteral("3"));
         monitor->findChild<QSpinBox *>("canMaxMessages")->setValue(1);
         QTRY_COMPARE(view->model()->rowCount(),1);
@@ -8653,6 +8658,60 @@ class TestRuntime : public QObject
         QCOMPARE(context->projectData()->sample("right").source.endpoint, "CAN0");
     }
 
+    void canMonitorSingleChannelLabels_data()
+    {
+        QTest::addColumn<QString>("adapter");
+        QTest::addColumn<QString>("channel");
+        QTest::addColumn<int>("deviceIndex");
+        QTest::addColumn<int>("channelIndex");
+        QTest::addColumn<QString>("label");
+        QTest::newRow("zlg") << CanAdapter::Zlg << "" << 0 << 0 << "CAN0";
+        QTest::newRow("zlg-second-device") << CanAdapter::Zlg << "" << 1 << 2 << "#1 CAN2";
+        QTest::newRow("virtual") << CanAdapter::Virtual << " vcan0 " << 0 << 0 << "vcan0";
+        QTest::newRow("virtual-loopback") << CanAdapter::Virtual << "LoopBack" << 0 << 0 << "vcan";
+        QTest::newRow("virtual-default") << CanAdapter::Virtual << "" << 0 << 0 << "vcan";
+        QTest::newRow("pcan-usb1") << CanAdapter::Pcan << "0x51" << 0 << 0 << "USB1";
+        QTest::newRow("pcan-usb8") << CanAdapter::Pcan << "0x58" << 0 << 0 << "USB8";
+        QTest::newRow("pcan-usb9") << CanAdapter::Pcan << "0x509" << 0 << 0 << "USB9";
+        QTest::newRow("pcan-usb10") << CanAdapter::Pcan << "0X50a" << 0 << 0 << "USB10";
+        QTest::newRow("pcan-usb16") << CanAdapter::Pcan << "0x510" << 0 << 0 << "USB16";
+        QTest::newRow("pcan-other") << CanAdapter::Pcan << " 0x59 " << 0 << 0 << "0x59";
+        QTest::newRow("pcan-default") << CanAdapter::Pcan << "" << 0 << 0 << "PCAN";
+        QTest::newRow("socketcan") << CanAdapter::SocketCan << " can0 " << 0 << 0 << "can0";
+        QTest::newRow("slcan-default") << CanAdapter::Slcan << "" << 0 << 0 << "CAN test bus";
+    }
+
+    void canMonitorSingleChannelLabels()
+    {
+        QFETCH(QString, adapter);
+        QFETCH(QString, channel);
+        QFETCH(int, deviceIndex);
+        QFETCH(int, channelIndex);
+        QFETCH(QString, label);
+        CanSettings settings;
+        settings.adapter = adapter;
+        settings.channel = channel;
+        settings.deviceIndex = deviceIndex;
+        settings.channelIndex = channelIndex;
+        ReceiveCanLink hardware;
+        CanLink virtualBus;
+        CanLink &link = adapter == CanAdapter::Virtual ? virtualBus : hardware;
+        RuntimeContext context;
+        context.hub()->addLink(&link, QStringLiteral("can"));
+        std::unique_ptr<HmiWidget> monitor(createHmiWidget("CanMonitor", {}));
+        monitor->attach(&context);
+        auto *view = monitor->findChild<QTableView *>("canMessages");
+        QVERIFY(view);
+        QString error;
+        QVERIFY2(link.open(settings, {}, {}, {}, &error), qPrintable(error));
+        emit link.canFrames({CanFrame{}}, false);
+        QTRY_COMPARE(view->model()->rowCount(), 1);
+        const QModelIndex cell = view->model()->index(0, 10);
+        QCOMPARE(view->model()->headerData(10, Qt::Horizontal).toString(), CanLink::tr("通道"));
+        QCOMPARE(cell.data(Qt::DisplayRole).toString(), label);
+        QCOMPARE(cell.data(Qt::ToolTipRole).toString(), QStringLiteral("can / ") + link.description());
+    }
+
     void canMultiChannelRoutesBindingsCommandsAndUds()
     {
         const auto widget = [](const char *id, const char *type, QJsonObject props, QJsonObject binding = {}) {
@@ -8727,11 +8786,17 @@ class TestRuntime : public QObject
         QCOMPARE(context->projectData()->sample("second").source.endpoint, QStringLiteral("CAN1"));
         const auto *model = viewAll->model();
         QTRY_COMPARE(model->rowCount(), 2);
-        const QStringList connections{model->index(0, 10).data().toString(), model->index(1, 10).data().toString()};
-        QVERIFY(connections.contains(QStringLiteral("can · CAN0 / 虚拟 CAN vcan0")));
-        QVERIFY(connections.contains(QStringLiteral("can · CAN1 / 虚拟 CAN vcan1")));
+        QMap<QString, QString> channelTooltips;
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const QModelIndex cell = model->index(row, 10);
+            channelTooltips.insert(cell.data(Qt::DisplayRole).toString(), cell.data(Qt::ToolTipRole).toString());
+        }
+        QCOMPARE(channelTooltips.value("CAN0"), QStringLiteral("can · CAN0 / 虚拟 CAN vcan0"));
+        QCOMPARE(channelTooltips.value("CAN1"), QStringLiteral("can · CAN1 / 虚拟 CAN vcan1"));
         QTRY_COMPARE(view0->model()->rowCount(), 1);
-        QCOMPARE(view0->model()->index(0, 10).data().toString(), QStringLiteral("can · CAN0 / 虚拟 CAN vcan0"));
+        const QModelIndex firstChannel = view0->model()->index(0, 10);
+        QCOMPARE(firstChannel.data(Qt::DisplayRole).toString(), QStringLiteral("CAN0"));
+        QCOMPARE(firstChannel.data(Qt::ToolTipRole).toString(), QStringLiteral("can · CAN0 / 虚拟 CAN vcan0"));
         QTemporaryDir directory;
         auto *monitor = dynamic_cast<CanMonitorWidget *>(widgets.at(4));
         const auto path = directory.filePath("can.csv");
@@ -9652,6 +9717,68 @@ class TestRuntime : public QObject
         }
     }
 
+    void canMonitorWheelScrollsImmediately_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<int>("rows");
+        QTest::newRow("summary-256") << "按 ID 汇总" << 256;
+        QTest::newRow("log-257") << "滚动日志" << 257;
+    }
+
+    void canMonitorWheelScrollsImmediately()
+    {
+        QFETCH(QString, mode);
+        QFETCH(int, rows);
+        RuntimeContext context;
+        std::unique_ptr<HmiWidget> monitor(createHmiWidget("CanMonitor", {{"displayMode", mode}, {"autoScroll", false}}));
+        monitor->resize(980, 360);
+        monitor->attach(&context);
+        monitor->show();
+        auto *view = monitor->findChild<QTableView *>("canMessages");
+        QVERIFY(view);
+        QList<CanFrame> frames;
+        CanFrame frame;
+        frame.fd = true;
+        frame.data = QByteArray(32, 'A');
+        for (int i = 0; i < rows; ++i) {
+            frame.id = quint32(0x100 + i);
+            frames.append(frame);
+        }
+        emit context.hub()->canFrames(nullptr, frames, false);
+        QTRY_COMPARE(view->model()->rowCount(), rows);
+        const int baseHeight = view->verticalHeader()->defaultSectionSize();
+        QTRY_VERIFY(view->rowHeight(0) > baseHeight);
+        auto *viewport = view->viewport();
+        const int bottom = view->rowAt(viewport->height() - 1);
+        QVERIFY(bottom >= 0 && bottom + 12 < rows);
+        QVERIFY(view->rowHeight(bottom + 12) > baseHeight);
+        if (rows <= 256)
+            QVERIFY(view->rowHeight(rows - 1) > baseHeight);
+        else
+            QCOMPARE(view->rowHeight(rows - 1), baseHeight);
+
+        const QPoint pos = viewport->rect().center();
+        auto wheel = [&](QPoint pixels, QPoint angle) {
+            QWheelEvent event(pos, viewport->mapToGlobal(pos), pixels, angle, Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(viewport, &event);
+            return event.isAccepted();
+        };
+        auto *scroll = view->verticalScrollBar();
+        QCOMPARE(scroll->value(), 0);
+        QVERIFY(wheel({}, QPoint(0, -120)));
+        const int afterNotch = scroll->value();
+        QVERIFY(afterNotch > 0 && afterNotch <= viewport->height() / 2);
+        QTest::qWait(150);
+        QCOMPARE(scroll->value(), afterNotch);
+        QVERIFY(wheel(QPoint(0, 7), QPoint(0, -120)));
+        QCOMPARE(scroll->value(), afterNotch - 7);
+        const int beforePartialNotches = scroll->value();
+        for (int i = 0; i < 8; ++i)
+            QVERIFY(wheel({}, QPoint(0, -15)));
+        QCOMPARE(scroll->value() - beforePartialNotches, afterNotch);
+    }
+
     void horizontalWheelScrollAndCanDemoRouting()
     {
         // 1. CanMonitorWidget supports Shift+wheel and Ctrl+wheel horizontal scrolling
@@ -10318,6 +10445,7 @@ class TestRuntime : public QObject
         emit ctx.hub()->canFrames(&link, {bsd}, false, link.dataSource());
         QTRY_COMPARE(view->model()->rowCount(), 1);
         const int baseHeight = view->verticalHeader()->defaultSectionSize();
+        QVERIFY(view->columnWidth(10) < view->columnWidth(9)); // Channel leaves more space for Signals.
         // Narrowing Signals forces the 7-byte BSD row's signal text onto multiple lines and grows row 0's height.
         view->horizontalHeader()->resizeSection(11, 180);
         QTRY_VERIFY(view->rowHeight(0) > baseHeight);
