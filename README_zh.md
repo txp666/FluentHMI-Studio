@@ -11,7 +11,7 @@
   <a href="README.md">English</a> ·
   <a href="docs/guide.zh.md">使用手册</a> ·
   <a href="examples/tutorials/README.md">示例与实训</a> ·
-  <a href="docs/release-notes/v0.10.5.md#本版更新">v0.10.5 更新说明</a> ·
+  <a href="docs/release-notes/v0.10.6.md#本版更新">v0.10.6 更新说明</a> ·
   <a href="https://hmi.modusignal.cn/">官网</a> ·
   <a href="https://github.com/txp666/FluentHMI-Studio/releases">下载</a>
 </p>
@@ -54,8 +54,8 @@
 | --- | --- | --- |
 | 串口与网络 | 串口、支持 IPv4/IPv6 端点的多设备 TCP 客户端、TCP 服务端、UDP 节点，以及 MQTT 主题发布与订阅。 | [连接配置](docs/guide.zh.md#配置连接与收发方向) · [一张 TCP 卡连接多台设备](docs/guide.zh.md#一张-tcp-卡连接多台设备) |
 | CAN 与诊断 | 经典 CAN 与 CAN FD，按平台支持 PCAN、ZLG、SocketCAN。一张卡可配置 `CAN0`–`CAN7`，进程内共享虚拟总线可选 `vcan0`–`vcan3`。支持 DBC 解码、信号位图编辑、SAE J1939 与 GB/T 27930 多帧传输，以及基于 ISO-TP 的 UDS 诊断。 | [多通道](docs/uidp/can.md#can-multichannel) · [位图实训](docs/tutorials/can-bit-map.zh.md#在-can-配置卡上查看信号) · [多帧传输](docs/uidp/can.md#can-multiframe) |
-| Modbus 与西门子 PLC | Modbus RTU/TCP 主站轮询与从站模拟，支持线圈和寄存器表。可按四种字节序与字序组合读写 16、32、64 位数值。可挂载点表（`modbusMapFile`），设置双向换算（`mbScale`、`mbOffset`）、读写权限（`mbAccess`）和单寄存器 FC16 写入（`mbWriteFunc`）。经典西门子 S7comm 支持按 PLC 地址读写。 | [Modbus 设备点表](docs/uidp/modbus-map.md) · [混合寄存器实训](docs/tutorials/17-frame-io.zh.md#176-modbus-混合寄存器) · [S7 联调](docs/tutorials/13-s7-plc.zh.md) |
-| 帧格式与控制 | 接收和发送共用 HEX、ASCII 文本、JSON 帧模板。按钮可按住点动，开关可自锁。命令支持等待回复、按条件判定成功或失败，以及周期下发。 | [共用帧格式模板](docs/guide.zh.md#共用帧格式模板) · [发送、确认与周期任务](docs/guide.zh.md#发送确认与周期任务) |
+| Modbus 与西门子 PLC | Modbus RTU/TCP 主站支持用界面开关启停指定绑定的自动读取、运行中调整周期。从站模拟支持线圈和寄存器表。可按四种字节序与字序组合读写 16、32、64 位数值。可挂载点表（`modbusMapFile`），设置双向换算（`mbScale`、`mbOffset`）、读写权限（`mbAccess`）和单寄存器 FC16 写入（`mbWriteFunc`）。经典西门子 S7comm 支持按 PLC 地址读写。 | [Modbus 设备点表](docs/uidp/modbus-map.md) · [混合寄存器实训](docs/tutorials/17-frame-io.zh.md#176-modbus-混合寄存器) · [S7 联调](docs/tutorials/13-s7-plc.zh.md) |
+| 帧格式与控制 | 接收和发送共用 HEX、ASCII 文本、JSON 帧模板。输入框可限制数值范围，HEX 发送支持先换算再编码。按钮可按住点动，开关可自锁。命令支持等待回复、按条件判定成功或失败，以及周期下发。 | [共用帧格式模板](docs/guide.zh.md#共用帧格式模板) · [发送、确认与周期任务](docs/guide.zh.md#发送确认与周期任务) |
 | 工程数据与逻辑 | 三栏工作台支持双屏独立窗口、业务分类与通信拓扑、批量路由迁移、从 DBC 批量建点和报警。联动规则有七种触发时机，覆盖工程启停、页签进出、条件成立或恢复，以及定时循环。 | [工作台与批量操作](docs/guide.zh.md#工程数据与报警) · [规则触发时机](docs/uidp/alarms.md#触发时机与执行动作) |
 | 控件与外观 | 35 种以上 Fluent 与工业控件、分页容器、跨控件共享的枚举文字和指示颜色、随读数变化的区间颜色，以及浅色和深色主题。 | [分页与控件外观](docs/guide.zh.md#分页导航与控件外观) · [控件属性参考](docs/uidp-widgets.md) |
 
@@ -113,7 +113,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## 相关工具与工程兼容
 
-Studio v0.10.5 可以读取 UIDP 1.0 至 1.4。仅使用数据点分类时，工程保存为 UIDP 1.3，可在运行器的「工程数据监视」中按分类筛选。多通道 CAN、联动规则和 Modbus 点表附件（`modbusMapFile`）使用 UIDP 1.4，双向换算（`mbScale`、`mbOffset`）、读写权限（`mbAccess`）及单寄存器 FC16（`mbWriteFunc`）也使用该版本。请用 v0.10.5 或更新版本重新导出独立应用，以便随包提供点表和支持这些绑定的运行器。[格式兼容说明](docs/release-notes/v0.10.5.md#本版更新)
+Studio v0.10.6 可读取 UIDP 1.0 至 1.5。使用数值输入范围、HEX 发送换算或工程参数控制 Modbus 轮询的工程保存为 1.5。已有工程按所用功能保留最低格式版本。用 v0.10.6 重新导出独立应用，即可更新随包运行器并获得 CAN 滚动修复。[格式兼容与本版更新](docs/release-notes/v0.10.6.md#本版更新)
 
 | 工具 | 与 Studio 的关系 |
 | --- | --- |

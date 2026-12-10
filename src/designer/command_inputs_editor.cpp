@@ -8,6 +8,7 @@
 #include "core/i18n.h"
 #include "core/project_logic.h"
 #include "core/widget_meta.h"
+#include "runtime/field_help.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -36,8 +37,8 @@ QString label(const CommandInputsEditor::InputValues::const_iterator &input)
     if (const auto point = pointNameForInput(input.key()); !point.isEmpty())
         return QCoreApplication::translate("fhmi", "%1 · 工程数据").arg(point);
     const auto widgetId = widgetIdForInput(input.key());
-    return input->title.isEmpty() || input->title == widgetId ? widgetId
-        : input->title + QStringLiteral(" · ") + widgetId;
+    const QString &title = input->input.title;
+    return title.isEmpty() || title == widgetId ? widgetId : title + QStringLiteral(" · ") + widgetId;
 }
 
 PendingCommandInput textInput(const QString &title)
@@ -68,6 +69,7 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
       m_dataTypes(dataTypes), m_hasVariables(CommandEncoder::usesTemplate(CommandEncoder::inputListMode(properties))),
       m_single(!CommandEncoder::singleInputProperty(CommandEncoder::inputListMode(properties)).isEmpty()),
       m_registers(CommandEncoder::inputListMode(properties) == CommandEncoder::InputListMode::Registers),
+      m_valueConversions(CommandEncoder::inputListMode(properties) == CommandEncoder::InputListMode::Hex),
       m_registerAddress(properties.value(QStringLiteral("mbAddress")).toInt())
 {
     if (m_hasVariables && !m_dataTypes.isEmpty()) {
@@ -85,8 +87,20 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(7);
-    if (!m_single)
-        layout->addWidget(new FluentQt::StrongBodyLabel(tr("输入列表"), this));
+    if (!m_single) {
+        auto *title = new FluentQt::StrongBodyLabel(tr("输入列表"), this);
+        if (m_valueConversions) {
+            auto *heading = new QHBoxLayout;
+            heading->addWidget(title);
+            auto *help = createFieldHelpButton(FieldHelpTopic::HexSendConversion, this);
+            help->setObjectName(QStringLiteral("commandInputConversionHelp"));
+            heading->addWidget(help);
+            heading->addStretch();
+            layout->addLayout(heading);
+        } else {
+            layout->addWidget(title);
+        }
+    }
 
     auto *actions = new QHBoxLayout;
     actions->setSpacing(4);
@@ -162,6 +176,8 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
         columns.append(tr("变量"));
     if (!m_dataTypes.isEmpty())
         columns.append(tr("数据类型"));
+    if (m_valueConversions)
+        columns.append(tr("发送数值换算"));
     if (m_registers)
         columns.append({tr("寄存器范围"), tr("示例值")});
     m_table->setColumnCount(int(columns.size()));
@@ -176,6 +192,10 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
         const int typeColumn = m_hasVariables ? 2 : 1;
         header->setSectionResizeMode(typeColumn, QHeaderView::Fixed);
         header->resizeSection(typeColumn, 105);
+    }
+    if (m_valueConversions) {
+        header->setSectionResizeMode(3, QHeaderView::Fixed);
+        header->resizeSection(3, 168);
     }
     if (m_registers) {
         for (int col : {2, 3}) {
@@ -294,8 +314,24 @@ void CommandInputsEditor::populate()
                 type->setCurrentIndex(type->count() - 1);
             }
             add(column, type);
-            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, row, column, type] {
+            FluentQt::LineEdit *expression = nullptr;
+            if (m_valueConversions) {
+                expression = new FluentQt::LineEdit(m_table);
+                expression->setObjectName(QStringLiteral("commandInputValueExpression"));
+                expression->setAccessibleName(tr("发送数值换算"));
+                expression->setPlaceholderText(tr("如 round(value * 100)"));
+                expression->setText(entry.valueExpression.toString());
+                expression->setEnabled(HexOptions::fieldSize(entry.dataType) > 0);
+                add(3, expression);
+                connect(expression, &QLineEdit::textChanged, this, [this, row](const QString &text) {
+                    m_rows[row].valueExpression = text;
+                    emit changed({}, {});
+                });
+            }
+            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, row, column, type, expression] {
                 m_rows[row].dataType = selectedValue(type);
+                if (expression)
+                    expression->setEnabled(HexOptions::fieldSize(m_rows.at(row).dataType) > 0);
                 m_table->setCurrentCell(row, column);
                 updateRegisterCells();
                 emit changed({}, {});
@@ -343,7 +379,7 @@ void CommandInputsEditor::updateRegisterCells()
             : address + registers > 65536 ? tr("地址超出范围")
             : registers > 1 ? QStringLiteral("%1–%2").arg(address).arg(address + registers - 1)
                             : QString::number(address);
-        const QString sample = samples.value(input.inputId).text();
+        const QString sample = samples.value(input.inputId).input.text();
         const QStringList values{range, sample.isEmpty() ? QStringLiteral("—") : sample};
         for (int i = 0; i < values.size(); ++i) {
             auto *cell = m_table->item(row, 2 + i);
@@ -374,6 +410,9 @@ QJsonArray CommandInputsEditor::toJson() const
         QJsonObject row{{QStringLiteral("inputId"), input.inputId}, {QStringLiteral("dataType"), input.dataType}};
         if (!input.variable.isEmpty())
             row.insert(QStringLiteral("variable"), input.variable);
+        if (!input.valueExpression.isUndefined() &&
+            (!input.valueExpression.isString() || !input.valueExpression.toString().trimmed().isEmpty()))
+            row.insert(CommandEncoder::ValueExpression, input.valueExpression);
         rows.append(row);
     }
     return rows;
@@ -384,8 +423,8 @@ CommandInputsEditor::InputValues CommandInputsEditor::values() const
     auto result = m_existing;
     const auto pending = pendingInputs();
     for (auto it = pending.cbegin(); it != pending.cend(); ++it)
-        result.insert(it.key(), {it->widgetType == u"ComboBox" ? defaultDropdownValue(it->properties) : QVariant(),
-                                 it->label});
+        result.insert(it.key(), {{it->widgetType == u"ComboBox" ? defaultDropdownValue(it->properties) : QVariant(),
+                                  it->label}});
     return result;
 }
 
@@ -418,6 +457,11 @@ QString CommandInputsEditor::validate() const
             return errorAtRow(tr("第 %1 行的数据类型不适用于当前模式").arg(i + 1));
         if (m_hasVariables && (!CommandEncoder::validInputVariable(input.variable) || names.contains(input.variable)))
             return errorAtRow(tr("第 %1 行的模板变量须以英文字母或下划线开头，只能包含字母、数字和下划线，且不能重复").arg(i + 1));
+        if (m_valueConversions && HexOptions::fieldSize(input.dataType) > 0) {
+            const auto problem = CommandEncoder::valueExpressionProblem(input.valueExpression);
+            if (!problem.isEmpty())
+                return errorAtRow(tr("第 %1 行：%2").arg(i + 1).arg(problem));
+        }
         if (m_registers) {
             registerCount += CommandEncoder::registerCount(input.dataType);
             if (registerCount > 123)
@@ -451,8 +495,8 @@ QString fieldSample(const HexField &field)
 } // namespace
 
 FrameFieldInputsEditor::FrameFieldInputsEditor(const QJsonArray &bindings, InputValues inputs, bool canCreate,
-                                               QWidget *parent)
-    : QWidget(parent), m_existing(std::move(inputs))
+                                               bool valueConversions, QWidget *parent)
+    : QWidget(parent), m_existing(std::move(inputs)), m_valueConversions(valueConversions)
 {
     for (const auto &binding : bindings) {
         const auto row = binding.toObject();
@@ -465,6 +509,11 @@ FrameFieldInputsEditor::FrameFieldInputsEditor(const QJsonArray &bindings, Input
     m_create->setObjectName(QStringLiteral("newFrameFieldInput"));
     m_create->setVisible(canCreate);
     actions->addWidget(m_create);
+    if (m_valueConversions) {
+        auto *help = createFieldHelpButton(FieldHelpTopic::HexSendConversion, this);
+        help->setObjectName(QStringLiteral("frameFieldConversionHelp"));
+        actions->addWidget(help);
+    }
     auto *fill = new FluentQt::CaptionLabel(tr("字段沿用模板默认值，未填的命令字自动补齐，其他字节填 00"), this);
     fill->setWordWrap(true);
     fill->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -473,14 +522,21 @@ FrameFieldInputsEditor::FrameFieldInputsEditor(const QJsonArray &bindings, Input
     m_table = new FluentQt::TableWidget(this);
     m_table->setObjectName(QStringLiteral("frameFieldInputs"));
     configureTablePanel(m_table, 40);
-    m_table->setColumnCount(5);
-    m_table->setHorizontalHeaderLabels({tr("模板字段"), tr("整帧字节"), tr("数据类型"), tr("值来源"), tr("固定值 / 示例")});
+    QStringList columns{tr("模板字段"), tr("整帧字节"), tr("数据类型"), tr("值来源"), tr("固定值 / 示例")};
+    if (m_valueConversions)
+        columns.append(tr("发送数值换算"));
+    m_table->setColumnCount(int(columns.size()));
+    m_table->setHorizontalHeaderLabels(columns);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     auto *header = m_table->horizontalHeader();
     header->setSectionResizeMode(QHeaderView::ResizeToContents);
     header->setSectionResizeMode(3, QHeaderView::Stretch);
     header->setSectionResizeMode(4, QHeaderView::Fixed);
-    header->resizeSection(4, 180);
+    header->resizeSection(4, m_valueConversions ? 144 : 180);
+    if (m_valueConversions) {
+        header->setSectionResizeMode(5, QHeaderView::Fixed);
+        header->resizeSection(5, 168);
+    }
     layout->addWidget(m_table, 1);
     connect(m_table, &QTableWidget::currentCellChanged, this, [this](int row) {
         const QString name = m_fields.value(row);
@@ -491,7 +547,10 @@ FrameFieldInputsEditor::FrameFieldInputsEditor(const QJsonArray &bindings, Input
         const QString name = m_fields.value(m_table->currentRow());
         const QString id = QStringLiteral("@frameInput-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
         m_pending.insert(id, textInput(name));
-        m_bindings.insert(name, {{QStringLiteral("field"), name}, {QStringLiteral("inputId"), id}});
+        auto &binding = m_bindings[name];
+        binding.insert(QStringLiteral("field"), name);
+        binding.insert(QStringLiteral("inputId"), id);
+        binding.remove(QStringLiteral("value"));
         populate();
         selectField(name);
         emit changed();
@@ -561,25 +620,52 @@ void FrameFieldInputsEditor::populate()
         auto *value = new FluentQt::LineEdit(m_table);
         value->setAccessibleName(tr("%1 的固定值或示例值").arg(name));
         m_table->setCellWidget(row, 4, value);
+        FluentQt::LineEdit *expression = nullptr;
+        if (m_valueConversions && field != m_definitions.cend() && HexOptions::fieldSize(field->type) > 0) {
+            expression = new FluentQt::LineEdit(m_table);
+            expression->setObjectName(QStringLiteral("frameFieldValueExpression"));
+            expression->setAccessibleName(tr("%1 的发送数值换算").arg(name));
+            expression->setPlaceholderText(tr("如 round(value * 100)"));
+            expression->setText(binding.value(CommandEncoder::ValueExpression).toString());
+            expression->setEnabled(source->currentIndex() > 0);
+            m_table->setCellWidget(row, 5, expression);
+            connect(expression, &QLineEdit::textChanged, this, [this, name](const QString &text) {
+                if (text.trimmed().isEmpty())
+                    m_bindings[name].remove(CommandEncoder::ValueExpression);
+                else
+                    m_bindings[name].insert(CommandEncoder::ValueExpression, text);
+                emit changed();
+            });
+        }
         const auto updateValue = [value, source, this, name](const InputValues &examples) {
             const QSignalBlocker blocker(value);
             value->setReadOnly(source->currentIndex() != 1);
             value->setText(source->currentIndex() == 1 ? m_bindings.value(name).value(QStringLiteral("value")).toString()
                           : source->currentIndex() == 0 ? m_defaults.value(name).toString()
-                                                       : examples.value(selectedValue(source)).text());
+                                                       : examples.value(selectedValue(source)).input.text());
         };
         updateValue(samples);
-        connect(source, &FluentQt::ComboBox::currentIndexChanged, this, [this, row, name, source, updateValue](int index) {
-            if (index == 0)
+        connect(source, &FluentQt::ComboBox::currentIndexChanged, this,
+                [this, row, name, source, expression, updateValue](int index) {
+            if (index == 0) {
                 m_bindings.remove(name);
-            else {
+                if (expression) {
+                    const QSignalBlocker blocker(expression);
+                    expression->clear();
+                }
+            } else {
                 QJsonObject choice{{QStringLiteral("field"), name}};
                 if (index == 1)
                     choice.insert(QStringLiteral("value"), m_defaults.value(name).toString(fieldSample(m_definitions.value(name))));
                 else
                     choice.insert(QStringLiteral("inputId"), selectedValue(source));
+                const auto formula = m_bindings.value(name).value(CommandEncoder::ValueExpression);
+                if (!formula.isUndefined())
+                    choice.insert(CommandEncoder::ValueExpression, formula);
                 m_bindings.insert(name, choice);
             }
+            if (expression)
+                expression->setEnabled(index > 0);
             updateValue(sampleValues());
             m_table->setCurrentCell(row, 0);
             emit changed();
@@ -609,9 +695,9 @@ FrameFieldInputsEditor::InputValues FrameFieldInputsEditor::sampleValues() const
     for (auto it = m_bindings.cbegin(); it != m_bindings.cend(); ++it) {
         const auto id = it.value().value(QStringLiteral("inputId")).toString();
         if (m_pending.contains(id))
-            values.insert(id, {{}, m_pending.value(id).label});
-        if (auto value = values.find(id); value != values.end() && value->text().isEmpty())
-            value->value = fieldSample(m_definitions.value(it.key()));
+            values.insert(id, {{{}, m_pending.value(id).label}});
+        if (auto sample = values.find(id); sample != values.end() && !sample->rules && sample->input.text().isEmpty())
+            sample->input.value = fieldSample(m_definitions.value(it.key()));
     }
     return values;
 }

@@ -32,9 +32,9 @@ Labs 17 through 17.11 run on one computer using loopback, virtual serial, or vir
 
 ## 设备与界面专题 / Device and interface labs
 
-01–08 使用串口设备或虚拟串口对端的数据。10 需要提供寄存器数据的 Modbus 从站，11 自身是从站。12 可切到虚拟 CAN，13 使用下面的 S7 模拟器，14 需要 TCP 对端发送样例。15、16 和 19 可以直接离线预览。
+01–08 使用串口设备或虚拟串口对端的数据。10 需要提供寄存器数据的 Modbus 从站，11 自身是从站。12 可切到虚拟 CAN，13 使用下面的 S7 模拟器，14 需要 TCP 对端发送样例。15、16 和 19 可以直接离线预览。20 使用本机 Python 模拟器。
 
-Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects to a Modbus slave and Lab 11 serves as one. Lab 12 can use Virtual CAN and Lab 13 uses the simulator below. Provide sample data from a TCP peer for Lab 14. Labs 15, 16, and 19 run offline.
+Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects to a Modbus slave and Lab 11 serves as one. Lab 12 can use Virtual CAN and Lab 13 uses the simulator below. Provide sample data from a TCP peer for Lab 14. Labs 15, 16, and 19 run offline. Lab 20 uses a local Python simulator.
 
 | 工程 / Project | 练习 / What to verify |
 | --- | --- |
@@ -55,6 +55,7 @@ Labs 01–08 expect serial data from a device or virtual peer. Lab 10 connects t
 | [15 分页与控件风格](15-分页与控件风格.uidp) | 四种分页导航、启动页、按钮和卡片 / Four navigation styles, the start page, buttons and cards |
 | [16 输入与状态筛选](16-输入与状态筛选.uidp) | 小数输入、选择器、枚举徽标、自定义时间 / Decimal inputs, selectors, badges, and time filters |
 | [19 点动自锁与联动规则](19-点动自锁与联动规则.uidp) | 按住点动、原生自锁按钮、条件表达式、超温单次联锁与页面局部定时循环 / Momentary jog, latching buttons, conditional expressions, edge interlocks, and page-scoped timers |
+| [20 读卡与数值下发](20-读卡与数值下发.uidp) | 手动读卡与可调轮询、整数范围和 HEX 发送换算 / Manual reads and adjustable polling, integer bounds, and outgoing HEX conversion · [运行步骤 / Instructions](#card-reader-loopback) |
 | [冷却站温控联调 / Cooling station](../industrial/冷却站温控联调.uidp) | TCP 对端向客户端发送 `temp100=999,mode=42,fault=3` 加换行，核对黄色的 9.99 ℃ 和“自动” / Send this line with a newline from a TCP server on port 15463 to see 9.99 °C in yellow and 自动 (Auto) |
 
 ### 06–08 和 12 的本地输入 / Local inputs for 06–08 and 12
@@ -78,5 +79,42 @@ Open the simulator project and start it on `127.0.0.1:1102`. Connect from Previe
 - **15** 无需连接设备。运行预览比较四种分页，返回设计器修改「当前编辑页」和「运行时启动页」。 / Compare four navigation styles offline and change the edit page and runtime start page.
 - **16** 在预览比较选择器、数值框和状态徽标。用固定温度报警练习历史页的条件组合、自定义时间和导出。 / Compare input styles and use the simulated temperature alarm to filter and export history.
 - **19** 无需连接设备。按住「点动输送」观察电机松开即停，点「按下升温至 62 °C」观察单次排风联锁与报警，再切到第 2 页核对进出页状态和 500 ms 页面局部心跳。 / Run offline: hold the jog button to see release-on-up, raise temperature past 55 °C to trigger the single-shot fan interlock, and switch to tab 2 to observe page-scoped periodic updates.
+
+<a id="card-reader-loopback"></a>
+
+### 20 读卡与数值下发 / Card reader and HEX output
+
+将[工程](20-读卡与数值下发.uidp)和[模拟器](20-card-reader-loopback.py)放在同一目录。在该目录用 Python 3.8 或更新版本运行以下命令。Windows 也可以用 `py -3`。模拟器只监听本机回环，读写和回送记录显示在终端，按 `Ctrl+C` 停止。
+
+Keep the [project](20-读卡与数值下发.uidp) and [simulator](20-card-reader-loopback.py) together. Run this command from that folder with Python 3.8 or later. On Windows you can use `py -3`. Both listeners bind to loopback. The simulator prints traffic to the terminal. Press `Ctrl+C` to stop it.
+
+```sh
+python3 20-card-reader-loopback.py --show-reads
+```
+
+| 参数 / Option | 默认值与用途 / Default and purpose |
+| --- | --- |
+| `--modbus-port` | `46168`，Modbus TCP 端口。从站 `1`，保持寄存器 `16–17`，大端 `uint32`。 / Modbus TCP port. Unit `1`, holding registers `16–17`, big-endian `uint32`. |
+| `--raw-port` | `46170`，将收到的字节回送为 `RX …` 文本。 / HEX echo port. Returns received bytes as an `RX …` text line. |
+| `--initial-card` | `0x12345678`（`305419896`），可填写十进制或 `0x` 开头的十六进制。 / Starting card number. Accepts decimal or `0x`-prefixed hex. |
+| `--show-reads` | 在终端显示每次 FC03，方便查看轮询频率。 / Print each FC03 read to see the polling cadence. |
+
+修改端口时，同时在设计器修改对应 TCP 卡片的默认端口，两路地址都为 `127.0.0.1`。
+
+If you change a port, update the corresponding TCP card's default port in Design. Both cards use `127.0.0.1`.
+
+**中文步骤**
+
+1. 打开工程，进入「预览运行」并点「运行预览」，连接两张 TCP 卡片。保持「启用采集」关闭，点「读一次」，核对十进制 `305419896` 和十六进制 `0x12345678`。
+2. 打开「启用采集」，终端开始持续打印 `FC03 read`。将「周期（ms）」改为 `500` 并回车，观察读取变慢。周期接受 `0–60000`，`0` 使用配置的 `100 ms` 周期。关闭采集后仍可手动读写。
+3. 在「越界拒绝」输入 `300`，点「写入（拒绝）」时不会发送 FC16。在「边界修正」输入 `300`，点「写入（修正）」，终端显示 `FC16 write 255`。点「读一次」，核对 `255` 和 `0xFF`。
+4. 保持「工程量」为 `12.3`，换算 `round(value * 10)` 得到 `123`。回车或点「大端 UINT16」回送 `RX 00 7B`，点「小端 UINT16」回送 `RX 7B 00`。在「设备回送」查看。将工程量改为 `26` 后直接点「UINT8」，换算出的 `260` 超出类型范围，不会收到新回送。
+
+**English steps**
+
+1. Open the project, choose **Preview → Run preview**, and connect both TCP cards. Leave **启用采集** (Enable polling) off and click **读一次** (Read once). Check for decimal `305419896` and hex `0x12345678`.
+2. Enable polling and watch `FC03 read` in the terminal. Enter `500` in **周期（ms）** (Period) and press Enter to slow the reads. The range is `0–60000` and `0` selects the configured `100 ms` period. Manual reads and writes remain available with polling off.
+3. Enter `300` in **越界拒绝** (Reject) and click **写入（拒绝）**. No FC16 is sent. Enter `300` in **边界修正** (Clamp) and click **写入（修正）**. The terminal shows `FC16 write 255`. Read once to verify `255` and `0xFF`.
+4. With **工程量** (Engineering value) at `12.3`, `round(value * 10)` gives `123`. Press Enter or click **大端 UINT16** to see `RX 00 7B`, then click **小端 UINT16** to see `RX 7B 00` in **设备回送** (Device echo). Change the input to `26` and click **UINT8** without pressing Enter. The converted value `260` exceeds the type range and no new echo arrives.
 
 [工程数据、报警和布局的详细操作](../../docs/guide.zh.md#工程数据与报警) · [Data points, alarms, and layouts](../../docs/guide.en.md#project-data-and-alarms)

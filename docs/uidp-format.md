@@ -2,7 +2,7 @@
 
 [使用手册](guide.zh.md) · [控件属性](uidp-widgets.md) · [收发实训](tutorials/17-frame-io.zh.md)
 
-Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 1.4 功能的工程，需要支持该格式的 Studio 或随包运行器。
+Studio 在保存时按工程使用的功能选择 UIDP 版本。打开或导出工程时，Studio 和随包运行器均需支持工程声明的版本。
 
 | UIDP | 典型功能 |
 | --- | --- |
@@ -11,8 +11,9 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。使用下表中 
 | 1.2 | 显式收发路由、早期 CAN 自动保存配置 |
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
 | 1.4 | [联动规则 `logic.rules`](uidp/alarms.md#联动规则)、多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、按钮点动与按下即发、开关自锁样式、条件表达式、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站)、[连接卡点表 `modbusMapFile`、双向换算 `mbScale`/`mbOffset`、读写权限 `mbAccess` 与单寄存器 FC16 `mbWriteFunc`](uidp/modbus-map.md) |
+| 1.5 | [参数开关与可调 Modbus 采集周期](uidp/connections.md#由操作员启停自动读取)、[输入框数值类型、范围及提示](uidp/commands.md#限制输入框的数值范围)、[HEX 发送前的数值换算](uidp/commands.md#hex-发送前的数值换算) |
 
-设备点、计算点和工程参数均支持可选的 `logic.points[].group` 字符串，例如 `"group": "BMS电芯"`。分类名去除首尾空白，未分类时省略 `group`。可选的 `logic.dataPointGroups` 字符串数组保存显式创建的分类，包括空分类。使用分类的最低工程版本为 1.3，同时使用联动规则或多通道 CAN 等特性时为 1.4。
+设备点、计算点和工程参数均支持可选的 `logic.points[].group` 字符串，例如 `"group": "BMS电芯"`。分类名去除首尾空白，未分类时省略 `group`。可选的 `logic.dataPointGroups` 字符串数组保存显式创建的分类，包括空分类。使用分类的最低工程版本为 1.3，同时使用联动规则或多通道 CAN 等特性时至少为 1.4。
 
 应用版本与文件格式各自管理。相同的 UIDP 版本可以包含多个应用版本陆续新增的可选字段。旧的 Studio、Python 版与网页编辑器按各自实现支持这些字段。
 
@@ -125,6 +126,8 @@ Studio 的「布局容器 → 分页容器」仍保存为 `TabWidget`。点击�
 使用新版 Studio 重新导出既有应用，可更新随包运行器。多目标 TCP 卡需 Studio 0.10.1 或更新版本。等待设备回复、CAN 多帧协议、`canPrefix` 前缀绑定及多通道 CAN 卡需 Studio 0.10.2 或更新版本。联动规则、按钮触发方式、自锁按钮样式、条件表达式及 64 位 Modbus 类型需 Studio 0.10.3 或更新版本，同样保存为 UIDP 1.4。工程数据工作台、批量迁移路由与 DBC 批量建点需 Studio 0.10.4 或更新版本。要在已导出的应用中按业务分类筛选数据点，请用该版本或更新版本重新导出。[工程数据与报警](guide.zh.md#工程数据与报警)
 
 Modbus 点表附件（`modbusMapFile`）、双向换算（`mbScale`、`mbOffset`）、读写权限（`mbAccess`）和单寄存器 FC16 写入（`mbWriteFunc`）需 Studio 0.10.5 或更新版本，工程保存为 UIDP 1.4。用该版本重新导出独立应用即可随包提供点表和新版运行器。[v0.10.5 更新说明](release-notes/v0.10.5.md#本版更新)
+
+数值输入范围、输入提示、HEX 发送数值换算以及用工程参数启停或调整 Modbus 轮询使用 UIDP 1.5。请用 Studio 0.10.6 或更新版本打开和重新导出使用这些字段的工程。仅更新 CAN 报文监视器的滚动行为时，工程格式沿用原版本，重新导出即可更新运行器。[v0.10.6 更新说明](release-notes/v0.10.6.md#本版更新)
 
 引用 `ModbusConfigCard` 的早期工程会报告未知控件类型，例如 v0.2.0-rc.1 的温控仪监控和 PLC 恒压供水示例。新版通过串口或 TCP 等连接卡设置 Modbus 解析和轮询。[Modbus 连接配置](uidp/connections.md#modbus-主站与从站)
 

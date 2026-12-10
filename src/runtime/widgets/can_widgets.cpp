@@ -54,6 +54,7 @@
 #include <deque>
 #include <memory>
 #include <tuple>
+#include <utility>
 
 namespace fhmi {
 
@@ -1346,6 +1347,25 @@ class CanMonitorModel : public QAbstractTableModel
         }
     }
 
+    int pendingLogEvictions() const
+    {
+        return std::max(0, int(m_rows.size() + m_pendingLog.size()) - m_maxRows);
+    }
+
+    // Keep this model on screen so the reader retains the exact row heights, selection and scroll position.
+    CanMonitorModel *continueLog(QObject *parent)
+    {
+        auto *live = new CanMonitorModel(parent);
+        live->m_rows = m_rows;
+        live->m_pendingLog.swap(m_pendingLog);
+        live->m_maxRows = m_maxRows;
+        live->m_sequence = m_sequence;
+        live->m_scrolling = m_scrolling;
+        live->m_showSignals = m_showSignals;
+        live->m_dirty = std::exchange(m_dirty, false);
+        return live;
+    }
+
     // New rows go in at their place in ID order (the view sorts them as it is asked to); the rest repaint once.
     bool refresh()
     {
@@ -1354,7 +1374,7 @@ class CanMonitorModel : public QAbstractTableModel
         }
         m_dirty = false;
         if (m_scrolling) {
-            const int remove = std::max(0, int(m_rows.size() + m_pendingLog.size()) - m_maxRows);
+            const int remove = pendingLogEvictions();
             if (remove > 0) {
                 beginRemoveRows(QModelIndex(), 0, remove - 1);
                 m_rows.remove(0, remove);
@@ -1680,13 +1700,15 @@ class CanMonitorProxy : public QSortFilterProxyModel
         endFilterChange();
     }
 
+    bool accepts(const CanMonitorModel &model, int row) const { return model.matches(row, m_query, m_type); }
+
   protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override
     {
         if (sourceParent.isValid()) {
             return false;
         }
-        return static_cast<const CanMonitorModel *>(sourceModel())->matches(sourceRow, m_query, m_type);
+        return accepts(*static_cast<const CanMonitorModel *>(sourceModel()), sourceRow);
     }
 
   private:
@@ -1776,15 +1798,16 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     clearBtn->setObjectName(QStringLiteral("canClear"));
     fluentToolTip(clearBtn, tr("清空报文"));
     toolbar->addWidget(clearBtn);
-    connect(clearBtn, &QToolButton::clicked, this, [this]() { m_model->clear(); });
+    connect(clearBtn, &QToolButton::clicked, this, &CanMonitorWidget::clearRows);
     auto *inspect = new FluentQt::ToolButton(FluentQt::icon(FluentQt::FluentIcon::Search), this);
     inspect->setObjectName(QStringLiteral("inspectCanPacket"));
     fluentToolTip(inspect, tr("试解析所选"));
     inspect->setEnabled(false);
     toolbar->addWidget(inspect);
     const auto inspectRow = [this](const QModelIndex &index) {
-        m_model->inspect(m_sorted->mapToSource(index).row(), visibleWindow(this), context() ? context()->receivePointAction()
-                                                                                : SaveReceivedBinding{});
+        const auto *displayed = static_cast<const CanMonitorModel *>(m_sorted->sourceModel());
+        displayed->inspect(m_sorted->mapToSource(index).row(), visibleWindow(this),
+                           context() ? context()->receivePointAction() : SaveReceivedBinding{});
     };
     connect(inspect, &QToolButton::clicked, this, [this, inspectRow] { inspectRow(m_view->currentIndex()); });
     connect(m_view, &QTableView::doubleClicked, this, inspectRow);
@@ -1835,8 +1858,11 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     layout->addLayout(toolbar);
     connect(save, &QToolButton::clicked, this, [this]() { chooseExportFile(); });
     connect(m_displayMode, &FluentQt::ComboBox::currentIndexChanged, this, [this]() { updateDisplayMode(); });
-    connect(m_maxMessages, qOverload<int>(&QSpinBox::valueChanged), this,
-            [this](int maximum) { m_model->setMaximumRows(maximum); });
+    connect(m_maxMessages, qOverload<int>(&QSpinBox::valueChanged), this, [this](int maximum) {
+        const QScopedValueRollback<bool> layingOut(m_viewLayoutRunning, true);
+        showLiveLog();
+        m_model->setMaximumRows(maximum);
+    });
     connect(m_autoScroll, &QCheckBox::toggled, this, [this](bool enabled) {
         if (enabled)
             m_followLogTail = true;
@@ -1845,8 +1871,8 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     connect(m_view, &QWidget::customContextMenuRequested, this, [this](const QPoint &position) {
         auto *menu = new FluentQt::RoundMenu(this);
         connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
-        connect(menu->addAction(FluentQt::FluentIcon::Delete, tr("清空")), &QAction::triggered, m_model,
-                [this]() { m_model->clear(); });
+        connect(menu->addAction(FluentQt::FluentIcon::Delete, tr("清空")), &QAction::triggered, this,
+                &CanMonitorWidget::clearRows);
         connect(menu->addAction(FluentQt::FluentIcon::Save, tr("导出报文")), &QAction::triggered, this,
                 [this]() { chooseExportFile(); });
         menu->exec(m_view->viewport()->mapToGlobal(position), true);
@@ -1858,8 +1884,11 @@ CanMonitorWidget::CanMonitorWidget(const WidgetMeta &meta, QWidget *parent) : Hm
     connect(m_refresh, &QTimer::timeout, this, &CanMonitorWidget::refreshRows);
     auto *scroll = m_view->verticalScrollBar();
     connect(scroll, &QScrollBar::valueChanged, this, [this, scroll](int value) {
-        if (!m_viewLayoutRunning)
+        if (!m_viewLayoutRunning) {
             m_followLogTail = value == scroll->maximum();
+            if (m_reviewLog && m_followLogTail && m_autoScroll->isChecked())
+                scheduleViewLayout();
+        }
         // Only large captures have unmeasured rows entering the viewport on scroll.
         if (m_sorted->rowCount() > kMonitorFullLayoutLimit)
             scheduleViewLayout();
@@ -1944,8 +1973,10 @@ void CanMonitorWidget::updateRecording()
 
 void CanMonitorWidget::updateDisplayMode()
 {
+    const QScopedValueRollback<bool> layingOut(m_viewLayoutRunning, true);
     const bool scrolling = m_displayMode->currentIndex() == 1;
     const bool startsScrolling = scrolling && m_autoScroll->isHidden();
+    showLiveLog();
     m_model->setScrolling(scrolling);
     m_view->setColumnHidden(CanMonitorModel::Period, scrolling);
     m_view->setColumnHidden(CanMonitorModel::Count, scrolling);
@@ -1974,8 +2005,13 @@ bool CanMonitorWidget::saveCsv(const QString &path, QString *error)
         return file.write(line) == line.size();
     };
     bool written = file.write("\xef\xbb\xbf", 3) == 3 && writeRow(m_model->csvHeaders());
-    for (int row = 0; written && row < m_sorted->rowCount(); ++row) {
-        written = writeRow(m_model->csvRow(m_sorted->mapToSource(m_sorted->index(row, 0)).row()));
+    const int rows = m_reviewLog ? m_model->rowCount() : m_sorted->rowCount();
+    for (int row = 0; written && row < rows; ++row) {
+        // A held view is a chronological log. Export still reflects the current capture and filter.
+        if (m_reviewLog && !m_sorted->accepts(*m_model, row))
+            continue;
+        const int sourceRow = m_reviewLog ? row : m_sorted->mapToSource(m_sorted->index(row, 0)).row();
+        written = writeRow(m_model->csvRow(sourceRow));
     }
     if (!written || !file.commit()) {
         if (error) {
@@ -2004,10 +2040,12 @@ void CanMonitorWidget::chooseExportFile()
 
 void CanMonitorWidget::updateFilter()
 {
+    const QScopedValueRollback<bool> layingOut(m_viewLayoutRunning, true);
     QString error;
     const MonitorQuery query = MonitorQuery::parse(m_idFilter->text(), &error);
     m_idFilter->setError(!error.isEmpty());
     m_idFilter->setToolTip(error);
+    showLiveLog();
     // Filtered rows change the set of row heights just like an insertion or removal.
     m_sorted->setFilter(query, CanMonitorModel::TypeFilter(m_typeFilter->currentIndex()));
 }
@@ -2026,13 +2064,15 @@ void CanMonitorWidget::resizeEvent(QResizeEvent *event)
 
 void CanMonitorWidget::refreshRows()
 {
-    const bool reading = m_view->isVisible() && m_displayMode->currentIndex() == 1 &&
+    const bool reading = !m_reviewLog && m_view->isVisible() && m_displayMode->currentIndex() == 1 &&
                          (!m_autoScroll->isChecked() || !m_followLogTail);
     const QPersistentModelIndex top = reading ? m_sorted->index(m_view->rowAt(0), 0) : QModelIndex();
-    const bool hadTop = top.isValid();
-    const int offset = hadTop && m_view->verticalScrollMode() == QAbstractItemView::ScrollPerPixel
-        ? -m_view->visualRect(top).top() : 0;
+    const int offset = logTopOffset(top);
     const QScopedValueRollback<bool> layingOut(m_viewLayoutRunning, true);
+    if (top.isValid() && m_sorted->mapToSource(top).row() < m_model->pendingLogEvictions()) {
+        m_reviewLog = m_model;
+        m_model = m_reviewLog->continueLog(this);
+    }
     const bool changed = m_model->refresh();
 #ifdef FHMI_CAN_DIAGNOSTICS
     if (changed) {
@@ -2040,19 +2080,43 @@ void CanMonitorWidget::refreshRows()
                                                      {"rows", m_model->rowCount()}});
     }
 #endif
-    if (!changed)
+    if (!changed || m_reviewLog)
         return;
-    if (hadTop) {
-        // Keep the same visible row when the rolling limit evicts older records.
-        auto *scroll = m_view->verticalScrollBar();
-        if (!top.isValid()) {
-            scroll->setValue(scroll->minimum());
-        } else if (top.row() != m_view->rowAt(0)) {
-            m_view->scrollTo(top, QAbstractItemView::PositionAtTop);
-            scroll->setValue(scroll->value() + offset);
-        }
-    }
+    restoreLogTop(top, offset);
     scheduleViewLayout();
+}
+
+void CanMonitorWidget::clearRows()
+{
+    const QScopedValueRollback<bool> layingOut(m_viewLayoutRunning, true);
+    m_followLogTail = true;
+    m_model->clear();
+    showLiveLog();
+}
+
+void CanMonitorWidget::showLiveLog()
+{
+    if (!m_reviewLog)
+        return;
+    m_sorted->setSourceModel(m_model);
+    delete std::exchange(m_reviewLog, nullptr);
+}
+
+int CanMonitorWidget::logTopOffset(const QModelIndex &top) const
+{
+    return top.isValid() && m_view->verticalScrollMode() == QAbstractItemView::ScrollPerPixel
+        ? -m_view->visualRect(top).top() : 0;
+}
+
+void CanMonitorWidget::restoreLogTop(const QModelIndex &top, int offset)
+{
+    if (!top.isValid() || (top.row() == m_view->rowAt(0) && offset == logTopOffset(top)))
+        return;
+    m_view->scrollTo(top, QAbstractItemView::PositionAtTop);
+    if (offset > 0) {
+        auto *scroll = m_view->verticalScrollBar();
+        scroll->setValue(scroll->value() + std::min(offset, m_view->rowHeight(top.row()) - 1));
+    }
 }
 
 void CanMonitorWidget::scheduleViewLayout()
@@ -2065,12 +2129,21 @@ void CanMonitorWidget::scheduleViewLayout()
     QTimer::singleShot(0, this, [this]() {
         if (m_view->isVisible()) {
             const QScopedValueRollback<bool> layingOut(m_viewLayoutRunning, true);
-            const bool follow = m_displayMode->currentIndex() == 1 && m_autoScroll->isChecked() && m_followLogTail;
-            if (follow)
+            const bool scrolling = m_displayMode->currentIndex() == 1;
+            const bool follow = scrolling && m_autoScroll->isChecked() && m_followLogTail;
+            const QModelIndex top = scrolling && !follow ? m_sorted->index(m_view->rowAt(0), 0) : QModelIndex();
+            const int offset = logTopOffset(top);
+            if (follow) {
+                showLiveLog();
                 m_view->scrollToBottom();
+            }
             const bool resized = fitRowHeights();
-            if (follow && resized)
-                m_view->scrollToBottom();
+            if (resized) {
+                if (follow)
+                    m_view->scrollToBottom();
+                else
+                    restoreLogTop(top, offset);
+            }
         }
         // Resizing and scrolling can emit signals synchronously. They belong to this same update.
         m_viewLayoutPending = false;
@@ -2140,6 +2213,7 @@ void CanMonitorWidget::apply()
 {
     const QSignalBlocker modeBlock(m_displayMode), maximumBlock(m_maxMessages), scrollBlock(m_autoScroll),
         saveBlock(m_autoSave), fileRowsBlock(m_autoSaveRows);
+    showLiveLog();
     m_captureDirectory = text("autoSaveDirectory").trimmed();
     m_autoSave->setChecked(flag("autoSave"));
     m_autoSaveRows->setValue(integer("autoSaveRows"));
@@ -2220,7 +2294,7 @@ void CanMonitorWidget::onAttached()
             return other != link;
         });
         if (!others) {
-            m_model->clear();
+            clearRows();
         }
         if (!m_recorder->isRecording())
             updateRecording();
@@ -2246,7 +2320,7 @@ void CanMonitorWidget::onDetached()
     delete m_captureDialog.data();
     m_recorder->stop();
     m_refresh->stop();
-    m_model->clear();
+    clearRows();
 }
 
 } // namespace fhmi

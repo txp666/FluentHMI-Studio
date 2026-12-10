@@ -7,6 +7,7 @@
 #include "core/i18n.h"
 #include "core/manual_command.h"
 #include "core/project.h"
+#include "core/project_logic.h"
 #include "designer/canvas_item.h"
 #include "runtime/app_dialog.h"
 
@@ -108,8 +109,18 @@ QString previewText(const CommandResult &result, const QString &mode, const QLis
     }
     QString text = result.command->kind == EncodedCommand::Kind::Can ? previewCan(result.command->can, canSources, example)
                                                                      : CommandEncoder::describe(*result.command, mode);
-    if (showInputValues && !result.command->inputValues.isEmpty())
+    const auto &inputs = result.command->inputValues;
+    const bool converted = std::any_of(inputs.cbegin(), inputs.cend(), [](const auto &input) {
+        return !input.convertedValue.isEmpty();
+    });
+    if (converted) {
+        const QString values = CommandEncoder::inputValuesText(*result.command, true);
+        text.prepend(values + QStringLiteral("\n\n"));
+        if (example)
+            example->valueSummary = values;
+    } else if (showInputValues && !inputs.isEmpty()) {
         text += QStringLiteral("\n\n") + CommandEncoder::inputValuesText(*result.command, true);
+    }
     if (!result.command->framingNotice.isEmpty())
         text += QStringLiteral("\n\n") + result.command->framingNotice;
     return text;
@@ -187,22 +198,49 @@ QString modbusSwitchWriteSummary(const QJsonObject &properties)
 }
 
 QString previewInputCommand(const QJsonObject &properties, const QList<CanPreviewSource> &canSources,
-                            const QMap<QString, CommandEncoder::InputValue> &inputs, bool showInputValues,
+                            const CommandInputSamples &inputs, bool showInputValues,
                             BinaryFrameExample *example, const QJsonObject &frameTemplates)
 {
-    const auto read = [&inputs](const QString &id) -> std::optional<CommandEncoder::InputValue> {
-        const auto value = inputs.constFind(id);
-        return value == inputs.cend() ? std::nullopt : std::optional(*value);
+    QString rejection;
+    QStringList corrections;
+    const auto read = [&inputs, &rejection, &corrections](const QString &id) -> std::optional<CommandEncoder::InputValue> {
+        const auto sample = inputs.constFind(id);
+        if (sample == inputs.cend())
+            return std::nullopt;
+        auto value = sample->input;
+        if (sample->rules) {
+            const auto checked = sample->rules->check(value.text());
+            const QString label = value.title.isEmpty() ? widgetIdForInput(id) : value.title;
+            const QString feedback = QStringLiteral("%1 · %2").arg(label, checked.feedback);
+            if (!checked.text) {
+                rejection = feedback;
+                return std::nullopt;
+            }
+            if (!checked.feedback.isEmpty())
+                corrections.append(feedback);
+            value.value = *checked.text;
+        }
+        return value;
     };
     if (example)
         *example = {};
-    return previewText(CommandEncoder::buttonFromProperties(properties, read, example ? &example->layout : nullptr,
-                                                            frameTemplates),
-                       properties.value(QStringLiteral("commandMode")).toString(), canSources, showInputValues, example);
+    const auto result = CommandEncoder::buttonFromProperties(properties, read, example ? &example->layout : nullptr,
+                                                              frameTemplates);
+    const auto preview = previewText(rejection.isEmpty() ? result : CommandResult::failure(rejection),
+        properties.value(QStringLiteral("commandMode")).toString(), canSources, showInputValues, example);
+    if (corrections.isEmpty())
+        return preview;
+    const QString changes = corrections.join(u'\n');
+    if (example) {
+        if (!example->valueSummary.isEmpty())
+            example->valueSummary.prepend(u'\n');
+        example->valueSummary.prepend(changes);
+    }
+    return changes + QStringLiteral("\n\n") + preview;
 }
 
 void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &canSources,
-                        const CommandTargetPreview &destination, const QMap<QString, CommandEncoder::InputValue> &inputDefaults,
+                        const CommandTargetPreview &destination, const CommandInputSamples &inputDefaults,
                         QWidget *parent, const QJsonObject &properties, const QJsonObject &frameTemplates,
                         const QJsonObject &enumTables)
 {
@@ -311,24 +349,29 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
             auto *content = new QWidget(scroll);
             content->setLayout(sampleForm);
             QMap<QString, QLineEdit *> editors;
+            CommandInputSamples samples;
             for (const auto &id : inputs) {
                 if (!inputDefaults.contains(id) || editors.contains(id))
                     continue;
                 auto *editor = new FluentQt::LineEdit(content);
                 editor->setPlaceholderText(tr("请输入示例值"));
                 const auto sample = inputDefaults.value(id);
-                editor->setText(sample.text());
-                addSampleField(sampleForm, sample.title.isEmpty() ? id : sample.title, editor);
+                editor->setText(sample.input.text());
+                addSampleField(sampleForm, sample.input.title.isEmpty() ? id : sample.input.title, editor);
                 editors.insert(id, editor);
+                samples.insert(id, sample);
             }
             scroll->setWidget(content);
             layout->addWidget(scroll);
             scroll->setVisible(!editors.isEmpty());
             sampleForm = nullptr;
-            const auto update = [properties, editors, showPress, canSources, frameTemplates] {
-                QMap<QString, CommandEncoder::InputValue> values;
-                for (auto it = editors.cbegin(); it != editors.cend(); ++it)
-                    values.insert(it.key(), {it.value()->text(), it.value()->accessibleName()});
+            const auto update = [properties, editors, samples, showPress, canSources, frameTemplates] {
+                auto values = samples;
+                for (auto it = editors.cbegin(); it != editors.cend(); ++it) {
+                    auto &value = values[it.key()].input;
+                    value.value = it.value()->text();
+                    value.title = it.value()->accessibleName();
+                }
                 showPress(previewInputCommand(properties, canSources, values, true, nullptr, frameTemplates));
             };
             for (auto *editor : editors)
@@ -354,8 +397,17 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
         auto *sample = new FluentQt::LineEdit(dialog);
         sample->setText(item.propertyValue(QStringLiteral("text")).toVariant().toString());
         addSampleField(sampleForm, tr("示例值"), sample);
-        QObject::connect(sample, &QLineEdit::textChanged, dialog, [renderValue](const QString &text) { renderValue(text.trimmed()); });
-        renderValue(sample->text().trimmed());
+        const auto update = [sample, output, renderValue, rules = LineInputRules(properties)](const QString &text) {
+            const auto value = rules.check(text);
+            sample->setError(!value.text);
+            sample->setToolTip(value.feedback);
+            if (!value.text)
+                output->setPlainText(value.feedback);
+            else
+                renderValue(value.text->trimmed());
+        };
+        QObject::connect(sample, &QLineEdit::textChanged, dialog, update);
+        update(sample->text());
     } else {
         const double min = item.propertyValue(QStringLiteral("minimum")).toDouble();
         const double max = item.propertyValue(QStringLiteral("maximum")).toDouble(100);

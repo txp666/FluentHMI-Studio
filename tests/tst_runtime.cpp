@@ -16,8 +16,10 @@
 #include "core/project_route_migration.h"
 #include "designer/canvas_item.h"
 #include "designer/can_signal_editor.h"
+#include "designer/command_inputs_editor.h"
 #include "designer/command_preview.h"
 #include "designer/design_scene.h"
+#include "designer/device_point_form.h"
 #include "designer/enum_mapping_editor.h"
 #include "runtime/frame_bytes_view.h"
 #include "designer/frame_template_editor.h"
@@ -130,6 +132,7 @@
 #include <QtWidgets/QTreeWidget>
 
 #include <algorithm>
+#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -2767,6 +2770,128 @@ class TestRuntime : public QObject
         QCOMPARE(view->model()->index(0, 0).data().toString(), QStringLiteral("1"));
     }
 
+    void canLogKeepsRowsInViewAfterEviction_data()
+    {
+        QTest::addColumn<bool>("manualUp");
+        QTest::newRow("auto-scroll-off") << false;
+        QTest::newRow("manual-scroll-up") << true;
+    }
+
+    void canLogKeepsRowsInViewAfterEviction()
+    {
+        QFETCH(bool, manualUp);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString capture = directory.filePath("capture");
+        QVERIFY(QDir().mkpath(capture));
+        RuntimeContext context;
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("CanMonitor", {{"displayMode", "滚动日志"},
+            {"maxMessages", 40}, {"autoScroll", true}, {"autoSave", true}, {"autoSaveRows", 1000},
+            {"autoSaveDirectory", capture}}));
+        auto *monitor = dynamic_cast<CanMonitorWidget *>(widget.get());
+        QVERIFY(monitor);
+        monitor->resize(970, 340);
+        monitor->attach(&context);
+        monitor->show();
+        auto *view = monitor->findChild<QTableView *>("canMessages");
+        auto *filter = monitor->findChild<QLineEdit *>("canIdFilter");
+        auto *follow = monitor->findChild<QCheckBox *>("canAutoScroll");
+        auto *mode = monitor->findChild<FluentQt::ComboBox *>("canDisplayMode");
+        auto *recorder = monitor->findChild<CanRecorder *>();
+        QVERIFY(view && filter && follow && mode && recorder);
+        QSignalSpy finished(recorder, &CanRecorder::finished);
+        QAbstractItemModelTester tester(view->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        auto *scroll = view->verticalScrollBar();
+        filter->setText(QStringLiteral("321"));
+        int received = 0;
+        const auto deliver = [&](int count) {
+            QList<CanFrame> frames;
+            for (int i = 0; i < count; ++i) {
+                ++received;
+                CanFrame frame;
+                frame.id = received % 2 ? 0x321 : 0x322;
+                frame.fd = received % 5 == 1;
+                frame.data = QByteArray(frame.fd ? 32 : 8, char(received));
+                frame.timestampMs = 1700000000000LL + received;
+                frames.append(frame);
+            }
+            emit context.hub()->canFrames(nullptr, frames, false);
+        };
+        const auto sequenceAt = [view](int row) { return view->model()->index(row, 0).data().toInt(); };
+        deliver(40);
+        QTRY_COMPARE(view->model()->rowCount(), 20);
+        QTRY_VERIFY(scroll->maximum() > 9);
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+        if (manualUp)
+            scroll->setValue(9);
+        else
+            follow->setChecked(false);
+        const int top = view->rowAt(0);
+        QVERIFY(top >= 0);
+        const int firstVisible = sequenceAt(top);
+        const int topPosition = view->rowViewportPosition(top);
+
+        // Advance through multiple complete rolling windows while keeping the view stationary.
+        const QString exportPath = directory.filePath("live.csv");
+        QString error;
+        for (int batch = 0; batch < 3; ++batch) {
+            deliver(40);
+            QVERIFY2(monitor->saveCsv(exportPath, &error), qPrintable(error));
+            QCoreApplication::processEvents();
+            QCOMPARE(sequenceAt(view->rowAt(0)), firstVisible);
+            QCOMPARE(view->rowViewportPosition(view->rowAt(0)), topPosition);
+            QCOMPARE(view->model()->rowCount(), 20);
+            QCOMPARE(sequenceAt(19), 39);
+        }
+        QFile exported(exportPath);
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        const auto lines = QString::fromUtf8(exported.readAll()).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(), 21);
+        QCOMPARE(lines.at(1).section(u',', 0, 0), QStringLiteral("\"121\""));
+        QCOMPARE(lines.last().section(u',', 0, 0), QStringLiteral("\"159\""));
+        QVERIFY(!lines.join(u'\n').contains(QStringLiteral("0x322")));
+        exported.close();
+
+        if (manualUp)
+            scroll->setValue(scroll->maximum());
+        else
+            follow->setChecked(true);
+        QTRY_COMPARE(sequenceAt(19), 159);
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+
+        follow->setChecked(false);
+        scroll->setValue(scroll->minimum());
+        deliver(40);
+        QVERIFY2(monitor->saveCsv(exportPath, &error), qPrintable(error));
+        QCOMPARE(sequenceAt(0), 121);
+        filter->setText(QStringLiteral("322"));
+        QCOMPARE(view->model()->rowCount(), 20);
+        QCOMPARE(sequenceAt(0), 162);
+        QCOMPARE(sequenceAt(19), 200);
+        mode->setCurrentIndex(0);
+        QCOMPARE(view->model()->rowCount(), 1);
+        QCOMPARE(view->model()->index(0, 8).data().toInt(), 20);
+        QCOMPARE(sequenceAt(0), 200);
+        mode->setCurrentIndex(1);
+        QVERIFY(!follow->isChecked());
+        auto *clear = monitor->findChild<QToolButton *>("canClear");
+        QVERIFY(clear);
+        clear->click();
+        QCOMPARE(view->model()->rowCount(), 0);
+        deliver(2);
+        QTRY_COMPARE(view->model()->rowCount(), 1);
+        QCOMPARE(sequenceAt(0), 2);
+
+        monitor->detach();
+        QTRY_COMPARE(finished.size(), 1);
+        const auto files = QDir(capture).entryList({"*.csv"}, QDir::Files);
+        QCOMPARE(files.size(), 1);
+        QFile recorded(QDir(capture).filePath(files.first()));
+        QVERIFY(recorded.open(QIODevice::ReadOnly));
+        QCOMPARE(recorded.readAll().count("\r\n"), received + 1); // all frames, independent of the view and filter
+    }
+
     void canSummaryCapsIdsAndExportsFilteredFdAndRemoteFrames()
     {
         RuntimeContext context;
@@ -3132,6 +3257,110 @@ class TestRuntime : public QObject
         QVERIFY(help->isHidden());
         mode->setCurrentText(QStringLiteral("CAN"));
         QVERIFY(!help->isHidden());
+    }
+
+    void newFeatureFieldHelpUsesLocalizedExamples_data()
+    {
+        QTest::addColumn<bool>("english");
+        QTest::newRow("Chinese") << false;
+        QTest::newRow("English") << true;
+    }
+
+    void newFeatureFieldHelpUsesLocalizedExamples()
+    {
+        QFETCH(bool, english);
+        TableTranslator translator;
+        if (english) {
+            QVERIFY(translator.loadTable(QString::fromLatin1(kEnglishTable)));
+            QVERIFY(qApp->installTranslator(&translator));
+        }
+        const auto removeTranslator = qScopeGuard([&] {
+            if (english)
+                qApp->removeTranslator(&translator);
+        });
+        const auto checkHelp = [english](QWidget &host, const QString &id, const QString &title,
+                                         const QString &detail, const QString &example = QString()) {
+            auto *help = host.findChild<QToolButton *>(id);
+            QVERIFY2(help, qPrintable(id));
+            QTRY_VERIFY(help->isVisible());
+            if (auto *editor = qobject_cast<PropertyEditor *>(&host))
+                editor->ensureWidgetVisible(help);
+            QTest::mouseClick(help, Qt::LeftButton);
+            QPointer<QDialog> dialog = host.findChild<QDialog *>(QStringLiteral("fieldHelpDialog"));
+            QTRY_VERIFY(dialog && dialog->isVisible());
+            QCOMPARE(dialog->windowTitle(), (english ? QStringLiteral("Help: ") : QStringLiteral("帮助：")) + title);
+            QVERIFY(labelShown(dialog, detail));
+            if (!example.isEmpty()) {
+                auto *code = dialog->findChild<QPlainTextEdit *>(QStringLiteral("fieldHelpExample0"));
+                QVERIFY(code && code->isReadOnly());
+                QCOMPARE(code->toPlainText(), example);
+            }
+            auto *close = dialog->findChild<QPushButton *>(QStringLiteral("fieldHelpClose"));
+            QVERIFY(close && close->isVisible());
+            QTest::mouseClick(close, Qt::LeftButton);
+            QTRY_VERIFY(dialog.isNull());
+        };
+        const auto limitsTitle = english ? QStringLiteral("Numeric input and limits") : QStringLiteral("数值输入与范围");
+        const auto limitsDetail = english ? QStringLiteral("Limit a card number") : QStringLiteral("限制卡号范围");
+        const auto hexTitle = english ? QStringLiteral("HEX send conversions") : QStringLiteral("HEX 发送换算");
+        const auto hexDetail = english ? QStringLiteral("Read an input field from a button") : QStringLiteral("按钮读取输入框");
+        const auto canTitle = english ? QStringLiteral("CAN monitor modes") : QStringLiteral("报文监视模式");
+        const auto canDetail = english ? QStringLiteral("Stop following to review earlier frames")
+                                       : QStringLiteral("关闭跟随查看旧报文");
+        const auto expression = QStringLiteral("round(value * 10)");
+
+        CanvasItem input("LineEdit", {{"inputType", "integer"}, {"inputOnly", false},
+            {"commandMode", "HEX"}, {"dataType", "uint16"}}, "input");
+        PropertyEditor editor;
+        editor.resize(510, 720);
+        editor.showItem(&input);
+        editor.show();
+        const auto inputBefore = input.toJson();
+        checkHelp(editor, QStringLiteral("propertyHelp_inputType"), limitsTitle, limitsDetail, QStringLiteral("255"));
+        checkHelp(editor, QStringLiteral("propertyHelp_outOfRange"), limitsTitle, limitsDetail, QStringLiteral("255"));
+        checkHelp(editor, QStringLiteral("propertyHelp_sendValueExpression"), hexTitle, hexDetail, expression);
+        QCOMPARE(input.toJson(), inputBefore);
+        CanvasItem can("CanMonitor", {{"displayMode", "滚动日志"}}, "monitor");
+        editor.showItem(&can);
+        checkHelp(editor, QStringLiteral("propertyHelp_autoScroll"), canTitle, canDetail);
+        editor.hide();
+
+        Project project;
+        project.widgets = {tcpCard("reader", 0, {{"defaultParser", "modbus_tcp"}})};
+        project.logic = {{"points", QJsonArray{parameter("ReadEnabled", false), parameter("PollInterval", 100)}}};
+        CanvasItem display("NumericDisplay", {}, "display");
+        display.setBinding({{"parseMode", ParseMode::Modbus}, {"sourceCardId", "reader"}, {"mbRegIndex", 16}});
+        PropertyEditor bindingEditor;
+        bindingEditor.resize(510, 720);
+        bindingEditor.setProject(&project);
+        bindingEditor.showBinding(&display);
+        bindingEditor.show();
+        const auto displayBefore = display.toJson();
+        const auto pollingTitle = english ? QStringLiteral("Control Modbus polling with parameters")
+                                          : QStringLiteral("按参数控制 Modbus 轮询");
+        const auto pollingDetail = english ? QStringLiteral("Select the polling parameters")
+                                           : QStringLiteral("选择轮询参数");
+        checkHelp(bindingEditor, QStringLiteral("propertyHelp_binding.mbPollEnableParameter"), pollingTitle, pollingDetail);
+        checkHelp(bindingEditor, QStringLiteral("propertyHelp_binding.mbPollPeriodParameter"), pollingTitle, pollingDetail);
+        QCOMPARE(display.toJson(), displayBefore);
+        bindingEditor.hide();
+
+        CommandInputsEditor inputs({{"commandMode", "HEX"}}, {}, CommandEncoder::hexDataTypes(), {}, false, nullptr);
+        inputs.resize(560, 380);
+        inputs.show();
+        checkHelp(inputs, QStringLiteral("commandInputConversionHelp"), hexTitle, hexDetail, expression);
+        inputs.hide();
+        FrameFieldInputsEditor fields({}, {}, false, true, nullptr);
+        fields.resize(720, 380);
+        fields.show();
+        checkHelp(fields, QStringLiteral("frameFieldConversionHelp"), hexTitle, hexDetail, expression);
+        fields.hide();
+
+        const auto monitor = std::unique_ptr<HmiWidget>(createHmiWidget(
+            "CanMonitor", {{"displayMode", "滚动日志"}}));
+        monitor->resize(720, 480);
+        monitor->show();
+        checkHelp(*monitor, QStringLiteral("canMonitorHelp"), canTitle, canDetail);
     }
 
     void bundledHelpOpensAndNavigatesWithoutNetwork()
@@ -4607,6 +4836,239 @@ class TestRuntime : public QObject
         QVERIFY(inactive && inactive->isHidden());
     }
 
+    void numericLineEditEnterAndFocusLoss()
+    {
+        const auto run = [](bool clamp) {
+            Project project;
+            QJsonObject props{{"inputOnly", false}, {"inputType", "integer"}, {"inputMin", "0"},
+                              {"inputMax", "255"}, {"inputHint", "速度范围 0–255"}, {"commandNewline", "无"},
+                              {"outOfRange", clamp ? "clamp" : "reject"}};
+            project.widgets = QJsonArray{QJsonObject{{"id", "entry"}, {"type", "LineEdit"}, {"properties", props}}};
+            FakeLink link;
+            RuntimeSurface surface;
+            surface.build(project);
+            auto *context = surface.context();
+            context->hub()->addLink(&link, QStringLiteral("device"));
+            auto *edit = surface.widgets().first()->findChild<FluentQt::LineEdit *>();
+            QVERIFY(edit);
+            QCOMPARE(edit->toolTip(), QStringLiteral("速度范围 0–255"));
+            QSignalSpy notifications(context, &RuntimeContext::notificationRequested);
+
+            QTest::keyClicks(edit, "300");
+            QVERIFY(edit->isError());
+            QTest::keyClick(edit, Qt::Key_Return);
+            QCOMPARE(link.sent.size(), clamp ? 1 : 0);
+            QCOMPARE(edit->text(), clamp ? QStringLiteral("255") : QStringLiteral("300"));
+            QCOMPARE(edit->isError(), !clamp);
+            QVERIFY(edit->toolTip().contains(QStringLiteral("255")));
+            QVERIFY(edit->toolTip().contains(QStringLiteral("速度范围 0–255")));
+            QCOMPARE(notifications.size(), 1);
+
+            edit->selectAll();
+            QTest::keyClicks(edit, "-1");
+            QFocusEvent focusOut(QEvent::FocusOut, Qt::TabFocusReason);
+            QApplication::sendEvent(edit, &focusOut);
+            QCOMPARE(link.sent.size(), clamp ? 1 : 0);
+            QCOMPARE(edit->text(), clamp ? QStringLiteral("0") : QStringLiteral("-1"));
+            const auto value = context->inputValue(QStringLiteral("entry"));
+            QCOMPARE(value.has_value(), clamp);
+            if (clamp)
+                QCOMPARE(value->text(), QStringLiteral("0"));
+
+            edit->setText(QStringLiteral("1.5"));
+            QTest::keyClick(edit, Qt::Key_Return);
+            QVERIFY(!context->inputValue(QStringLiteral("entry")));
+            QCOMPARE(link.sent.size(), clamp ? 1 : 0);
+            edit->setText(QStringLiteral("255"));
+            QTest::keyClick(edit, Qt::Key_Return);
+            QCOMPARE(link.sent.size(), clamp ? 2 : 1);
+            QCOMPARE(link.sent.last(), QByteArray("255"));
+        };
+        run(false);
+        run(true);
+    }
+
+    void numericLineEditButtonAndPeriodicRead()
+    {
+        Project project;
+        const QJsonObject inputs{{"inputType", "integer"}, {"inputOnly", true}, {"text", "4294967295"},
+                                 {"inputMax", "4294967295"}, {"outOfRange", "clamp"}};
+        const QJsonObject sender{{"commandTargetId", "device"}, {"commandMode", "文本"}, {"commandTemplate", "{n}"},
+                                 {"commandNewline", "无"}, {"sendIntervalMs", 30},
+                                 {"commandInputs", QJsonArray{QJsonObject{{"inputId", "entry"}, {"variable", "n"}}}}};
+        project.widgets = QJsonArray{QJsonObject{{"id", "entry"}, {"type", "LineEdit"}, {"properties", inputs}},
+                                     QJsonObject{{"id", "sender"}, {"type", "PushButton"}, {"properties", sender}}};
+        RuntimeSurface surface;
+        FakeLink link;
+        surface.build(project);
+        auto *context = surface.context();
+        context->hub()->addLink(&link, QStringLiteral("device"));
+        const auto widgets = surface.widgets();
+        auto *edit = widgets.first()->findChild<FluentQt::LineEdit *>();
+        auto *button = widgets.last()->findChild<QPushButton *>();
+        QVERIFY(edit && button);
+
+        edit->setText(QStringLiteral("4294967296"));
+        button->click();
+        auto *timer = context->periodicSender();
+        QVERIFY(timer->running(QStringLiteral("sender")));
+        QCOMPARE(link.sent.first(), QByteArray("4294967295"));
+        QCOMPARE(edit->text(), QStringLiteral("4294967295"));
+        QVERIFY(!edit->isError());
+
+        edit->setText(QStringLiteral("1.5"));
+        const auto sent = link.sent.size();
+        QTRY_VERIFY(!timer->tasks().first().inputError.isEmpty());
+        QCOMPARE(link.sent.size(), sent);
+        QVERIFY(edit->isError());
+        edit->setText(QStringLiteral("3000000000"));
+        QTRY_VERIFY(link.sent.size() > sent);
+        QCOMPARE(link.sent.last(), QByteArray("3000000000"));
+        QVERIFY(timer->tasks().first().inputError.isEmpty());
+        button->click();
+        QVERIFY(!timer->running(QStringLiteral("sender")));
+    }
+
+    void numericLineEditCommitsParameterWithoutStaleReads()
+    {
+        Project project;
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Speed"}, {"initialValue", 10}}}}};
+        const QJsonObject bounds{{"inputType", "decimal"}, {"inputMin", "0"}, {"inputMax", "255.25"},
+                                 {"parameterName", "Speed"}};
+        auto clamp = bounds;
+        clamp.insert("outOfRange", "clamp");
+        project.widgets = QJsonArray{QJsonObject{{"id", "reject"}, {"type", "LineEdit"}, {"properties", bounds}},
+                                     QJsonObject{{"id", "clamp"}, {"type", "LineEdit"}, {"properties", clamp}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        auto *data = context->projectData();
+        QSignalSpy changes(data, &ProjectData::valuesChanged);
+        const auto widgets = surface.widgets();
+        auto *rejectEdit = widgets.first()->findChild<FluentQt::LineEdit *>();
+        auto *clampEdit = widgets.last()->findChild<FluentQt::LineEdit *>();
+        QVERIFY(rejectEdit && clampEdit);
+        QCOMPARE(rejectEdit->text(), QStringLiteral("10"));
+        QTest::keyClick(rejectEdit, Qt::Key_End);
+        rejectEdit->selectAll();
+        QTest::keyClicks(rejectEdit, "12.5");
+        QTest::keyClick(rejectEdit, Qt::Key_Return);
+        QCOMPARE(data->sample(QStringLiteral("Speed")).value.toDouble(), 12.5);
+        QCOMPARE(changes.size(), 1);
+        QFocusEvent focusOut(QEvent::FocusOut, Qt::TabFocusReason);
+        QApplication::sendEvent(rejectEdit, &focusOut);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(context->inputValue(QStringLiteral("reject"))->text(), QStringLiteral("12.5"));
+
+        rejectEdit->selectAll();
+        QTest::keyClicks(rejectEdit, "256");
+        QApplication::sendEvent(rejectEdit, &focusOut);
+        const auto rejected = data->sample(QStringLiteral("Speed"));
+        QCOMPARE(rejected.quality, DataQuality::Invalid);
+        QCOMPARE(rejected.value.toDouble(), 12.5);
+        QCOMPARE(rejectEdit->text(), QStringLiteral("256"));
+        QVERIFY(rejectEdit->isError());
+        QVERIFY(!context->inputValue(pointInputId(QStringLiteral("Speed"))));
+        QVERIFY(!context->inputValue(QStringLiteral("reject")));
+        QCOMPARE(changes.size(), 2);
+        QTest::keyClick(rejectEdit, Qt::Key_Return);
+        QCOMPARE(changes.size(), 2);
+
+        clampEdit->selectAll();
+        QTest::keyClicks(clampEdit, "300");
+        QTest::keyClick(clampEdit, Qt::Key_Return);
+        QCOMPARE(changes.size(), 3);
+        QCOMPARE(data->sample(QStringLiteral("Speed")).quality, DataQuality::Current);
+        QCOMPARE(clampEdit->text(), QStringLiteral("255.25"));
+        QCOMPARE(context->inputValue(QStringLiteral("clamp"))->text(), QStringLiteral("255.25"));
+        QVERIFY(!clampEdit->isError());
+        QVERIFY(clampEdit->toolTip().contains(QStringLiteral("255.25")));
+        QVERIFY(!context->inputValue(QStringLiteral("reject")));
+    }
+
+    void numericLineEditKeepsAdjacentIntegerParameterValues()
+    {
+        Project project;
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Counter"}, {"initialValue", 0}}}}};
+        const QJsonObject properties{{"inputType", "integer"}, {"parameterName", "Counter"}};
+        project.widgets = QJsonArray{QJsonObject{{"id", "counter"}, {"type", "LineEdit"}, {"properties", properties}}};
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        auto *data = context->projectData();
+        const QString parameter = QStringLiteral("Counter");
+        QVERIFY(data->setParameter(parameter, QStringLiteral("9007199254740992")));
+        QCOMPARE(data->sample(parameter).value.typeId(), int(QMetaType::Double));
+
+        auto *edit = surface.widgets().first()->findChild<FluentQt::LineEdit *>();
+        QVERIFY(edit);
+        QSignalSpy changes(data, &ProjectData::valuesChanged);
+        const auto commit = [&](const QString &text) {
+            edit->setText(text);
+            QTest::keyClick(edit, Qt::Key_Return);
+        };
+        const auto accepted = [&](const QString &text, QMetaType::Type type) {
+            const auto before = changes.size();
+            commit(text);
+            QCOMPARE(changes.size(), before + 1);
+            const auto sample = data->sample(parameter);
+            QCOMPARE(sample.quality, DataQuality::Current);
+            QCOMPARE(sample.value.typeId(), int(type));
+            QCOMPARE(edit->text(), text);
+            const auto point = context->inputValue(pointInputId(parameter));
+            const auto widget = context->inputValue(QStringLiteral("counter"));
+            QVERIFY(point && widget);
+            QCOMPARE(point->text(), text);
+            QCOMPARE(widget->text(), text);
+        };
+        accepted(QStringLiteral("9007199254740993"), QMetaType::LongLong);
+        accepted(QStringLiteral("9007199254740992"), QMetaType::LongLong);
+        accepted(QStringLiteral("-9223372036854775808"), QMetaType::LongLong);
+        accepted(QStringLiteral("18446744073709551615"), QMetaType::ULongLong);
+
+        commit(QStringLiteral("18446744073709551616"));
+        QCOMPARE(data->sample(parameter).quality, DataQuality::Invalid);
+        QCOMPARE(data->sample(parameter).value.toULongLong(), std::numeric_limits<quint64>::max());
+        QVERIFY(!context->inputValue(pointInputId(parameter)));
+        QVERIFY(!context->inputValue(QStringLiteral("counter")));
+        accepted(QStringLiteral("18446744073709551614"), QMetaType::ULongLong);
+        commit(QStringLiteral("-9223372036854775809"));
+        QCOMPARE(data->sample(parameter).quality, DataQuality::Invalid);
+        QVERIFY(!context->inputValue(pointInputId(parameter)));
+    }
+
+    void numericLineEditDesignerShowsAndChecksBounds()
+    {
+        CanvasItem input(QStringLiteral("LineEdit"), {}, QStringLiteral("entry"));
+        PropertyEditor editor;
+        editor.showItem(&input);
+        auto *type = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("输入类型")));
+        auto *lower = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("输入下限")));
+        auto *upper = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("输入上限")));
+        auto *action = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("超范围处理")));
+        auto *hint = qobject_cast<QLineEdit *>(fieldFor(&editor, QStringLiteral("输入提示")));
+        QVERIFY(type && lower && upper && action && hint);
+        QCOMPARE(type->currentData().toString(), QStringLiteral("text"));
+        QVERIFY(lower->isHidden() && upper->isHidden() && action->isHidden());
+        QVERIFY(!hint->isHidden());
+
+        type->setCurrentIndex(type->findData(QStringLiteral("integer")));
+        QVERIFY(!lower->isHidden() && !upper->isHidden() && !action->isHidden());
+        QCOMPARE(action->currentData().toString(), QStringLiteral("reject"));
+        action->setCurrentIndex(action->findData(QStringLiteral("clamp")));
+        lower->setText(QStringLiteral("3000000001"));
+        upper->setText(QStringLiteral("3000000000"));
+        auto issues = widgetConfigurationIssues(input.toJson(), {});
+        QCOMPARE(issues.size(), 1);
+        QCOMPARE(issues.first().slot, QStringLiteral("inputMax"));
+        upper->setText(QStringLiteral("4294967295"));
+        QVERIFY(widgetConfigurationIssues(input.toJson(), {}).isEmpty());
+        QCOMPARE(input.propertyValue(QStringLiteral("inputMax")).toString(), QStringLiteral("4294967295"));
+        QCOMPARE(input.propertyValue(QStringLiteral("outOfRange")).toString(), QStringLiteral("clamp"));
+        type->setCurrentIndex(type->findData(QStringLiteral("text")));
+        QVERIFY(lower->isHidden() && upper->isHidden() && action->isHidden());
+    }
+
     void oldInputsKeepReturnSendingDisabled()
     {
         const QList<QJsonObject> oldFlags{{}, {{"sendOnEnter", false}}, {{"readOnly", true}, {"sendOnEnter", true}}};
@@ -5091,9 +5553,12 @@ class TestRuntime : public QObject
             auto *inputs = format->findChild<QTableWidget *>(QStringLiteral("commandInputsTable"));
             auto *fields = format->findChild<QTableWidget *>(QStringLiteral("frameTemplateTable"));
             QVERIFY(inputs && fields);
-            QCOMPARE(inputs->columnCount(), 3);
+            QCOMPARE(inputs->columnCount(), 4);
             auto *type = inputs->cellWidget(0, 2)->findChild<FluentQt::ComboBox *>();
             type->setCurrentIndex(type->findData(QStringLiteral("uint32")));
+            auto *conversion = inputs->cellWidget(0, 3)->findChild<QLineEdit *>(QStringLiteral("commandInputValueExpression"));
+            QVERIFY(conversion && conversion->isEnabled());
+            conversion->setText(QStringLiteral("value + 1"));
             QVERIFY(click(format, QStringLiteral("添加固定段")));
             QCOMPARE(fields->rowCount(), 3);
             const int contentColumn = fields->columnCount() - 1;
@@ -5116,13 +5581,14 @@ class TestRuntime : public QObject
             algorithm->setCurrentIndex(algorithm->findData(QStringLiteral("异或")));
             start->setValue(2);
             auto *output = format->findChild<QPlainTextEdit *>(QStringLiteral("frameTemplatePreview"));
-            QCOMPARE(output->toPlainText(), QStringLiteral("AA 07 00 00 01 02 AB 00 00 A8"));
+            QVERIFY(output->isVisible());
+            QVERIFY(output->toPlainText().contains(QStringLiteral("258 → 259")));
             auto *bytes = format->findChild<FrameBytesView *>();
             QVERIFY(bytes && bytes->isVisible());
-            QCOMPARE(bytes->bytes(), QByteArray::fromHex("AA0700000102AB0000A8"));
-            QVERIFY(labelShown(format, QStringLiteral("长度覆盖 · 整帧字节 2–8 · 00 00 01 02 AB 00 00")));
-            QVERIFY(labelShown(format, QStringLiteral("参与校验 · 整帧字节 2–8 · 00 00 01 02 AB 00 00")));
-            QVERIFY(labelShown(format, QStringLiteral("异或 · 写入校验值 A8 · 整帧字节 9")));
+            QCOMPARE(bytes->bytes(), QByteArray::fromHex("AA0700000103AB0000A9"));
+            QVERIFY(labelShown(format, QStringLiteral("长度覆盖 · 整帧字节 2–8 · 00 00 01 03 AB 00 00")));
+            QVERIFY(labelShown(format, QStringLiteral("参与校验 · 整帧字节 2–8 · 00 00 01 03 AB 00 00")));
+            QVERIFY(labelShown(format, QStringLiteral("异或 · 写入校验值 A9 · 整帧字节 9")));
             QTest::mouseClick(bytes->viewport(), Qt::LeftButton, {}, QPoint(8, 8));
             QVERIFY(header->isVisible());
         };
@@ -5141,6 +5607,8 @@ class TestRuntime : public QObject
         QCOMPARE(selected()->propertyValue(templateKey).toString(), QStringLiteral("{p1} AB {p2}"));
         QCOMPARE(selected()->propertyValue(inputsKey).toArray().at(0).toObject().value(QStringLiteral("dataType")).toString(),
                  QStringLiteral("uint32"));
+        QCOMPARE(selected()->propertyValue(inputsKey).toArray().at(0).toObject().value(CommandEncoder::ValueExpression).toString(),
+                 QStringLiteral("value + 1"));
         QCOMPARE(selected()->propertyValue(QStringLiteral("txFrame")).toObject().value(QStringLiteral("lengthOffset")).toInt(), 1);
         const auto custom = page.snapshot().toJson();
         page.undo();
@@ -5149,21 +5617,93 @@ class TestRuntime : public QObject
         QCOMPARE(page.snapshot().toJson(), custom);
     }
 
+    void buttonPreviewsApplyLineEditInputBounds()
+    {
+        const auto rowsFor = [](const QString &id) {
+            return QJsonArray{QJsonObject{{"inputId", id}, {"variable", "card"}, {"dataType", "uint16"},
+                                         {CommandEncoder::ValueExpression, "value + 1"}}};
+        };
+        const QJsonObject send{{"commandMode", "HEX"}, {"commandTargetId", "serial"}, {"frameHeader", "AA"},
+                               {"commandTemplate", "{card}"}, {"commandInputs", rowsFor(QStringLiteral("cardInput"))}};
+        const QJsonObject input{{"title", "板卡号"}, {"parameterName", "board"}, {"inputType", "integer"},
+                                {"inputMin", "1"}, {"inputMax", "255"}, {"outOfRange", "reject"}};
+        Project project;
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "board"}, {"initialValue", 300}}}}};
+        project.widgets = {QJsonObject{{"id", "serial"}, {"type", "SerialConfigCard"}},
+                           QJsonObject{{"id", "cardInput"}, {"type", "LineEdit"}, {"properties", input}},
+                           QJsonObject{{"id", "send"}, {"type", "PushButton"}, {"properties", send}}};
+        DesignScene scene;
+        QString error;
+        QVERIFY2(scene.loadWidgets(project.widgets, &error), qPrintable(error));
+        auto *button = scene.findItem(QStringLiteral("send"));
+        auto *lineEdit = scene.findItem(QStringLiteral("cardInput"));
+        QVERIFY(button && lineEdit);
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.setScene(&scene);
+        editor.showItem(button);
+        editor.show();
+        auto *preview = editor.findChild<QPushButton *>(QStringLiteral("sendPreview"));
+        auto *format = editor.findChild<QPushButton *>(QStringLiteral("editFrameTemplate"));
+        QVERIFY(preview && format);
+        for (bool clamp : {false, true}) {
+            if (clamp)
+                lineEdit->setPropertyValue(QStringLiteral("outOfRange"), QStringLiteral("clamp"));
+            const QString feedback = clamp ? QStringLiteral("超出输入上限，已调整为 255") : QStringLiteral("输入值不能大于 255");
+            preview->click();
+            QPointer detail(editor.findChild<AppDialog *>(QStringLiteral("commandPreviewDialog")));
+            QVERIFY(detail);
+            auto *output = detail->findChild<QPlainTextEdit *>(QStringLiteral("commandPreviewOutput"));
+            auto *sample = detail->findChild<FluentQt::LineEdit *>();
+            QVERIFY(output && sample);
+            QCOMPARE(sample->text(), QStringLiteral("300"));
+            QVERIFY(output->toPlainText().contains(feedback));
+            QCOMPARE(output->toPlainText().contains(QStringLiteral("AA 01 00")), clamp);
+            QVERIFY(!output->toPlainText().contains(QStringLiteral("AA 01 2D")));
+            sample->setText(QStringLiteral("9"));
+            QVERIFY(output->toPlainText().contains(QStringLiteral("AA 00 0A")));
+            detail->reject();
+            QTRY_VERIFY(detail.isNull());
+
+            format->click();
+            QPointer visual(editor.findChild<AppDialog *>(QStringLiteral("frameTemplateEditor")));
+            QVERIFY(visual);
+            auto *status = visual->findChild<QPlainTextEdit *>(QStringLiteral("frameTemplatePreview"));
+            auto *diagram = visual->findChild<FrameBytesView *>();
+            QVERIFY(status && diagram && status->toPlainText().contains(feedback));
+            QCOMPARE(diagram->isVisible(), clamp);
+            if (clamp) {
+                QCOMPARE(diagram->bytes(), QByteArray::fromHex("AA0100"));
+                QVERIFY(status->toPlainText().contains(QStringLiteral("255 → 256")));
+            }
+            visual->reject();
+            QTRY_VERIFY(visual.isNull());
+        }
+
+        button->setPropertyValue(QStringLiteral("commandInputs"), rowsFor(pointInputId(QStringLiteral("board"))));
+        preview->click();
+        auto *direct = editor.findChild<AppDialog *>(QStringLiteral("commandPreviewDialog"));
+        QVERIFY(direct);
+        const auto *output = direct->findChild<QPlainTextEdit *>(QStringLiteral("commandPreviewOutput"));
+        QVERIFY(output && output->toPlainText().contains(QStringLiteral("AA 01 2D")));
+        direct->reject();
+    }
+
     void frameTemplateMatchesCanSignalsByName()
     {
         const auto definitions = CanSignalSet::build({}, QStringLiteral("123 Kp : 0|16@1+\n123 Ki : 16|16@1+"));
         QVERIFY(definitions);
         const QList<CanPreviewSource> sources{{QStringLiteral("can"), definitions, {}}};
-        const QMap<QString, CommandEncoder::InputValue> inputs{
-            {QStringLiteral("first"), {QStringLiteral("258"), QStringLiteral("Kp")}},
-            {QStringLiteral("second"), {QStringLiteral("3"), {}}}};
+        const CommandInputSamples inputs{
+            {QStringLiteral("first"), {{QStringLiteral("258"), QStringLiteral("Kp")}}},
+            {QStringLiteral("second"), {{QStringLiteral("3"), {}}}}};
         QJsonArray rows{QJsonObject{{"inputId", "first"}, {"variable", "p1"}},
                         QJsonObject{{"inputId", "second"}, {"variable", "p2"}}};
         QJsonObject properties{{"commandMode", "CAN"}, {"canId", "0x123"}, {"commandInputs", rows}};
         const QString unfinished = defaultFrameTemplate(properties, sources, inputs);
         QCOMPARE(unfinished, QStringLiteral("Kp={p1},{p2}"));
         properties.insert("commandTemplate", unfinished);
-        const auto read = [&inputs](const QString &id) { return std::optional(inputs.value(id)); };
+        const auto read = [&inputs](const QString &id) { return std::optional(inputs.value(id).input); };
         auto result = CommandEncoder::buttonFromProperties(properties, read);
         QVERIFY(result.command);
         QVERIFY(!definitions->preparePayload(result.command->can));
@@ -6888,6 +7428,200 @@ class TestRuntime : public QObject
         surface.context()->hub()->removeLink(&other);
         buttonFor(card, QStringLiteral("断开"))->click();
         QVERIFY(labelShown(card, QStringLiteral("未连接")));
+    }
+
+    void modbusAutomaticReadsFollowLocalSwitchAndPeriod()
+    {
+        auto display = modbusDisplay("display", 20, 500, 0);
+        const QJsonObject binding{{"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"},
+                                  {"mbRegIndex", 20}, {"mbPeriod", 500},
+                                  {ModbusPoll::EnableParameter, "autoRead"}, {ModbusPoll::PeriodParameter, "pollMs"}};
+        display.insert("binding", binding);
+        auto point = binding;
+        point.insert("mbRegIndex", 22);
+        const auto command = [](const QString &id, const QString &function, int address, const QString &value) {
+            return QJsonObject{{"id", id}, {"type", "PushButton"},
+                               {"properties", QJsonObject{{"text", id}, {"commandMode", "Modbus"}, {"commandTargetId", "plc"},
+                                                          {"mbFunc", function}, {"mbAddress", address}, {"mbValue", value}}}};
+        };
+        Project project;
+        project.widgets = {tcpCard("plc", 360, {{"defaultParser", "modbus_tcp"}}), display,
+            QJsonObject{{"id", "trend"}, {"type", "RealtimeChart"}, {"properties", QJsonObject{
+                {"_curve_0_parseMode", ParseMode::Modbus}, {"_curve_0_regIndex", 24}, {"_curve_0_sourceCardId", "plc"},
+                {"_curve_0_mbPollEnableParameter", "autoRead"}, {"_curve_0_mbPollPeriodParameter", "pollMs"}}}},
+            QJsonObject{{"id", "switch"}, {"type", "ToggleSwitch"}, {"binding", binding}, {"properties", QJsonObject{
+                {"label", "Automatic read"}, {"switchStyle", "自锁按钮"}, {"parameterName", "autoRead"}, {"checked", true},
+                {"commandMode", "Modbus"}, {"commandTargetId", "plc"}, {"mbAddress", 99}}}},
+            command("read", "03 读保持寄存器", 20, "1"), command("write", "06 写单寄存器", 22, "7")};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "autoRead"}, {"initialValue", false}},
+            QJsonObject{{"name", "pollMs"}, {"initialValue", 1000}}, QJsonObject{{"name", "point"}, {"binding", point}}}}};
+
+        qint64 now = 0;
+        FakeLink link;
+        QVERIFY(link.setParser(QStringLiteral("modbus_tcp"), {}));
+        RuntimeSurface surface;
+        surface.build(project);
+        surface.show();
+        auto *context = surface.context();
+        context->setClock([&now] { return now; });
+        auto *poller = context->modbusPoller();
+        auto *data = context->projectData();
+        auto *toggle = buttonFor(context->registeredWidget("switch"), QStringLiteral("Automatic read"));
+        auto *read = buttonFor(context->registeredWidget("read"), QStringLiteral("read"));
+        auto *write = buttonFor(context->registeredWidget("write"), QStringLiteral("write"));
+        QVERIFY(toggle && read && write);
+        context->hub()->addLink(&link, "plc");
+        QVERIFY(!toggle->isChecked());
+        QVERIFY(link.sent.isEmpty());
+        QCOMPARE(poller->status(), QStringLiteral("自动读取已暂停"));
+
+        read->click();
+        QCOMPARE(pdus(link.sent), QList<QByteArray>{QByteArray::fromHex("0300140001")});
+        link.inject(plcReply(link.sent.last(), {{20, 42}}));
+        QVERIFY(labelShown(context->registeredWidget("display"), QStringLiteral("42")));
+        QVERIFY(!toggle->isChecked());
+
+        toggle->click();
+        QCOMPARE(data->parameterSample("autoRead").value, QVariant(true));
+        const auto fullRead = QByteArray::fromHex("0300140005");
+        QCOMPARE(pdus(link.sent).last(), fullRead);
+        QCOMPARE(poller->blocks(), (QList<ModbusBlock>{{1, 3, 20, 5, 1000}}));
+        QCOMPARE(link.sent.size(), 2);
+        toggle->click();
+        QCOMPARE(data->parameterSample("autoRead").value, QVariant(false));
+        QVERIFY(poller->blocks().isEmpty());
+        write->click();
+        QCOMPARE(link.sent.size(), 2);
+        link.inject(plcReply(link.sent.last(), {{20, 1}, {22, 10}}));
+        QCOMPARE(data->sample("point").value.toInt(), 10);
+        QCOMPARE(pdus(link.sent).last(), QByteArray::fromHex("0600160007"));
+        QCOMPARE(link.sent.size(), 3);
+        link.inject(plcReply(link.sent.last(), {}));
+        QVERIFY(!toggle->isChecked());
+        now = 2000;
+        tickPoller(context);
+        QCOMPARE(link.sent.size(), 3);
+
+        QVERIFY(data->setParameter("autoRead", "true"));
+        QVERIFY(toggle->isChecked());
+        QCOMPARE(link.sent.size(), 4);
+        QCOMPARE(pdus(link.sent).last(), fullRead);
+        link.inject(plcReply(link.sent.last(), {}));
+        now = 2050;
+        QVERIFY(data->setParameter("pollMs", "250"));
+        QCOMPARE(poller->blocks(), (QList<ModbusBlock>{{1, 3, 20, 5, 250}}));
+        now = 2200;
+        tickPoller(context);
+        QCOMPARE(link.sent.size(), 4);
+        now = 2250;
+        tickPoller(context);
+        QCOMPARE(link.sent.size(), 5);
+        QCOMPARE(pdus(link.sent).last(), fullRead);
+
+        QVERIFY(data->setParameter("pollMs", "250.5"));
+        QVERIFY(poller->blocks().isEmpty());
+        link.inject(plcReply(link.sent.last(), {}));
+        now = 3250;
+        tickPoller(context);
+        QCOMPARE(link.sent.size(), 5);
+        QVERIFY(data->setParameter("pollMs", "0"));
+        QCOMPARE(poller->blocks(), (QList<ModbusBlock>{{1, 3, 20, 5, 500}}));
+        QCOMPARE(link.sent.size(), 6);
+        QVERIFY(!data->setParameter("pollMs", "invalid", true));
+        QVERIFY(poller->blocks().isEmpty());
+        link.inject(plcReply(link.sent.last(), {}));
+        now = 5000;
+        tickPoller(context);
+        QCOMPARE(link.sent.size(), 6);
+        context->hub()->removeLink(&link);
+    }
+
+    void modbusPollControlsFilterRoutedSpansBeforeMerging()
+    {
+        const auto point = [](const QString &name, const QString &route, int address, const QString &gate, int period) {
+            return QJsonObject{{"name", name}, {"binding", QJsonObject{{"parseMode", ParseMode::Modbus},
+                {"sourceCardId", route}, {"mbRegIndex", address}, {"mbPeriod", period}, {ModbusPoll::EnableParameter, gate}}}};
+        };
+        Project project;
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "readExtra"}, {"initialValue", false}},
+            QJsonObject{{"name", "number"}, {"initialValue", 1}}, point("base", "first", 10, {}, 1000),
+            point("extra", "first", 13, "readExtra", 100), point("missing", "first", 15, "unknown", 100),
+            point("wrongType", "first", 17, "number", 100), point("other", "second", 13, {}, 1200)}}};
+        qint64 now = 0;
+        FakeLink first, second;
+        QVERIFY(first.setParser("modbus_tcp", {}));
+        QVERIFY(second.setParser("modbus_tcp", {}));
+        RuntimeContext context;
+        context.configureData(project);
+        context.setClock([&now] { return now; });
+        context.hub()->addLink(&first, "first");
+        context.hub()->addLink(&second, "second");
+        context.setActive(true);
+
+        const auto base = QByteArray::fromHex("03000a0001");
+        QCOMPARE(pdus(first.sent), QList<QByteArray>{base});
+        QCOMPARE(pdus(second.sent), QList<QByteArray>{QByteArray::fromHex("03000d0001")});
+        QCOMPARE(context.modbusPoller()->blocks(), (QList<ModbusBlock>{{1, 3, 10, 1, 1000}, {1, 3, 13, 1, 1200}}));
+        first.inject(plcReply(first.sent.last(), {}));
+        second.inject(plcReply(second.sent.last(), {}));
+
+        QVERIFY(context.projectData()->setParameter("readExtra", "true"));
+        QCOMPARE(pdus(first.sent), (QList<QByteArray>{base, QByteArray::fromHex("03000a0004")}));
+        QCOMPARE(second.sent.size(), 1);
+        QCOMPARE(context.modbusPoller()->blocks(), (QList<ModbusBlock>{{1, 3, 10, 4, 100}, {1, 3, 13, 1, 1200}}));
+        QVERIFY(context.projectData()->setParameter("readExtra", "false"));
+        QCOMPARE(context.modbusPoller()->blocks(), (QList<ModbusBlock>{{1, 3, 10, 1, 1000}, {1, 3, 13, 1, 1200}}));
+        first.inject(plcReply(first.sent.last(), {}));
+        QCOMPARE(pdus(first.sent).last(), base);
+        QCOMPARE(second.sent.size(), 1);
+    }
+
+    void modbusDesignerOffersTypedPollingParameters()
+    {
+        Project project;
+        project.widgets = {tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}})};
+        const QJsonObject point{{"name", "sensor"}, {"binding", QJsonObject{{"parseMode", ParseMode::Modbus},
+                                                                          {"sourceCardId", "plc"}}}};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "enabled"}, {"initialValue", false}},
+            QJsonObject{{"name", "period"}, {"initialValue", 500}}, QJsonObject{{"name", "text"}, {"initialValue", "500"}},
+            point}}};
+        DevicePointForm form(nullptr);
+        form.setPoint(project, point);
+        form.show();
+        auto *gate = form.findChild<FluentQt::ComboBox *>(QStringLiteral("binding.") + ModbusPoll::EnableParameter);
+        auto *period = form.findChild<FluentQt::ComboBox *>(QStringLiteral("binding.") + ModbusPoll::PeriodParameter);
+        QVERIFY(gate && period);
+        QCOMPARE(gate->count(), 2);
+        QCOMPARE(period->count(), 2);
+        QCOMPARE(gate->itemData(1).toString(), QStringLiteral("enabled"));
+        QCOMPARE(period->itemData(1).toString(), QStringLiteral("period"));
+        gate->setCurrentIndex(1);
+        period->setCurrentIndex(1);
+        QCOMPARE(form.binding().value(ModbusPoll::EnableParameter).toString(), QStringLiteral("enabled"));
+        QCOMPARE(form.binding().value(ModbusPoll::PeriodParameter).toString(), QStringLiteral("period"));
+
+        CanvasItem chart(QStringLiteral("RealtimeChart"), {}, QStringLiteral("trend"));
+        chart.setPropertyValue(QStringLiteral("_curve_0_parseMode"), ParseMode::Modbus);
+        CanvasItem toggle(QStringLiteral("ToggleSwitch"), {}, QStringLiteral("switch"));
+        PropertyEditor editor;
+        editor.setProject(&project);
+        editor.showItem(&chart);
+        editor.show();
+        auto *curveGate = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("自动读取开关参数")));
+        QVERIFY(curveGate);
+        QCOMPARE(curveGate->itemData(1).toString(), QStringLiteral("enabled"));
+        curveGate->setCurrentIndex(1);
+        QCOMPARE(chartCurveBinding(chart.properties(), 0).value(ModbusPoll::EnableParameter).toString(), QStringLiteral("enabled"));
+
+        editor.showItem(&toggle);
+        auto *local = qobject_cast<FluentQt::ComboBox *>(fieldFor(&editor, QStringLiteral("布尔工程参数")));
+        QVERIFY(local);
+        QCOMPARE(local->count(), 2);
+        QCOMPARE(local->itemData(1).toString(), QStringLiteral("enabled"));
+        local->setCurrentIndex(1);
+        QCOMPARE(toggle.properties().value("parameterName").toString(), QStringLiteral("enabled"));
+        QTRY_VERIFY(!labelShown(&editor, QStringLiteral("发送模式")));
+        QVERIFY(!labelShown(&editor, QStringLiteral("解析模式")));
     }
 
     // Each block is read at its own period, on a clock the test steps; a block of a tab page in the

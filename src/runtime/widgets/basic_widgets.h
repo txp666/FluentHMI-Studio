@@ -78,8 +78,18 @@ class LineEditWidget : public HmiWidget
     void onAttached() override;
 
   private:
+    enum class Draft { None, Edited, Rejected };
+    void updateInputFeedback();
+    void showInputFeedback(const QString &feedback, bool error = false, bool announce = false) const;
+    std::optional<QString> readNumericInput(const QString &text, bool announceError) const;
+    void syncNumericParameter(const DataPointSample &sample);
+    void commitNumericParameter(const QString &parameter);
+    void sendValue(const QString &value);
+
     FluentQt::BodyLabel *m_title = nullptr;
     FluentQt::LineEdit *m_edit = nullptr;
+    LineInputRules m_inputRules{QJsonObject{}};
+    Draft m_draft = Draft::None;
 };
 
 class ComboBoxWidget : public HmiWidget
@@ -119,10 +129,12 @@ class ToggleSwitchWidget : public HmiWidget
 
   protected:
     void apply() override;
+    void onAttached() override;
 
   private:
     void setSwitchStyle(const QString &style);
     void updateCaption();
+    void syncParameter();
     void setChecked(bool checked);
     void checkedEdited(bool checked);
 

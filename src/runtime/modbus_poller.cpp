@@ -27,6 +27,13 @@ ModbusPoller::ModbusPoller(RuntimeContext *context) : QObject(context), m_contex
     connect(m_wake, &QTimer::timeout, this, &ModbusPoller::poll);
     // A link that connects, or a listening server that gets a device, is read from at once.
     connect(context->hub(), &CommHub::linksChanged, this, &ModbusPoller::poll);
+    connect(context->projectData(), &ProjectData::valuesChanged, this, [this](const Message &changes) {
+        if (std::none_of(m_pollParameters.cbegin(), m_pollParameters.cend(),
+                         [&changes](const QString &name) { return changes.contains(name); }))
+            return;
+        if (m_polling) m_wake->start(0);
+        else poll();
+    });
 }
 
 ModbusPoller::Settings ModbusPoller::settings(Link *link) const
@@ -67,6 +74,7 @@ void ModbusPoller::halt()
     m_wake->stop();
     m_channels.clear();
     m_blocks.clear();
+    m_pollParameters.clear();
 }
 
 void ModbusPoller::reset()
@@ -82,7 +90,9 @@ void ModbusPoller::reset()
 void ModbusPoller::replan(Channel &channel, const QList<ModbusNeed> &needs)
 {
     QList<ModbusNeed> active;
+    bool paused = false;
     const auto source = channel.link->eventSource(channel.endpoint);
+    const auto *data = m_context->projectData();
     for (ModbusNeed need : needs) {
         auto route = need.route;
         if (!channel.link->addressedModbusReplies()) route.endpoint.clear();
@@ -93,24 +103,49 @@ void ModbusPoller::replan(Channel &channel, const QList<ModbusNeed> &needs)
             continue;
         const auto slaves = m_context->hub()->modbusSlaves(need.route);
         if (std::any_of(slaves.cbegin(), slaves.cend(), [&need](const ModbusSlave *slave) { return slave->settings().slave == need.slave; })) continue;
+        if (!need.enableParameter.isEmpty()) {
+            const auto sample = data->parameterSample(need.enableParameter);
+            if (sample.quality != DataQuality::Current || sample.value.typeId() != QMetaType::Bool || !sample.value.toBool()) {
+                paused = true;
+                continue;
+            }
+        }
+        if (!need.periodParameter.isEmpty()) {
+            const auto sample = data->parameterSample(need.periodParameter);
+            const auto period = ModbusPoll::parameterPeriod(sample.value);
+            if (sample.quality != DataQuality::Current || !period) {
+                paused = true;
+                continue;
+            }
+            if (*period > 0)
+                need.period = *period;
+        }
         need.period = std::max(0, need.period);
         active.append(need);
     }
     const auto blocks = planBlocks(active, std::max(1, channel.settings.defaultPeriod), channel.settings.maxGapRegisters);
+    const auto noBlocks = [&] { return paused ? tr("自动读取已暂停") : tr("没有 Modbus 绑定"); };
     if (blocks == channel.blocks) {
-        if (blocks.isEmpty()) describe(channel, tr("没有 Modbus 绑定"));
+        if (blocks.isEmpty()) describe(channel, noBlocks());
         return;
     }
     QList<qint64> due(blocks.size(), 0);
     for (int i = 0; i < blocks.size(); ++i) {
-        const auto old = channel.blocks.indexOf(blocks.at(i));
-        if (old >= 0) due[i] = channel.due.at(old);
+        const auto &block = blocks.at(i);
+        const auto old = std::find_if(channel.blocks.cbegin(), channel.blocks.cend(), [&block](const auto &prior) {
+            return prior.slave == block.slave && prior.fc == block.fc && prior.start == block.start && prior.count == block.count;
+        });
+        if (old != channel.blocks.cend()) {
+            const auto oldDue = channel.due.at(old - channel.blocks.cbegin());
+            if (oldDue != 0)
+                due[i] = oldDue + block.period - old->period;
+        }
     }
     channel.blocks = blocks;
     channel.due = due;
     channel.results = QList<std::optional<ModbusResult>>(blocks.size());
     ++channel.plan;
-    describe(channel, blocks.isEmpty() ? tr("没有 Modbus 绑定") : tr("%1 块 · 轮询中").arg(blocks.size()));
+    describe(channel, blocks.isEmpty() ? noBlocks() : tr("%1 块 · 轮询中").arg(blocks.size()));
 }
 
 void ModbusPoller::poll()
@@ -119,6 +154,11 @@ void ModbusPoller::poll()
     m_polling = true;
     m_wake->stop();
     const auto needs = m_context->modbusNeeds();
+    m_pollParameters.clear();
+    for (const auto &need : needs) {
+        if (!need.enableParameter.isEmpty()) m_pollParameters.insert(need.enableParameter);
+        if (!need.periodParameter.isEmpty()) m_pollParameters.insert(need.periodParameter);
+    }
     QSet<ModbusMaster *> current;
     int interval = std::max(1, settings().defaultPeriod);
     qint64 wake = interval;
@@ -155,12 +195,14 @@ void ModbusPoller::poll()
             interval = std::min(interval, std::max(1, channel->settings.defaultPeriod));
             for (const auto &block : channel->blocks) interval = std::min(interval, block.period);
             if (channel->blocks.isEmpty()) continue;
-            if (master->busy() || master->pending())
+            // Automatic reads enter only a free master, so there is no automatic request queued behind a write.
+            if (!master->idle())
                 continue;
             const auto due = *std::min_element(channel->due.cbegin(), channel->due.cend());
             int next = -1;
             for (int i = 0; i < channel->blocks.size(); ++i) {
-                if (channel->due.at(i) <= now + kDueSlackMs && (next < 0 || channel->due.at(i) < channel->due.at(next))) next = i;
+                const auto slack = std::min<qint64>(kDueSlackMs, channel->blocks.at(i).period / 4);
+                if (channel->due.at(i) <= now + slack && (next < 0 || channel->due.at(i) < channel->due.at(next))) next = i;
             }
             if (next < 0) {
                 wake = std::min(wake, due - now);

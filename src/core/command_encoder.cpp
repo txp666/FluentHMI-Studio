@@ -4,6 +4,7 @@
 
 #include "core/binding.h"
 #include "core/can_channels.h"
+#include "core/expression.h"
 #include "core/hex_utils.h"
 #include "core/i18n.h"
 #include "core/project_logic.h"
@@ -12,6 +13,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QHash>
+#include <QtCore/QLocale>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QtEndian>
@@ -210,7 +212,9 @@ QString inputValuesText(const EncodedCommand &command, bool showAddresses)
 {
     QStringList lines;
     for (const auto &input : command.inputValues) {
-        const QString value = QStringLiteral("%1 = %2").arg(input.name, input.value);
+        const QString displayed = input.convertedValue.isEmpty() ? input.value
+            : QStringLiteral("%1 → %2").arg(input.value, input.convertedValue);
+        const QString value = QStringLiteral("%1 = %2").arg(input.name, displayed);
         if (showAddresses && input.address) {
             lines.append(QCoreApplication::translate("fhmi", "%1 (%2 · 地址 %3)")
                              .arg(value, input.dataType, QString::number(*input.address)));
@@ -369,6 +373,56 @@ std::optional<QByteArray> packedPayload(const QString &value, const QString &typ
         out[i] = char((bits >> shift) & 0xFF);
     }
     return out;
+}
+
+struct HexConversion
+{
+    QString value;
+    QString error;
+};
+
+std::optional<QByteArray> packHexNumber(const QString &value, const QString &type, bool bigEndian,
+                                        const QJsonValue &expression, HexConversion &conversion)
+{
+    conversion.error = valueExpressionProblem(expression);
+    if (!conversion.error.isEmpty())
+        return std::nullopt;
+    const QString formula = expression.toString().trimmed();
+    if (formula.isEmpty())
+        return packedPayload(value, type, bigEndian);
+
+    const auto tr = [](const char *source) { return QCoreApplication::translate("fhmi", source); };
+    QVariant number;
+    if (const auto integer = integerText(value)) {
+        number = *integer;
+    } else {
+        bool ok = false;
+        const double real = value.trimmed().toDouble(&ok);
+        if (!ok || !std::isfinite(real)) {
+            conversion.error = tr("数值换算需要有限的数值输入");
+            return std::nullopt;
+        }
+        number = real;
+    }
+    const auto result = Expression::evaluate(formula, number);
+    if (result.typeId() != QMetaType::LongLong && result.typeId() != QMetaType::Double) {
+        conversion.error = tr("数值换算失败，表达式必须返回有限数值");
+        return std::nullopt;
+    }
+
+    const double real = result.toDouble();
+    const bool realField = type == u"float32" || type == u"float64";
+    const QString converted = realField && result.typeId() == QMetaType::Double
+        ? (real == 0.0 && std::signbit(real) ? QStringLiteral("-0")
+                                            : QString::number(real, 'g', QLocale::FloatingPointShortest))
+        : dataPointCommandText(result);
+    const auto bytes = packedPayload(converted, type, bigEndian);
+    if (!bytes) {
+        conversion.error = tr("换算结果 %1 无法按 %2 编码，请检查整数要求和取值范围").arg(converted, translated(type));
+        return std::nullopt;
+    }
+    conversion.value = converted;
+    return bytes;
 }
 
 QString newline(const QString &option)
@@ -1286,6 +1340,23 @@ bool validInputVariable(const QString &name)
     return pattern.match(name).hasMatch();
 }
 
+QString valueExpressionProblem(const QJsonValue &expression)
+{
+    const auto tr = [](const char *source) { return QCoreApplication::translate("fhmi", source); };
+    if (!expression.isUndefined() && !expression.isString())
+        return tr("数值换算表达式必须是文本");
+    const QString formula = expression.toString().trimmed();
+    if (formula.isEmpty())
+        return {};
+    bool valid = false;
+    const auto references = Expression::references(formula, &valid);
+    if (!valid)
+        return tr("数值换算表达式无效");
+    if (!references.isEmpty())
+        return tr("数值换算表达式只支持用 value 引用当前输入值");
+    return {};
+}
+
 QList<TemplatePart> templateParts(const QString &text)
 {
     static const QRegularExpression token(QStringLiteral("\\{(") + kInputVariable + QStringLiteral(")\\}"));
@@ -1347,7 +1418,8 @@ QList<CommandInput> commandInputs(const QJsonObject &props)
         const QString variable = row.value(QStringLiteral("variable")).toString().trimmed();
         inputs.append({row.value(QStringLiteral("inputId")).toString(),
                        row.value(QStringLiteral("dataType")).toString(QStringLiteral("uint16")),
-                       variable.isEmpty() ? defaultInputVariable(inputs.size()) : variable});
+                       variable.isEmpty() ? defaultInputVariable(inputs.size()) : variable,
+                       row.value(ValueExpression)});
     }
     return inputs;
 }
@@ -1545,12 +1617,12 @@ namespace {
 
 // HEX mode's command text: the template with {value} in, packed per dataType and byteOrder for a numeric type.
 std::optional<QString> hexCommandText(const QJsonObject &props, const QString &templ, const QString &value,
-                                      BinaryFrameLayout *layout)
+                                      const QJsonValue &expression, HexConversion &conversion, BinaryFrameLayout *layout)
 {
     const QString type = prop(props, "dataType", kRawHex);
     QString replacement = value;
     if (type != kRawHex) {
-        const auto payload = packedPayload(value, type, bigEndian(props));
+        const auto payload = packHexNumber(value, type, bigEndian(props), expression, conversion);
         if (!payload)
             return std::nullopt;
         replacement = QString::fromLatin1(payload->toHex());
@@ -1672,7 +1744,8 @@ CommandResult canCommand(const QJsonObject &props, const QString &assignments,
     return CommandResult::ok(std::move(command));
 }
 
-std::optional<QByteArray> packFrameField(const HexField &field, const QString &value)
+std::optional<QByteArray> packFrameField(const HexField &field, const QString &value,
+                                         const QJsonValue &expression, HexConversion &conversion)
 {
     if (field.type == QLatin1String("ASCII")) {
         if (value.size() > field.length || std::any_of(value.begin(), value.end(), [](QChar ch) {
@@ -1685,7 +1758,7 @@ std::optional<QByteArray> packFrameField(const HexField &field, const QString &v
         const auto bytes = parseHex(value);
         return bytes && bytes->size() == field.length ? bytes : std::nullopt;
     }
-    return packedPayload(value, field.type, !field.littleEndian);
+    return packHexNumber(value, field.type, !field.littleEndian, expression, conversion);
 }
 
 enum class FieldEncoding { Send, CheckBindings, DefaultsSample };
@@ -1766,8 +1839,13 @@ CommandResult mappedFrame(const QJsonObject &props, const QJsonValue &bindings, 
         const bool needsValue = required.contains(name);
         if (inputId.isEmpty() && !fixed.isString() && !needsValue)
             return CommandResult::failure(tr("请为字段 %1 设置值来源").arg(name));
-        if (!inputId.isEmpty() && encoding == FieldEncoding::CheckBindings)
+        const auto expression = !can && HexOptions::fieldSize(field->type) > 0
+            ? binding.value(ValueExpression) : QJsonValue(QJsonValue::Undefined);
+        if (!inputId.isEmpty() && encoding == FieldEncoding::CheckBindings) {
+            if (const auto problem = valueExpressionProblem(expression); !problem.isEmpty())
+                return CommandResult::failure(tr("字段 %1：%2").arg(name, problem));
             continue;
+        }
         QString value = fixed.toString();
         if (!inputId.isEmpty()) {
             if (!samples.contains(inputId)) {
@@ -1781,11 +1859,15 @@ CommandResult mappedFrame(const QJsonObject &props, const QJsonValue &bindings, 
         }
         if (needsValue && value.trimmed().isEmpty())
             return missing(name);
-        const auto bytes = packFrameField(*field, value);
-        if (!bytes)
-            return CommandResult::failure(tr("字段 %1 无法按 %2 编码，请检查输入值").arg(name, translated(field->type)));
+        HexConversion conversion;
+        const auto bytes = packFrameField(*field, value, expression, conversion);
+        if (!bytes) {
+            return CommandResult::failure(conversion.error.isEmpty()
+                ? tr("字段 %1 无法按 %2 编码，请检查输入值").arg(name, translated(field->type))
+                : tr("字段 %1：%2").arg(name, conversion.error));
+        }
         data.replace(field->offset, field->length, *bytes);
-        values.append({name, field->type, value, std::nullopt});
+        values.append({name, field->type, value, std::nullopt, conversion.value});
         spans.append({name, frame.headerSize + field->offset, field->length});
     }
     FrameTemplates::fillUnassignedMatchBytes(data, written, *format);
@@ -1876,14 +1958,19 @@ CommandResult templateFromInputs(const QJsonObject &props, InputListMode mode, c
         }
         text += snapshot->value;
         if (packBytes && hexProblem.isEmpty()) {
+            HexConversion conversion;
+            const auto expression = mode == InputListMode::Hex ? input.valueExpression : QJsonValue(QJsonValue::Undefined);
             const auto packed = input.dataType == kRawHex ? parseHex(snapshot->value)
-                                                         : packedPayload(snapshot->value, input.dataType, be);
+                : packHexNumber(snapshot->value, input.dataType, be, expression, conversion);
             if (packed) {
+                snapshot->convertedValue = conversion.value;
                 bytes += *packed;
                 if (layout)
                     layout->partSizes.append(packed->size());
             } else {
-                hexProblem = tr("%1 无法按 %2 编码，请检查输入值").arg(snapshot->name, translated(input.dataType));
+                hexProblem = conversion.error.isEmpty()
+                    ? tr("%1 无法按 %2 编码，请检查输入值").arg(snapshot->name, translated(input.dataType))
+                    : tr("输入列表第 %1 行（%2）：%3").arg(*row + 1).arg(snapshot->name, conversion.error);
             }
         }
     }
@@ -1984,9 +2071,11 @@ CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrame
     const QString templ = prop(props, "commandTemplate", kPlaceholder);
     const auto shared = FrameTemplates::sendSettings(frameTemplates, props);
     const auto field = props.value(FrameTemplates::SendValueField).toString();
-    if ((mode == Mode::Hex || mode == Mode::Can) && !field.isEmpty())
-        return mappedFrame(props, QJsonArray{QJsonObject{{QStringLiteral("field"), field}, {QStringLiteral("value"), value}}},
-                           {}, layout, shared, false);
+    if ((mode == Mode::Hex || mode == Mode::Can) && !field.isEmpty()) {
+        QJsonObject binding{{QStringLiteral("field"), field}, {QStringLiteral("value"), value}};
+        binding.insert(ValueExpression, props.value(SendValueExpression));
+        return mappedFrame(props, QJsonArray{binding}, {}, layout, shared, false);
+    }
 
     if (mode == Mode::S7)
         return s7FromProperties(props, value);
@@ -1997,14 +2086,25 @@ CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrame
         return jsonCommand(props, {{QStringLiteral("value"), jsonValue(value)}}, shared);
     }
     if (mode == Mode::Hex || mode == Mode::Can) {
-        const auto hexText = hexCommandText(props, templ, value, layout);
+        const auto expression = mode == Mode::Hex && templ.contains(kPlaceholder)
+            ? props.value(SendValueExpression) : QJsonValue(QJsonValue::Undefined);
+        HexConversion conversion;
+        const auto hexText = hexCommandText(props, templ, value, expression, conversion, layout);
         const QString numericError = QCoreApplication::translate("fhmi", "数值无效或超出数据类型范围");
         if (mode == Mode::Can) {
             auto payload = hexText ? parseHex(*hexText) : std::nullopt;
             const QString error = payload ? QString() : hexText ? canHexError(*hexText) : numericError;
             return canCommand(props, QString(templ).replace(kPlaceholder, value), std::move(payload), error, layout, shared);
         }
-        return hexText ? hexCommand(props, parseHex(*hexText), layout, shared) : CommandResult::failure(numericError);
+        if (!hexText)
+            return CommandResult::failure(conversion.error.isEmpty() ? numericError : conversion.error);
+        auto result = hexCommand(props, parseHex(*hexText), layout, shared);
+        if (result.command && !conversion.value.isEmpty()) {
+            const auto type = props.value(QStringLiteral("dataType")).toString();
+            result.command->inputValues.append({QCoreApplication::translate("fhmi", "输入值"), type, value,
+                                                std::nullopt, conversion.value});
+        }
+        return result;
     }
 
     if (mode != Mode::Text)

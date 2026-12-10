@@ -47,6 +47,8 @@ std::optional<ModbusNeed> modbusNeed(const BindingEntry &binding)
     const int regs = CommandEncoder::registerCount(binding.mbDataType);
     need.count = !isBitTable(table) && binding.mbBit < 0 && regs > 1 ? regs : 1;
     need.period = binding.mbPeriod;
+    need.enableParameter = binding.mbPollEnableParameter;
+    need.periodParameter = binding.mbPollPeriodParameter;
     return need;
 }
 

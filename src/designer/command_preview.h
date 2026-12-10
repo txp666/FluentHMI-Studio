@@ -3,6 +3,7 @@
 #include "core/can_signal.h"
 #include "core/command_encoder.h"
 #include "core/isotp.h"
+#include "core/widget_rules.h"
 
 #include <QtCore/QMap>
 
@@ -13,6 +14,14 @@ namespace fhmi {
 
 class CanvasItem;
 class Project;
+
+struct CommandInputSample
+{
+    CommandEncoder::InputValue input;
+    std::optional<LineInputRules> rules = {};
+};
+
+using CommandInputSamples = QMap<QString, CommandInputSample>;
 
 struct CanPreviewSource
 {
@@ -32,6 +41,7 @@ struct BinaryFrameExample
     CommandEncoder::BinaryFrameLayout layout;
     qsizetype applicationSize = 0; // CAN FD can add bus padding after assembly
     QString caption;
+    QString valueSummary;
 };
 
 struct CommandTargetPreview
@@ -45,10 +55,10 @@ struct CommandTargetPreview
 CommandTargetPreview previewCommandTarget(const QJsonObject &properties, const QString &type, const Project &project);
 QString modbusSwitchWriteSummary(const QJsonObject &properties);
 QString previewInputCommand(const QJsonObject &properties, const QList<CanPreviewSource> &canSources,
-                            const QMap<QString, CommandEncoder::InputValue> &inputs, bool showInputValues = true,
+                            const CommandInputSamples &inputs, bool showInputValues = true,
                             BinaryFrameExample *example = nullptr, const QJsonObject &frameTemplates = {});
 void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &canSources,
-                        const CommandTargetPreview &destination, const QMap<QString, CommandEncoder::InputValue> &inputDefaults,
+                        const CommandTargetPreview &destination, const CommandInputSamples &inputDefaults,
                         QWidget *parent, const QJsonObject &properties, const QJsonObject &frameTemplates,
                         const QJsonObject &enumTables = {});
 

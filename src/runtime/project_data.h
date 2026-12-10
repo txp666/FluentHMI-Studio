@@ -11,6 +11,8 @@
 
 namespace fhmi {
 
+class LineInputRules;
+
 enum class DataQuality { Waiting, Current, Old, Invalid, ConversionFailed, Ambiguous, ConfigurationError };
 QString dataQualityText(DataQuality quality);
 
@@ -60,7 +62,9 @@ class ProjectData : public QObject
     void setSample(const QString &name, const QVariant &value, const DataSource &source, DataQuality quality,
                    const QDateTime &timestamp = {}, const QString &detail = {});
     void setProblem(const QString &name, DataQuality quality, const QString &detail = {});
-    bool setParameter(const QString &name, const QString &text, bool invalidateOnError = false);
+    bool setParameter(const QString &name, const QString &text, bool invalidateOnError = false,
+                      const LineInputRules *inputRules = nullptr);
+    void invalidateParameter(const QString &name, const QString &detail);
     void markOld(const QString &name, quint64 stream);
     void invalidateStream(quint64 stream);
     void clearValues();
@@ -68,6 +72,7 @@ class ProjectData : public QObject
     QVariant evaluateExpression(const QString &expression) const { return calculate(expression); }
     Message values() const { return m_values; }
     DataPointSample sample(const QString &name) const;
+    DataPointSample parameterSample(const QString &name) const;
     QList<AlarmState> alarms() const { return m_states; }
     QJsonArray history() const { return m_history; }
     bool audible() const;

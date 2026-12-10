@@ -29,7 +29,7 @@ struct Format;
 class Project
 {
   public:
-    static constexpr const char *FormatVersion = "1.4";
+    static constexpr const char *FormatVersion = "1.5";
     static constexpr const char *FileSuffix = "uidp";
 
     Project();

@@ -306,6 +306,12 @@ LineEditWidget::LineEditWidget(const WidgetMeta &meta, QWidget *parent) : HmiWid
     row->setSpacing(8);
     row->addWidget(m_title, 0, Qt::AlignVCenter);
     row->addWidget(m_edit, 1);
+    connect(m_edit, &QLineEdit::textChanged, this, [this] {
+        if (!m_inputRules.isText()) {
+            m_draft = Draft::Edited;
+            updateInputFeedback();
+        }
+    });
 }
 
 void LineEditWidget::apply()
@@ -315,24 +321,126 @@ void LineEditWidget::apply()
     m_title->setVisible(!title.isEmpty());
     m_edit->setAccessibleName(title);
     m_edit->setPlaceholderText(text("placeholderText"));
+    m_inputRules = LineInputRules(properties());
     m_edit->setText(text("text"));
+    m_draft = Draft::None;
+    m_edit->setInputMethodHints(m_inputRules.isText() ? Qt::ImhNone : Qt::ImhFormattedNumbersOnly);
     m_edit->setReadOnly(flag("inputOnly") && flag("readOnly"));
+    if (m_edit->text().isEmpty() && m_inputRules.problem().isEmpty())
+        showInputFeedback({});
+    else
+        updateInputFeedback();
 }
 
 void LineEditWidget::applyBoundValue(const QVariant &value, const BindingEntry &)
 {
     const QSignalBlocker blocker(m_edit);
-    m_edit->setText(displayString(value));
+    m_edit->setText(m_inputRules.isText() ? displayString(value) : dataPointCommandText(value));
+    m_draft = Draft::None;
+    updateInputFeedback();
+}
+
+void LineEditWidget::updateInputFeedback()
+{
+    const auto input = m_inputRules.check(m_edit->text());
+    const auto feedback = input.text && !input.feedback.isEmpty() ? tr("提交时将调整为 %1").arg(*input.text)
+                                                                  : input.feedback;
+    showInputFeedback(feedback, !feedback.isEmpty());
+}
+
+void LineEditWidget::showInputFeedback(const QString &feedback, bool error, bool announce) const
+{
+    QStringList descriptions;
+    const auto hint = text("inputHint").trimmed();
+    if (!feedback.isEmpty())
+        descriptions.append(feedback);
+    if (!hint.isEmpty())
+        descriptions.append(hint);
+    const auto description = descriptions.join(u'\n');
+    m_edit->setError(error);
+    m_edit->setToolTip(description);
+    m_edit->setAccessibleDescription(description);
+    if (announce && context() && !feedback.isEmpty()) {
+        const auto title = text("title").trimmed();
+        context()->notify(title.isEmpty() ? tr("输入框") : title, description,
+                          error ? NotifyType::Error : NotifyType::Warning, 3500);
+    }
+}
+
+std::optional<QString> LineEditWidget::readNumericInput(const QString &text, bool announceError) const
+{
+    const auto input = m_inputRules.check(text);
+    if (!input.text) {
+        showInputFeedback(input.feedback, true, announceError);
+    } else if (!input.feedback.isEmpty() && m_edit->text() != *input.text) {
+        const QSignalBlocker blocker(m_edit);
+        m_edit->setText(*input.text);
+        showInputFeedback(input.feedback, false, true);
+    }
+    return input.text;
 }
 
 std::optional<QVariant> LineEditWidget::inputValue() const
 {
     const QString parameter = text("parameterName");
+    QString candidate = m_edit->text();
     if (context() && !parameter.isEmpty()) {
         const auto shared = context()->inputValue(pointInputId(parameter));
-        return shared ? std::optional<QVariant>(shared->value) : std::nullopt;
+        if (!shared)
+            return std::nullopt;
+        if (m_inputRules.isText())
+            return shared->value;
+        // A widget input using a parameter reads its committed value. An edited or rejected
+        // draft stays visible until committed and cannot fall back to the previous value.
+        if (m_draft != Draft::None)
+            return std::nullopt;
+        candidate = dataPointCommandText(shared->value);
     }
-    return m_edit->text();
+    if (m_inputRules.isText())
+        return candidate;
+    const auto value = readNumericInput(candidate, false);
+    return value ? std::optional<QVariant>(*value) : std::nullopt;
+}
+
+void LineEditWidget::syncNumericParameter(const DataPointSample &sample)
+{
+    if (m_draft != Draft::None)
+        return;
+    if (sample.quality != DataQuality::Current) {
+        showInputFeedback(sample.detail.isEmpty() ? dataQualityText(sample.quality) : sample.detail, true);
+        return;
+    }
+    const QSignalBlocker blocker(m_edit);
+    m_edit->setText(dataPointCommandText(sample.value));
+    updateInputFeedback();
+}
+
+void LineEditWidget::commitNumericParameter(const QString &parameter)
+{
+    auto *data = context()->projectData();
+    if (m_draft == Draft::Rejected ||
+        (m_draft == Draft::None && data->sample(parameter).quality != DataQuality::Current))
+        return;
+    const auto input = m_inputRules.check(m_edit->text());
+    if (!input.text) {
+        m_draft = Draft::Rejected;
+        data->invalidateParameter(parameter, input.feedback);
+        showInputFeedback(input.feedback, true, true);
+        return;
+    }
+    // Parameter consumers may read during valuesChanged, after the new sample has been published.
+    m_draft = Draft::None;
+    if (!data->setParameter(parameter, *input.text, true, &m_inputRules)) {
+        m_draft = Draft::Rejected;
+        const auto detail = data->sample(parameter).detail;
+        showInputFeedback(detail.isEmpty() ? tr("工程参数的值与类型不匹配") : detail, true, true);
+        return;
+    }
+    syncNumericParameter(data->sample(parameter));
+    if (!input.feedback.isEmpty()) {
+        const auto applied = m_edit->text();
+        showInputFeedback(applied == *input.text ? input.feedback : tr("工程参数实际值为 %1").arg(applied), false, true);
+    }
 }
 
 void LineEditWidget::onAttached()
@@ -342,6 +450,10 @@ void LineEditWidget::onAttached()
         auto *data = context()->projectData();
         const auto sync = [this, data, parameter] {
             const auto sample = data->sample(parameter);
+            if (!m_inputRules.isText()) {
+                syncNumericParameter(sample);
+                return;
+            }
             const bool valid = sample.quality == DataQuality::Current;
             m_edit->setError(!valid);
             if (valid && (!m_edit->hasFocus() || !m_edit->isModified()))
@@ -352,29 +464,52 @@ void LineEditWidget::onAttached()
             if (changes.contains(parameter))
                 sync();
         }));
+        live(connect(m_edit, &QLineEdit::returnPressed, this, [this, parameter] {
+            if (!m_inputRules.isText())
+                commitNumericParameter(parameter);
+        }));
         live(connect(m_edit, &QLineEdit::editingFinished, this, [this, data, parameter, sync] {
-            if (m_edit->isModified() && data->setParameter(parameter, m_edit->text(), true)) {
+            if (m_draft == Draft::Edited) {
+                commitNumericParameter(parameter);
+            } else if (m_inputRules.isText() && m_edit->isModified() &&
+                       data->setParameter(parameter, m_edit->text(), true)) {
                 m_edit->setModified(false);
                 sync();
             }
         }));
         return;
     }
-    live(connect(m_edit, &QLineEdit::returnPressed, this, [this]() {
-        if (!widgetSendsCommands(typeName(), properties()))
+    live(connect(m_edit, &QLineEdit::returnPressed, this, [this] {
+        if (m_inputRules.isText()) {
+            sendValue(m_edit->text().trimmed());
             return;
-        const QString value = m_edit->text().trimmed();
-        const QString mode = text("commandMode");
-        const auto props = properties();
-        if (value.isEmpty() && mode != QLatin1String("Modbus") && mode != QLatin1String("S7")) {
-            const auto field = props.value(FrameTemplates::SendValueField).toString();
-            const auto settings = FrameTemplates::sendSettings(frameTemplates(), props);
-            if (field.isEmpty() || !settings || !FrameTemplates::requiredFields(*settings).contains(field))
-                return;
         }
-        requestSend(encodeWidgetCommand(*this, [this, &value](const QJsonObject &effective) {
-            return CommandEncoder::encode(effective, value, nullptr, frameTemplates());
-        }));
+        m_draft = Draft::None;
+        if (const auto value = readNumericInput(m_edit->text(), true))
+            sendValue(*value);
+    }));
+    live(connect(m_edit, &QLineEdit::editingFinished, this, [this] {
+        if (m_draft != Draft::Edited)
+            return;
+        m_draft = Draft::None;
+        readNumericInput(m_edit->text(), true);
+    }));
+}
+
+void LineEditWidget::sendValue(const QString &value)
+{
+    if (!widgetSendsCommands(typeName(), properties()))
+        return;
+    const QString mode = text("commandMode");
+    const auto props = properties();
+    if (value.isEmpty() && mode != QLatin1String("Modbus") && mode != QLatin1String("S7")) {
+        const auto field = props.value(FrameTemplates::SendValueField).toString();
+        const auto settings = FrameTemplates::sendSettings(frameTemplates(), props);
+        if (field.isEmpty() || !settings || !FrameTemplates::requiredFields(*settings).contains(field))
+            return;
+    }
+    requestSend(encodeWidgetCommand(*this, [this, &value](const QJsonObject &effective) {
+        return CommandEncoder::encode(effective, value, nullptr, frameTemplates());
     }));
 }
 
@@ -659,6 +794,31 @@ void ToggleSwitchWidget::apply()
     m_configuredChecked = configured;
     m_applied = true;
     setChecked(checked);
+    if (context() && !text("parameterName").isEmpty())
+        syncParameter();
+}
+
+void ToggleSwitchWidget::onAttached()
+{
+    syncParameter();
+    live(connect(context()->projectData(), &ProjectData::valuesChanged, this, [this](const Message &changes) {
+        if (changes.contains(text("parameterName")))
+            syncParameter();
+    }));
+}
+
+void ToggleSwitchWidget::syncParameter()
+{
+    const QString parameter = text("parameterName");
+    if (parameter.isEmpty())
+        return;
+    const auto sample = context()->projectData()->parameterSample(parameter);
+    const bool boolean = sample.value.typeId() == QMetaType::Bool;
+    const bool valid = boolean && sample.quality == DataQuality::Current;
+    m_control->setEnabled(boolean);
+    setChecked(valid && sample.value.toBool());
+    setBindingProblem(valid ? QString() : dataQualityText(boolean ? sample.quality : DataQuality::ConfigurationError),
+                      boolean ? sample.detail : tr("请选择布尔工程参数：%1").arg(parameter));
 }
 
 void ToggleSwitchWidget::updateCaption()
@@ -689,6 +849,8 @@ void ToggleSwitchWidget::setChecked(bool checked)
 
 void ToggleSwitchWidget::applyBoundValue(const QVariant &value, const BindingEntry &)
 {
+    if (!text("parameterName").isEmpty())
+        return;
     if (text("onCondition") != QStringLiteral("等于指定值")) { // i18n: value
         if (const auto checked = bindingBoolean(value)) {
             setChecked(*checked);
@@ -718,14 +880,23 @@ void ToggleSwitchWidget::checkedEdited(bool checked)
         setChecked(checked);
         return;
     }
-    const auto command = encodeWidgetCommand(*this, [this, checked](const QJsonObject &props) {
-        return CommandEncoder::switchFromProperties(props, checked, frameTemplates());
-    });
-    const bool sends = command.command || !command.error.isEmpty();
     const auto notify = [this] {
         if (flag("notify"))
             context()->notify(text("notifyTitle"), text("notifyContent"), text("notifyType"), integer("notifyDuration"));
     };
+    const QString parameter = text("parameterName");
+    if (!parameter.isEmpty()) {
+        auto *data = context()->projectData();
+        if (data->parameterSample(parameter).value.typeId() == QMetaType::Bool &&
+            data->setParameter(parameter, checked ? QStringLiteral("true") : QStringLiteral("false")))
+            notify();
+        syncParameter();
+        return;
+    }
+    const auto command = encodeWidgetCommand(*this, [this, checked](const QJsonObject &props) {
+        return CommandEncoder::switchFromProperties(props, checked, frameTemplates());
+    });
+    const bool sends = command.command || !command.error.isEmpty();
     if (sends && confirmsSend()) {
         const bool previous = m_checked;
         setChecked(previous);

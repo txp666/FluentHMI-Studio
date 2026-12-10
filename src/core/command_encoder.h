@@ -73,6 +73,7 @@ struct CommandInputValue
     QString dataType;
     QString value;
     std::optional<int> address;
+    QString convertedValue = {};
 };
 
 // A command ready to send. Modbus requests stay unframed: each link frames them
@@ -238,11 +239,15 @@ CommandResult modbusSwitchFromProperties(const QJsonObject &props, bool checked)
 
 enum class InputListMode { None, Text, Json, Hex, Can, Registers, ModbusValue, S7Value };
 
+inline const QString SendValueExpression = QStringLiteral("sendValueExpression");
+inline const QString ValueExpression = QStringLiteral("valueExpression");
+
 struct CommandInput
 {
     QString inputId;
     QString dataType;
     QString variable;
+    QJsonValue valueExpression = QJsonValue(QJsonValue::Undefined);
 };
 
 InputListMode inputListMode(const QJsonObject &props);
@@ -263,6 +268,7 @@ QString frameFieldConfigurationProblem(const QJsonObject &props, const QJsonObje
 CommandResult frameFromTemplateDefaults(const QJsonObject &settings);
 QString defaultInputVariable(qsizetype row);
 bool validInputVariable(const QString &name);
+QString valueExpressionProblem(const QJsonValue &expression);
 QStringList hexDataTypes();
 
 struct TemplatePart

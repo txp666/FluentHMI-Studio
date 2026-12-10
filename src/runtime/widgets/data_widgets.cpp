@@ -944,7 +944,7 @@ void RealtimeChartWidget::onAttached()
         }
     }));
 
-    // Modbus curves are read by automatic polling (ModbusPoller), at its default period.
+    // Curve bindings participate in the same automatic read plan as the other Modbus consumers.
     QList<ModbusNeed> needs;
     for (const Curve &curve : m_curves) {
         if (curve.binding)

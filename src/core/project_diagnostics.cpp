@@ -93,6 +93,21 @@ class Inspector
         }
     }
 
+    void inspectControlParameter(const QString &slot, const QString &target, const QString &summary, bool period = false)
+    {
+        reference(slot, target, summary);
+        if (points.contains(target))
+            issue("point.controlParameter", slot, target, localControlParameterProblem(points.value(target), target, period));
+    }
+
+    void inspectPollParameters(const QJsonObject &binding, const QString &slot, const QString &summary)
+    {
+        const auto enable = ModbusPoll::EnableParameter;
+        const auto period = ModbusPoll::PeriodParameter;
+        inspectControlParameter(slot + u'.' + enable, binding.value(enable).toString(), summary);
+        inspectControlParameter(slot + u'.' + period, binding.value(period).toString(), summary, true);
+    }
+
     QStringList expression(const QString &slot, const QString &text, const QString &summary)
     {
         bool valid = false, usesValue = false;
@@ -123,8 +138,12 @@ class Inspector
             const auto refs = expression("expression", point.value("expression").toString(), tr("计算点 %1").arg(key));
             if (diagnose)
                 dependencies.insert(key, refs);
-        } else if (diagnose) {
+        } else {
             const auto binding = point.value("binding").toObject();
+            if (binding.value("parseMode").toString() == ParseMode::Modbus)
+                inspectPollParameters(binding, QStringLiteral("binding"), tr("数据点 %1").arg(key));
+            if (!diagnose)
+                return;
             const DataRoute route{binding.value("sourceCardId").toString(), binding.value("sourceEndpoint").toString()};
             DataRoute resolved;
             auto problem = dataPointSourceProblem(binding, project.widgets, parser, ModbusParserChoice::OnConnect, &resolved);
@@ -296,6 +315,8 @@ class Inspector
             reference(slot, target, summary, tr("%1 绑定的数据点不存在：%2").arg(location, target));
             return;
         }
+        if (mode == ParseMode::Modbus)
+            inspectPollParameters(binding, slot, curve < 0 ? key : tr("%1 的曲线 %2").arg(key).arg(curve + 1));
         if (!diagnose || mode == ParseMode::None)
             return;
         if (mode == ParseMode::CanSignal) {
@@ -351,6 +372,10 @@ class Inspector
         key = widget.value("id").toString();
         const auto type = widget.value("type").toString();
         const auto props = widget.value("properties").toObject();
+        if (type == u"ToggleSwitch" && !widgetSendsCommands(type, props)) {
+            inspectControlParameter(QStringLiteral("parameterName"), props.value("parameterName").toString(), key);
+            return;
+        }
         if (!diagnose || !(isTimingChart(type) && TimingSource::usesChannels(props)))
             inspectBinding(widget.value("binding").toObject());
         for (const auto &field : {S7WritePoint, ModbusWritePoint}) {
@@ -458,6 +483,9 @@ QList<ProjectIssue> widgetConfigurationIssues(const QJsonObject &widget, const Q
         QString problem;
         parseColorRanges(props.value("colorRanges"), &problem);
         local("widget.colorRanges", "colorRanges", problem);
+    } else if (type == u"LineEdit") {
+        const LineInputRules rules(props);
+        local("widget.lineInput", rules.problemField(), rules.problem());
     }
     const auto table = props.value("enumTable");
     if (!table.isUndefined() && (!table.isString() || (!table.toString().isEmpty() && !enumTables.contains(table.toString()))))

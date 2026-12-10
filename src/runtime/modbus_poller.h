@@ -6,6 +6,7 @@
 #include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtCore/QSet>
 #include <QtCore/QString>
 
 #include <functional>
@@ -109,6 +110,7 @@ class ModbusPoller : public QObject
 
     QHash<ModbusMaster *, std::shared_ptr<Channel>> m_channels;
     QList<ModbusBlock> m_blocks;
+    QSet<QString> m_pollParameters;
     bool m_polling = false;
 };
 
