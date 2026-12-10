@@ -30,6 +30,8 @@ struct ModbusNeed
     int period = 0;      // ms; 0 uses the poller's default period
     bool visible = true; // on screen now; a chart curve always is
     DataRoute route;
+    QString enableParameter;
+    QString periodParameter;
 };
 
 // What a Modbus binding reads from its register table; nullopt for the other parse modes.
@@ -105,6 +107,7 @@ class ModbusMaster : public QObject
                        const QString &destination = {});
     bool busy() const { return m_onLine.has_value(); }
     int pending() const { return int(m_queue.size()); }
+    bool idle() const { return !m_pumping && !busy() && m_queue.isEmpty(); }
     bool hasUnsentWrite() const;
     // Ends every request, the one on the line included, as timed out: the link went down.
     void cancelAll();

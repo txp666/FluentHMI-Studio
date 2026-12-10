@@ -27,6 +27,7 @@
 #include "core/project_logic.h"
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
+#include "core/widget_rules.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
 #include "runtime/app_dialog.h"
@@ -217,6 +218,25 @@ QHash<QString, QString> pointChoiceLabels(const Project *project)
     return labels;
 }
 
+PointChoiceBox *controlParameterPicker(QWidget *parent, const Project *project, const QString &current,
+                                       QJsonValue::Type type, const QString &emptyLabel)
+{
+    auto *box = new PointChoiceBox(parent);
+    box->addItem(emptyLabel, {}, QString());
+    if (project) {
+        for (const auto &entry : project->logic.value(QStringLiteral("points")).toArray()) {
+            const auto point = entry.toObject();
+            if (point.value(QStringLiteral("initialValue")).type() == type)
+                box->addItem(pointChoiceLabel(point), {}, point.value(QStringLiteral("name")).toString());
+        }
+    }
+    if (!selectValue(box, current)) {
+        box->addItem(current, {}, current);
+        box->setCurrentIndex(box->count() - 1);
+    }
+    return box;
+}
+
 class RecordFieldDelegate : public FluentQt::TableItemDelegate
 {
   public:
@@ -267,7 +287,7 @@ const QHash<QString, QSet<QString>> &modeVisibility()
         {QStringLiteral("HEX"),
          {QStringLiteral("command"), QStringLiteral("onCommand"), QStringLiteral("offCommand"),
           QStringLiteral("commandTemplate"), QStringLiteral("frameHeader"), QStringLiteral("frameTail"),
-          QStringLiteral("dataType"), QStringLiteral("byteOrder")}},
+          QStringLiteral("dataType"), QStringLiteral("byteOrder"), CommandEncoder::SendValueExpression}},
         {QStringLiteral("JSON"),
          {QStringLiteral("command"), QStringLiteral("onCommand"), QStringLiteral("offCommand"),
           QStringLiteral("commandTemplate"), QStringLiteral("commandJsonNewline")}},
@@ -386,9 +406,9 @@ bool usesFreeFrame(QStringView mode)
     return mode == ParseMode::KeyValue || mode == ParseMode::JsonPath || mode == ParseMode::HexBytes;
 }
 
-QMap<QString, CommandEncoder::InputValue> inputDefaults(const QJsonArray &widgets, const Project *project)
+CommandInputSamples inputDefaults(const QJsonArray &widgets, const Project *project)
 {
-    QMap<QString, CommandEncoder::InputValue> inputs;
+    CommandInputSamples inputs;
     visitWidgets(widgets, [&inputs, project](const QJsonObject &widget) {
         const QString id = widget.value(QStringLiteral("id")).toString();
         if (id.isEmpty())
@@ -401,9 +421,13 @@ QMap<QString, CommandEncoder::InputValue> inputDefaults(const QJsonArray &widget
                 ? findDataPoint(project->logic, parameter).value(QStringLiteral("initialValue")) : QJsonValue();
             const QVariant value = initial.isUndefined() || initial.isNull()
                 ? QVariant(props.value(QStringLiteral("text")).toString()) : initial.toVariant();
-            inputs.insert(widgetInputId(id), {value, props.value(QStringLiteral("title")).toString().trimmed()});
+            CommandInputSample sample{{value, props.value(QStringLiteral("title")).toString().trimmed()}};
+            LineInputRules rules(props);
+            if (!rules.isText())
+                sample.rules = std::move(rules);
+            inputs.insert(widgetInputId(id), std::move(sample));
         } else if (type == u"ComboBox") {
-            inputs.insert(widgetInputId(id), {defaultDropdownValue(props, project ? project->enumTables : QJsonObject{}), {}});
+            inputs.insert(widgetInputId(id), {{defaultDropdownValue(props, project ? project->enumTables : QJsonObject{}), {}}});
         }
         return true;
     });
@@ -412,7 +436,7 @@ QMap<QString, CommandEncoder::InputValue> inputDefaults(const QJsonArray &widget
             const auto point = value.toObject();
             const auto name = point.value(QStringLiteral("name")).toString();
             const auto initial = point.value(QStringLiteral("initialValue"));
-            inputs.insert(pointInputId(name), {initial.toVariant(), name});
+            inputs.insert(pointInputId(name), {{initial.toVariant(), name}});
         }
     }
     return inputs;
@@ -584,7 +608,8 @@ const QHash<QString, QSet<QString>> &chartParseVisibility()
         {ParseMode::Modbus,
          {QStringLiteral("curveMbArea"), QStringLiteral("curveRegIndex"), QStringLiteral("curveMbBit"),
           QStringLiteral("curveMbDataType"), QStringLiteral("curveMbRegOrder"), QStringLiteral("curveMbFcFilter"),
-          QStringLiteral("curveMbSlaveFilter"), QStringLiteral("curveMbPeriod")}},
+          QStringLiteral("curveMbSlaveFilter"), QStringLiteral("curveMbPeriod"), QStringLiteral("curveMbPollEnableParameter"),
+          QStringLiteral("curveMbPollPeriodParameter")}},
     };
     return table;
 }
@@ -611,6 +636,8 @@ const QHash<QString, QString> &curveFields()
         {QStringLiteral("curveMbDataType"), QStringLiteral("mbDataType")},
         {QStringLiteral("curveMbRegOrder"), QStringLiteral("mbRegOrder")},
         {QStringLiteral("curveMbPeriod"), QStringLiteral("mbPeriod")},
+        {QStringLiteral("curveMbPollEnableParameter"), ModbusPoll::EnableParameter},
+        {QStringLiteral("curveMbPollPeriodParameter"), ModbusPoll::PeriodParameter},
         {QStringLiteral("curveMbFcFilter"), QStringLiteral("mbFcFilter")},
         {QStringLiteral("curveMbSlaveFilter"), QStringLiteral("mbSlaveFilter")},
         {QStringLiteral("curveMbArea"), QStringLiteral("mbArea")},
@@ -1355,6 +1382,18 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
         connect(box, &FluentQt::ComboBox::currentIndexChanged, this, [box, commit] { commit(selectedValue(box)); });
         return box;
     }
+    const bool localSwitchPicker = def.name == u"parameterName" && m_item && m_item->typeName() == u"ToggleSwitch";
+    const bool curvePeriodPicker = def.name == u"curveMbPollPeriodParameter";
+    if (localSwitchPicker || curvePeriodPicker || def.name == u"curveMbPollEnableParameter") {
+        const auto emptyLabel = localSwitchPicker ? tr("设备反馈与命令")
+                              : curvePeriodPicker ? tr("沿用采集周期") : tr("始终自动读取");
+        auto *box = controlParameterPicker(m_content, m_project, value.toString(),
+                                           curvePeriodPicker ? QJsonValue::Double : QJsonValue::Bool, emptyLabel);
+        if (curvePeriodPicker)
+            fluentToolTip(box, tr("填写 0–60000 毫秒的整数。0 沿用采集周期，无效值会暂停自动读取。"));
+        connect(box, &FluentQt::ComboBox::currentIndexChanged, this, [box, commit] { commit(selectedValue(box)); });
+        return box;
+    }
     if (def.name == QLatin1String("parameterName") || def.name == QLatin1String("recordTriggerPoint")) {
         const bool parameter = def.name == QLatin1String("parameterName");
         auto *box = new PointChoiceBox(m_content);
@@ -1461,7 +1500,14 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
                 if (value.toString() != mode)
                     options.removeAll(mode);
         }
-        if (def.name == QLatin1String("recordSource")) {
+        if (def.name == QLatin1String("inputType")) {
+            combo->addItem(tr("文本"), {}, QStringLiteral("text"));
+            combo->addItem(tr("整数"), {}, QStringLiteral("integer"));
+            combo->addItem(tr("小数"), {}, QStringLiteral("decimal"));
+        } else if (def.name == QLatin1String("outOfRange")) {
+            combo->addItem(tr("拒绝输入"), {}, QStringLiteral("reject"));
+            combo->addItem(tr("调整至边界值"), {}, QStringLiteral("clamp"));
+        } else if (def.name == QLatin1String("recordSource")) {
             combo->addItem(tr("接收报文"), {}, QStringLiteral("messages"));
             combo->addItem(tr("工程数据点"), {}, QStringLiteral("points"));
         } else if (def.name == QLatin1String("curveParseMode")) {
@@ -1535,6 +1581,21 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
     FluentQt::LineEdit *edit = def.name == QLatin1String("defaultPassword") ?
         static_cast<FluentQt::LineEdit *>(new FluentQt::PasswordLineEdit(m_content)) : new FluentQt::LineEdit(m_content);
     edit->setText(value.toVariant().toString());
+    if (def.name == u"inputMin" || def.name == u"inputMax")
+        edit->setPlaceholderText(tr("留空时不限"));
+    if (def.name == u"inputHint")
+        edit->setPlaceholderText(tr("可填写允许范围或输入说明"));
+    if (def.name == CommandEncoder::SendValueExpression) {
+        edit->setObjectName(def.name);
+        edit->setPlaceholderText(tr("如 round(value * 100)"));
+        const auto updateError = [edit](const QString &text) {
+            const auto problem = CommandEncoder::valueExpressionProblem(text);
+            edit->setError(!problem.isEmpty());
+            edit->setToolTip(problem);
+        };
+        updateError(edit->text());
+        connect(edit, &QLineEdit::textChanged, this, updateError);
+    }
     if (m_item && m_item->typeName() == QLatin1String("ToggleSwitch") &&
         (def.name == QLatin1String("onValue") || def.name == QLatin1String("offFeedbackValue"))) {
         edit->setValidator(new QRegularExpressionValidator(numberPattern(), edit));
@@ -2864,6 +2925,8 @@ void PropertyEditor::buildItemProperties()
     if (!general.isEmpty()) {
         auto *form = addSection(tr("常规"));
         addItemProperties(form, general);
+        if (meta.typeName == u"LineEdit")
+            addRow(form, QStringLiteral("lineInputProblem"), {}, new ProblemLabel(m_content));
         if (meta.typeName == QLatin1String("CanConfigCard") && m_project) {
             auto *save = new FluentQt::TransparentPushButton(tr("从 CAN 信号创建数据点…"), m_content);
             addRow(form, {}, {}, save);
@@ -2986,7 +3049,7 @@ void PropertyEditor::buildItemProperties()
             connect(preview, &QPushButton::clicked, this, &PropertyEditor::showSendPreview);
         }
     }
-    const bool binds = !meta.bindProperty().isEmpty();
+    const bool binds = !meta.bindProperty().isEmpty() && widgetReadsStoredBinding(meta, m_item->properties());
     if (binds || !receive.isEmpty()) {
         auto *form = addSection(meta.typeName == QLatin1String("PushButton") ? tr("标题绑定") : tr("接收与绑定"));
         if (binds && !timingChannels)
@@ -3018,7 +3081,7 @@ void PropertyEditor::showSendPreview()
                                                      : QList<CanPreviewSource>{};
     const auto inputs = m_item->typeName() == QLatin1String("PushButton") &&
                         !CommandEncoder::commandInputIds(m_item->properties()).isEmpty()
-        ? inputDefaults(widgets, m_project) : QMap<QString, CommandEncoder::InputValue>{};
+        ? inputDefaults(widgets, m_project) : CommandInputSamples{};
     openCommandPreview(*m_item, sources, destination, inputs, window(), effective.value_or(props), project.frameTemplates,
                        project.enumTables);
 }
@@ -3056,7 +3119,7 @@ void PropertyEditor::updateDefaultFrameTemplate(const QJsonObject &previous)
 
     const bool usesCan = mode == InputListMode::Can || CommandEncoder::inputListMode(previous) == InputListMode::Can;
     const auto widgets = usesCan ? currentWidgets(m_project, m_scene) : QJsonArray{};
-    const auto inputs = usesCan ? inputDefaults(widgets, m_project) : QMap<QString, CommandEncoder::InputValue>{};
+    const auto inputs = usesCan ? inputDefaults(widgets, m_project) : CommandInputSamples{};
     const QString key = QStringLiteral("commandTemplate");
     const QString current = m_item->propertyValue(key).toString();
     const QString generatedBefore = defaultFrameTemplate(previous, commandCanSources(m_project, widgets, previous), inputs);
@@ -4300,6 +4363,15 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     auto *period = spin(0, binding.contains("mbMapKey") ? std::numeric_limits<int>::max() : 60000, value("mbPeriod", 0).toInt());
     period->setSpecialValueText(tr("默认周期"));
     add("mbPeriod", tr("采集周期(ms)"), period);
+    auto *enable = controlParameterPicker(m_content, m_project, binding.value(ModbusPoll::EnableParameter).toString(),
+                                          QJsonValue::Bool, tr("始终自动读取"));
+    enable->setObjectName(QStringLiteral("binding.") + ModbusPoll::EnableParameter);
+    add("mbPollEnableParameter", tr("自动读取开关参数"), enable, QStringLiteral("modbus.poll-parameters"));
+    auto *periodParameter = controlParameterPicker(m_content, m_project, binding.value(ModbusPoll::PeriodParameter).toString(),
+                                                   QJsonValue::Double, tr("沿用采集周期"));
+    periodParameter->setObjectName(QStringLiteral("binding.") + ModbusPoll::PeriodParameter);
+    fluentToolTip(periodParameter, tr("填写 0–60000 毫秒的整数。0 沿用采集周期，无效值会暂停自动读取。"));
+    add("mbPollPeriodParameter", tr("采集周期参数"), periodParameter, QStringLiteral("modbus.poll-parameters"));
     add("problem", QString(), newProblemLabel(m_content));
     add("expression", tr("转换表达式"), line(value("expression", QString()).toString(), tr("如 value * 0.1")),
          QStringLiteral("data.expression"));
@@ -4427,6 +4499,10 @@ void PropertyEditor::commitBinding(const QString &field)
         binding.insert(QLatin1String(key), textOf(key));
     for (const char *key : {"byteOffset", "mbRegIndex", "mbBit", "mbFcFilter", "mbSlaveFilter", "mbPeriod"})
         binding.insert(QLatin1String(key), intOf(key));
+    for (const char *key : {"mbPollEnableParameter", "mbPollPeriodParameter"}) {
+        const auto parameter = textOf(key);
+        binding.insert(QLatin1String(key), parameter.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(parameter));
+    }
     const QString endpoint = textOf("sourceEndpoint");
     binding.insert(QStringLiteral("sourceEndpoint"), endpoint.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(endpoint));
     binding.insert(QStringLiteral("s7"), QJsonObject{{QStringLiteral("address"), textOf("s7Address")},
@@ -4464,6 +4540,11 @@ void PropertyEditor::updateVisibility()
         const bool local = m_item->propertyValue(QStringLiteral("parameterName")).toString().isEmpty();
         setRowVisible(QStringLiteral("text"), local);
         setRowVisible(QStringLiteral("inputOnly"), local);
+        const LineInputRules rules(m_item->properties());
+        if (auto *problem = static_cast<ProblemLabel *>(m_rows.value(QStringLiteral("lineInputProblem")).second)) {
+            problem->setProblem(rules.problem());
+            setRowVisible(QStringLiteral("lineInputProblem"), !rules.problem().isEmpty());
+        }
     }
     if (meta.typeName == QLatin1String("DataTable")) {
         const bool recording = m_item->propertyValue(QStringLiteral("recordMode")).toString() ==
@@ -4552,10 +4633,13 @@ void PropertyEditor::updateVisibility()
         help->setVisible(m_item->propertyValue(QStringLiteral("commandMode")).toString() == QLatin1String("CAN"));
     }
     if (meta.typeName == QLatin1String("ToggleSwitch")) {
+        const bool device = widgetSendsCommands(meta.typeName, m_item->properties());
         const bool exact = m_item->propertyValue(QStringLiteral("onCondition")).toString() ==
                            QStringLiteral("等于指定值"); // i18n: value
-        setRowVisible(QStringLiteral("onValue"), exact);
-        setRowVisible(QStringLiteral("offFeedbackValue"), exact);
+        setRowVisible(QStringLiteral("checked"), device);
+        setRowVisible(QStringLiteral("onCondition"), device);
+        setRowVisible(QStringLiteral("onValue"), device && exact);
+        setRowVisible(QStringLiteral("offFeedbackValue"), device && exact);
     }
     if (meta.prop(QStringLiteral("parserConfig"))) {
         const QString parser = m_item->propertyValue(QStringLiteral("defaultParser")).toString();
@@ -4749,6 +4833,8 @@ void PropertyEditor::updateVisibility()
         setRowVisible(QStringLiteral("sendTemplate"), offersSendTemplate);
         const bool sharedTemplate = offersSendTemplate && m_project &&
                                     FrameTemplates::sendSettings(m_project->frameTemplates, props).has_value();
+        bool convertsInput = HexOptions::fieldSize(m_item->propertyValue(QStringLiteral("dataType")).toString()) > 0 &&
+            m_item->propertyValue(QStringLiteral("commandTemplate")).toString().contains(QStringLiteral("{value}"));
         if (auto *field = qobject_cast<FluentQt::ComboBox *>(m_rows.value(FrameTemplates::SendValueField).second)) {
             const auto name = props.value(FrameTemplates::SendValueField).toString();
             const bool supportsMapping = offersSendTemplate && FrameTemplates::isBinarySend(mode);
@@ -4770,11 +4856,16 @@ void PropertyEditor::updateVisibility()
                     field->setItemEnabled(field->count() - 1, false);
                 }
                 selectValue(field, name);
-                if (!name.isEmpty())
+                if (!name.isEmpty()) {
+                    convertsInput = std::any_of(fields.cbegin(), fields.cend(), [&name](const HexField &entry) {
+                        return entry.name == name && HexOptions::fieldSize(entry.type) > 0;
+                    });
                     for (const char *key : {"commandTemplate", "dataType", "byteOrder"})
                         setRowVisible(QLatin1String(key), false);
+                }
             }
         }
+        setRowVisible(CommandEncoder::SendValueExpression, sends && mode == u"HEX" && convertsInput);
         if (sharedTemplate) {
             for (const char *key : {"frameHeader", "frameTail", "commandNewline", "commandJsonNewline"})
                 setRowVisible(QLatin1String(key), false);
@@ -4790,7 +4881,7 @@ void PropertyEditor::updateVisibility()
         setRowVisible(QStringLiteral("sendPreview"), sends);
         setRowVisible(QStringLiteral("transmitFormat"), editsTransmitFrame && !sharedTemplate);
         if (auto *write = qobject_cast<QLabel *>(m_rows.value(QStringLiteral("modbusSwitchWrite")).second)) {
-            const bool modbus = mode == QLatin1String("Modbus");
+            const bool modbus = sends && mode == QLatin1String("Modbus");
             if (modbus)
                 write->setText(modbusSwitchWriteSummary(effective));
             setRowVisible(QStringLiteral("modbusSwitchWrite"), modbus);
@@ -5013,7 +5104,8 @@ void PropertyEditor::updateVisibility()
             setRowVisible(QStringLiteral("binding.byteOrder"), usesByteOrder(selectedValue(type)));
         }
         for (const char *field :
-             {"mbArea", "mbRegIndex", "mbBit", "mbDataType", "mbRegOrder", "mbFcFilter", "mbSlaveFilter", "mbPeriod"}) {
+             {"mbArea", "mbRegIndex", "mbBit", "mbDataType", "mbRegOrder", "mbFcFilter", "mbSlaveFilter", "mbPeriod",
+              "mbPollEnableParameter", "mbPollPeriodParameter"}) {
             setRowVisible(QStringLiteral("binding.") + QLatin1String(field), mode == ParseMode::Modbus);
         }
         bool showMbSpan = false;
@@ -5063,6 +5155,15 @@ void PropertyEditor::updateVisibility()
             problem = tr("请填写 JSON 路径");
         else if (m_bindingOnly && usesSource && m_project)
             problem = dataPointSourceProblem(binding, m_project->widgets, m_project->parserType());
+        if (mode == ParseMode::Modbus && problem.isEmpty() && m_project) {
+            for (const auto &field : {ModbusPoll::EnableParameter, ModbusPoll::PeriodParameter}) {
+                const auto name = binding.value(field).toString();
+                problem = localControlParameterProblem(findDataPoint(m_project->logic, name), name,
+                                                       field == ModbusPoll::PeriodParameter);
+                if (!problem.isEmpty())
+                    break;
+            }
+        }
         setRowVisible(QStringLiteral("binding.expression"), mode != ParseMode::None && !visualValues &&
                       !industrialCapabilities(meta.typeName).structuredInput);
         if (auto *label = static_cast<ProblemLabel *>(m_bindingEditors.value(QStringLiteral("problem")))) {

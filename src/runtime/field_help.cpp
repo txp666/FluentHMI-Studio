@@ -135,6 +135,14 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("提交输入"), QT_TR_NOOP("键入后按回车或离开输入框。步进按钮每步提交；启用变化下发后，提交会发送。")},
         },
         "uidp/commands.md", "guide.en.md#commands-confirmation-and-periodic-tasks"},
+    {FieldHelpTopic::LineInputLimits, "input.limits", QT_TR_NOOP("数值输入与范围"),
+        QT_TR_NOOP("在输入框的「输入类型」中选择整数或小数。要输入 12.3，选小数。文本类型允许自由输入。输入下限和上限各自可以留空，填写的边界值也允许输入。"),
+        {{QT_TR_NOOP("输入上限示例"), "255"}},
+        {
+            {QT_TR_NOOP("限制卡号范围"), QT_TR_NOOP("将下限设为 1、上限设为 255。默认「拒绝输入」，填 300 时提示并阻止发送。选择「调整至边界值」时，提交 300 会显示并使用 255。可在「输入提示」填写允许范围。")},
+            {QT_TR_NOOP("何时使用数值"), QT_TR_NOOP("开启「仅输入」后，由引用该输入框的按钮或周期任务取值。允许输入框直接发送时，用回车下发。离开输入框会校验并应用已设置的边界修正。绑定工程参数时，回车或离开输入框会提交参数。")},
+        },
+        "guide.zh.md#数值输入与范围", "guide.en.md#numeric-input-and-limits"}, // i18n: ignore
     {FieldHelpTopic::AlarmFilters, "alarm.filters", QT_TR_NOOP("报警筛选"),
         QT_TR_NOOP("用关键词、级别、状态和时间缩小列表范围。清除筛选可重新查看全部。"),
         {},
@@ -243,6 +251,15 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("只让按钮发送"), QT_TR_NOOP("输入框开启「仅输入」，使用来源的下拉框关闭选中下发。用发送预览核对输入顺序和内容。")},
         },
         "uidp/commands.md#一个按钮合并多个输入", "guide.en.md#commands-confirmation-and-periodic-tasks"}, // i18n: ignore
+    {FieldHelpTopic::HexSendConversion, "command.hex-conversion", QT_TR_NOOP("HEX 发送换算"),
+        QT_TR_NOOP("「发送数值换算」先计算 value，再按所选数据类型和字节序编码。下面的表达式把 12.3 换算成 123。"),
+        {{QT_TR_NOOP("发送数值换算示例"), "round(value * 10)"}},
+        {
+            {QT_TR_NOOP("输入框回车下发"), QT_TR_NOOP("将输入类型设为小数，关闭「仅输入」，将发送模式设为 HEX，数据类型选 uint16，发送模板填 {value}，再粘贴换算式。输入 12.3 后按回车，大端发送 00 7B，小端发送 7B 00。")},
+            {QT_TR_NOOP("按钮读取输入框"), QT_TR_NOOP("按钮选择 HEX，打开「编辑发送配置」。在输入列表选取该输入框，数据类型选 uint16，在该行填写换算式，模板使用对应变量，例如 {p1}。也可给帧模板的数值字段设置换算。")},
+            {QT_TR_NOOP("检查发送结果"), QT_TR_NOOP("发送预览可核对换算值与实际字节。若用 uint8 发送 25.6，结果 256 超出范围，整次发送会被拒绝。")},
+        },
+        "guide.zh.md#hex-发送换算", "guide.en.md#hex-send-conversions"}, // i18n: ignore
     {FieldHelpTopic::ModbusAddressing, "modbus.addressing", QT_TR_NOOP("Modbus 地址与采集"),
         QT_TR_NOOP("先选寄存器区，再填从 0 开始的协议地址。手册用 40001 表示第一个保持寄存器时，地址应填 0。"),
         {
@@ -253,6 +270,15 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("写入宽度"), QT_TR_NOOP("16、32 和 64 位值分别占 1、2 和 4 个寄存器。写入 32 位或 64 位值时使用 FC16，并核对寄存器序。")},
         },
         "uidp/connections.md#modbus-主站与从站", "tutorials/17-frame-io.en.md#176-mixed-modbus-registers"}, // i18n: ignore
+    {FieldHelpTopic::ModbusPollingParameters, "modbus.poll-parameters", QT_TR_NOOP("按参数控制 Modbus 轮询"),
+        QT_TR_NOOP("在工程数据中新增布尔参数 ReadEnabled，初值为 false，再新增数值参数 PollInterval，初值为 100。"),
+        {},
+        {
+            {QT_TR_NOOP("选择轮询参数"), QT_TR_NOOP("在 Modbus 绑定中，把「自动读取开关参数」设为 ReadEnabled，把「采集周期参数」设为 PollInterval。让开关绑定 ReadEnabled，让整数输入框绑定 PollInterval。")},
+            {QT_TR_NOOP("在运行时调节"), QT_TR_NOOP("连接设备后，开启开关开始按 100 ms 轮询。输入 500 并按回车，周期改为 500 ms。关闭开关会暂停自动读取，手动 FC03 读取按钮仍可用。")},
+            {QT_TR_NOOP("周期设为 0 或无效"), QT_TR_NOOP("周期参数接受 0–60000 ms 的整数。填 0 沿用绑定的采集周期，绑定周期也为 0 时使用连接卡默认周期。参数无效时对应绑定暂停自动读取。")},
+        },
+        "guide.zh.md#按参数控制-modbus-轮询", "guide.en.md#control-modbus-polling-with-parameters"}, // i18n: ignore
     {FieldHelpTopic::S7Addressing, "s7.addressing", QT_TR_NOOP("S7 地址与连接"),
         QT_TR_NOOP("绑定或发送时先选 S7 卡，再填写绝对地址和与地址宽度相符的数据类型。"),
         {
@@ -381,10 +407,11 @@ const HelpContent topics[] = {
         QT_TR_NOOP("要看发生顺序，选「滚动日志」。要看每个 ID 最新的内容和周期，选「按 ID 汇总」。"),
         {},
         {
-            {QT_TR_NOOP("筛选与导出"), QT_TR_NOOP("手动导出 CSV 使用当前筛选后的保留记录。仅改变显示筛选时，自动保存继续记录所选连接。")},
+            {QT_TR_NOOP("关闭跟随查看旧报文"), QT_TR_NOOP("选「滚动日志」，取消勾选「自动滚动」，再向上翻阅。即使收到新帧并超过显示行数，当前阅读位置仍会保留，后台继续接收。重新勾选「自动滚动」即可跳回最新报文。")},
+            {QT_TR_NOOP("筛选与导出"), QT_TR_NOOP("即使正在回看旧报文，手动导出 CSV 也会按当前筛选条件导出最新保留的记录。仅改变显示筛选时，自动保存继续记录所选连接。")},
             {QT_TR_NOOP("自动保存"), QT_TR_NOOP("先选保存目录，再按「每文件行数」分段保存。断开或停止时会保存剩下的报文。")},
         },
-        "uidp/can.md#多通道与自动保存"}, // i18n: ignore
+        "guide.zh.md#can-监控与自动滚动", "guide.en.md#can-monitor-and-auto-scroll"}, // i18n: ignore
     {FieldHelpTopic::TcpTargets, "tcp.targets", QT_TR_NOOP("一张 TCP 卡连接多台设备"),
         QT_TR_NOOP("默认模式选「客户端」，打开「目标设备」填地址和端口。同端口的多台设备可用「批量填地址」。"),
         {},

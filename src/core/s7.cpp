@@ -26,6 +26,7 @@ bool fail(QString *error, const QString &message) { if (error) *error = message;
 bool bindsS7(const QJsonObject &widget, const WidgetMeta *meta)
 {
     return meta && !meta->bindProperty().isEmpty() &&
+           widgetReadsStoredBinding(*meta, widget.value(QStringLiteral("properties")).toObject()) &&
            widget.value(QStringLiteral("binding")).toObject().value(QStringLiteral("parseMode")).toString() ==
                QLatin1String("S7");
 }

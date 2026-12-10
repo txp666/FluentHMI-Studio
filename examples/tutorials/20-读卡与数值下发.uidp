@@ -1,0 +1,449 @@
+{
+  "version": "1.5",
+  "appName": "20 读卡与数值下发",
+  "canvas": {
+    "width": 900,
+    "height": 638,
+    "gridSize": 8
+  },
+  "serial": {
+    "parser": "line"
+  },
+  "logic": {
+    "points": [
+      {
+        "name": "自动读卡",
+        "initialValue": false
+      },
+      {
+        "name": "读卡周期",
+        "initialValue": 100
+      },
+      {
+        "name": "卡号",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "reader",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 16,
+          "mbDataType": "uint32",
+          "mbRegOrder": "大端(AB CD)",
+          "mbSlaveFilter": 1,
+          "mbPeriod": 100,
+          "mbPollEnableParameter": "自动读卡",
+          "mbPollPeriodParameter": "读卡周期"
+        }
+      }
+    ]
+  },
+  "widgets": [
+    {
+      "id": "heading",
+      "type": "Label",
+      "geometry": {
+        "x": 16,
+        "y": 6,
+        "w": 800,
+        "h": 32
+      },
+      "properties": {
+        "text": "20 读卡与数值下发",
+        "bold": true,
+        "fontSize": 22
+      }
+    },
+    {
+      "id": "reader",
+      "type": "TcpConfigCard",
+      "geometry": {
+        "x": 16,
+        "y": 49,
+        "w": 426,
+        "h": 161
+      },
+      "properties": {
+        "title": "读卡设备 · Modbus TCP",
+        "defaultHost": "127.0.0.1",
+        "defaultMode": "客户端",
+        "defaultPort": 46168,
+        "defaultParser": "modbus_tcp",
+        "displayMode": "简洁",
+        "modbusRole": "主站",
+        "modbusSlave": 1,
+        "modbusPeriod": 100
+      }
+    },
+    {
+      "id": "raw",
+      "type": "TcpConfigCard",
+      "geometry": {
+        "x": 458,
+        "y": 49,
+        "w": 426,
+        "h": 161
+      },
+      "properties": {
+        "title": "数值下发 · TCP",
+        "defaultHost": "127.0.0.1",
+        "defaultMode": "客户端",
+        "defaultPort": 46170,
+        "defaultParser": "line",
+        "displayMode": "简洁"
+      }
+    },
+    {
+      "id": "readHead",
+      "type": "Label",
+      "geometry": {
+        "x": 16,
+        "y": 223,
+        "w": 425,
+        "h": 32
+      },
+      "properties": {
+        "text": "自动读卡",
+        "bold": true,
+        "fontSize": 16
+      }
+    },
+    {
+      "id": "gate",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 16,
+        "y": 263,
+        "w": 158,
+        "h": 35
+      },
+      "properties": {
+        "label": "启用采集",
+        "checked": false,
+        "parameterName": "自动读卡"
+      }
+    },
+    {
+      "id": "interval",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 176,
+        "y": 263,
+        "w": 266,
+        "h": 35
+      },
+      "properties": {
+        "title": "周期（ms）",
+        "parameterName": "读卡周期",
+        "inputType": "integer",
+        "inputMin": "0",
+        "inputMax": "60000",
+        "outOfRange": "reject"
+      }
+    },
+    {
+      "id": "read",
+      "type": "PushButton",
+      "geometry": {
+        "x": 16,
+        "y": 310,
+        "w": 116,
+        "h": 36
+      },
+      "properties": {
+        "text": "读一次",
+        "commandMode": "Modbus",
+        "commandTargetId": "reader",
+        "mbSlave": 1,
+        "mbFunc": "03 读保持寄存器",
+        "mbAddress": 16,
+        "mbValue": "2"
+      }
+    },
+    {
+      "id": "decimal",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 143,
+        "y": 303,
+        "w": 147,
+        "h": 68
+      },
+      "properties": {
+        "title": "十进制卡号",
+        "decimals": "0",
+        "fontSize": 22,
+        "unit": ""
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "卡号"
+      }
+    },
+    {
+      "id": "hexCard",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 298,
+        "y": 303,
+        "w": 144,
+        "h": 68
+      },
+      "properties": {
+        "title": "十六进制卡号",
+        "displayFormat": "十六进制(HEX)",
+        "decimals": "0",
+        "fontSize": 22,
+        "unit": ""
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "卡号"
+      }
+    },
+    {
+      "id": "writeHead",
+      "type": "Label",
+      "geometry": {
+        "x": 16,
+        "y": 382,
+        "w": 425,
+        "h": 32
+      },
+      "properties": {
+        "text": "写入卡号 · UINT32",
+        "bold": true,
+        "fontSize": 16
+      }
+    },
+    {
+      "id": "reject",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 16,
+        "y": 431,
+        "w": 282,
+        "h": 38
+      },
+      "properties": {
+        "title": "越界拒绝",
+        "text": "2",
+        "inputOnly": true,
+        "inputType": "integer",
+        "inputMin": "1",
+        "inputMax": "255",
+        "inputHint": "请输入 1 到 255 的卡号",
+        "outOfRange": "reject"
+      }
+    },
+    {
+      "id": "writeReject",
+      "type": "PushButton",
+      "geometry": {
+        "x": 310,
+        "y": 431,
+        "w": 132,
+        "h": 38
+      },
+      "properties": {
+        "text": "写入（拒绝）",
+        "commandMode": "Modbus",
+        "commandTargetId": "reader",
+        "mbFunc": "16 写多个寄存器",
+        "mbAddress": 16,
+        "mbSlave": 1,
+        "mbRegOrder": "大端(AB CD)",
+        "commandInputs": [
+          {
+            "inputId": "reject",
+            "dataType": "uint32"
+          }
+        ]
+      }
+    },
+    {
+      "id": "clamp",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 16,
+        "y": 487,
+        "w": 282,
+        "h": 38
+      },
+      "properties": {
+        "title": "边界修正",
+        "text": "2",
+        "inputOnly": true,
+        "inputType": "integer",
+        "inputMin": "1",
+        "inputMax": "255",
+        "inputHint": "请输入 1 到 255 的卡号",
+        "outOfRange": "clamp"
+      }
+    },
+    {
+      "id": "writeClamp",
+      "type": "PushButton",
+      "geometry": {
+        "x": 310,
+        "y": 487,
+        "w": 132,
+        "h": 38
+      },
+      "properties": {
+        "text": "写入（修正）",
+        "commandMode": "Modbus",
+        "commandTargetId": "reader",
+        "mbFunc": "16 写多个寄存器",
+        "mbAddress": 16,
+        "mbSlave": 1,
+        "mbRegOrder": "大端(AB CD)",
+        "commandInputs": [
+          {
+            "inputId": "clamp",
+            "dataType": "uint32"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rawHead",
+      "type": "Label",
+      "geometry": {
+        "x": 458,
+        "y": 223,
+        "w": 426,
+        "h": 32
+      },
+      "properties": {
+        "text": "HEX 数值下发",
+        "bold": true,
+        "fontSize": 16
+      }
+    },
+    {
+      "id": "engineering",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 458,
+        "y": 263,
+        "w": 426,
+        "h": 38
+      },
+      "properties": {
+        "title": "工程量",
+        "text": "12.3",
+        "inputOnly": false,
+        "commandMode": "HEX",
+        "commandTargetId": "raw",
+        "dataType": "uint16",
+        "byteOrder": "大端(BE)",
+        "inputType": "decimal",
+        "sendValueExpression": "round(value * 10)",
+        "commandTemplate": "{value}"
+      }
+    },
+    {
+      "id": "big",
+      "type": "PushButton",
+      "geometry": {
+        "x": 458,
+        "y": 321,
+        "w": 130,
+        "h": 36
+      },
+      "properties": {
+        "text": "大端 UINT16",
+        "commandMode": "HEX",
+        "commandTargetId": "raw",
+        "byteOrder": "大端(BE)",
+        "commandInputs": [
+          {
+            "inputId": "engineering",
+            "variable": "p1",
+            "dataType": "uint16",
+            "valueExpression": "round(value * 10)"
+          }
+        ],
+        "commandTemplate": "{p1}"
+      }
+    },
+    {
+      "id": "little",
+      "type": "PushButton",
+      "geometry": {
+        "x": 600,
+        "y": 321,
+        "w": 130,
+        "h": 36
+      },
+      "properties": {
+        "text": "小端 UINT16",
+        "commandMode": "HEX",
+        "commandTargetId": "raw",
+        "byteOrder": "小端(LE)",
+        "commandInputs": [
+          {
+            "inputId": "engineering",
+            "variable": "p1",
+            "dataType": "uint16",
+            "valueExpression": "round(value * 10)"
+          }
+        ],
+        "commandTemplate": "{p1}"
+      }
+    },
+    {
+      "id": "uint8",
+      "type": "PushButton",
+      "geometry": {
+        "x": 742,
+        "y": 321,
+        "w": 142,
+        "h": 36
+      },
+      "properties": {
+        "text": "UINT8",
+        "commandMode": "HEX",
+        "commandTargetId": "raw",
+        "byteOrder": "大端(BE)",
+        "commandInputs": [
+          {
+            "inputId": "engineering",
+            "variable": "p1",
+            "dataType": "uint8",
+            "valueExpression": "round(value * 10)"
+          }
+        ],
+        "commandTemplate": "{p1}"
+      }
+    },
+    {
+      "id": "log",
+      "type": "DataRecvCard",
+      "geometry": {
+        "x": 458,
+        "y": 377,
+        "w": 426,
+        "h": 218
+      },
+      "properties": {
+        "title": "设备回送",
+        "sourceCardId": "raw",
+        "maxLines": 100
+      }
+    },
+    {
+      "id": "setupHint",
+      "type": "Label",
+      "geometry": {
+        "x": 16,
+        "y": 603,
+        "w": 868,
+        "h": 25
+      },
+      "properties": {
+        "text": "先在本目录运行 python3 20-card-reader-loopback.py，再连接上方两张卡。",
+        "fontSize": 13
+      }
+    }
+  ]
+}

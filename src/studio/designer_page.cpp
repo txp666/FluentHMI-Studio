@@ -746,7 +746,7 @@ void DesignerPage::applyProjectEdit(const ProjectEdits::Mutation &mutation, cons
     if (enumsChanged || before.serial != draft.serial || before.parserType() != draft.parserType())
         applyProjectSettings();
     if (enumsChanged || before.widgets != draft.widgets || before.frameTemplates != draft.frameTemplates ||
-        dataPointNames(before.logic) != dataPointNames(draft.logic))
+        before.logic.value(QStringLiteral("points")) != draft.logic.value(QStringLiteral("points")))
         m_properties->refreshForm();
     recordChange(mergeKey);
 }

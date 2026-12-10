@@ -101,6 +101,11 @@ bool validateChoice(const QJsonObject &fields, const QString &key, const QString
 
 bool validModbusMapBinding(const QJsonObject &binding, const QString &owner, QString *error)
 {
+    for (const auto &key : {ModbusPoll::EnableParameter, ModbusPoll::PeriodParameter}) {
+        const auto parameter = binding.value(key);
+        if (!parameter.isUndefined() && !parameter.isString())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(owner, key));
+    }
     const auto scale = binding.value("mbScale"), offset = binding.value("mbOffset");
     if (!scale.isUndefined() && (!scale.isDouble() || !std::isfinite(scale.toDouble()) || scale.toDouble() == 0))
         return fail(error, owner + QStringLiteral(" · ") + QCoreApplication::translate("fhmi", "缩放系数必须为有限非零数值"));
@@ -344,14 +349,14 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
     if (!bindingFieldTypes(item.value(QStringLiteral("binding")).toObject(), id, error) ||
         !fieldsHaveType(props, QJsonValue::String, {"commandTargetId", "commandEndpoint", "sourceCardId", "sourceEndpoint",
             "mbWritePoint", "s7WritePoint", "s7InputId", "mbInputId", "parameterName", "recordTriggerPoint",
-            "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId"}, id, error) ||
+            "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId", "sendValueExpression"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("s7Command")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
         !fieldsHaveType(props, QJsonValue::Object, {"sendConfiguration"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("sendConfiguration")).toObject(), QJsonValue::String,
                        {"commandMode", "commandTargetId", "commandEndpoint", "onCommand", "offCommand"}, id, error))
         return false;
     for (const auto &key : {QStringLiteral("commandInputs"), QStringLiteral("mbWriteInputs"), FrameTemplates::SendBindings})
-        if (!objectRows(props, key, {"inputId", "dataType", "variable"}, id, error))
+        if (!objectRows(props, key, {"inputId", "dataType", "variable", "valueExpression"}, id, error))
             return false;
     if (!objectRows(props, QStringLiteral("recordColumns"), {"field", "label"}, id, error) ||
         !objectRows(props, QStringLiteral("tcpTargets"), {"name", "host", "modbusMapFile"}, id, error) ||
@@ -376,7 +381,7 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
         channelIds.insert(name);
     }
     for (const auto &frame : props.value(FrameTemplates::SendSequence).toArray())
-        if (!objectRows(frame.toObject(), FrameTemplates::SendBindings, {"inputId"}, id, error))
+        if (!objectRows(frame.toObject(), FrameTemplates::SendBindings, {"inputId", "valueExpression"}, id, error))
             return false;
     if (meta.typeName == u"RealtimeChart" || isTimingChart(meta.typeName)) {
         const int limit = isTimingChart(meta.typeName) ? MaxTimingChannels : MaxRealtimeCurves;
@@ -491,6 +496,71 @@ bool usesV14ModbusBinding(const QJsonObject &binding)
         if (binding.contains(QLatin1String(key)))
             return true;
     return binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Modbus && usesV14ModbusFields(binding);
+}
+
+bool usesPollParameters(const QJsonObject &binding)
+{
+    return !binding.value(ModbusPoll::EnableParameter).toString().isEmpty() ||
+           !binding.value(ModbusPoll::PeriodParameter).toString().isEmpty();
+}
+
+template <typename Visitor>
+bool visitSendExpressions(const QJsonObject &props, Visitor visit)
+{
+    const auto direct = props.value(CommandEncoder::SendValueExpression);
+    if (!direct.isUndefined() && !visit(CommandEncoder::SendValueExpression, direct))
+        return false;
+    const auto rows = [&](const QJsonObject &object, const QString &key, const QString &prefix = {}) {
+        const auto entries = object.value(key).toArray();
+        for (qsizetype i = 0; i < entries.size(); ++i) {
+            const auto expression = entries.at(i).toObject().value(CommandEncoder::ValueExpression);
+            if (!expression.isUndefined() &&
+                !visit(prefix + key + QStringLiteral("[%1].").arg(i) + CommandEncoder::ValueExpression, expression))
+                return false;
+        }
+        return true;
+    };
+    if (!rows(props, QStringLiteral("commandInputs")) || !rows(props, FrameTemplates::SendBindings))
+        return false;
+    const auto frames = props.value(FrameTemplates::SendSequence).toArray();
+    for (qsizetype i = 0; i < frames.size(); ++i) {
+        const auto prefix = FrameTemplates::SendSequence + QStringLiteral("[%1].").arg(i);
+        if (!rows(frames.at(i).toObject(), FrameTemplates::SendBindings, prefix))
+            return false;
+    }
+    return true;
+}
+
+// Earlier readers accept unfamiliar widget properties, so new input and wire semantics
+// must explicitly select a format that those readers will reject.
+bool usesV15Features(const QJsonArray &widgets, const QJsonObject &logic)
+{
+    for (const auto &point : logic.value(QStringLiteral("points")).toArray()) {
+        if (usesPollParameters(point.toObject().value(QStringLiteral("binding")).toObject()))
+            return true;
+    }
+    return !visitWidgets(widgets, [](const QJsonObject &widget) {
+        const auto props = widget.value(QStringLiteral("properties")).toObject();
+        const auto type = widget.value(QStringLiteral("type")).toString();
+        if (type == u"LineEdit") {
+            const auto inputType = props.value(QStringLiteral("inputType")).toString();
+            if (inputType == u"integer" || inputType == u"decimal" ||
+                !props.value(QStringLiteral("inputHint")).toString().isEmpty())
+                return false;
+        }
+        if ((type == u"ToggleSwitch" && !props.value(QStringLiteral("parameterName")).toString().isEmpty()) ||
+            usesPollParameters(widget.value(QStringLiteral("binding")).toObject()) ||
+            !visitSendExpressions(props, [](const QString &, const QJsonValue &expression) {
+                return expression.toString().trimmed().isEmpty();
+            }))
+            return false;
+        const int curves = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
+        for (int i = 0; i < curves; ++i) {
+            if (usesPollParameters(chartCurveBinding(props, i)))
+                return false;
+        }
+        return true;
+    });
 }
 
 bool usesV14Features(const QJsonArray &widgets, const QJsonObject &logic)
@@ -797,7 +867,17 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
         return (!canCard && !automaticCan) ||
                resolveProjectRoute(widgets, projectParser, transport, {id, endpoint}, purpose, error).has_value();
     };
-    const auto checkBinding = [&](const QJsonObject &object, QStringView mode) {
+    const auto checkParameter = [&](const QString &owner, const QString &name, bool period = false) {
+        if (allowExternal || !checkSendTargets || name.isEmpty())
+            return true;
+        const auto problem = localControlParameterProblem(findDataPoint(logic, name), name, period);
+        return problem.isEmpty() || fail(error, owner + QStringLiteral(" · ") + problem);
+    };
+    const auto checkBinding = [&](const QJsonObject &object, QStringView mode, const QString &owner) {
+        if (mode == ParseMode::Modbus &&
+            (!checkParameter(owner, object.value(ModbusPoll::EnableParameter).toString()) ||
+             !checkParameter(owner, object.value(ModbusPoll::PeriodParameter).toString(), true)))
+            return false;
         const auto transport = bindingRouteTransport(mode);
         const auto id = object.value(QStringLiteral("sourceCardId")).toString();
         const auto endpoint = object.value(QStringLiteral("sourceEndpoint")).toString();
@@ -812,10 +892,13 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
         const auto binding = widget.value(QStringLiteral("binding")).toObject();
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const QString type = widget.value(QStringLiteral("type")).toString();
+        const auto owner = widget.value(QStringLiteral("id")).toString();
+        if (type == u"ToggleSwitch" && !widgetSendsCommands(type, props))
+            return checkParameter(owner, props.value(QStringLiteral("parameterName")).toString());
         const QString receiveMode = binding.value(QStringLiteral("parseMode")).toString();
         if (!(isTimingChart(type) && TimingSource::usesChannels(props)) &&
             receiveMode != ParseMode::DataPoint && BindingEntry::fromWidget(widget) &&
-            !checkBinding(binding, receiveMode))
+            !checkBinding(binding, receiveMode, owner))
             return false;
         const auto observeTransport = widgetReceiveTransport(type);
         if (!check(props, QStringLiteral("sourceCardId"), QStringLiteral("sourceEndpoint"), observeTransport) ||
@@ -907,7 +990,7 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                 const QString mode = curve.value(QStringLiteral("parseMode")).toString();
                 const QJsonObject source{{QStringLiteral("type"), type}, {QStringLiteral("binding"), curve}};
                 if (mode != ParseMode::DataPoint && BindingEntry::fromWidget(source) &&
-                    !checkBinding(curve, mode))
+                    !checkBinding(curve, mode, QCoreApplication::translate("fhmi", "%1 的曲线 %2").arg(owner).arg(i + 1)))
                     return false;
             }
         }
@@ -934,6 +1017,19 @@ QList<ProjectIssue> widgetProtocolIssues(const QJsonObject &item, const Project 
             result.append({code, ProjectOwnerKind::Widget, id, slot, target, problem});
     };
     const auto tr = [](const char *message) { return QCoreApplication::translate("fhmi", message); };
+    if (props.value(QStringLiteral("commandMode")).toString() == u"HEX") {
+        visitSendExpressions(props, [&](const QString &field, const QJsonValue &expression) {
+            add("widget.sendExpression", field, CommandEncoder::valueExpressionProblem(expression));
+            return true;
+        });
+    }
+    if (type == u"ToggleSwitch") {
+        const auto parameter = props.value(QStringLiteral("parameterName"));
+        if (!parameter.isUndefined() && !parameter.isString())
+            add("widget.parameter", "parameterName", tr("%1 的字段 %2 类型错误").arg(id, QStringLiteral("parameterName")));
+        if (!widgetSendsCommands(type, props))
+            return result;
+    }
     if (type == u"RotaryEncoder") {
         const auto ppr = props.value(QStringLiteral("pulsesPerTurn"));
         if (!ppr.isUndefined() && (!isStrictInt(ppr) || ppr.toDouble() < 1 || ppr.toDouble() > 9007199254740991.0))
@@ -1195,8 +1291,10 @@ Project::Project()
 QString Project::formatVersion(const QJsonArray &widgets, const QJsonObject &logic, const QJsonObject &frameTemplates,
                                const QJsonObject &enumTables)
 {
-    if (!enumTables.isEmpty() || usesV14Features(widgets, logic))
+    if (usesV15Features(widgets, logic))
         return QString::fromLatin1(FormatVersion);
+    if (!enumTables.isEmpty() || usesV14Features(widgets, logic))
+        return QStringLiteral("1.4");
     if (!frameTemplates.isEmpty() || !logic.isEmpty() || usesV13Features(widgets) ||
         hasNewCanConfiguration(widgets) || usesStructuredRows(widgets))
         return QStringLiteral("1.3");
@@ -1356,7 +1454,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         return false;
     const QString version = data.value(QStringLiteral("version")).toString(QStringLiteral("1.0"));
     if (version != QLatin1String("1.0") && version != QLatin1String("1.1") && version != QLatin1String("1.2") &&
-        version != QLatin1String("1.3") && version != QLatin1String("1.4")) {
+        version != QLatin1String("1.3") && version != QLatin1String("1.4") && version != QLatin1String("1.5")) {
         return fail(error, QCoreApplication::translate("fhmi", "不支持的项目版本"));
     }
     const QJsonValue appName = data.value(QStringLiteral("appName"));
@@ -1441,7 +1539,9 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     const auto tables = tablesValue.toObject();
     if (!tablesValue.isUndefined() && !tablesValue.isObject())
         return fail(error, QCoreApplication::translate("fhmi", "工程枚举表必须是对象"));
-    if ((!tables.isEmpty() || usesV14Features(widgets, logic.toObject())) && version != QLatin1String("1.4"))
+    if (version != u"1.5" && usesV15Features(widgets, logic.toObject()))
+        return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.5 格式"));
+    if (version != u"1.5" && version != u"1.4" && (!tables.isEmpty() || usesV14Features(widgets, logic.toObject())))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.4 格式"));
     for (auto it = tables.begin(); it != tables.end(); ++it) {
         if (it.key().isEmpty() || it.key() != it.key().trimmed() || !it.value().isString())
@@ -1547,7 +1647,8 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
                 const auto location = curve < 0 ? widgetId : QCoreApplication::translate("fhmi", "%1 的曲线 %2").arg(widgetId).arg(curve + 1);
                 return fail(error, QCoreApplication::translate("fhmi", "%1 绑定的数据点不存在：%2").arg(location, key));
             };
-            if (!(isTimingChart(type) && TimingSource::usesChannels(props)) &&
+            if (!(type == u"ToggleSwitch" && !widgetSendsCommands(type, props)) &&
+                !(isTimingChart(type) && TimingSource::usesChannels(props)) &&
                 !checkPoint(widget.value(QStringLiteral("binding")).toObject()))
                 return false;
             if (usesChartSeries(type, props) && (checkUniqueRoutes || !isTimingChart(type))) {

@@ -837,6 +837,141 @@ class TestCommandEncoder : public QObject
         QVERIFY(!r.error.isEmpty());
     }
 
+    void hexValueExpressionConvertsBeforeTemplatedPacking()
+    {
+        using namespace CommandEncoder;
+        QJsonObject props{{"commandMode", "HEX"}, {"dataType", "uint16"}, {"commandTemplate", "01 {value} 02"},
+                          {"frameHeader", "AA"}, {"frameTail", "55"}, {SendValueExpression, "round(value * 100)"}};
+        BinaryFrameLayout layout;
+        auto result = encode(props, "12.34", &layout);
+        QVERIFY2(result.command, qPrintable(result.error));
+        QCOMPARE(result.command->bytes.toHex(), QByteArray("aa0104d20255"));
+        QCOMPARE(layout.partSizes, QList<qsizetype>({1, 2, 1}));
+        QCOMPARE(result.command->inputValues.first().value, QStringLiteral("12.34"));
+        QCOMPARE(result.command->inputValues.first().convertedValue, QStringLiteral("1234"));
+        QVERIFY(inputValuesText(*result.command).contains(QStringLiteral("12.34 → 1234")));
+
+        props.insert("byteOrder", "小端(LE)");
+        result = encode(props, "12.34");
+        QVERIFY2(result.command, qPrintable(result.error));
+        QCOMPARE(result.command->bytes.toHex(), QByteArray("aa01d2040255"));
+
+        props.insert("dataType", "float32");
+        props.insert(SendValueExpression, "(value - 2) / 2");
+        result = encode(props, "5");
+        QVERIFY2(result.command, qPrintable(result.error));
+        QCOMPARE(result.command->bytes.toHex(), QByteArray("aa010000c03f0255"));
+    }
+
+    void hexValueExpressionRejectsErrorsAndLeavesRawHexIntact()
+    {
+        using namespace CommandEncoder;
+        QJsonObject props{{"commandMode", "HEX"}, {"dataType", "uint16"}};
+        for (const auto *expression : {"value / 0", "value +", "value / 2", "value * 65536",
+                                       "value * 1e308", "value > 0", "value if True else T['point']"}) {
+            props.insert(SendValueExpression, expression);
+            const auto result = encode(props, "3");
+            QVERIFY2(!result.command && !result.error.isEmpty(), expression);
+        }
+        props.insert(SendValueExpression, 1);
+        QVERIFY(!encode(props, "3").command);
+        props.insert(SendValueExpression, "1");
+        QVERIFY(!encode(props, "inf").command);
+        QVERIFY(!encode(props, "invalid").command);
+
+        props.insert(SendValueExpression, "value / 0");
+        props.insert("commandTemplate", "A0");
+        auto literal = encode(props, "3");
+        QVERIFY2(literal.command, qPrintable(literal.error));
+        QCOMPARE(literal.command->bytes.toHex(), QByteArray("a0"));
+        props.insert("dataType", "HEX字符串");
+        props.insert("commandTemplate", "A0 {value}");
+        auto raw = encode(props, "A1 A2");
+        QVERIFY2(raw.command, qPrintable(raw.error));
+        QCOMPARE(raw.command->bytes.toHex(), QByteArray("a0a1a2"));
+        QVERIFY(raw.command->inputValues.isEmpty());
+
+        props.insert("commandMode", "文本");
+        auto text = encode(props, "12.34");
+        QVERIFY2(text.command, qPrintable(text.error));
+        QCOMPARE(text.command->bytes, QByteArray("A0 12.34\r\n"));
+    }
+
+    void hexButtonTemplateConvertsOnlyNumericInputs()
+    {
+        using namespace CommandEncoder;
+        const QJsonObject numeric{{"inputId", "setpoint"}, {"variable", "speed"}, {"dataType", "uint16"},
+                                  {ValueExpression, "round(value * 100)"}};
+        QJsonObject flags{{"inputId", "flags"}, {"variable", "flags"}, {"dataType", "HEX字符串"},
+                          {ValueExpression, "value / 0"}};
+        QJsonObject props{{"commandMode", "HEX"}, {"commandTemplate", "A5 {speed} {flags} {speed}"},
+                          {"commandInputs", QJsonArray{numeric, flags}}};
+        const auto read = [](const QString &id) -> std::optional<InputValue> {
+            return InputValue{id == u"setpoint" ? QStringLiteral("12.34") : QStringLiteral("12"), id};
+        };
+        const auto command = buttonFromProperties(props, read);
+        QVERIFY2(command.command, qPrintable(command.error));
+        QCOMPARE(command.command->bytes.toHex(), QByteArray("a504d21204d2"));
+        QCOMPARE(command.command->inputValues.first().convertedValue, QStringLiteral("1234"));
+        QVERIFY(command.command->inputValues.at(1).convertedValue.isEmpty());
+
+        flags.insert("dataType", "uint8");
+        props.insert("commandInputs", QJsonArray{numeric, flags});
+        const auto invalid = buttonFromProperties(props, read);
+        QVERIFY(!invalid.command);
+        QVERIFY(invalid.error.contains(QStringLiteral("flags")));
+    }
+
+    void hexNamedFieldConversionAndSequenceValidation()
+    {
+        using namespace CommandEncoder;
+        const QJsonObject settings{{"header", "AABB"}, {"footer", "CC"}, {"fixedLength", 6},
+            {FrameTemplates::SendDefaults, QJsonObject{{"flags", "01"}}},
+            {FrameTemplates::SendRequired, QJsonArray{"speed"}},
+            {"fields", QJsonArray{QJsonArray{"speed", 0, 2, "uint16", "小端(LE)"},
+                                  QJsonArray{"flags", 2, 1, "HEX"}}}};
+        const QJsonObject library{{"speed", FrameTemplates::Entry{"Speed", {"hex", settings}, {}}.toJson()}};
+        const QJsonObject direct{{"commandMode", "HEX"}, {FrameTemplates::SendId, "speed"},
+                                 {FrameTemplates::SendValueField, "speed"}, {SendValueExpression, "round(value * 100)"}};
+        const auto lineEdit = encode(direct, "12.34", nullptr, library);
+        QVERIFY2(lineEdit.command, qPrintable(lineEdit.error));
+        QCOMPARE(lineEdit.command->bytes.toHex(), QByteArray("aabbd20401cc"));
+        QCOMPARE(lineEdit.command->inputValues.last().convertedValue, QStringLiteral("1234"));
+
+        QJsonObject mapping{{"field", "speed"}, {"inputId", "rpm"}, {ValueExpression, "round(value * 100)"}};
+        const QJsonArray valid{mapping, QJsonObject{{"field", "flags"}, {"value", "01"}, {ValueExpression, "value / 0"}}};
+        QJsonObject button{{"commandMode", "HEX"}, {FrameTemplates::SendId, "speed"},
+                           {FrameTemplates::SendFieldsEnabled, true}, {FrameTemplates::SendBindings, valid}};
+        const auto read = [](const QString &id) -> std::optional<InputValue> {
+            return InputValue{QStringLiteral("12.34"), id};
+        };
+        const auto mapped = buttonFromProperties(button, read, nullptr, library);
+        QVERIFY2(mapped.command, qPrintable(mapped.error));
+        QCOMPARE(mapped.command->bytes, lineEdit.command->bytes);
+        QVERIFY(frameFieldConfigurationProblem(button, library).isEmpty());
+
+        const QJsonObject firstFrame{{FrameTemplates::SendId, "speed"}, {FrameTemplates::SendBindings, valid}};
+        mapping.insert(ValueExpression, "value * 0 + 2");
+        QJsonObject secondFrame{{FrameTemplates::SendId, "speed"}, {FrameTemplates::SendBindings, QJsonArray{mapping}}};
+        button.insert(FrameTemplates::SendSequence, QJsonArray{firstFrame, secondFrame});
+        const auto sequence = buttonFromProperties(button, read, nullptr, library);
+        QVERIFY2(sequence.command, qPrintable(sequence.error));
+        QCOMPARE(sequence.command->frames.size(), 2);
+        QCOMPARE(sequence.command->bytes.toHex(), QByteArray("aabbd20401ccaabb020001cc"));
+
+        mapping.insert(ValueExpression, "value / 0");
+        secondFrame.insert(FrameTemplates::SendBindings, QJsonArray{mapping});
+        button.insert(FrameTemplates::SendSequence, QJsonArray{firstFrame, secondFrame});
+        const auto failed = buttonFromProperties(button, read, nullptr, library);
+        QVERIFY(!failed.command);
+        QVERIFY(failed.error.contains(QStringLiteral("第 2 帧")) && failed.error.contains(QStringLiteral("speed")));
+
+        mapping.insert(ValueExpression, "value *");
+        secondFrame.insert(FrameTemplates::SendBindings, QJsonArray{mapping});
+        button.insert(FrameTemplates::SendSequence, QJsonArray{firstFrame, secondFrame});
+        QVERIFY(!frameFieldConfigurationProblem(button, library).isEmpty());
+    }
+
     void hexPackedNumbers()
     {
         QJsonObject props{{"commandMode", "HEX"}, {"dataType", "int16"}, {"commandTemplate", "01{value}"}};

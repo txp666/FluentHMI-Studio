@@ -31,6 +31,13 @@ QStringList options();               // 保持寄存器 (the default), 输入寄
 QString prefix(const QString &area); // "hr", "ir", "co", "di"; empty for anything else
 } // namespace ModbusArea
 
+namespace ModbusPoll {
+inline const QString EnableParameter = QStringLiteral("mbPollEnableParameter");
+inline const QString PeriodParameter = QStringLiteral("mbPollPeriodParameter");
+inline constexpr int MaxPeriodMs = 60000;
+std::optional<int> parameterPeriod(const QVariant &value);
+} // namespace ModbusPoll
+
 namespace ParseMode {
 inline const QString None = QStringLiteral("未绑定");         // i18n: value
 inline const QString DataPoint = QStringLiteral("工程数据点"); // i18n: value
@@ -156,6 +163,8 @@ class BindingEntry
     int mbFcFilter = -1;
     QString mbArea = ModbusArea::HoldingRegisters; // mbRegIndex is a register address in this table
     int mbPeriod = 0; // how often automatic polling reads it, in ms; 0: the default period
+    QString mbPollEnableParameter;
+    QString mbPollPeriodParameter;
     QString displayFormat = QStringLiteral("自动"); // i18n: value
     QString decimals = QStringLiteral("自动");      // i18n: value
     QString ledOnValue = QStringLiteral("1");

@@ -84,6 +84,16 @@ QString expressionProblem(const QString &expression, const QSet<QString> &names)
     return {};
 }
 
+void renamePollParameters(QJsonObject &fields, const QString &previous, const QString &current,
+                          const QString &prefix = {})
+{
+    for (const auto &field : {ModbusPoll::EnableParameter, ModbusPoll::PeriodParameter}) {
+        const auto key = prefix + field;
+        if (fields.value(key).toString() == previous)
+            fields.insert(key, current);
+    }
+}
+
 QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, const QString &current,
                                  bool ambiguousLegacyInput)
 {
@@ -93,11 +103,13 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
     for (qsizetype i = 0; i < widgets.size(); ++i) {
         auto widget = widgets[i].toObject();
         auto binding = widget.value(QStringLiteral("binding")).toObject();
+        renamePollParameters(binding, previous, current);
         if (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::DataPoint &&
             binding.value(QStringLiteral("key")).toString() == previous) {
             binding.insert(QStringLiteral("key"), current);
-            widget.insert(QStringLiteral("binding"), binding);
         }
+        if (binding != widget.value(QStringLiteral("binding")).toObject())
+            widget.insert(QStringLiteral("binding"), binding);
         auto props = widget.value(QStringLiteral("properties")).toObject();
         const QString type = widget.value(QStringLiteral("type")).toString();
         if (type == QLatin1String("RealtimeChart") || isTimingChart(type)) {
@@ -107,9 +119,11 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
                 if (props.value(prefix + QStringLiteral("parseMode")).toString() == ParseMode::DataPoint &&
                     props.value(prefix + QStringLiteral("key")).toString() == previous)
                     props.insert(prefix + QStringLiteral("key"), current);
+                renamePollParameters(props, previous, current, prefix);
             }
         }
-        if (type == QLatin1String("LineEdit") && props.value(QStringLiteral("parameterName")).toString() == previous)
+        if ((type == u"LineEdit" || type == u"ToggleSwitch") &&
+            props.value(QStringLiteral("parameterName")).toString() == previous)
             props.insert(QStringLiteral("parameterName"), current);
         if (type == QLatin1String("PushButton"))
             CommandEncoder::mapInputIds(props, [&](const QString &id) { return renamesInput(id) ? pointInputId(current) : id; });
@@ -179,6 +193,10 @@ void replaceDataPointReferences(Project *project, const QString &previous, const
         if (point.contains(QStringLiteral("expression")))
             point.insert(QStringLiteral("expression"),
                          Expression::renameReference(point.value(QStringLiteral("expression")).toString(), previous, current));
+        auto binding = point.value(QStringLiteral("binding")).toObject();
+        renamePollParameters(binding, previous, current);
+        if (binding != point.value(QStringLiteral("binding")).toObject())
+            point.insert(QStringLiteral("binding"), binding);
         points[i] = point;
     }
     project->logic.insert(QStringLiteral("points"), points);
@@ -478,6 +496,20 @@ std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJs
 }
 
 bool isProjectParameter(const QJsonObject &point) { return point.contains(QStringLiteral("initialValue")); }
+
+QString localControlParameterProblem(const QJsonObject &point, const QString &name, bool period)
+{
+    if (name.isEmpty())
+        return {};
+    const auto initial = point.value(QStringLiteral("initialValue"));
+    if (!period)
+        return initial.isBool() ? QString() : tr("请选择布尔工程参数：%1").arg(name);
+    if (!initial.isDouble())
+        return tr("请选择数值工程参数：%1").arg(name);
+    if (!ModbusPoll::parameterPeriod(initial.toVariant()))
+        return tr("采集周期参数 %1 的初始值必须为 0–60000 毫秒的整数").arg(name);
+    return {};
+}
 
 bool isDeviceDataPoint(const QJsonObject &point)
 {

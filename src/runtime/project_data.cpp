@@ -2,6 +2,7 @@
 #include "core/binding.h"
 #include "core/expression.h"
 #include "core/project_logic.h"
+#include "core/widget_rules.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDeadlineTimer>
 #include <QtCore/QDir>
@@ -291,6 +292,12 @@ DataPointSample ProjectData::sample(const QString &name) const
     return point == m_points.cend() ? DataPointSample{} : point->sample;
 }
 
+DataPointSample ProjectData::parameterSample(const QString &name) const
+{
+    const auto point = m_points.constFind(name);
+    return point != m_points.cend() && point->initial.isValid() ? point->sample : DataPointSample{};
+}
+
 void RoutedSample::update(DataPointSample sample)
 {
     const auto &source = sample.source;
@@ -393,16 +400,28 @@ void ProjectData::setProblem(const QString &name, DataQuality quality, const QSt
     publish(name, *point, std::move(sample));
 }
 
-bool ProjectData::setParameter(const QString &name, const QString &text, bool invalidateOnError)
+bool ProjectData::setParameter(const QString &name, const QString &text, bool invalidateOnError,
+                               const LineInputRules *inputRules)
 {
     const auto point = m_points.find(name);
     if (point == m_points.end() || !point->initial.isValid())
         return false;
     QVariant value = text;
     const int type = point->initial.typeId();
+    const bool exactInteger = inputRules && inputRules->isInteger() && type != QMetaType::QString &&
+                              type != QMetaType::Bool;
     if (type == QMetaType::Bool) {
         const auto parsed = bindingBoolean(text);
         value = parsed ? QVariant(*parsed) : QVariant();
+    } else if (exactInteger) {
+        const QString literal = text.trimmed();
+        bool ok = false;
+        if (const auto integer = literal.toLongLong(&ok); ok) {
+            value = QVariant(integer);
+        } else {
+            const auto magnitude = literal.toULongLong(&ok);
+            value = ok && !literal.startsWith(u'-') ? QVariant(magnitude) : QVariant();
+        }
     } else if (type != QMetaType::QString) {
         const auto parsed = bindingFloat(text);
         value = parsed ? QVariant(*parsed) : QVariant();
@@ -414,11 +433,32 @@ bool ProjectData::setParameter(const QString &name, const QString &text, bool in
         }
         return false;
     }
-    if (point->sample.quality == DataQuality::Current && point->sample.value == value)
+    if (inputRules) {
+        // The parameter's type can change a value, for example by converting it to a boolean.
+        const auto converted = inputRules->check(dataPointCommandText(value));
+        if (!converted.text || !converted.feedback.isEmpty()) {
+            if (invalidateOnError)
+                invalidateParameter(name, tr("工程参数转换后的值超出输入范围或类型"));
+            return false;
+        }
+    }
+    // Qt can compare an integer and a double as equal even when the double lost a digit.
+    if (point->sample.quality == DataQuality::Current &&
+        (!exactInteger || point->sample.value.metaType() == value.metaType()) && point->sample.value == value)
         return true;
     publish(name, *point, {value, {}, QDateTime::currentDateTimeUtc(), DataQuality::Current, {}});
     evaluate();
     return true;
+}
+
+void ProjectData::invalidateParameter(const QString &name, const QString &detail)
+{
+    const auto point = m_points.constFind(name);
+    if (point == m_points.cend() || !point->initial.isValid() ||
+        (point->sample.quality == DataQuality::Invalid && point->sample.detail == detail))
+        return;
+    setProblem(name, DataQuality::Invalid, detail);
+    evaluate();
 }
 
 void ProjectData::markOld(const QString &name, quint64 stream)

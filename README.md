@@ -11,7 +11,7 @@
   <a href="README_zh.md">简体中文</a> ·
   <a href="docs/guide.en.md">User guide</a> ·
   <a href="examples/tutorials/README.md">Examples &amp; Tutorials</a> ·
-  <a href="docs/release-notes/v0.10.5.md#english">v0.10.5 Release notes</a> ·
+  <a href="docs/release-notes/v0.10.6.md#english">v0.10.6 Release notes</a> ·
   <a href="https://hmi.modusignal.cn/">Website</a> ·
   <a href="https://github.com/txp666/FluentHMI-Studio/releases">Downloads</a>
 </p>
@@ -54,8 +54,8 @@ Run the project in **Preview**. Watch inlet and outlet temperatures on the same 
 | --- | --- | --- |
 | Serial and network | Serial ports, multi-device TCP clients with IPv4 or IPv6 endpoints, TCP servers, UDP peers, and MQTT publish/subscribe topics. | [Connections](docs/guide.en.md#connections-and-routing) · [Multi-device TCP](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) |
 | CAN and diagnostics | Classic CAN and CAN FD with PCAN, ZLG, or SocketCAN on supported platforms. Route up to eight channels (`CAN0`–`CAN7`) or join shared in-process Virtual CAN buses (`vcan0`–`vcan3`). Decode DBC signals, edit bit maps, inspect SAE J1939 and GB/T 27930 multi-frame traffic, and run UDS diagnostics over ISO-TP. | [Channels](docs/uidp/can.md#can-multichannel) · [Bit-map lab](docs/tutorials/can-bit-map.en.md#inspect-the-signal-layout) · [Multi-frame transport](docs/uidp/can.md#can-multiframe) |
-| Modbus and Siemens PLCs | Poll Modbus RTU/TCP slaves or simulate coils and registers. Map 16-, 32-, and 64-bit values with four byte/word orders. Attach a point table (`modbusMapFile`), scale reads and writes (`mbScale`, `mbOffset`), set access (`mbAccess`), and select FC16 for a single register (`mbWriteFunc`). Read and write classic Siemens S7comm addresses. | [Modbus point tables (Chinese)](docs/uidp/modbus-map.md) · [Register lab](docs/tutorials/17-frame-io.en.md#176-mixed-modbus-registers) · [S7 connections](docs/s7.md) |
-| Frames and commands | Share HEX, ASCII, and JSON frame templates between reception and transmission. Configure momentary jog or latching controls, verify a reply against success/failure conditions, or schedule periodic sends. | [Frame templates](docs/guide.en.md#shared-frame-templates) · [Commands and reply handling](docs/guide.en.md#commands-confirmation-and-periodic-tasks) |
+| Modbus and Siemens PLCs | Start and stop polling selected Modbus RTU/TCP bindings and change their period from the HMI. Simulate coils and registers on a slave. Map 16-, 32-, and 64-bit values with four byte/word orders. Attach a point table (`modbusMapFile`), scale reads and writes (`mbScale`, `mbOffset`), set access (`mbAccess`), and select FC16 for a single register (`mbWriteFunc`). Read and write classic Siemens S7comm addresses. | [Modbus point tables (Chinese)](docs/uidp/modbus-map.md) · [Register lab](docs/tutorials/17-frame-io.en.md#176-mixed-modbus-registers) · [S7 connections](docs/s7.md) |
+| Frames and commands | Share HEX, ASCII, and JSON frame templates between reception and transmission. Set numeric input limits and apply a value expression before encoding a HEX field. Configure momentary jog or latching controls, verify a reply against success/failure conditions, or schedule periodic sends. | [Frame templates](docs/guide.en.md#shared-frame-templates) · [Commands and reply handling](docs/guide.en.md#commands-confirmation-and-periodic-tasks) |
 | Project data and logic | Three-pane workspace with a floating window for dual-screen editing. Browse groups or topology, migrate routes in batches, import DBC signals in bulk, and set alarms. Seven rule triggers cover startup, shutdown, page entry and exit, rising and falling conditions, and periodic execution. | [Workspace and batch operations](docs/guide.en.md#project-data-and-alarms) · [Rule triggers](docs/uidp/alarms.md#触发时机与执行动作) |
 | Widgets and appearance | 35+ Fluent and industrial widgets, multi-page containers, shared enum labels and indicator colors, range colors for numeric readings, and light/dark themes. | [Pages and appearance](docs/guide.en.md#pages-and-widget-appearance) · [Widget reference](docs/uidp-widgets.md) |
 
@@ -113,7 +113,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## Related Tools and Project Compatibility
 
-Studio v0.10.5 reads UIDP 1.0 through 1.4. Point groups alone use UIDP 1.3 and support filtering in the runtime monitor. Multi-channel CAN, automation rules, and Modbus point tables (`modbusMapFile`) use UIDP 1.4, as do bidirectional scaling (`mbScale`, `mbOffset`), access modes (`mbAccess`), and single-register FC16 (`mbWriteFunc`). Re-export standalone apps with v0.10.5 or later to bundle the maps and run these bindings. [Format compatibility](docs/release-notes/v0.10.5.md#english)
+Studio v0.10.6 reads UIDP 1.0 through 1.5. Numeric input limits, HEX value expressions, and Modbus polling controlled by project parameters use UIDP 1.5. Other projects keep the minimum format version their features require. Re-export standalone apps with v0.10.6 to update the bundled runtime and get the CAN scrolling fix. [Format compatibility and release notes](docs/release-notes/v0.10.6.md#english)
 
 | Tool | Relationship to Studio |
 | --- | --- |

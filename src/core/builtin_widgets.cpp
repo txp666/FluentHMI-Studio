@@ -272,7 +272,8 @@ QList<WidgetMeta> basicWidgets()
                           rows(QStringLiteral("commandInputs"), QT_TR_NOOP("输入列表"), {},
                                {{QStringLiteral("inputId"), QT_TR_NOOP("输入框")},
                                 {QStringLiteral("dataType"), QT_TR_NOOP("数据类型")},
-                                {QStringLiteral("variable"), QT_TR_NOOP("模板变量")}}),
+                                {QStringLiteral("variable"), QT_TR_NOOP("模板变量")},
+                                {CommandEncoder::ValueExpression, QT_TR_NOOP("发送数值换算")}}),
                           command(QStringLiteral("command"), QT_TR_NOOP("发送内容")),
                           command(QStringLiteral("releaseCommand"), QT_TR_NOOP("松开发送内容")), tpl, jsonNewline};
     button += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
@@ -303,8 +304,20 @@ QList<WidgetMeta> basicWidgets()
         choice(QStringLiteral("decimals"), QT_TR_NOOP("小数位数"), QStringLiteral("自动"), // i18n: value
                kDecimals)};
 
+    const QList<QJsonValue> numericInputs{QStringLiteral("integer"), QStringLiteral("decimal")};
     QList<PropDef> lineEdit{str(QStringLiteral("title"), QT_TR_NOOP("标题"), QString()),
                             str(QStringLiteral("placeholderText"), QT_TR_NOOP("占位文本"), QT_TR_NOOP("请输入...")),
+                            choice(QStringLiteral("inputType"), QT_TR_NOOP("输入类型"), QStringLiteral("text"),
+                                   {QStringLiteral("text"), QStringLiteral("integer"), QStringLiteral("decimal")})
+                                .withHelp("input.limits"),
+                            str(QStringLiteral("inputMin"), QT_TR_NOOP("输入下限"), QString())
+                                .visibleWhen("inputType", numericInputs),
+                            str(QStringLiteral("inputMax"), QT_TR_NOOP("输入上限"), QString())
+                                .visibleWhen("inputType", numericInputs),
+                            choice(QStringLiteral("outOfRange"), QT_TR_NOOP("超范围处理"), QStringLiteral("reject"),
+                                   {QStringLiteral("reject"), QStringLiteral("clamp")})
+                                .visibleWhen("inputType", numericInputs).withHelp("input.limits"),
+                            str(QStringLiteral("inputHint"), QT_TR_NOOP("输入提示"), QString()),
                             str(QStringLiteral("parameterName"), QT_TR_NOOP("工程参数"), QString()).withHelp("project.logic"),
                             str(QStringLiteral("text"), QT_TR_NOOP("默认值"), QString()),
                             boolean(QStringLiteral("inputOnly"), QT_TR_NOOP("仅输入"), false),
@@ -312,6 +325,8 @@ QList<WidgetMeta> basicWidgets()
                             tpl,
                             jsonNewline};
     lineEdit += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
+    lineEdit.append(str(CommandEncoder::SendValueExpression, QT_TR_NOOP("发送数值换算"), QString())
+                       .withHelp("command.hex-conversion"));
     lineEdit += {slave,
                  choice(QStringLiteral("mbFunc"), QT_TR_NOOP("功能码"), QStringLiteral("06 写单寄存器"), // i18n: value
                         kInputFunctions),
@@ -351,6 +366,7 @@ QList<WidgetMeta> basicWidgets()
                           str(QStringLiteral("label"), QT_TR_NOOP("标签"), QT_TR_NOOP("开关")),
                           str(QStringLiteral("checkedLabel"), QT_TR_NOOP("开启文本"), QString())
                               .visibleWhen("switchStyle", {QStringLiteral("自锁按钮"), QStringLiteral("胶囊自锁")}), // i18n: value
+                          str(QStringLiteral("parameterName"), QT_TR_NOOP("布尔工程参数"), QString()).withHelp("project.logic"),
                           boolean(QStringLiteral("checked"), QT_TR_NOOP("默认开启"), false),
                           choice(QStringLiteral("onCondition"), QT_TR_NOOP("状态判定"),
                                  QStringLiteral("非零为开"),                                  // i18n: value
@@ -594,6 +610,8 @@ QList<PropDef> chartSeriesProperties(bool timing)
             integer(QStringLiteral("curveMbFcFilter"), QT_TR_NOOP("功能码过滤"), -1, -1, 255),
             integer(QStringLiteral("curveMbSlaveFilter"), QT_TR_NOOP("从站过滤"), -1, -1, 255),
             integer(QStringLiteral("curveMbPeriod"), QT_TR_NOOP("采集周期(ms)"), 0, 0, 60000),
+            str(QStringLiteral("curveMbPollEnableParameter"), QT_TR_NOOP("自动读取开关参数"), QString()),
+            str(QStringLiteral("curveMbPollPeriodParameter"), QT_TR_NOOP("采集周期参数"), QString()),
         };
     }
     properties += QList<PropDef>{
@@ -877,7 +895,7 @@ QList<WidgetMeta> commWidgets()
                   .withHelp("can.monitor-modes"), // i18n: value
               described(integer(QStringLiteral("maxMessages"), QT_TR_NOOP("显示行数"), 1000, 1, 50000),
                         QStringLiteral("超出上限时移除最早记录；汇总模式按最近更新的 ID 保留")), // i18n: ignore
-              boolean(QStringLiteral("autoScroll"), QT_TR_NOOP("自动滚动"), true),
+              boolean(QStringLiteral("autoScroll"), QT_TR_NOOP("自动滚动"), true).withHelp("can.monitor-modes"),
               described(boolean(QStringLiteral("showSignals"), QT_TR_NOOP("显示信号"), false),
                         QStringLiteral("多一列，列出 DBC 和 canSignals 解出的信号值")), // i18n: ignore
               described(boolean(QStringLiteral("showFilter"), QT_TR_NOOP("显示筛选"), true),

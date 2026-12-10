@@ -51,7 +51,7 @@ namespace fhmi {
 namespace {
 
 using CommandEncoder::InputListMode;
-using InputValues = QMap<QString, CommandEncoder::InputValue>;
+using InputValues = CommandInputSamples;
 
 const QString RawPayload = QStringLiteral("raw");
 const QString FieldPayload = QStringLiteral("fields");
@@ -243,7 +243,7 @@ class FrameSequenceEditor : public QWidget
         for (const auto &entry : m_entries) {
             const auto samples = entry.fields->sampleValues();
             for (auto it = samples.cbegin(); it != samples.cend(); ++it)
-                if (!values.contains(it.key()) || values.value(it.key()).text().isEmpty())
+                if (!values.contains(it.key()) || values.value(it.key()).input.text().isEmpty())
                     values.insert(it.key(), it.value());
         }
         return values;
@@ -267,7 +267,7 @@ class FrameSequenceEditor : public QWidget
     void append(const QString &id, const QJsonArray &bindings)
     {
         const auto preset = FrameTemplates::find(m_library, id);
-        auto *fields = new FrameFieldInputsEditor(bindings, m_inputs, m_canCreate, m_fields);
+        auto *fields = new FrameFieldInputsEditor(bindings, m_inputs, m_canCreate, true, m_fields);
         const auto settings = preset ? preset->format.settings : QJsonObject();
         fields->setFormat(preset ? hexFrameConfig(settings) : std::nullopt, settings);
         m_entries.append({id, preset ? preset->name : id, fields});
@@ -402,13 +402,13 @@ class FrameTemplateEditor : public AppDialog
             layout->setSpacing(8);
             buildTemplatePane(layout, item);
             split->addWidget(format);
-            split->setSizes({368, 632});
+            split->setSizes(m_mode == InputListMode::Hex ? QList<int>{472, 528} : QList<int>{368, 632});
             split->setStretchFactor(0, 0);
             split->setStretchFactor(1, 1);
             m_payloadEditors->addWidget(split);
             if (m_byteFrame) {
                 m_namedFields = new FrameFieldInputsEditor(m_properties.value(FrameTemplates::SendBindings).toArray(),
-                                                            values, canCreate, m_payloadEditors);
+                                                            values, canCreate, m_mode == InputListMode::Hex, m_payloadEditors);
                 m_payloadEditors->addWidget(m_namedFields);
                 connect(m_namedFields, &FrameFieldInputsEditor::changed, this, &FrameTemplateEditor::refreshPreview);
             }
@@ -980,7 +980,7 @@ class FrameTemplateEditor : public AppDialog
     {
         if (input.inputId.isEmpty())
             return fhmi::tr("发送内容") + QStringLiteral(" · {value}");
-        const QString title = m_samples.value(input.inputId).title;
+        const QString title = m_samples.value(input.inputId).input.title;
         const QString token = CommandEncoder::inputToken(input.variable);
         return title.isEmpty() ? token + QStringLiteral(" · ") + input.inputId : title + QStringLiteral(" · ") + token;
     }
@@ -1011,8 +1011,8 @@ class FrameTemplateEditor : public AppDialog
         const auto &inputs = m_inputEditor->rows();
         for (qsizetype i = 0; i < inputs.size(); ++i) {
             auto sample = m_samples.find(inputs.at(i).inputId);
-            if (sample != m_samples.end() && sample->text().trimmed().isEmpty())
-                sample->value = QString::number(m_byteFrame || m_mode == InputListMode::Can ? 0 : i + 1);
+            if (sample != m_samples.end() && !sample->rules && sample->input.text().trimmed().isEmpty())
+                sample->input.value = QString::number(m_byteFrame || m_mode == InputListMode::Can ? 0 : i + 1);
             m_linkedVariables.insert(inputs.at(i).variable);
         }
     }
@@ -1327,7 +1327,7 @@ class FrameTemplateEditor : public AppDialog
             if (input == inputs.end())
                 inputDetail->setText(CommandEncoder::inputToken(variable));
             else
-                inputDetail->setText(m_byteFrame ? translated(input->dataType) : m_samples.value(input->inputId).text());
+                inputDetail->setText(m_byteFrame ? translated(input->dataType) : m_samples.value(input->inputId).input.text());
             stack->setCurrentWidget(inputDetail);
         };
         showContent();
@@ -1438,15 +1438,18 @@ class FrameTemplateEditor : public AppDialog
                                               false, m_byteView ? &example : nullptr, m_project.frameTemplates);
             }
         }
-        m_preview->setPlainText(preview);
-        if (m_sequence) {
-            const int rows = int(std::clamp<qsizetype>(props.value(FrameTemplates::SendSequence).toArray().size(), 1, 4));
-            m_preview->setFixedHeight(m_sequenceEnabled ? rows * m_preview->fontMetrics().lineSpacing() + 22 : 52);
+        const bool hasBytes = !example.bytes.isEmpty();
+        const bool showValueSummary = !m_sequenceEnabled && hasBytes && !example.valueSummary.isEmpty();
+        const QString shownPreview = showValueSummary ? example.valueSummary : preview;
+        m_preview->setPlainText(shownPreview);
+        if (m_sequence || m_mode == InputListMode::Hex) {
+            const int rows = int(std::min<qsizetype>(shownPreview.count(u'\n') + 1, 4));
+            m_preview->setFixedHeight(m_sequenceEnabled || showValueSummary
+                ? rows * m_preview->fontMetrics().lineSpacing() + 22 : 52);
         }
         if (!m_byteView)
             return;
-        const bool hasBytes = !example.bytes.isEmpty();
-        m_preview->setVisible(m_sequenceEnabled ? !preview.isEmpty() : !hasBytes);
+        m_preview->setVisible(m_sequenceEnabled ? !preview.isEmpty() : showValueSummary || !hasBytes);
         m_diagramControls->setVisible(hasBytes);
         m_frameDiagram->setVisible(hasBytes);
         m_byteInfo->setVisible(hasBytes);
@@ -1590,7 +1593,7 @@ QString defaultFrameTemplate(const QJsonObject &properties, const QList<CanPrevi
             parts.append(token);
         } else {
             QString signal;
-            for (const auto &name : {input.variable, inputs.value(input.inputId).title, input.inputId}) {
+            for (const auto &name : {input.variable, inputs.value(input.inputId).input.title, input.inputId}) {
                 if (names.contains(name) && !assigned.contains(name)) {
                     signal = name;
                     assigned.insert(name);

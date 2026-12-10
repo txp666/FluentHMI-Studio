@@ -47,7 +47,7 @@ void DevicePointForm::setPoint(const Project &project, const QJsonObject &point)
         binding.insert("parseMode", ParseMode::KeyValue);
     const bool rebuild = m_name != name || m_source->binding() != binding || m_context.widgets != project.widgets ||
                          m_context.serial != project.serial || m_context.frameTemplates != project.frameTemplates ||
-                         m_context.filePath != project.filePath;
+                         m_context.filePath != project.filePath || m_context.logic.value("points") != project.logic.value("points");
     m_name = name;
     m_previous = m_context = project;
     const QSignalBlocker block(m_period);

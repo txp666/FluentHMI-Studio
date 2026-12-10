@@ -269,8 +269,10 @@ QJsonObject chartCurveBinding(const QJsonObject &props, int curve)
         {QStringLiteral("canSigned"), field("canSigned", false)},
         {QStringLiteral("canValueType"), field("canValueType", QString())},
     };
-    for (const auto *key : {"mbScale", "mbOffset", "mbAccess", "mbWriteFunc", "mbMapKey"})
-        binding.insert(QLatin1String(key), props.value(QStringLiteral("_curve_%1_%2").arg(curve).arg(QLatin1String(key))));
+    for (const auto &key : {QStringLiteral("mbScale"), QStringLiteral("mbOffset"), QStringLiteral("mbAccess"),
+                            QStringLiteral("mbWriteFunc"), QStringLiteral("mbMapKey"), ModbusPoll::EnableParameter,
+                            ModbusPoll::PeriodParameter})
+        binding.insert(key, props.value(QStringLiteral("_curve_%1_%2").arg(curve).arg(key)));
     // Factor and offset are left out when unset (Undefined removes the key), so the signal's 1 and 0 apply.
     binding.insert(QStringLiteral("canFactor"), field("canFactor", QJsonValue(QJsonValue::Undefined)));
     binding.insert(QStringLiteral("canOffset"), field("canOffset", QJsonValue(QJsonValue::Undefined)));
@@ -313,6 +315,16 @@ std::optional<double> bindingFloat(const QVariant &value)
         return std::nullopt;
     }
     return number;
+}
+
+std::optional<int> ModbusPoll::parameterPeriod(const QVariant &value)
+{
+    if (!isIntegral(value) && !isReal(value))
+        return std::nullopt;
+    const auto number = bindingFloat(value);
+    if (!number || *number < 0 || *number > MaxPeriodMs || std::trunc(*number) != *number)
+        return std::nullopt;
+    return int(*number);
 }
 
 std::optional<bool> bindingBoolean(const QVariant &value)
@@ -398,6 +410,16 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     }
     const QString mode = binding.value(QStringLiteral("parseMode")).toString(ParseMode::KeyValue);
     const QString type = widget.value(QStringLiteral("type")).toString();
+    const QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
+    if (type == u"ToggleSwitch" && !widgetSendsCommands(type, props))
+        return std::nullopt;
+    if (mode == ParseMode::Modbus) {
+        for (const auto &key : {ModbusPoll::EnableParameter, ModbusPoll::PeriodParameter}) {
+            const auto parameter = binding.value(key);
+            if (!parameter.isUndefined() && !parameter.isString())
+                return std::nullopt;
+        }
+    }
     if (!supportsBindingMode(type, mode))
         return std::nullopt;
     const QString key = binding.value(QStringLiteral("key")).toString();
@@ -415,8 +437,6 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     }
 
     const WidgetMeta *meta = WidgetRegistry::instance().find(type);
-    const QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
-
     BindingEntry entry;
     entry.sourceCardId =
         mode == ParseMode::DataPoint ? QString() : binding.value(QStringLiteral("sourceCardId")).toString();
@@ -448,6 +468,8 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     entry.mbFcFilter = binding.value(QStringLiteral("mbFcFilter")).toInt(-1);
     entry.mbArea = binding.value(QStringLiteral("mbArea")).toString(ModbusArea::HoldingRegisters);
     entry.mbPeriod = binding.value(QStringLiteral("mbPeriod")).toInt(0);
+    entry.mbPollEnableParameter = binding.value(ModbusPoll::EnableParameter).toString();
+    entry.mbPollPeriodParameter = binding.value(ModbusPoll::PeriodParameter).toString();
     if (can) {
         entry.canId = can->first;
         entry.canSignal = can->second;

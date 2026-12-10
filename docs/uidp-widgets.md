@@ -101,10 +101,16 @@
 
 - `title`（标题，文本）默认 `""`
 - `placeholderText`（占位文本，文本）默认 `"请输入..."`
+- `inputType`（输入类型，选项）默认 `"text"`，可选 `"text"` `"integer"` `"decimal"`
+- `inputMin`（输入下限，文本）默认 `""`
+- `inputMax`（输入上限，文本）默认 `""`
+- `outOfRange`（超范围处理，选项）默认 `"reject"`，可选 `"reject"` `"clamp"`
+- `inputHint`（输入提示，文本）默认 `""`
 - `parameterName`（工程参数，文本）默认 `""`
 - `text`（默认值，文本）默认 `""`
 - `inputOnly`（仅输入，true/false）默认 `false`
 - `dataType`（数据类型，选项）默认 `"HEX字符串"`，可选 `""` `"uint8"` `"int8"` `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"`
+- `sendValueExpression`（发送数值换算，文本）默认 `""`
 - `mbFunc`（功能码，选项）默认 `"06 写单寄存器"`，可选 `"03 读保持寄存器"` `"04 读输入寄存器"` `"05 写单线圈"` `"06 写单寄存器"` `"16 写多个寄存器"`
 - `mbAddress`（寄存器地址，整数）默认 `0`，范围 0–65535
 - `mbDataType`（数据类型，选项）默认 `"uint16"`，可选 `"uint16"` `"int16"` `"uint32"` `"int32"` `"float32"` `"uint64"` `"int64"` `"float64"`
@@ -136,6 +142,7 @@
 - `switchStyle`（开关样式，选项）默认 `"开关"`，可选 `"开关"` `"复选框"` `"自锁按钮"` `"胶囊自锁"`
 - `label`（标签，文本）默认 `"开关"`
 - `checkedLabel`（开启文本，文本）默认 `""`
+- `parameterName`（布尔工程参数，文本）默认 `""`
 - `checked`（默认开启，true/false）默认 `false`
 - `onCondition`（状态判定，选项）默认 `"非零为开"`，可选 `"非零为开"` `"等于指定值"`
 - `onValue`（开启判定值，文本）默认 `"1"`
@@ -349,6 +356,8 @@
 - `curveMbFcFilter`（功能码过滤，整数）默认 `-1`，范围 -1–255
 - `curveMbSlaveFilter`（从站过滤，整数）默认 `-1`，范围 -1–255
 - `curveMbPeriod`（采集周期(ms)，整数）默认 `0`，范围 0–60000
+- `curveMbPollEnableParameter`（自动读取开关参数，文本）默认 `""`
+- `curveMbPollPeriodParameter`（采集周期参数，文本）默认 `""`
 - `curveCanId`（CAN ID，文本）默认 `""`
 - `curveCanPrefix`（匹配前缀(HEX)，文本）默认 `""`
 - `curveCanStartBit`（起始位，整数）默认 `0`，范围 0–32767

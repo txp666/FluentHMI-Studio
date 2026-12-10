@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/command_encoder.h"
 #include "core/protocol_parser.h"
+#include "designer/command_preview.h"
 
 #include <QtCore/QMap>
 #include <QtWidgets/QWidget>
@@ -31,7 +31,7 @@ class CommandInputsEditor : public QWidget
 {
     Q_OBJECT
   public:
-    using InputValues = QMap<QString, CommandEncoder::InputValue>;
+    using InputValues = CommandInputSamples;
 
     CommandInputsEditor(const QJsonObject &properties, InputValues values, const QStringList &dataTypes,
                         const QJsonArray &widgets, bool canCreate, QWidget *parent);
@@ -64,6 +64,7 @@ class CommandInputsEditor : public QWidget
     bool m_hasVariables;
     bool m_single;
     bool m_registers;
+    bool m_valueConversions;
     int m_registerAddress = 0;
     int m_newInput = 0;
     FluentQt::TableWidget *m_table = nullptr;
@@ -79,7 +80,8 @@ class FrameFieldInputsEditor : public QWidget
     Q_OBJECT
   public:
     using InputValues = CommandInputsEditor::InputValues;
-    FrameFieldInputsEditor(const QJsonArray &bindings, InputValues inputs, bool canCreate, QWidget *parent);
+    FrameFieldInputsEditor(const QJsonArray &bindings, InputValues inputs, bool canCreate, bool valueConversions,
+                           QWidget *parent);
 
     void setFormat(const std::optional<HexFrameConfig> &format, const QJsonObject &settings);
     QJsonArray bindings() const;
@@ -103,6 +105,7 @@ class FrameFieldInputsEditor : public QWidget
     QJsonObject m_defaults;
     QStringList m_required;
     QStringList m_fields;
+    bool m_valueConversions;
     qsizetype m_headerSize = 0;
     FluentQt::TableWidget *m_table = nullptr;
     FluentQt::PushButton *m_create = nullptr;

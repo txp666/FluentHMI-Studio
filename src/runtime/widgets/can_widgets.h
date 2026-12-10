@@ -6,6 +6,7 @@
 #include <array>
 
 class QFileDialog;
+class QModelIndex;
 class QVBoxLayout;
 class QTimer;
 
@@ -168,6 +169,10 @@ class CanMonitorWidget : public HmiWidget
 
   private:
     void refreshRows();
+    void clearRows();
+    void showLiveLog();
+    int logTopOffset(const QModelIndex &top) const;
+    void restoreLogTop(const QModelIndex &top, int offset);
     void scheduleViewLayout();
     // A row is as tall as the lines of its data. True when visible rows were resized.
     bool fitRowHeights();
@@ -197,6 +202,7 @@ class CanMonitorWidget : public HmiWidget
     QString m_captureDirectory;
     QPointer<QFileDialog> m_captureDialog;
     CanMonitorModel *m_model = nullptr;
+    CanMonitorModel *m_reviewLog = nullptr;
     CanMonitorProxy *m_sorted = nullptr;
     bool m_paused = false;
     bool m_viewLayoutPending = false;

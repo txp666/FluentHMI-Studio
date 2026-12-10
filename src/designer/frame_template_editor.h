@@ -11,9 +11,9 @@ class CanvasItem;
 class Project;
 
 QString defaultFrameTemplate(const QJsonObject &properties, const QList<CanPreviewSource> &canSources,
-                             const QMap<QString, CommandEncoder::InputValue> &inputs);
+                             const CommandInputSamples &inputs);
 void openFrameTemplateEditor(const CanvasItem &item, const Project &project, QList<CanPreviewSource> canSources,
-                             QMap<QString, CommandEncoder::InputValue> inputs,
+                             CommandInputSamples inputs,
                              bool canCreate, QWidget *parent,
                              std::function<void(const QJsonObject &, const PendingCommandInputs &)> apply);
 

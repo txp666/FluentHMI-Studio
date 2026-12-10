@@ -4,6 +4,8 @@
 
 [First run](#first-run) · [Multiple TCP devices](#connect-multiple-devices-with-one-tcp-card) · [Bind a reading](#bind-a-device-reading) · [Send](#commands-confirmation-and-periodic-tasks) · [Troubleshoot](#inspect-traffic-and-troubleshoot) · [Export](#save-export-and-upgrade)
 
+[Control Modbus polling](#control-modbus-polling-with-parameters) · [Numeric input and limits](#numeric-input-and-limits) · [HEX send conversions](#hex-send-conversions) · [CAN monitor and auto-scroll](#can-monitor-and-auto-scroll)
+
 ## First run
 
 Send a target speed to a simulated device and read its reply. Both ends run on your computer. Use [Lesson 17](../examples/tutorials/17-数据收发与帧模板.uidp) from the installation's `examples/tutorials` folder. The project supplies its own Chinese canvas labels, including the two buttons named below.
@@ -59,6 +61,16 @@ For nested JSON, enter a path such as `data.sensors.0.temp`. If the device uses 
 
 To reuse the reading, select **Save as project data point** and name it, for example `OutletTemp`. A display and a chart can both use **Project data point** and this name. On a chart with several series, select **Curve being edited** first. In Preview, open **Project data monitor** to check the last valid value, quality, source, and sample time. [Binding and chart reference in Chinese](uidp/data.md)
 
+### Control Modbus polling with parameters
+
+In the installation’s `examples/tutorials` directory, run `python3 20-card-reader-loopback.py --show-reads`. Open Lesson 20, run Preview, and connect both TCP cards, **读卡设备 · Modbus TCP** (Card reader) and **数值下发 · TCP** (HEX sender). The input limits and HEX exercises below use the same connections. [Open the Lesson 20 project](../examples/tutorials/20-读卡与数值下发.uidp) · [Simulator and port settings](../examples/tutorials/README.md#card-reader-loopback)
+
+1. **启用采集** (Enable polling) starts off. Click **读一次** (Read once) to see card number `305419896` (`0x12345678`) and one FC03 read in the terminal.
+2. Turn on **启用采集** to start polling. Change **周期（ms）** (Period) from `100` to `500`. Press Enter or leave the field to commit the interval, then check the timing of the reads in the terminal. Enter `0` to return to the example’s configured `100 ms`.
+3. Turn the switch off and let any in-flight request finish. Click **读一次** for another manual read. The write buttons are available while polling is paused.
+
+In your own project, add a Boolean project parameter initialized to `false` and a numeric project parameter under **Project data → Data points**. Select the Boolean parameter on a switch under **Boolean project parameter**. Select the numeric parameter on a line edit under **Project parameter** and set **Input type** to **Integer**. Then set **Automatic read switch parameter** and **Polling interval parameter** on the relevant Modbus binding, device data point, or chart curve. The interval accepts integers from `0` to `60000` ms. `0` uses the binding’s **Poll period (ms)**, which uses the connection default if it is also `0`. An invalid parameter pauses the associated automatic reads until corrected. [Modbus polling reference in Chinese](uidp/connections.md#由操作员启停自动读取)
+
 ## Commands, confirmation, and periodic tasks
 
 | Task | Settings |
@@ -75,6 +87,21 @@ With local options, incoming values select a combo-box item by its zero-based po
 Under **Trigger mode**, **Send on click** keeps the usual click behavior. **Send on press** sends once as soon as the button goes down. **Hold to jog** adds a release command. For example, set a Modbus FC05 button to write `1` on press and `0` on release. Hiding or disabling a held button, or stopping the preview, also triggers the release write. **Send preview** shows both commands.
 
 For a maintained on/off state, search the palette for **latch** and drag in a switch. Choose **Latching button** or **Latching pill button**. Set the label and optional **On-state text**. Device feedback updates the state and caption. Leaving the on-state text blank uses the same label in both states.
+
+### Numeric input and limits
+
+For a line edit that accepts values from 1 to 255, set **Input type** to **Integer**, **Input minimum** to `1`, and **Input maximum** to `255`. Under **Out-of-range behavior**, choose **Reject input** or **Clamp to bounds**. Set **Input hint** to show the range or the unit when you hover over the input in Preview. Use **Decimal** to accept fractional values. Leave either bound blank for an open-ended range.
+
+In Lesson 20, enter `300` in **越界拒绝** (Reject out-of-range input) and click **写入（拒绝）** (Write with rejection). The field prompts you to correct the value. Enter `300` in **边界修正** (Clamp to bounds) and click **写入（修正）** (Write with clamping). The value adjusts to `255`, and the terminal shows `FC16 write 255`. Click **读一次** (Read once) to verify the value. The rule applies to a direct send, a button that reads the field, and a project parameter commit. [Input limits reference in Chinese](uidp/commands.md#限制输入框的数值范围)
+
+### HEX send conversions
+
+1. For a line edit that sends on Enter, turn off **Input only**, choose **HEX** as the **Send mode**, set **Command template** to `{value}`, and select `uint16` as the **Data type**. Set **Send value conversion** to `round(value * 10)`.
+2. In **Send preview**, enter `12.3` as the **Sample value**. The expression returns `123`. The two payload bytes are `00 7B` in big-endian order and `7B 00` in little-endian order. Change **Byte order** to compare the previews.
+
+In Lesson 20, leave **工程量** (Engineering value) at `12.3`. Click **大端 UINT16** (Big-endian UINT16) and **小端 UINT16** (Little-endian UINT16) and check `RX 00 7B` and `RX 7B 00` in **设备回送** (Device echo). Enter `26` and click **UINT8** to see the error for a converted value of `260`, above the field’s range.
+
+A button’s **Edit send configuration** supports an expression per numeric input row. When the button uses a HEX template, use **Fill fields** to set a numeric field’s expression. Each field uses its configured data type and byte order. [HEX conversion reference in Chinese](uidp/commands.md#hex-发送前的数值换算)
 
 ## Shared frame templates
 
@@ -136,10 +163,20 @@ For a heartbeat, create a numeric project parameter named `hb` with an initial v
 | Values from two devices mix | Select a source connection and device endpoint for each point. Use qualified fields when one connection has multiple frame templates |
 | A control sends the wrong value or nothing | Check the destination, inputs, and encoding in **Send preview**. Look for **Input only**, **Send on select**, a required value, or a confirmation waiting for input |
 | A periodic send uses an old value or skips | Commit an edited project parameter with Enter. Check the cycle's value and skip reason in **Periodic tasks**. Restart the task after disconnecting and reconnecting |
-| A continuous CAN log is needed | Turn on automatic saving in the CAN monitor and choose a folder. The rows-per-file setting splits the CSV files. Table export uses the filtered rows still retained on screen. [CAN recording reference in Chinese](uidp/can.md#多通道与自动保存) |
+| A continuous CAN log is needed | Turn on automatic saving in the CAN monitor and choose a folder. The rows-per-file setting splits the CSV files. [CAN recording reference in Chinese](uidp/can.md#多通道与自动保存) |
+
+### CAN monitor and auto-scroll
+
+1. Run Lesson 17.7, connect **Virtual CAN**, and click **周期 0x321 · 500 ms** (500 ms periodic send). In the CAN monitor, choose **Scrolling log**, set **Display rows** to `20`, and turn on **Auto-scroll**. Wait for the log to fill. [Open the Lesson 17.7 project](../examples/tutorials/17.7-CAN经典帧与FD信号.uidp)
+2. Turn off **Auto-scroll**, scroll up, and note the sequence number at the top. Keep the periodic sender running. The monitor continues to collect frames and holds the reading position as older records reach the retention limit. With **Auto-save** enabled, capture continues to write to CSV.
+3. Turn **Auto-scroll** back on to jump to the latest frame and compare the sequence numbers. With it enabled, scrolling up also pauses following. Scroll to the bottom to resume. Click **Stop sending** on the same button to end the periodic send.
+
+While you read older rows, **Export messages** uses the latest retained records that match the current filter. Preview and exported apps remember the display mode, row limit, and auto-scroll setting separately. [CAN monitoring reference in Chinese](uidp/can.md#发送与监视)
 
 ## Save, export, and upgrade
 
 Save the `.uidp` in **Design** and verify the readings and commands in Preview. Click **Export app** and choose a folder. Move the complete export to a computer with a compatible platform and architecture. Windows uses the whole folder, macOS uses the app bundle, and Linux uses `start.sh` in the extracted archive. The package includes the runtime, project, images, and DBCs. [Install and export](build.en.md#exported-apps)
 
-Studio reads UIDP 1.0 through 1.4 and chooses the format according to the features used. Multi-target TCP, multi-channel CAN cards, CAN multi-frame protocols and `canPrefix` bindings, 64-bit Modbus types and byte-swapped register orders, shared enums, range colors, and commands that wait for a device reply require a runtime with the corresponding 1.4 support. Re-export after updating Studio to include the new runtime in the deployed app. [Project format and migration in Chinese](uidp-format.md#从旧版升级)
+Studio reads UIDP 1.0 through 1.5 and saves both new and older projects in the lowest format that supports their features. Multi-target TCP, multi-channel CAN cards, CAN multi-frame protocols and `canPrefix` bindings, 64-bit Modbus types and byte-swapped register orders, shared enums, range colors, and commands that wait for a device reply require a runtime with the corresponding 1.4 support.
+
+Numeric input rules or hints, parameter-controlled Modbus polling, and HEX send conversions use UIDP 1.5. Use Studio 0.10.6 or later to open and re-export these projects with a compatible runtime. Re-export deployed apps with the new runtime to update CAN monitor auto-scroll as well. [Project format and migration in Chinese](uidp-format.md#从旧版升级)

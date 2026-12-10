@@ -51,6 +51,7 @@ QString dataPointSourceProblem(const QJsonObject &binding, const QJsonArray &wid
 QString dataPointSourceText(const QJsonObject &binding);
 QStringList dataPointReferences(const Project &project, const QString &name);
 bool isProjectParameter(const QJsonObject &point);
+QString localControlParameterProblem(const QJsonObject &point, const QString &name, bool period = false);
 bool isDeviceDataPoint(const QJsonObject &point);
 QString dataPointCommandText(const QVariant &value);
 QString pointInputId(const QString &name);

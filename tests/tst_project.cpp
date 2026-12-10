@@ -15,6 +15,8 @@
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <algorithm>
+
 using namespace fhmi;
 
 namespace {
@@ -769,6 +771,79 @@ class TestProject : public QObject
         }
     }
 
+    void numericInputAndConversionUseUidp15()
+    {
+        Project p;
+        const auto line = [](const QJsonObject &props) {
+            return QJsonObject{{"id", "input"}, {"type", "LineEdit"}, {"properties", props}};
+        };
+        p.widgets = {line({{"inputType", "text"}, {"outOfRange", "reject"}, {"inputHint", ""}})};
+        QCOMPARE(p.toJson().value("version").toString(), QStringLiteral("1.0"));
+        const QJsonObject formula{{CommandEncoder::ValueExpression, "round(value * 10)"}};
+        const QJsonArray rows{formula};
+        const QJsonObject frame{{FrameTemplates::SendBindings, rows}};
+        const QJsonObject poll{{ModbusPoll::EnableParameter, "run"}};
+        const QList<QJsonObject> widgets{
+            line({{"inputType", "integer"}, {"inputMin", "1"}, {"inputMax", "255"}}),
+            line({{"inputType", "decimal"}}), line({{"inputHint", "rpm"}}),
+            line({{"commandMode", "HEX"}, {"dataType", "uint16"}, {CommandEncoder::SendValueExpression, "value * 10"}}),
+            {{"id", "gate"}, {"type", "ToggleSwitch"}, {"properties", QJsonObject{{"parameterName", "run"}}}},
+            {{"id", "display"}, {"type", "NumericDisplay"}, {"binding", poll}},
+            {{"id", "chart"}, {"type", "RealtimeChart"}, {"properties", QJsonObject{{"_curve_0_mbPollPeriodParameter", "ms"}}}},
+            {{"id", "button"}, {"type", "PushButton"}, {"properties", QJsonObject{{"commandInputs", rows}}}},
+            {{"id", "button"}, {"type", "PushButton"}, {"properties", frame}},
+            {{"id", "button"}, {"type", "PushButton"}, {"properties", QJsonObject{{FrameTemplates::SendSequence, QJsonArray{frame}}}}}};
+        for (const auto &widget : widgets) {
+            p.widgets = {widget};
+            auto doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+            // An author may have an unfinished mapping. The designer must keep it across a save.
+            Project draft;
+            QString error;
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QCOMPARE(draft.toJson(), doc);
+            doc.insert("version", "1.4");
+            QVERIFY(!Project::fromJsonForEditing(doc, &draft, &error));
+            QVERIFY2(error.contains("UIDP 1.5"), qPrintable(error));
+        }
+        p.widgets = {line({{"inputType", "decimal"}, {"inputMax", "25.5"}})};
+        auto doc = p.toJson();
+        Project loaded;
+        QString error;
+        QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.toJson(), doc);
+        doc.insert("version", "1.4");
+        QVERIFY(!Project::fromJson(doc, &loaded, &error));
+        QVERIFY2(error.contains("UIDP 1.5"), qPrintable(error));
+
+        // A point-only project needs the new reader too, even if no widget references the point.
+        p.widgets = {};
+        p.logic = {{"points", QJsonArray{QJsonObject{{"name", "card"}, {"binding", poll}}}}};
+        QCOMPARE(p.toJson().value("version").toString(), QStringLiteral("1.5"));
+    }
+
+    void malformedSendFormulaIsEditableButCannotRun()
+    {
+        Project p;
+        const QJsonObject props{{"commandMode", "HEX"}, {"dataType", "uint16"},
+                                {CommandEncoder::SendValueExpression, "value +"}};
+        p.widgets = {QJsonObject{{"id", "edit"}, {"type", "LineEdit"}, {"properties", props}}};
+        auto doc = p.toJson();
+        Project draft;
+        QString error;
+        QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+        QVERIFY(!Project::validate(doc, &error));
+        QVERIFY2(error.contains(QStringLiteral("表达式")), qPrintable(error));
+        const QJsonObject badRow{{"field", "speed"}, {CommandEncoder::ValueExpression, "T['other']"}};
+        const QJsonObject badFrame{{FrameTemplates::SendBindings, QJsonArray{badRow}}};
+        const QJsonObject button{{"id", "send"}, {"type", "PushButton"}, {"properties", QJsonObject{
+            {"commandMode", "HEX"}, {FrameTemplates::SendSequence, QJsonArray{badFrame}}}}};
+        const auto issues = widgetProtocolIssues(button, p);
+        QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const ProjectIssue &issue) {
+            return issue.code == u"widget.sendExpression" && issue.slot == u"sendFrameSequence[0].sendFrameFieldBindings[0].valueExpression";
+        }));
+    }
+
     void validatesButtonTriggersAndReleaseOnlyTargets()
     {
         const auto button = [](const QJsonObject &props) {
@@ -1425,6 +1500,51 @@ class TestProject : public QObject
         Project project;
         QCOMPARE(Project::fromJson(QJsonDocument::fromJson(json).object(), &project, &message), error.isEmpty());
         QCOMPARE(message, error);
+    }
+
+    void modbusPollParameterReferencesSurviveRenameAndValidation()
+    {
+        const QJsonObject binding{{"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"},
+                                  {ModbusPoll::EnableParameter, "autoRead"}, {ModbusPoll::PeriodParameter, "pollMs"}};
+        Project project;
+        project.widgets = {
+            QJsonObject{{"type", "TcpConfigCard"}, {"id", "plc"}, {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}},
+            QJsonObject{{"type", "NumericDisplay"}, {"id", "value"}, {"binding", binding}},
+            QJsonObject{{"type", "RealtimeChart"}, {"id", "trend"}, {"properties", QJsonObject{
+                {"_curve_0_parseMode", ParseMode::Modbus}, {"_curve_0_sourceCardId", "plc"},
+                {"_curve_0_mbPollEnableParameter", "autoRead"}, {"_curve_0_mbPollPeriodParameter", "pollMs"}}}},
+            QJsonObject{{"type", "ToggleSwitch"}, {"id", "switch"}, {"properties", QJsonObject{
+                {"parameterName", "autoRead"}, {"commandMode", "Modbus"}, {"commandTargetId", "previousCard"}}},
+                {"binding", QJsonObject{{"parseMode", ParseMode::DataPoint}, {"key", "previousPoint"}}}}};
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "autoRead"}, {"initialValue", false}},
+            QJsonObject{{"name", "pollMs"}, {"initialValue", 0}}, QJsonObject{{"name", "sensor"}, {"binding", binding}}}}};
+
+        QString error;
+        Project roundTrip;
+        QVERIFY2(Project::validate(project.toJson(), &error, false, &roundTrip), qPrintable(error));
+        QCOMPARE(collectDataPointReferences(roundTrip, "autoRead").size(), 4);
+        QCOMPARE(collectDataPointReferences(roundTrip, "pollMs").size(), 3);
+        renameDataPoint(&roundTrip, "autoRead", "enabled");
+        renameDataPoint(&roundTrip, "pollMs", "period");
+        QVERIFY(collectDataPointReferences(roundTrip, "autoRead").isEmpty());
+        QVERIFY(collectDataPointReferences(roundTrip, "pollMs").isEmpty());
+        QCOMPARE(collectDataPointReferences(roundTrip, "enabled").size(), 4);
+        QCOMPARE(collectDataPointReferences(roundTrip, "period").size(), 3);
+        QVERIFY2(Project::validate(roundTrip.toJson(), &error), qPrintable(error));
+
+        auto points = roundTrip.logic.value("points").toArray();
+        auto interval = points.at(1).toObject();
+        interval.insert("initialValue", 1.5);
+        points.replace(1, interval);
+        roundTrip.logic.insert("points", points);
+        QVERIFY(!Project::validate(roundTrip.toJson(), &error));
+        QVERIFY(error.contains(QStringLiteral("0–60000")));
+        QVERIFY2(Project::fromJson(roundTrip.toJson(), &project, &error), qPrintable(error));
+        const auto issues = collectProjectIssues(project);
+        QVERIFY(std::any_of(issues.cbegin(), issues.cend(), [](const auto &issue) {
+            return issue.ownerKind == ProjectOwnerKind::DataPoint && issue.ownerKey == u"sensor" &&
+                   issue.slot == u"binding.mbPollPeriodParameter";
+        }));
     }
 
     // There is no Modbus card any more: a project with one is refused as any unknown type is, with no
