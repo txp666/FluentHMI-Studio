@@ -93,9 +93,14 @@ def snap7_notices(destination):
     return [f"licenses/snap7/{p.name}" for p in sorted(folder.iterdir())]
 
 
-def bundle_tutorials(destination):
+def bundle_studio_resources(destination):
     for name in ("examples", "docs"):
         shutil.copytree(ROOT / name, destination / name, ignore=shutil.ignore_patterns(".DS_Store"))
+    source = ROOT / "third_party" / "monocypher"
+    licenses = destination / "licenses" / "monocypher"
+    licenses.mkdir(parents=True, exist_ok=True)
+    for name in ("LICENCE.md", "AUTHORS.md"):
+        shutil.copy2(source / name, licenses / name)
 
 
 def user_env(**extra):
@@ -302,7 +307,7 @@ def package_macos(build_dir, output_dir, version, config):
     (studio / "Contents" / "Helpers").mkdir()
     runtime = Path(shutil.move(str(runtime), str(studio / "Contents" / "Helpers" / "FluentHMIRuntime.app")))
     share_runtime_qt(studio, runtime)
-    bundle_tutorials(studio / "Contents" / "Resources")
+    bundle_studio_resources(studio / "Contents" / "Resources")
 
     offenders = macos_linked_outside(studio, qt_prefix)
     if offenders:
@@ -388,7 +393,7 @@ def package_windows(build_dir, output_dir, version, config):
         sys.exit("windeployqt listed files that are not in the package:\n  " + "\n  ".join(unknown))
     print(f"the runtime takes {len(runtime_files)} files")
     (stage / "runtime-files.txt").write_text("\n".join(runtime_files) + "\n", encoding="utf-8", newline="\n")
-    bundle_tutorials(stage)
+    bundle_studio_resources(stage)
     shutil.copy2(ROOT / "LICENSE", stage / "LICENSE.txt")
     # Record every file shipped in this package so online updates replace only application files
     # and preserve user projects and vendor CAN drivers placed in the folder.
@@ -643,7 +648,7 @@ def package_linux(build_dir, output_dir, version, config):
     (stage / "qt.conf").write_text("[Paths]\nPrefix = .\nLibraries = lib\nPlugins = plugins\n", encoding="utf-8")
     print(f"the runtime takes {len(runtime_files)} files")
     (stage / "runtime-files.txt").write_text("\n".join(runtime_files) + "\n", encoding="utf-8")
-    bundle_tutorials(stage)
+    bundle_studio_resources(stage)
     shutil.copy2(ROOT / "LICENSE", stage / "LICENSE.txt")
 
     offenders = linux_linked_outside(stage, qt_prefix)

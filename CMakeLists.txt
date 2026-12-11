@@ -5,7 +5,7 @@ project(
     VERSION 0.10.6
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 include(GNUInstallDirs)
@@ -369,6 +369,23 @@ set_target_properties(FluentHMIRuntime PROPERTIES
 # ---------------------------------------------------------------------------
 # FluentHMIStudio: the designer application.
 # ---------------------------------------------------------------------------
+add_library(fhmi_monocypher STATIC
+    third_party/monocypher/monocypher.c
+    third_party/monocypher/monocypher-ed25519.c
+)
+target_include_directories(fhmi_monocypher PUBLIC third_party/monocypher)
+set_target_properties(fhmi_monocypher PROPERTIES C_STANDARD 99 AUTOMOC OFF AUTORCC OFF)
+
+set(update_config "${CMAKE_CURRENT_SOURCE_DIR}/update-config.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${update_config}")
+file(READ "${update_config}" update_config_json)
+string(JSON FHMI_COS_BASE GET "${update_config_json}" cosBase)
+string(JSON FHMI_OTA_PUBLIC_KEY GET "${update_config_json}" publicKey)
+set(FHMI_UPDATE_CONFIG
+    FHMI_COS_BASE="${FHMI_COS_BASE}"
+    FHMI_OTA_PUBLIC_KEY="${FHMI_OTA_PUBLIC_KEY}"
+)
+
 add_library(fhmi_studio STATIC
     src/studio/ai_assistant_panel.cpp
     src/studio/ai_assistant_panel.h
@@ -397,7 +414,8 @@ add_library(fhmi_studio STATIC
     src/studio/update_service.cpp
     src/studio/update_service.h
 )
-target_link_libraries(fhmi_studio PUBLIC fhmi_designer)
+target_link_libraries(fhmi_studio PUBLIC fhmi_designer PRIVATE fhmi_monocypher)
+target_compile_definitions(fhmi_studio PRIVATE ${FHMI_UPDATE_CONFIG})
 target_compile_definitions(fhmi_studio PUBLIC
     FHMI_VERSION="${FHMI_APPLICATION_VERSION}"
     FHMI_RUNTIME_BUILD_PATH="$<TARGET_FILE:FluentHMIRuntime>"
@@ -551,8 +569,8 @@ if(FHMI_BUILD_TESTS)
     add_executable(tst_update tests/tst_update.cpp src/studio/update_release.cpp src/studio/update_service.cpp
                    src/studio/update_installer.cpp)
     target_include_directories(tst_update PRIVATE src)
-    target_link_libraries(tst_update PRIVATE Qt6::Network Qt6::Test)
-    target_compile_definitions(tst_update PRIVATE FHMI_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(tst_update PRIVATE Qt6::Network Qt6::Test fhmi_monocypher)
+    target_compile_definitions(tst_update PRIVATE FHMI_VERSION="${PROJECT_VERSION}" ${FHMI_UPDATE_CONFIG})
     add_test(NAME update COMMAND tst_update)
 
     # docs/uidp-widgets.md and the widget list that ends docs/uidp-format.md are generated from the

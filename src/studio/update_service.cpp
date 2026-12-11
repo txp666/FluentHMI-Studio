@@ -6,11 +6,14 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+#include <utility>
+
 namespace fhmi {
 
 namespace {
 
 constexpr int CheckTimeoutMs = 15000;
+constexpr int CosCheckTimeoutMs = 8000;
 // Downloads may be slow; this is how long no data may arrive, not the whole transfer.
 constexpr int DownloadStallMs = 60000;
 
@@ -18,6 +21,8 @@ constexpr int DownloadStallMs = 60000;
 
 UpdateService::UpdateService(QObject *parent)
     : QObject(parent), m_network(new QNetworkAccessManager(this)), m_releaseUrl(defaultReleaseUrl()),
+      m_cosUrl(qEnvironmentVariableIsEmpty("FHMI_UPDATE_URL") ? UpdateRelease::cosManifestUrl() : QUrl()),
+      m_cosKey(UpdateRelease::cosPublicKey()),
       m_packageSuffix(UpdateRelease::packageSuffix())
 {
     qRegisterMetaType<fhmi::ReleaseInfo>();
@@ -33,10 +38,14 @@ QUrl UpdateService::defaultReleaseUrl()
                     : overridden);
 }
 
-QNetworkReply *UpdateService::get(const QUrl &url, int timeoutMs)
+QNetworkReply *UpdateService::get(const QUrl &url, int timeoutMs, bool sameOrigin)
 {
     QNetworkRequest request(url);
-    request.setRawHeader("Accept", "application/vnd.github+json");
+    if (sameOrigin) {
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    } else {
+        request.setRawHeader("Accept", "application/vnd.github+json");
+    }
     // GitHub refuses API requests without one.
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("FluentHMI-Studio/" FHMI_VERSION));
     request.setTransferTimeout(timeoutMs);
@@ -66,15 +75,37 @@ QString UpdateService::replyError(QNetworkReply *reply) const
 void UpdateService::check()
 {
     abort();
-    QNetworkReply *reply = get(m_releaseUrl, CheckTimeoutMs);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    fetchRelease(!m_cosUrl.isEmpty());
+}
+
+void UpdateService::fetchRelease(bool cos)
+{
+    QNetworkReply *reply = get(cos ? m_cosUrl : m_releaseUrl, cos ? CosCheckTimeoutMs : CheckTimeoutMs, cos);
+    if (cos) {
+        reply->setReadBufferSize(UpdateRelease::MaxCosManifestBytes + 1);
+        connect(reply, &QNetworkReply::readyRead, this, [reply]() {
+            if (reply->bytesAvailable() > UpdateRelease::MaxCosManifestBytes) {
+                reply->abort();
+            }
+        });
+    }
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cos]() {
         m_reply.clear();
         reply->deleteLater();
+        ReleaseInfo release;
+        if (cos) {
+            if (reply->error() == QNetworkReply::NoError &&
+                UpdateRelease::parseSigned(reply->readAll(), m_packageSuffix, m_cosUrl, m_cosKey, &release)) {
+                emit checked(release);
+            } else {
+                fetchRelease(false);
+            }
+            return;
+        }
         if (reply->error() != QNetworkReply::NoError) {
             emit failed(replyError(reply));
             return;
         }
-        ReleaseInfo release;
         QString error;
         if (!UpdateRelease::parse(reply->readAll(), m_packageSuffix, &release, &error)) {
             emit failed(error);
@@ -93,6 +124,10 @@ void UpdateService::download(const ReleaseInfo &release, const QString &dir)
         emit failed(tr("这个版本没有适用于本平台的安装包"));
         return;
     }
+    if (!release.signedDigest.isEmpty()) {
+        fetchPackage(release.package.url, release.signedDigest, true);
+        return;
+    }
     // The checksum first: it is small, and without it the package cannot be trusted.
     QNetworkReply *reply = get(release.checksum.url, CheckTimeoutMs);
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
@@ -107,11 +142,11 @@ void UpdateService::download(const ReleaseInfo &release, const QString &dir)
             emit failed(tr("校验文件中没有 %1 的 SHA-256").arg(m_release.package.name));
             return;
         }
-        fetchPackage(digest);
+        fetchPackage(m_release.package.url, digest);
     });
 }
 
-void UpdateService::fetchPackage(const QByteArray &expectedDigest)
+void UpdateService::fetchPackage(const QUrl &url, const QByteArray &expectedDigest, bool sameOrigin)
 {
     QDir().mkpath(QFileInfo(m_target).absolutePath());
     m_partial.setFileName(m_target + QStringLiteral(".part"));
@@ -120,7 +155,7 @@ void UpdateService::fetchPackage(const QByteArray &expectedDigest)
         return;
     }
     m_hash.reset();
-    QNetworkReply *reply = get(m_release.package.url, DownloadStallMs);
+    QNetworkReply *reply = get(url, DownloadStallMs, sameOrigin);
     connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty()) {
@@ -146,8 +181,7 @@ void UpdateService::finishPackage(QNetworkReply *reply, const QByteArray &expect
     m_reply.clear();
     reply->deleteLater();
     if (reply->error() != QNetworkReply::NoError) {
-        discardPartial();
-        emit failed(replyError(reply));
+        packageFailed(replyError(reply), expectedDigest);
         return;
     }
     const QByteArray rest = reply->readAll();
@@ -171,13 +205,11 @@ void UpdateService::finishPackage(QNetworkReply *reply, const QByteArray &expect
     const qint64 size = m_partial.size();
     m_partial.close();
     if (m_release.package.size > 0 && size != m_release.package.size) {
-        discardPartial();
-        emit failed(tr("下载不完整（%1 / %2 字节）").arg(size).arg(m_release.package.size));
+        packageFailed(tr("下载不完整（%1 / %2 字节）").arg(size).arg(m_release.package.size), expectedDigest);
         return;
     }
     if (m_hash.result().toHex() != expectedDigest) {
-        discardPartial();
-        emit failed(tr("安装包校验失败：SHA-256 与发布的校验文件不一致"));
+        packageFailed(tr("安装包校验失败：SHA-256 与发布的校验文件不一致"), expectedDigest);
         return;
     }
     QFile::remove(m_target);
@@ -187,6 +219,17 @@ void UpdateService::finishPackage(QNetworkReply *reply, const QByteArray &expect
         return;
     }
     emit downloaded(m_target);
+}
+
+void UpdateService::packageFailed(const QString &message, const QByteArray &expectedDigest)
+{
+    discardPartial();
+    const QUrl fallback = std::exchange(m_release.fallbackPackage, QUrl());
+    if (fallback.isEmpty()) {
+        emit failed(message);
+        return;
+    }
+    fetchPackage(fallback, expectedDigest);
 }
 
 void UpdateService::discardPartial()

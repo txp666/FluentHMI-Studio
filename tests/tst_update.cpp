@@ -2,10 +2,15 @@
 #include "studio/update_release.h"
 #include "studio/update_service.h"
 
+#include "monocypher-ed25519.h"
+
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtCore/QProcess>
 #include <QtCore/QTemporaryDir>
 #include <QtNetwork/QTcpServer>
@@ -49,6 +54,39 @@ QByteArray releaseJson(const QString &tag, const QString &base = QStringLiteral(
         .arg(tag, base)
         .toUtf8();
 }
+
+struct SignedRelease
+{
+    SignedRelease()
+    {
+        uint8_t seed[32] = {42}; // A test key, unrelated to the publisher.
+        crypto_ed25519_key_pair(secretKey, publicKey, seed);
+    }
+
+    QByteArray key() const { return QByteArray(reinterpret_cast<const char *>(publicKey), sizeof(publicKey)); }
+
+    QByteArray envelope() const
+    {
+        const auto digest = QCryptographicHash::hash(package, QCryptographicHash::Sha256).toHex();
+        const QJsonObject asset{{"name", name}, {"size", package.size()}, {"sha256", QString::fromLatin1(digest)}};
+        const QJsonObject release{{"product", "FluentHMI-Studio"}, {"tag_name", "v9.0.0"},
+                                  {"body", "Signed release"}, {"assets", QJsonArray{asset}}};
+        const QByteArray payload = QJsonDocument(release).toJson(QJsonDocument::Compact);
+        uint8_t signature[64];
+        crypto_ed25519_sign(signature, secretKey, reinterpret_cast<const uint8_t *>(payload.constData()),
+                            size_t(payload.size()));
+        return QJsonDocument(QJsonObject{
+            {"payload", QString::fromLatin1(payload.toBase64())},
+            {"signature", QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(signature),
+                                                        sizeof(signature)).toBase64())}
+        }).toJson(QJsonDocument::Compact);
+    }
+
+    const QString name = QStringLiteral("FluentHMI-Studio-v9.0.0") + suffix;
+    const QByteArray package = QByteArray("signed update bytes").repeated(20);
+    uint8_t secretKey[64];
+    uint8_t publicKey[32];
+};
 
 // Serves fixed bodies by path over plain HTTP/1.1, one request per connection.
 class FakeServer : public QObject
@@ -210,6 +248,80 @@ class TestUpdate : public QObject
         QVERIFY(failed.wait(5000));
         QVERIFY(failed.first().first().toString().contains(QStringLiteral("校验")));
         QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden), QStringList());
+    }
+
+    void downloadsFromSignedCosRelease()
+    {
+        FakeServer server;
+        const SignedRelease signedRelease;
+        const QString path = QStringLiteral("/ota/releases/v9.0.0/") + signedRelease.name;
+        server.bodies.insert("/ota/latest.json", signedRelease.envelope());
+        server.bodies.insert(path.toUtf8(), signedRelease.package);
+
+        UpdateService service;
+        service.setReleaseUrl(QUrl(server.base() + QStringLiteral("github")));
+        service.setCosReleaseUrl(QUrl(server.base() + QStringLiteral("ota/latest.json")), signedRelease.key());
+        service.setPackageSuffix(suffix);
+        QSignalSpy checked(&service, &UpdateService::checked);
+        QSignalSpy failed(&service, &UpdateService::failed);
+        service.check();
+        QVERIFY(checked.wait(5000));
+        auto release = checked.first().first().value<ReleaseInfo>();
+        QCOMPARE(release.notes, QStringLiteral("Signed release"));
+        QCOMPARE(release.package.url.path(), path);
+        QCOMPARE(release.fallbackPackage.host(), QStringLiteral("github.com"));
+        QVERIFY(release.hasPackage());
+
+        QTemporaryDir dir;
+        QSignalSpy downloaded(&service, &UpdateService::downloaded);
+        service.download(release, dir.path());
+        QVERIFY(downloaded.wait(5000));
+        QCOMPARE(readFile(downloaded.takeFirst().first().toString()), signedRelease.package);
+        QCOMPARE(server.requests, QStringList({QStringLiteral("/ota/latest.json"), path}));
+
+        // The alternate URL has to produce the same authenticated bytes.
+        release.fallbackPackage = QUrl(server.base() + QStringLiteral("fallback"));
+        server.bodies.insert(path.toUtf8(), QByteArray(signedRelease.package.size(), 'x'));
+        server.bodies.insert("/fallback", signedRelease.package);
+        service.download(release, dir.path());
+        QVERIFY(downloaded.wait(5000));
+        const auto pathOnDisk = downloaded.takeFirst().first().toString();
+        QCOMPARE(readFile(pathOnDisk), signedRelease.package);
+        QCOMPARE(server.requests.last(), QStringLiteral("/fallback"));
+
+        QVERIFY(QFile::remove(pathOnDisk));
+        server.bodies.remove(path.toUtf8());
+        server.bodies.insert("/fallback", QByteArray(signedRelease.package.size(), 'y'));
+        service.download(release, dir.path());
+        QVERIFY(failed.wait(5000));
+        QCOMPARE(downloaded.count(), 0);
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden), QStringList());
+    }
+
+    void fallsBackFromUnverifiedCosManifest()
+    {
+        FakeServer server;
+        const SignedRelease signedRelease;
+        QJsonObject envelope = QJsonDocument::fromJson(signedRelease.envelope()).object();
+        QByteArray payload = QByteArray::fromBase64(envelope.value("payload").toString().toLatin1());
+        payload.replace("Signed release", "Edited release");
+        envelope["payload"] = QString::fromLatin1(payload.toBase64());
+        server.bodies.insert("/ota/latest.json", QJsonDocument(envelope).toJson(QJsonDocument::Compact));
+        server.bodies.insert("/github", releaseJson(QStringLiteral("v0.1.2"), server.base()));
+
+        UpdateService service;
+        service.setReleaseUrl(QUrl(server.base() + QStringLiteral("github")));
+        service.setCosReleaseUrl(QUrl(server.base() + QStringLiteral("ota/latest.json")), signedRelease.key());
+        service.setPackageSuffix(suffix);
+        QSignalSpy checked(&service, &UpdateService::checked);
+        QSignalSpy failed(&service, &UpdateService::failed);
+        service.check();
+        QVERIFY(checked.wait(5000));
+        QCOMPARE(failed.count(), 0);
+        const auto release = checked.first().first().value<ReleaseInfo>();
+        QCOMPARE(release.tag, QStringLiteral("v0.1.2"));
+        QVERIFY(release.signedDigest.isEmpty());
+        QCOMPARE(server.requests, QStringList({QStringLiteral("/ota/latest.json"), QStringLiteral("/github")}));
     }
 
     void reportsAMissingRelease()

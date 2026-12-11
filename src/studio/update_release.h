@@ -15,8 +15,7 @@ struct ReleaseAsset
     qint64 size = 0;
 };
 
-// The latest published release: its version, notes and page, and the package built for
-// this platform with its .sha256, when the release has them.
+// The latest published release and this platform's package, when available.
 struct ReleaseInfo
 {
     QString tag;
@@ -25,8 +24,10 @@ struct ReleaseInfo
     QUrl page;
     ReleaseAsset package;
     ReleaseAsset checksum;
+    QByteArray signedDigest;
+    QUrl fallbackPackage;
 
-    bool hasPackage() const { return package.url.isValid() && checksum.url.isValid(); }
+    bool hasPackage() const { return package.url.isValid() && (!signedDigest.isEmpty() || checksum.url.isValid()); }
 };
 
 namespace UpdateRelease {
@@ -38,6 +39,15 @@ QString packageSuffix();
 // Reads GitHub's "latest release" JSON. The package is the asset whose name ends with
 // `packageSuffix`; its checksum is the asset named like it plus ".sha256".
 bool parse(const QByteArray &json, const QString &packageSuffix, ReleaseInfo *release, QString *error);
+
+QUrl cosManifestUrl();
+QByteArray cosPublicKey();
+inline constexpr qsizetype MaxCosManifestBytes = 512 * 1024;
+
+// Reads a COS manifest only after verifying the signature on its exact payload bytes.
+// Both download URLs are derived from the signed version and package name.
+bool parseSigned(const QByteArray &json, const QString &packageSuffix, const QUrl &manifestUrl,
+                 const QByteArray &publicKey, ReleaseInfo *release);
 
 // Whether `release` is newer than the running version, given as "0.1.1".
 bool isNewer(const ReleaseInfo &release, const QString &current);
