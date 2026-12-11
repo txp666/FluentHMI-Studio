@@ -4,7 +4,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/txp666/FluentHMI-Studio/releases) 选择对应系统与 CPU 的包。软件安装包版本和 UIDP 文件格式版本分别管理。
+从[官网下载区](https://hmi.modusignal.cn/?lang=zh#download)选择对应系统与 CPU 的包，官网直连腾讯云 COS。下载卡也提供 GitHub 备用，同版本的安装包和 SHA-256 文件可在 [GitHub Releases](https://github.com/txp666/FluentHMI-Studio/releases) 获取。软件版本和 UIDP 格式版本分别管理。
 
 | 系统 | 安装包 | 启动 |
 | --- | --- | --- |
@@ -154,9 +154,9 @@ FluentHMIRuntime docs/images/widgets.uidp --theme light --screenshot widgets-lig
 
 ## 在线更新
 
-Studio 从 GitHub Releases 获取更新，可在设置中手动检查。默认的启动检查会在发现新版本后提示更新、跳过或稍后处理。
+支持 COS 的 Studio 优先从腾讯云 COS 检查版本和下载安装包。清单必须通过内置公钥的 Ed25519 验签，下载必须与清单中的大小和 SHA-256 一致。如果 COS 清单不可用，Studio 会改从 GitHub Releases 检查。如果 COS 安装包下载失败，备用包使用同一个已签名的 SHA-256 校验。v0.10.6 及更早的客户端通过 GitHub 更新，或从官网手动安装首个支持 COS 的版本。
 
-下载会核对发布页的文件大小与 SHA-256。Windows 和 macOS 在安装目录旁准备更新，退出后替换。如果替换失败，辅助程序会恢复上一版。构建目录或受保护的安装目录使用发布页下载。
+可在设置中手动检查，默认的启动检查会在发现新版本后提示更新、跳过或稍后处理。Windows 和 macOS 在安装目录旁准备更新，退出后替换。如果替换失败，辅助程序会恢复上一版。构建目录或受保护的安装目录可以从官网或发布页手动下载。
 
 Linux 验证 `.deb` 后，通过 pkexec 和 apt-get 更新 `/opt/FluentHMIStudio` 中的安装，重启时以原用户运行。可以使用 `FluentHMIStudio --update`。开发时可用 `FHMI_UPDATE_URL` 指向本机 GitHub latest-release 格式的 JSON 响应来测试更新流程。
 
@@ -171,3 +171,7 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 Studio 与运行器共用 Qt。脚本会用打包后的 Studio 导出示例并检查导出的应用能否启动。macOS 的运行器在 `Contents/Helpers/FluentHMIRuntime.app`，Windows 和 Linux 的运行器在 Studio 同目录。Linux 打包用 patchelf 配置库路径，还会检查最终 DEB 和导出包的实际动态库依赖。可在桌面会话中运行，或在 Linux 使用 `xvfb-run -a`。
 
 软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [0.10.6 发布说明](release-notes/v0.10.6.md) 对应 `v0.10.6`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
+
+稳定版发布到 GitHub 后，`cos-publish.yml` 根据 GitHub 资产的大小和 SHA-256 核对四份安装包及校验文件。工作流写入 COS 版本目录，匿名回读并验证 Range 和 SHA-256，再切换签名的 `latest.json`。版本对象禁止覆盖，并保留历史目录供官网旧链接使用。镜像失败时可重新运行对应的作业，也可在 `main` 手动运行 **Publish Tencent COS mirror**，输入同一个已公开的稳定版标签。
+
+COS 使用独立的私有存储桶。公开下载只读访问发布对象，发布权限见 [CAM 策略](../scripts/cos-publisher-policy.json)。在仓库的 `cos-release` 环境设置 `TENCENT_CLOUD_SECRET_ID`、`TENCENT_CLOUD_SECRET_KEY` 和 `FHMI_OTA_SIGNING_KEY`。应用只包含 [公开地址和公钥](../update-config.json)。验证 COS 镜像后再更新官网安装包链接。

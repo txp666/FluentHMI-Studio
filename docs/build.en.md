@@ -4,7 +4,7 @@
 
 ## Install
 
-Find the package for your operating system and CPU in [GitHub Releases](https://github.com/txp666/FluentHMI-Studio/releases). The package version is independent of the UIDP format version.
+Choose the package for your operating system and CPU on the [website](https://hmi.modusignal.cn/?lang=en#download), which links directly to Tencent Cloud COS. The website also offers a GitHub mirror. The same installers and SHA-256 files are available in [GitHub Releases](https://github.com/txp666/FluentHMI-Studio/releases). The package version is independent of the UIDP format version.
 
 | Platform | Package | How to start |
 | --- | --- | --- |
@@ -154,9 +154,9 @@ FluentHMIRuntime docs/images/widgets-en.uidp --theme dark --screenshot widgets-d
 
 ## Online updates
 
-Studio checks GitHub Releases from Settings. The default startup check displays a prompt when a newer version is available. You can update now, skip the version, or defer it.
+Studio builds with COS support check Tencent Cloud COS first. The updater authenticates the manifest with its embedded Ed25519 public key and verifies the package size and SHA-256. If the COS feed is unavailable, the updater checks GitHub Releases. If the COS package transfer fails, the GitHub mirror must match the already authenticated digest. v0.10.6 and older clients can move to the first COS-enabled version through GitHub or by downloading it from the website.
 
-The updater verifies the package size and SHA-256 from the release. Windows and macOS prepare an update beside the installation, then replace it after Studio exits. The helper restores the previous installation if replacement fails. For builds and protected installations, Studio opens the download page.
+Check manually in Settings. The default startup check prompts you to update, skip the version, or decide later. Windows and macOS prepare the update beside the installation, then replace it after Studio exits. The helper restores the previous installation if replacement fails. Use the website or release page for a manual download when Studio is running from a build directory or protected installation.
 
 On Linux the updater verifies the `.deb` and uses pkexec and apt-get for an installation under `/opt/FluentHMIStudio`. The updated Studio starts as the original user. You can also run `FluentHMIStudio --update`. Developers can point `FHMI_UPDATE_URL` at a local JSON fixture in the GitHub latest-release format.
 
@@ -171,3 +171,7 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 The packager shares Qt between Studio and the standalone runner and checks that an exported demo starts. The packaged macOS runner is at `Contents/Helpers/FluentHMIRuntime.app`. Windows and Linux place it beside Studio. Linux packaging uses patchelf and checks dynamic dependencies from the finished DEB and exported archive. Run the packager on a desktop session or under `xvfb-run -a` on Linux.
 
 `CMakeLists.txt` is the application version source. The build writes `FluentHMIStudio-version.txt` for packaging. Match the release notes and tag to that version, as with the [0.10.6 notes](release-notes/v0.10.6.md#english) and `v0.10.6`. The release workflow builds, tests, and checks the packages for Windows x64, universal macOS, and x64 and arm64 Linux. A tagged run publishes after all platforms pass. Manual and pull request runs produce checks and artifacts.
+
+After a stable GitHub Release is public, `cos-publish.yml` verifies the four installers and checksum files against GitHub's sizes and SHA-256 digests. It uploads them under a versioned COS path, checks anonymous downloads and byte ranges, and then publishes the signed `latest.json`. Versioned objects are create-only and stay available to older website links. To retry a failed mirror, rerun the job or dispatch **Publish Tencent COS mirror** on `main` with the same stable tag.
+
+COS uses a private bucket with publicly readable release objects. The [CAM policy](../scripts/cos-publisher-policy.json) limits the publisher's access. Set `TENCENT_CLOUD_SECRET_ID`, `TENCENT_CLOUD_SECRET_KEY`, and `FHMI_OTA_SIGNING_KEY` in the repository's `cos-release` environment. Studio embeds the [public endpoint and key](../update-config.json). Verify the mirror before changing website download links.

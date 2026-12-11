@@ -13,8 +13,8 @@ class QNetworkReply;
 
 namespace fhmi {
 
-// Asks GitHub for the latest release and downloads this platform's package, verified
-// against the release's .sha256. One request at a time; a new one cancels the last.
+// Checks the signed COS feed first and can fall back to GitHub. One request at a
+// time; a new one cancels the last.
 class UpdateService : public QObject
 {
     Q_OBJECT
@@ -23,10 +23,10 @@ class UpdateService : public QObject
     explicit UpdateService(QObject *parent = nullptr);
     ~UpdateService() override;
 
-    // The latest-release API of this project; FHMI_UPDATE_URL replaces it, for testing an
-    // update against a local server.
+    // FHMI_UPDATE_URL replaces the GitHub endpoint and bypasses COS for local testing.
     static QUrl defaultReleaseUrl();
-    void setReleaseUrl(const QUrl &url) { m_releaseUrl = url; }
+    void setReleaseUrl(const QUrl &url) { m_releaseUrl = url; m_cosUrl.clear(); }
+    void setCosReleaseUrl(const QUrl &url, const QByteArray &key) { m_cosUrl = url; m_cosKey = key; }
     void setPackageSuffix(const QString &suffix) { m_packageSuffix = suffix; }
 
     // Answers with checked() or failed().
@@ -44,15 +44,19 @@ class UpdateService : public QObject
     void failed(const QString &message);
 
   private:
-    QNetworkReply *get(const QUrl &url, int timeoutMs);
+    QNetworkReply *get(const QUrl &url, int timeoutMs, bool sameOrigin = false);
     QString replyError(QNetworkReply *reply) const;
-    void fetchPackage(const QByteArray &expectedDigest);
+    void fetchRelease(bool cos);
+    void fetchPackage(const QUrl &url, const QByteArray &expectedDigest, bool sameOrigin = false);
     void finishPackage(QNetworkReply *reply, const QByteArray &expectedDigest);
+    void packageFailed(const QString &message, const QByteArray &expectedDigest);
     void discardPartial();
 
     QNetworkAccessManager *m_network = nullptr;
     QPointer<QNetworkReply> m_reply;
     QUrl m_releaseUrl;
+    QUrl m_cosUrl;
+    QByteArray m_cosKey;
     QString m_packageSuffix;
     ReleaseInfo m_release;
     QString m_target;

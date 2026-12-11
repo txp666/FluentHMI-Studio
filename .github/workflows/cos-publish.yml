@@ -1,0 +1,54 @@
+name: Publish Tencent COS mirror
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable GitHub tag to mirror or retry
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluenthmi-cos-release
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: cos-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Expected a stable version tag" >&2
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$RELEASE_TAG" > github-release.json
+          jq -e '(.draft or .prerelease) | not' github-release.json >/dev/null
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "FluentHMI-Studio-$RELEASE_TAG-*" --dir dist
+      - name: Install the locked COS client
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r scripts/cos-requirements.txt
+      - name: Verify release bytes, mirror assets, and activate the signed feed
+        env:
+          TENCENT_CLOUD_SECRET_ID: ${{ secrets.TENCENT_CLOUD_SECRET_ID }}
+          TENCENT_CLOUD_SECRET_KEY: ${{ secrets.TENCENT_CLOUD_SECRET_KEY }}
+          FHMI_OTA_SIGNING_KEY: ${{ secrets.FHMI_OTA_SIGNING_KEY }}
+        run: python -B scripts/publish-cos.py --dist dist --github-release github-release.json
