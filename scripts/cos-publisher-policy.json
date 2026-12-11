@@ -8,10 +8,27 @@
     },
     {
       "effect": "allow",
+      "action": ["name/cos:GetBucket"],
+      "resource": ["qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/*"],
+      "condition": {"string_equal": {"cos:prefix": "FluentHMIStudio%2Fota%2Freleases%2F"}}
+    },
+    {
+      "effect": "allow",
       "action": ["name/cos:GetObject", "name/cos:HeadObject", "name/cos:PutObject", "name/cos:PutObjectACL"],
       "resource": [
         "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/releases/*",
         "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/latest.json"
+      ]
+    },
+    {
+      "effect": "allow",
+      "action": ["name/cos:DeleteObject"],
+      "resource": [
+        "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/releases/v*/FluentHMI-Studio-v*.zip",
+        "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/releases/v*/FluentHMI-Studio-v*.zip.sha256",
+        "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/releases/v*/FluentHMI-Studio-v*.deb",
+        "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/releases/v*/FluentHMI-Studio-v*.deb.sha256",
+        "qcs::cos:ap-hongkong:uid/1257631357:fluenthmi-downloads-1257631357/FluentHMIStudio/ota/releases/v*/"
       ]
     }
   ]

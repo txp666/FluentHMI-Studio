@@ -19,6 +19,7 @@ BASE = CONFIG["cosBase"]
 HOST = urlsplit(BASE)
 BUCKET, _, REGION, _ = HOST.hostname.split(".", 3)
 PREFIX = HOST.path.strip("/")
+RELEASES = f"{PREFIX}/releases/"
 PRODUCT = "FluentHMI-Studio"
 TAG = re.compile(r"v(\d+)\.(\d+)(?:\.(\d+))?")
 SUFFIXES = ("windows-x64.zip", "macos-universal.zip", "linux-x64.deb", "linux-arm64.deb")
@@ -182,6 +183,59 @@ def upload(client, tag, item):
     verify_public(tag, item)
 
 
+def release_objects(client):
+    """Collect only shipped files and zero-byte version folder markers."""
+    objects = {}
+    for page in client.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=RELEASES):
+        for item in page.get("Contents", []):
+            key = item["Key"]
+            if not key.startswith(RELEASES):
+                continue
+            tag, slash, name = key.removeprefix(RELEASES).partition("/")
+            if not slash or not TAG.fullmatch(tag):
+                continue
+            stem = f"{PRODUCT}-{tag}-"
+            package = name.startswith(stem) and name.removeprefix(stem).removesuffix(".sha256") in SUFFIXES
+            if package or (not name and item["Size"] == 0):
+                objects[key] = tag
+    return objects
+
+
+def older_keys(objects, active_tag):
+    active = version(active_tag)
+    return sorted(key for key, tag in objects.items() if version(tag) < active)
+
+
+def prune(client, active_tag, objects):
+    keys = older_keys(objects, active_tag)
+    for key in keys:
+        client.delete_object(Bucket=BUCKET, Key=key)
+    if keys and older_keys(release_objects(client), active_tag):
+        raise ValueError("COS still lists older release objects; rerun to finish cleanup")
+    print(f"COS serves {active_tag}; removed {len(keys)} older release objects.", flush=True)
+
+
+def audit_retention():
+    client = make_client()
+    with tempfile.TemporaryDirectory(prefix="fhmi-ota-audit-") as tmp:
+        directory = Path(tmp)
+        manifest = verify_manifest(read_latest(), directory)
+        if current_manifest(client, directory) != manifest:
+            raise ValueError("Public and authenticated COS manifests differ")
+    tag = manifest["tag_name"]
+    objects = release_objects(client)
+    expected = {f"{RELEASES}{tag}/{PRODUCT}-{tag}-{suffix}{ext}"
+                for suffix in SUFFIXES for ext in ("", ".sha256")}
+    if not expected.issubset(objects):
+        raise ValueError("The active COS release is missing one or more of its eight files")
+    print(json.dumps({
+        "active_release": tag,
+        "mirrored_releases": sorted(set(t for key, t in objects.items() if not key.endswith("/")), key=version),
+        "active_files": len(expected),
+        "older_objects_to_prune": len(older_keys(objects, tag)),
+    }), flush=True)
+
+
 def run(dist, github_release, verify_only):
     manifest, objects = prepare(dist, github_release)
     tag = manifest["tag_name"]
@@ -201,6 +255,7 @@ def run(dist, github_release, verify_only):
         previous = current_manifest(client, directory)
         if previous and previous != manifest and version(previous["tag_name"]) >= version(tag):
             raise ValueError("COS already serves this or a newer stable release")
+        existing = release_objects(client)
         client.meta.events.register("before-sign.s3.PutObject", prevent_overwrite)
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda item: upload(client, tag, item), objects))
@@ -208,16 +263,25 @@ def run(dist, github_release, verify_only):
                           ContentType="application/json", CacheControl="no-store")
         if read_latest() != raw:
             raise ValueError("Public COS manifest differs from the uploaded bytes")
-        print(f"COS now serves {tag}", flush=True)
+        prune(client, tag, existing)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist", type=Path, required=True)
-    parser.add_argument("--github-release", type=Path, required=True)
-    parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--dist", type=Path)
+    parser.add_argument("--github-release", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-only", action="store_true")
+    mode.add_argument("--audit-retention", action="store_true", help="List release versions without writing to COS")
     args = parser.parse_args()
-    if not args.verify_only and any(not os.environ.get(k) for k in (
-            "TENCENT_CLOUD_SECRET_ID", "TENCENT_CLOUD_SECRET_KEY", "FHMI_OTA_SIGNING_KEY")):
-        parser.error("Configure the project COS publisher credentials and FHMI_OTA_SIGNING_KEY")
-    run(args.dist, json.loads(args.github_release.read_bytes()), args.verify_only)
+    if not args.verify_only and not all(os.environ.get(name) for name in (
+            "TENCENT_CLOUD_SECRET_ID", "TENCENT_CLOUD_SECRET_KEY")):
+        parser.error("Configure the project COS publisher credentials")
+    if args.audit_retention:
+        audit_retention()
+    else:
+        if not args.dist or not args.github_release:
+            parser.error("Specify --dist and --github-release")
+        if not args.verify_only and not os.environ.get("FHMI_OTA_SIGNING_KEY"):
+            parser.error("Configure FHMI_OTA_SIGNING_KEY")
+        run(args.dist, json.loads(args.github_release.read_bytes()), args.verify_only)
