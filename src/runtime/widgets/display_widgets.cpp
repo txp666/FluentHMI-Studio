@@ -454,9 +454,10 @@ void NumericDisplayWidget::apply()
     update();
 }
 
-void NumericDisplayWidget::applyBoundValue(const QVariant &value, const BindingEntry &)
+void NumericDisplayWidget::applyBoundValue(const QVariant &value, const BindingEntry &binding)
 {
     m_reading = value;
+    m_pointDecimals = binding.pointDecimals;
     showValue(value);
 }
 
@@ -468,7 +469,10 @@ void NumericDisplayWidget::bindingStatusChanged(BindingStatus)
 void NumericDisplayWidget::showValue(const QVariant &value)
 {
     const auto format = text("displayFormat");
-    const auto formatted = formatDisplayValue(value, format, text("decimals"));
+    auto decimals = text("decimals");
+    if (decimals == QStringLiteral("自动") && m_pointDecimals >= 0) // i18n: value
+        decimals = QString::number(m_pointDecimals);
+    const auto formatted = formatDisplayValue(value, format, decimals);
     QString label = formatted.isValid() ? displayString(formatted) : QString::fromUtf8("—");
     QColor color = accentColor();
     bool mutedState = bindingStatus() == BindingStatus::Waiting || bindingStatus() == BindingStatus::Stale;

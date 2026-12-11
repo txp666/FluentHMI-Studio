@@ -167,6 +167,7 @@ class BindingEntry
     QString mbPollPeriodParameter;
     QString displayFormat = QStringLiteral("自动"); // i18n: value
     QString decimals = QStringLiteral("自动");      // i18n: value
+    int pointDecimals = -1; // Display preference from the source project data point.
     QString ledOnValue = QStringLiteral("1");
     QString ledOffValue = QStringLiteral("0");
     // CAN信号: the frames it reads and its signal in them, built once here so a busy bus costs a lookup per

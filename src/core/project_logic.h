@@ -41,6 +41,7 @@ void renameAutomationWidget(QJsonObject &logic, const QString &previous, const Q
 QString projectLogicProblem(const QJsonObject &logic);
 QStringList dataPointOrder(const QJsonObject &logic);
 QStringList dataPointNames(const QJsonObject &logic, bool parametersOnly = false);
+int dataPointDecimals(const QJsonObject &point); // -1 for automatic formatting
 QString dataPointGroup(const QJsonObject &point);
 QStringList dataPointGroups(const QJsonObject &logic);
 void addDataPointGroup(Project &project, const QString &name);

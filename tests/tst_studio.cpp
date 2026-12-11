@@ -151,6 +151,41 @@ class TestStudio : public QObject
         Q_INIT_RESOURCE(fluentqtwidgets);
     }
 
+    void projectPointDecimalsCanBeEditedAndUndone()
+    {
+        QTemporaryDir dir;
+        Project project;
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Pressure"}, {"expression", "12.3"}},
+                                               QJsonObject{{"name", "Batch"}, {"initialValue", "0012"}}}}};
+        const auto path = dir.filePath("precision.uidp");
+        QString error;
+        QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
+
+        DesignerPage designer;
+        designer.resize(1280, 840);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.findChild<QPushButton *>("projectLogicButton")->click();
+        auto *workspace = designer.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(workspace);
+        workspace->open("points", "Pressure");
+        auto *places = workspace->findChild<FluentQt::ComboBox *>("pointDecimals");
+        QVERIFY(places && !places->isHidden());
+        QCOMPARE(places->currentData().toInt(), -1);
+        places->setCurrentIndex(places->findData(2));
+        const auto currentPoint = [&] { return findDataPoint(designer.snapshot().logic, "Pressure"); };
+        QCOMPARE(currentPoint().value("decimals").toInt(-1), 2);
+        places->setCurrentIndex(places->findData(-1));
+        QVERIFY(!currentPoint().contains("decimals"));
+        designer.undo();
+        QCOMPARE(places->currentData().toInt(), 2);
+        QVERIFY2(designer.snapshot().saveForEditing(path, &error), qPrintable(error));
+        QVERIFY2(Project::load(path, &project, &error), qPrintable(error));
+        QCOMPARE(dataPointDecimals(findDataPoint(project.logic, "Pressure")), 2);
+        workspace->open("points", "Batch");
+        QVERIFY(places->isHidden());
+    }
+
     void projectDataFloatingFieldRepairAndSave()
     {
         QTemporaryDir dir;

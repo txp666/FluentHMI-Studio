@@ -75,6 +75,7 @@ struct RowMeta
     QString group;
     QString formula;
     QJsonObject baseBinding;
+    int decimals = -1;
     bool isParameter = false;
     bool lastWarning = false;
     bool warningInitialized = false;
@@ -173,6 +174,7 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
         meta.group = dataPointGroup(point);
         meta.formula = point.value(QStringLiteral("expression")).toString();
         meta.baseBinding = point.value(QStringLiteral("binding")).toObject();
+        meta.decimals = dataPointDecimals(point);
         meta.isParameter = isProjectParameter(point);
         rowByName->insert(meta.name, int(row));
         rows->append(std::move(meta));
@@ -263,9 +265,10 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
             }
             source = dataPointSourceText(binding);
         }
+        const auto value = meta.decimals < 0 ? sample.value : bindingDecimals(sample.value, QString::number(meta.decimals));
         const QString cells[] = {
             meta.name,
-            sample.value.isValid() ? displayString(sample.value) : QString(),
+            value.isValid() ? displayString(value) : QString(),
             meta.unit,
             dataQualityText(sample.quality),
             source,

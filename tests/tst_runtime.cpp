@@ -3376,6 +3376,9 @@ class TestRuntime : public QObject
             QFile file(QStringLiteral(":/fluenthmi/help/guide.%1.md").arg(QLatin1String(locale)));
             QVERIFY(file.open(QIODevice::ReadOnly));
             QVERIFY(file.readAll().contains("39172"));
+            QFile expressions(QStringLiteral(":/fluenthmi/help/conversion-expressions.%1.md").arg(QLatin1String(locale)));
+            QVERIFY(expressions.open(QIODevice::ReadOnly));
+            QVERIFY(expressions.readAll().contains("round(value, 2)"));
         }
 
         QWidget host;
@@ -3385,20 +3388,42 @@ class TestRuntime : public QObject
         QVERIFY(help);
         QCOMPARE(showUserGuide(&host), help.data());
         auto *book = help->findChild<QTextBrowser *>(QStringLiteral("userGuideDocument"));
-        QVERIFY(book);
-        QVERIFY(book->toPlainText().contains(QStringLiteral("39172")));
+        auto *tree = help->findChild<QTreeWidget *>(QStringLiteral("userGuideTopics"));
+        QVERIFY(book && tree && tree->currentItem());
+        QVERIFY(tree->topLevelItemCount() >= 2);
+        QVERIFY(tree->isVisible() && book->isVisible());
+        QVERIFY(tree->geometry().right() < book->geometry().left());
         QVERIFY(!book->openLinks());
         const bool english = language() == kLanguageEnglish;
-        QUrl section;
-        section.setFragment(english ? QStringLiteral("connect-multiple-devices-with-one-tcp-card")
-                                    : QStringLiteral("一张-tcp-卡连接多台设备"));
-        QTRY_VERIFY(book->verticalScrollBar()->maximum() > 0);
-        QVERIFY(QMetaObject::invokeMethod(book, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, section)));
-        QTRY_VERIFY(book->verticalScrollBar()->value() > 0);
-        const QUrl otherLanguage(english ? QStringLiteral("guide.zh.md") : QStringLiteral("guide.en.md"));
-        QVERIFY(QMetaObject::invokeMethod(book, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, otherLanguage)));
-        QVERIFY(book->document()->baseUrl().path().endsWith(otherLanguage.path()));
+        const auto visit = [book](const QUrl &section) {
+            return QMetaObject::invokeMethod(book, "anchorClicked", Qt::DirectConnection, Q_ARG(QUrl, section));
+        };
+        QUrl firstRun;
+        firstRun.setFragment(english ? QStringLiteral("first-run") : QStringLiteral("第一次运行"));
+        QVERIFY(visit(firstRun));
+        QCOMPARE(tree->currentItem()->text(0), english ? QStringLiteral("First run") : QStringLiteral("第一次运行"));
         QVERIFY(book->toPlainText().contains(QStringLiteral("39172")));
+
+        QVERIFY(visit(QUrl(english ? QStringLiteral("help/conversion-expressions.en.md")
+                                   : QStringLiteral("help/conversion-expressions.zh.md"))));
+        QCOMPARE(tree->currentItem()->text(0), english ? QStringLiteral("Conversion expressions")
+                                                        : QStringLiteral("转换表达式"));
+        QVERIFY(tree->currentItem()->childCount() >= 5);
+        QUrl decimals;
+        decimals.setFragment(english ? QStringLiteral("set-decimal-places") : QStringLiteral("固定小数位数"));
+        QVERIFY(visit(decimals));
+        QCOMPARE(tree->currentItem()->text(0), english ? QStringLiteral("Set decimal places")
+                                                        : QStringLiteral("固定小数位数"));
+        QVERIFY(book->toPlainText().contains(QStringLiteral("12.30")));
+        QVERIFY(book->toPlainText().contains(QStringLiteral("round(value, 2)")));
+        QVERIFY(!book->toPlainText().contains(QStringLiteral("39172")));
+        QVERIFY(tree->visualItemRect(tree->currentItem()).isValid());
+
+        const QUrl otherLanguage(english ? QStringLiteral("../guide.zh.md") : QStringLiteral("../guide.en.md"));
+        QVERIFY(visit(otherLanguage));
+        QVERIFY(book->document()->baseUrl().path().endsWith(english ? u"/guide.zh.md" : u"/guide.en.md"));
+        QVERIFY(book->toPlainText().contains(english ? QStringLiteral("FluentHMI Studio 使用手册")
+                                                     : QStringLiteral("FluentHMI Studio user guide")));
         help->reject();
         QTRY_VERIFY(help.isNull());
     }
@@ -10810,6 +10835,33 @@ class TestRuntime : public QObject
         QVERIFY(edit->isHidden());
     }
 
+    void projectPointDecimalsAreInheritedByAutomaticNumericDisplays()
+    {
+        Project project;
+        project.logic = {{"points", QJsonArray{QJsonObject{{"name", "Pressure"}, {"initialValue", 12.3},
+                                                           {"decimals", 2}}}}};
+        const QJsonObject binding{{"parseMode", ParseMode::DataPoint}, {"key", "Pressure"}};
+        project.widgets = {
+            QJsonObject{{"type", "NumericDisplay"}, {"id", "automatic"}, {"binding", binding}},
+            QJsonObject{{"type", "NumericDisplay"}, {"id", "override"}, {"binding", binding},
+                        {"properties", QJsonObject{{"decimals", "3"}}}},
+        };
+        RuntimeSurface surface;
+        surface.build(project);
+        const auto widgets = surface.widgets();
+        const auto *automatic = widgets.at(0)->findChild<QLabel *>("numericDisplayValue");
+        const auto *override = widgets.at(1)->findChild<QLabel *>("numericDisplayValue");
+        QVERIFY(automatic && override);
+        auto *data = surface.context()->projectData();
+        QVERIFY(data->setParameter("Pressure", "12.3"));
+        QCOMPARE(automatic->text(), QStringLiteral("12.30"));
+        QCOMPARE(override->text(), QStringLiteral("12.300"));
+        QVERIFY(data->setParameter("Pressure", "12.3456"));
+        QCOMPARE(automatic->text(), QStringLiteral("12.35"));
+        QCOMPARE(override->text(), QStringLiteral("12.346"));
+        QCOMPARE(data->evaluateExpression("T['Pressure']").toDouble(), 12.3456);
+    }
+
     void projectDataMonitorStandaloneAndThrottled()
     {
         Project proj;
@@ -10821,6 +10873,7 @@ class TestRuntime : public QObject
         auto soc = points.at(2).toObject();
         soc.insert("group", "BMS电芯");
         soc.insert("unit", "mAh");
+        soc.insert("decimals", 2);
         points[2] = soc;
         points.append(QJsonObject{{"name", "limit"}, {"initialValue", 80}, {"group", "Settings"}});
         proj.logic.insert("points", points);
@@ -10884,8 +10937,9 @@ class TestRuntime : public QObject
             data->setSample(QStringLiteral("电量"), i, {}, DataQuality::Current, QDateTime::currentDateTimeUtc());
             data->evaluate();
         }
-        QVERIFY(table->item(2, 1)->text() != QStringLiteral("50"));
-        QTRY_COMPARE_WITH_TIMEOUT(table->item(2, 1)->text(), QStringLiteral("50"), 1000);
+        QVERIFY(table->item(2, 1)->text() != QStringLiteral("50.00"));
+        QTRY_COMPARE_WITH_TIMEOUT(table->item(2, 1)->text(), QStringLiteral("50.00"), 1000);
+        QCOMPARE(table->item(4, 1)->text(), QStringLiteral("80"));
 
         QCOMPARE(std::count_if(changes.cbegin(), changes.cend(), [](const auto &args) {
             return args.at(0).toInt() == 2 && args.at(1).toInt() == 1;

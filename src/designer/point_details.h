@@ -4,6 +4,7 @@
 #include <QtWidgets/QWidget>
 
 class QLabel;
+class QFormLayout;
 class QPushButton;
 class QLineEdit;
 class QCheckBox;
@@ -41,10 +42,11 @@ class PointDetails : public QWidget
     QStringList m_names, m_groups;
     bool m_loading = false;
     QLabel *m_heading, *m_problem;
+    QFormLayout *m_detailsForm;
     QStackedWidget *m_panels, *m_types;
     QLineEdit *m_name, *m_unit, *m_formula, *m_initial, *m_batchUnit;
     FluentQt::EditableComboBox *m_group, *m_batchGroup;
-    FluentQt::ComboBox *m_mode, *m_type;
+    FluentQt::ComboBox *m_mode, *m_type, *m_decimals;
     QCheckBox *m_applyGroup, *m_applyUnit, *m_applyStale;
     QPushButton *m_batchRoute;
     QSpinBox *m_batchStale;
