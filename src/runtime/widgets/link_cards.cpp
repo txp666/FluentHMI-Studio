@@ -330,7 +330,9 @@ SerialConfigCardWidget::SerialConfigCardWidget(const WidgetMeta &meta, QWidget *
     keepSquareBeside(m_refresh, m_port);
     portLayout->addWidget(m_port, 1);
     portLayout->addWidget(m_refresh);
-    m_baud = comboOf(this, enumOptions(meta, "defaultBaud"));
+    m_baud = createSerialBaudEditor(this);
+    m_baud->setObjectName(QStringLiteral("serialBaud"));
+    m_baud->setAccessibleName(tr("波特率"));
     // Data bits, parity and stop bits share one row, as in PyQt UI Designer.
     m_paramsRow = new QWidget(this);
     auto *paramsLayout = new QHBoxLayout(m_paramsRow);
@@ -374,7 +376,7 @@ void SerialConfigCardWidget::apply()
             m_port->setCurrentIndex(0);
         }
     }
-    selectValue(m_baud, text("defaultBaud"));
+    m_baud->setCurrentText(text("defaultBaud"));
     selectValue(m_dataBits, text("defaultDatabits"));
     selectValue(m_parity, text("defaultParity"));
     selectValue(m_stopBits, text("defaultStopbits"));
@@ -391,14 +393,16 @@ void SerialConfigCardWidget::apply()
     m_title->setVisible(!singleRow);
     m_status->setVisible(!singleRow);
     auto *layout = static_cast<QVBoxLayout *>(this->layout());
-    // In a strip the port takes the width (long names like /dev/cu.usbserial-…), the baud rate a
-    // fixed 90 px, as in PyQt UI Designer; in the rows every field stretches.
+    // The port takes any extra width in a strip. The editable baud field can shrink on narrow cards.
     m_grid->setColumnStretch(0, singleRow ? 1 : 0);
     m_grid->setColumnStretch(1, singleRow ? 0 : 1);
     if (singleRow) {
         // Port, baud rate and the button on one line, for a toolbar-like strip.
         layout->setContentsMargins(8, 4, 8, 4);
-        m_baud->setFixedWidth(90);
+        const int baudWidth = m_baud->fontMetrics().horizontalAdvance(QStringLiteral("0000000000"))
+                              + m_baud->textMargins().right() + 24;
+        m_baud->setMinimumWidth(90);
+        m_baud->setMaximumWidth(std::max(90, baudWidth));
         m_grid->addWidget(m_portRow, 0, 0);
         m_grid->addWidget(m_baud, 0, 1);
         m_grid->addWidget(m_stripStatus, 0, 3);
@@ -499,7 +503,14 @@ void SerialConfigCardWidget::toggleConnection()
         context()->notify(tr("提示"), tr("请先选择串口"), NotifyType::Warning);
         return;
     }
-    settings.baudRate = selectedValue(m_baud).toInt();
+    if (!SerialLink::isVirtualPort(settings.portName)) {
+        if (!m_baud->hasAcceptableInput()) {
+            context()->notify(tr("提示"), tr("请输入有效的波特率（bps），例如 250000"), NotifyType::Warning);
+            m_baud->setFocus();
+            return;
+        }
+        settings.baudRate = m_baud->currentText().toInt();
+    }
     settings.dataBits = selectedValue(m_dataBits);
     settings.parity = selectedValue(m_parity);
     settings.stopBits = selectedValue(m_stopBits);

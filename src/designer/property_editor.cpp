@@ -1266,6 +1266,15 @@ void PropertyEditor::editModbusConnection(const QString &preferred)
 
 QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &value, const Commit &commit)
 {
+    if (def.name == QLatin1String("defaultBaud")) {
+        auto *editor = createSerialBaudEditor(m_content);
+        editor->setCurrentText(value.toString());
+        connect(editor, &FluentQt::EditableComboBox::currentTextChanged, this, [editor, commit](const QString &text) {
+            if (editor->hasAcceptableInput())
+                commit(text);
+        });
+        return editor;
+    }
     if (def.name == QLatin1String("currentCurve") || def.name == QLatin1String("currentIndex")) {
         auto *box = new FluentQt::ComboBox(m_content);
         if (def.name == QLatin1String("currentCurve")) {

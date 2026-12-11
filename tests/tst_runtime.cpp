@@ -55,6 +55,7 @@
 #include "studio/ai_service.h"
 #include "studio/designer_page.h"
 #include "studio/export_service.h"
+#include "studio/preview_page.h"
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
 #include <QtCore/QThread>
 
@@ -5118,6 +5119,66 @@ class TestRuntime : public QObject
             QVERIFY(QMetaObject::invokeMethod(line, "returnPressed", Qt::DirectConnection));
             QVERIFY(link.sent.isEmpty());
         }
+    }
+
+    void serialCardAcceptsCustomBaudRates()
+    {
+        CanvasItem card("SerialConfigCard", {}, "serial");
+        PropertyEditor editor;
+        editor.showItem(&card);
+        auto *defaultBaud = qobject_cast<FluentQt::EditableComboBox *>(fieldFor(&editor, QStringLiteral("默认波特率")));
+        QVERIFY(defaultBaud);
+        QCOMPARE(defaultBaud->text(), QStringLiteral("115200"));
+        defaultBaud->setCurrentIndex(defaultBaud->findText(QStringLiteral("9600")));
+        QCOMPARE(card.propertyValue(QStringLiteral("defaultBaud")).toString(), QStringLiteral("9600"));
+        defaultBaud->selectAll();
+        QTest::keyClicks(defaultBaud, "250000");
+        QCOMPARE(card.propertyValue(QStringLiteral("defaultBaud")).toString(), QStringLiteral("250000"));
+        defaultBaud->setText(QStringLiteral("0"));
+        QCOMPARE(card.propertyValue(QStringLiteral("defaultBaud")).toString(), QStringLiteral("250000"));
+
+        Project project;
+        project.widgets = {card.toJson()};
+        PreviewPage preview;
+        preview.setProject(project);
+        auto *run = buttonFor(&preview, QStringLiteral("运行预览"));
+        QVERIFY(run);
+        run->click();
+        auto *surface = preview.findChild<RuntimeSurface *>();
+        QVERIFY(surface);
+        auto *baud = surface->findChild<FluentQt::EditableComboBox *>(QStringLiteral("serialBaud"));
+        auto *port = surface->findChild<FluentQt::ComboBox *>(QStringLiteral("serialPort"));
+        auto *link = surface->findChild<SerialLink *>();
+        auto *connectButton = buttonFor(surface, QStringLiteral("连接"));
+        QVERIFY(baud && port && link && connectButton);
+        QCOMPARE(baud->text(), QStringLiteral("250000"));
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString missingPort = temp.filePath(QStringLiteral("missing-serial-port"));
+        port->addItem(missingPort, {}, missingPort);
+        port->setCurrentIndex(port->findData(missingPort));
+
+        QSignalSpy notices(surface->context(), &RuntimeContext::notificationRequested);
+        baud->clear();
+        connectButton->click();
+        QCOMPARE(notices.size(), 1);
+        QCOMPARE(notices.first().at(2).toString(), NotifyType::Warning);
+        QVERIFY(!link->description().contains(missingPort));
+
+        QTest::keyClicks(baud, "500000");
+        QVERIFY(baud->hasAcceptableInput());
+        QCOMPARE(baud->currentIndex(), -1);
+        connectButton->click();
+        QCOMPARE(link->description(), missingPort + QStringLiteral(" @ 500000"));
+        QVERIFY(!link->isConnected());
+
+        baud->clear();
+        port->setCurrentIndex(port->findData(QStringLiteral("virtual:A")));
+        QVERIFY(!baud->isEnabled());
+        connectButton->click();
+        QVERIFY(link->isConnected());
+        QCOMPARE(run->text(), QStringLiteral("停止预览"));
+        run->click();
     }
 
     void virtualSerialPortsPairWithinOneProjectAndDropOldWrites()
