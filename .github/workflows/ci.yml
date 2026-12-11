@@ -47,6 +47,10 @@ jobs:
       - name: Check the GBK table
         run: python tools/gen_gbk_table.py --check
 
+      - name: Test COS release retention
+        if: runner.os == 'Linux'
+        run: python -B -m unittest discover -s tests -p test_cos_retention.py
+
       - name: Install Ninja
         if: runner.os != 'Windows'
         uses: seanmiddleditch/gha-setup-ninja@v5

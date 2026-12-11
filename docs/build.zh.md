@@ -172,6 +172,6 @@ Studio 与运行器共用 Qt。脚本会用打包后的 Studio 导出示例并�
 
 软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [0.10.6 发布说明](release-notes/v0.10.6.md) 对应 `v0.10.6`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
 
-稳定版发布到 GitHub 后，`cos-publish.yml` 根据 GitHub 资产的大小和 SHA-256 核对四份安装包及校验文件。工作流写入 COS 版本目录，匿名回读并验证 Range 和 SHA-256，再切换签名的 `latest.json`。版本对象禁止覆盖，并保留历史目录供官网旧链接使用。镜像失败时可重新运行对应的作业，也可在 `main` 手动运行 **Publish Tencent COS mirror**，输入同一个已公开的稳定版标签。
+稳定版发布到 GitHub 后，`cos-publish.yml` 根据 GitHub 资产的大小和 SHA-256 核对四份安装包及校验文件。工作流写入 COS 版本目录，验证匿名下载的 Range 和 SHA-256，再切换并回读签名的 `latest.json`。新版通过回读后，工作流才清理 COS 上的旧版发布文件。通过官网链接仍可从 GitHub 下载同一旧版本。镜像失败时可重跑作业，或在 `main` 手动运行 **Publish Tencent COS mirror** 并输入同一个已发布标签。留空标签可以只读核查 COS 当前保留的版本。
 
 COS 使用独立的私有存储桶。公开下载只读访问发布对象，发布权限见 [CAM 策略](../scripts/cos-publisher-policy.json)。在仓库的 `cos-release` 环境设置 `TENCENT_CLOUD_SECRET_ID`、`TENCENT_CLOUD_SECRET_KEY` 和 `FHMI_OTA_SIGNING_KEY`。应用只包含 [公开地址和公钥](../update-config.json)。验证 COS 镜像后再更新官网安装包链接。
