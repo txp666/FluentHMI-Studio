@@ -269,6 +269,8 @@ void RuntimeContext::addBinding(BindingEntry binding)
     if (binding.parseMode == ParseMode::CanSignal) {
         m_canBindings[binding.canId.key()].append(m_bindings.size());
     }
+    if (binding.parseMode == ParseMode::DataPoint && binding.typeName == u"NumericDisplay")
+        binding.pointDecimals = dataPointDecimals(findDataPoint(m_projectLogic, binding.key));
     if (!binding.projectPoint.isEmpty() && binding.usesParsedData()) {
         m_parsedProjectBindings.append(m_bindings.size());
     }

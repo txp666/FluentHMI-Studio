@@ -68,7 +68,7 @@ QWidget *PointDetails::singlePanel()
     auto *page = new QWidget(this);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
-    auto *form = new QFormLayout;
+    m_detailsForm = new QFormLayout;
     m_name = new FluentQt::LineEdit(page);
     m_name->setObjectName("pointName");
     m_group = groupField(page);
@@ -79,11 +79,18 @@ QWidget *PointDetails::singlePanel()
     m_mode->setObjectName("pointMode");
     for (auto mode : {DevicePoint, FormulaPoint, ParameterPoint})
         m_mode->addItem(modeTitle(mode));
-    form->addRow(tr("名称"), m_name);
-    form->addRow(tr("分类"), m_group);
-    form->addRow(tr("单位"), m_unit);
-    form->addRow(tr("取值方式"), m_mode);
-    layout->addLayout(form);
+    m_decimals = new FluentQt::ComboBox(page);
+    m_decimals->setObjectName("pointDecimals");
+    m_decimals->addItem(tr("自动"), {}, -1);
+    for (int places = 0; places <= 6; ++places)
+        m_decimals->addItem(QString::number(places), {}, places);
+    m_decimals->setToolTip(tr("设置数值的显示小数位。公式、报警和记录仍使用完整数值。"));
+    m_detailsForm->addRow(tr("名称"), m_name);
+    m_detailsForm->addRow(tr("分类"), m_group);
+    m_detailsForm->addRow(tr("单位"), m_unit);
+    m_detailsForm->addRow(tr("取值方式"), m_mode);
+    m_detailsForm->addRow(tr("小数位数"), m_decimals);
+    layout->addLayout(m_detailsForm);
     m_problem = new FluentQt::CaptionLabel(page);
     m_problem->setWordWrap(true);
     layout->addWidget(m_problem);
@@ -143,6 +150,12 @@ QWidget *PointDetails::singlePanel()
     connect(m_group, &FluentQt::EditableComboBox::activated, this, group);
     connect(m_unit, &QLineEdit::textChanged, this, [this](const QString &v) {
         write("unit", v.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(v));
+    });
+    connect(m_decimals, &FluentQt::ComboBox::currentIndexChanged, this, [this](int index) {
+        if (index >= 0) {
+            const int decimals = m_decimals->currentData().toInt();
+            write("decimals", decimals < 0 ? QJsonValue(QJsonValue::Undefined) : QJsonValue(decimals), false);
+        }
     });
     connect(m_formula, &QLineEdit::textChanged, this, [this](const QString &v) { write("expression", v); });
     connect(m_mode, &FluentQt::ComboBox::currentIndexChanged, this, [this](int mode) {
@@ -356,6 +369,8 @@ void PointDetails::display(const Project &project, const QStringList &names, con
     setText(m_unit, point.value("unit").toString());
     const auto mode = pointMode(point);
     m_mode->setCurrentIndex(mode);
+    m_decimals->setCurrentIndex(m_decimals->findData(dataPointDecimals(point)));
+    m_detailsForm->setRowVisible(m_decimals, mode != ParameterPoint || point.value("initialValue").isDouble());
     m_types->setCurrentIndex(mode);
     if (mode == DevicePoint)
         m_device->setPoint(project, point);

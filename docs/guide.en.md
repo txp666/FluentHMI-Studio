@@ -6,6 +6,8 @@
 
 [Control Modbus polling](#control-modbus-polling-with-parameters) · [Numeric input and limits](#numeric-input-and-limits) · [HEX send conversions](#hex-send-conversions) · [CAN monitor and auto-scroll](#can-monitor-and-auto-scroll)
 
+Press F1 in Studio to open Help and browse the topics in the navigation tree. [Conversion expressions](help/conversion-expressions.en.md)
+
 ## First run
 
 Send a target speed to a simulated device and read its reply. Both ends run on your computer. Use [Lesson 17](../examples/tutorials/17-数据收发与帧模板.uidp) from the installation's `examples/tutorials` folder. The project supplies its own Chinese canvas labels, including the two buttons named below.
@@ -127,6 +129,8 @@ Changing a CAN preset, editing CAN channels or changing TCP client targets opens
 Choose **Import from DBC…**, select a CAN card and channel, and use its effective DBC or browse for a file. Search or filter by message, then use **Clear selection** and **Select visible** to choose a subset. Review the signal key, unit, bit position, point name and group. Group by message or enter one shared group. Existing signals on the same card and channel are skipped. The same signal on another channel can be imported independently. The workspace selects the new points after import. One Undo restores the points and any DBC association made during the import.
 
 Use **Project data → Data points** for device readings, operator parameters, and calculated points. A line edit bound to a parameter commits on Enter or when focus leaves the field. A calculation can refer to an existing point as `T["OutletTemp"]`.
+
+Set **Decimal places** to `2` in the point inspector to show `25.3` as `25.30` in Project Data Monitor. Numeric displays inherit the setting when both **Display format** and **Decimal places** are **Auto**. Use `round(value, 2)` in a transform when the rounded number should feed later calculations.
 
 Bindings, chart transforms, calculated points, and alarms accept conditional expressions. For example, `100 / value if value != 0 else 0` returns zero for a zero reading. The equivalent function form is `ifelse(value != 0, 100 / value, 0)`. Conditional expressions, the two press-triggered modes, and the latching button styles use UIDP 1.4.
 

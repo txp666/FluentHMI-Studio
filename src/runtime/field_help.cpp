@@ -6,6 +6,7 @@
 
 #include <FluentQtWidgets/FluentIcon.h>
 #include <FluentQtWidgets/StyleSheet.h>
+#include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/CardWidget.h>
 #include <FluentQtWidgets/Widgets/Label.h>
@@ -23,10 +24,11 @@
 #include <QtGui/QDesktopServices>
 #include <QtGui/QFontDatabase>
 #include <QtGui/QGuiApplication>
-#include <QtGui/QTextBlock>
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextDocument>
 #include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QSplitter>
+#include <QtWidgets/QTreeWidgetItemIterator>
 #include <QtWidgets/QVBoxLayout>
 
 namespace fhmi {
@@ -55,31 +57,146 @@ QString packagedExample(const QUrl &url)
     return {};
 }
 
-void loadUserGuide(QTextBrowser *book, const QString &name)
+struct GuideSection
 {
-    const auto page = documentationUrl(name);
-    QFile guide(QStringLiteral(":/fluenthmi/help/") + name);
-    if (guide.open(QIODevice::ReadOnly)) {
-        const auto markdown = QString::fromUtf8(guide.readAll());
-        book->setMarkdown(markdown.mid(markdown.indexOf(u'\n') + 1));
-        const QRegularExpression punctuation(QStringLiteral("[^\\p{L}\\p{N} _-]"));
-        for (QTextBlock block = book->document()->begin(); block.isValid(); block = block.next()) {
-            if (block.blockFormat().headingLevel() == 0 || block.text().isEmpty())
-                continue;
-            auto name = block.text().trimmed().toLower().remove(punctuation).replace(u' ', u'-');
-            QTextCursor cursor(block);
-            cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-            QTextCharFormat anchor;
-            anchor.setAnchor(true);
-            anchor.setAnchorNames({name});
-            cursor.mergeCharFormat(anchor);
+    QString title;
+    int level = 0;
+    QUrl url;
+    QString markdown;
+};
+
+QString guidePath(bool english, bool conversion = false)
+{
+    if (conversion)
+        return english ? QStringLiteral("help/conversion-expressions.en.md")
+                       : QStringLiteral("help/conversion-expressions.zh.md");
+    return english ? QStringLiteral("guide.en.md") : QStringLiteral("guide.zh.md");
+}
+
+QList<GuideSection> guideSections(const QString &path)
+{
+    QFile file(QStringLiteral(":/fluenthmi/help/") + QFileInfo(path).fileName());
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+
+    static const QRegularExpression heading(QStringLiteral(R"(^ {0,3}(#{1,3})[ \t]+(.+)$)"));
+    static const QRegularExpression fenceLine(QStringLiteral(R"(^ {0,3}(\x60{3,}|~{3,})(.*)$)"));
+    static const QRegularExpression punctuation(QStringLiteral("[^\\p{L}\\p{N} _-]"));
+    const auto base = documentationUrl(path);
+    QList<GuideSection> sections;
+    GuideSection section;
+    QString fence;
+    for (const auto &line : QString::fromUtf8(file.readAll()).split(u'\n')) {
+        if (const auto opening = fenceLine.match(line); opening.hasMatch()) {
+            const auto marker = opening.captured(1);
+            if (fence.isEmpty())
+                fence = marker;
+            else if (marker.startsWith(fence) && opening.captured(2).trimmed().isEmpty())
+                fence.clear();
+        } else if (const auto match = heading.match(line); fence.isEmpty() && match.hasMatch()) {
+            if (section.level)
+                sections.append(std::move(section));
+            section = {match.captured(2).trimmed(), int(match.capturedLength(1)), base, {}};
+            if (section.level > 1)
+                section.url.setFragment(section.title.toLower().remove(punctuation).replace(u' ', u'-'));
         }
-    } else {
-        book->setHtml(QStringLiteral("<a href=\"%1\">%2</a>").arg(page.toString(), tr("在线详情")));
+        section.markdown += line + u'\n';
     }
-    book->document()->setDocumentMargin(12);
-    book->document()->setBaseUrl(page);
-    book->moveCursor(QTextCursor::Start);
+    if (section.level)
+        sections.append(std::move(section));
+    return sections;
+}
+
+constexpr int GuideUrlRole = Qt::UserRole;
+constexpr int GuideMarkdownRole = Qt::UserRole + 1;
+
+QTreeWidgetItem *addGuideSection(QTreeWidgetItem *parent, const GuideSection &section)
+{
+    auto *item = new QTreeWidgetItem(parent, {section.title});
+    item->setToolTip(0, section.title);
+    item->setData(0, GuideUrlRole, section.url);
+    item->setData(0, GuideMarkdownRole, section.markdown);
+    return item;
+}
+
+QTreeWidgetItem *populateGuideTree(QTreeWidget *tree, bool english)
+{
+    struct Group
+    {
+        const char *title;
+        const char *firstChinese;
+        const char *firstEnglish;
+    };
+    static const Group groups[] = {
+        {QT_TR_NOOP("快速入门"), "", ""},
+        {QT_TR_NOOP("连接与通信"),
+         "配置连接与收发方向", "connections-and-routing"}, // i18n: ignore
+        {QT_TR_NOOP("取值与转换"),
+         "把设备读数显示出来", "bind-a-device-reading"}, // i18n: ignore
+        {QT_TR_NOOP("发送与帧模板"),
+         "发送确认与周期任务", "commands-confirmation-and-periodic-tasks"}, // i18n: ignore
+        {QT_TR_NOOP("工程数据与自动化"),
+         "工程数据与报警", "project-data-and-alarms"}, // i18n: ignore
+        {QT_TR_NOOP("界面设计"),
+         "分页导航与控件外观", "pages-and-widget-appearance"}, // i18n: ignore
+        {QT_TR_NOOP("排错与交付"),
+         "核对报文与排错", "inspect-traffic-and-troubleshoot"}, // i18n: ignore
+    };
+    constexpr int conversionGroup = 2;
+    tree->clear();
+    QList<QTreeWidgetItem *> roots;
+    for (const auto &group : groups) {
+        auto *item = new QTreeWidgetItem(tree, {tr(group.title)});
+        item->setFlags(item->flags() & ~Qt::ItemIsSelectable);
+        roots.append(item);
+    }
+
+    auto *group = roots.first();
+    auto *chapter = group;
+    for (const auto &section : guideSections(guidePath(english))) {
+        if (section.level <= 2) {
+            for (qsizetype index = 1; index < roots.size(); ++index) {
+                const auto *start = english ? groups[index].firstEnglish : groups[index].firstChinese;
+                if (section.url.fragment() == QString::fromUtf8(start)) {
+                    group = roots.at(index);
+                    break;
+                }
+            }
+            chapter = addGuideSection(group, section);
+        } else {
+            addGuideSection(chapter, section);
+        }
+    }
+    group = roots.at(conversionGroup);
+    chapter = group;
+    for (const auto &section : guideSections(guidePath(english, true))) {
+        if (section.level == 1)
+            chapter = addGuideSection(group, section);
+        else
+            addGuideSection(chapter, section);
+    }
+    roots.first()->setExpanded(true);
+    group->setExpanded(true);
+    return roots.first()->child(0);
+}
+
+QTreeWidgetItem *guideItem(QTreeWidget *tree, const QUrl &url)
+{
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+        if ((*it)->data(0, GuideUrlRole).toUrl() == url)
+            return *it;
+    }
+    return nullptr;
+}
+
+void selectGuideItem(QTreeWidget *tree, QTreeWidgetItem *item)
+{
+    if (!item)
+        return;
+    for (auto *parent = item->parent(); parent; parent = parent->parent())
+        parent->setExpanded(true);
+    tree->setCurrentItem(item);
+    tree->scrollToItem(item);
 }
 
 struct HelpText
@@ -223,13 +340,16 @@ const HelpContent topics[] = {
         QT_TR_NOOP("value 是本次取到的原值。表达式用于显示和记录前的单位换算、取位或判断。"),
         {
             {QT_TR_NOOP("把原值 253 显示为 25.3"), "value * 0.1"},
+            {QT_TR_NOOP("将换算结果舍入到两位小数"), "round(value / 10, 2)"},
             {QT_TR_NOOP("取整数状态字的第 4 位，位号从 0 开始"), "(value >> 4) & 1"},
         },
         {
+            {QT_TR_NOOP("小数位数"), QT_TR_NOOP("要将 12.3 显示为 12.30，在工程数据点或数值显示中设置两位小数。")},
             {QT_TR_NOOP("多个信号"), QT_TR_NOOP("在「数据与报警」建计算数据点，用 T 引用其他点。发送值的编码在发送配置中填写。")},
-            {QT_TR_NOOP("计算失败"), QT_TR_NOOP("绑定表达式计算失败时使用原值，例如除以零。")},
+            {QT_TR_NOOP("计算失败"), QT_TR_NOOP("在工程数据监视中查看设备点的换算质量。用可视化取值测试除以零等边界样例。")},
         },
-        "uidp/data.md#转换表达式"}, // i18n: ignore
+        "https://hmi.modusignal.cn/tutorials/conversion-expressions/?lang=zh",
+        "https://hmi.modusignal.cn/tutorials/conversion-expressions/?lang=en"},
     {FieldHelpTopic::CommandTemplates, "command.templates", QT_TR_NOOP("发送模式与模板"),
         QT_TR_NOOP("在「操作与发送」选择目标和编码方式。模板中的 {value} 会被本次输入或命令内容替换。"),
         {
@@ -575,32 +695,61 @@ QDialog *showUserGuide(QWidget *parent, std::function<void(const QString &)> ope
     auto *dialog = new AppDialog(title, parent);
     dialog->setObjectName(id);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setPreferredSize(QSize(780, 720));
+    dialog->setPreferredSize(QSize(1030, 720));
     dialog->hideCancelButton();
     dialog->yesButton()->setText(tr("关闭"));
 
-    auto *book = new FluentQt::TextBrowser(dialog);
+    auto *splitter = new QSplitter(Qt::Horizontal, dialog);
+    splitter->setChildrenCollapsible(false);
+    auto *tree = new FluentQt::TreeWidget(splitter);
+    tree->setObjectName(QStringLiteral("userGuideTopics"));
+    tree->setAccessibleName(tr("帮助目录"));
+    tree->setHeaderHidden(true);
+    tree->setUniformRowHeights(true);
+    tree->setMinimumWidth(160);
+    auto *book = new FluentQt::TextBrowser(splitter);
     book->setObjectName(QStringLiteral("userGuideDocument"));
     book->setAccessibleName(title);
     book->setOpenLinks(false);
-    const auto chinese = QStringLiteral("guide.zh.md");
-    const auto english = QStringLiteral("guide.en.md");
-    loadUserGuide(book, language() == kLanguageEnglish ? english : chinese);
-    QObject::connect(book, &QTextBrowser::anchorClicked, dialog, [book, dialog, english, chinese, openExample](const QUrl &link) {
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({235, 700});
+    dialog->viewLayout()->addWidget(splitter, 1);
+
+    QObject::connect(tree, &QTreeWidget::currentItemChanged, book, [book](const QTreeWidgetItem *item) {
+        if (!item || !item->data(0, GuideUrlRole).isValid())
+            return;
+        book->setMarkdown(item->data(0, GuideMarkdownRole).toString());
+        book->document()->setDocumentMargin(12);
+        book->document()->setBaseUrl(item->data(0, GuideUrlRole).toUrl().adjusted(QUrl::RemoveFragment));
+        book->moveCursor(QTextCursor::Start);
+    });
+    const bool english = language() == kLanguageEnglish;
+    const auto initialPage = populateGuideTree(tree, english);
+    if (initialPage) {
+        selectGuideItem(tree, initialPage);
+    } else {
+        const auto url = documentationUrl(guidePath(english));
+        book->setHtml(QStringLiteral("<a href=\"%1\">%2</a>").arg(url.toString(), tr("在线详情")));
+    }
+    QObject::connect(book, &QTextBrowser::anchorClicked, dialog, [book, tree, dialog, openExample](const QUrl &link) {
         if (!book->isEnabled())
             return;
-        const auto url = book->document()->baseUrl().resolved(link);
+        const auto base = book->document()->baseUrl();
+        const auto url = base.resolved(link);
+        auto *item = guideItem(tree, url);
+        const bool otherEnglish = base == documentationUrl(guidePath(false)) ||
+                                  base == documentationUrl(guidePath(false, true));
         const auto page = url.adjusted(QUrl::RemoveFragment);
-        if (page == documentationUrl(english) || page == documentationUrl(chinese)) {
-            const bool switching = page != book->document()->baseUrl();
-            if (switching)
-                loadUserGuide(book, QFileInfo(page.path()).fileName());
-            if (url.hasFragment()) {
-                book->scrollToAnchor(url.fragment());
-                return;
-            }
-            if (switching)
-                return;
+        if (!item && (page == documentationUrl(guidePath(otherEnglish)) ||
+                      page == documentationUrl(guidePath(otherEnglish, true)))) {
+            const auto first = populateGuideTree(tree, otherEnglish);
+            item = guideItem(tree, url);
+            if (!item)
+                item = first;
+        }
+        if (item) {
+            selectGuideItem(tree, item);
+            return;
         }
         const auto local = openExample ? packagedExample(url) : QString();
         if (!local.isEmpty()) {
@@ -612,7 +761,6 @@ QDialog *showUserGuide(QWidget *parent, std::function<void(const QString &)> ope
         if (url.scheme() == QLatin1String("https"))
             QDesktopServices::openUrl(url);
     });
-    dialog->viewLayout()->addWidget(book, 1);
     dialog->open();
     return dialog;
 }

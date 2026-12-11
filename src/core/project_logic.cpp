@@ -279,6 +279,14 @@ QJsonObject findDataPoint(const QJsonObject &logic, const QString &name)
     return {};
 }
 
+int dataPointDecimals(const QJsonObject &point)
+{
+    if (isProjectParameter(point) && !point.value(QStringLiteral("initialValue")).isDouble())
+        return -1;
+    const int decimals = point.value(QStringLiteral("decimals")).toInt(-1);
+    return decimals >= 0 && decimals <= 6 ? decimals : -1;
+}
+
 QString dataPointGroup(const QJsonObject &point)
 {
     return point.value(QStringLiteral("group")).toString().trimmed();
