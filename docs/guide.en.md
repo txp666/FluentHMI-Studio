@@ -46,6 +46,8 @@ Run Preview, connect `device`, then connect `hmi`. Type `1500` in the line edit 
 | CAN / CAN FD | Set the adapter, channel (or up to eight `CAN0`–`CAN7` sub-channels on one card), and nominal bit rate. Check the data bit rate for FD, or enable J1939, GB/T 27930, or ISO-TP multi-frame transport | [CAN signal bit map](tutorials/can-bit-map.en.md) · [Lesson 18 multi-frame & UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [Multi-channel CAN (Chinese)](uidp/can.md#can-multichannel) |
 | Classic S7 PLC | Set the PLC address, port, rack, and slot. For a reading, select its absolute address and data type | [13 S7 simulator](tutorials/13-s7-plc.en.md) |
 
+On the serial card, choose a preset under **Default baud rate** or enter a positive integer such as `250000` (bps). The rate is saved with the project. In Preview and exported apps, you can change it for the current run before connecting. The serial adapter and its driver determine which rates work.
+
 ## Connect multiple devices with one TCP card
 
 1. **Save the project defaults.** Select the TCP config card in Design. Set **Default mode** to **Client**, then open **Target devices**. Add an address and port for each device, with an optional name. For devices sharing a port, choose **Set addresses** and paste one address per line. Save the project.

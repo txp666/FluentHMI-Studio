@@ -122,7 +122,7 @@ class SerialConfigCardWidget : public LinkCardBase
     QWidget *m_paramsRow = nullptr; // data bits, parity and stop bits on one row
     FluentQt::ComboBox *m_port = nullptr;
     FluentQt::ToolButton *m_refresh = nullptr;
-    FluentQt::ComboBox *m_baud = nullptr;
+    FluentQt::EditableComboBox *m_baud = nullptr;
     FluentQt::ComboBox *m_dataBits = nullptr;
     FluentQt::ComboBox *m_parity = nullptr;
     FluentQt::ComboBox *m_stopBits = nullptr;

@@ -697,10 +697,8 @@ QList<WidgetMeta> commWidgets()
                        {QStringLiteral("完整"), QStringLiteral("简洁"), QStringLiteral("单行")})} +   // i18n: value
                 linkParsing(true) +
                 QList<PropDef>{
-                    choice(QStringLiteral("defaultBaud"), QT_TR_NOOP("默认波特率"), QStringLiteral("115200"),
-                           {QStringLiteral("9600"), QStringLiteral("19200"), QStringLiteral("38400"),
-                            QStringLiteral("57600"), QStringLiteral("115200"), QStringLiteral("230400"),
-                            QStringLiteral("460800"), QStringLiteral("921600")}),
+                    described(str(QStringLiteral("defaultBaud"), QT_TR_NOOP("默认波特率"), QStringLiteral("115200")),
+                              QStringLiteral("可选择常用波特率或输入以 bps 为单位的正整数，如 `\"250000\"`")), // i18n: ignore
                     choice(QStringLiteral("defaultDatabits"), QT_TR_NOOP("默认数据位"), QStringLiteral("8"),
                            {QStringLiteral("5"), QStringLiteral("6"), QStringLiteral("7"), QStringLiteral("8")}),
                     choice(QStringLiteral("defaultParity"), QT_TR_NOOP("默认校验位"), QStringLiteral("None"),

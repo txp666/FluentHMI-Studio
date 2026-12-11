@@ -14,11 +14,13 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEvent>
+#include <QtCore/QLocale>
 #include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QTimer>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QImageReader>
+#include <QtGui/QIntValidator>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtGui/QTextLayout>
@@ -38,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace fhmi {
 
@@ -605,6 +608,23 @@ bool selectValue(FluentQt::ComboBox *combo, const QString &value)
         combo->setCurrentIndex(index);
     }
     return index >= 0;
+}
+
+FluentQt::EditableComboBox *createSerialBaudEditor(QWidget *parent)
+{
+    auto *editor = new FluentQt::EditableComboBox(parent);
+    editor->addItems({QStringLiteral("9600"), QStringLiteral("19200"), QStringLiteral("38400"),
+                      QStringLiteral("57600"), QStringLiteral("115200"), QStringLiteral("230400"),
+                      QStringLiteral("460800"), QStringLiteral("921600")});
+    auto *validator = new QIntValidator(1, std::numeric_limits<qint32>::max(), editor);
+    QLocale locale = QLocale::c();
+    locale.setNumberOptions(locale.numberOptions() | QLocale::RejectGroupSeparator);
+    validator->setLocale(locale);
+    editor->setValidator(validator);
+    fluentToolTip(editor, QCoreApplication::translate("fhmi", "选择常用波特率或输入正整数（bps）"));
+    QObject::connect(editor, &FluentQt::EditableComboBox::currentTextChanged, editor,
+                     [editor] { editor->setError(!editor->hasAcceptableInput()); });
+    return editor;
 }
 
 bool ConnectionErrorNotice::shouldShow(const QString &message, int durationMs)

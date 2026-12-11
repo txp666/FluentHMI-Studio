@@ -12,6 +12,7 @@ class QWidget;
 
 namespace FluentQt {
 class ComboBox;
+class EditableComboBox;
 class TableWidget;
 }
 
@@ -58,6 +59,8 @@ QString selectedValue(const FluentQt::ComboBox *combo);
 // Selects the item holding `value` and returns whether there is one.
 bool selectValue(FluentQt::ComboBox *combo, const QString &value);
 void showInheritedParser(FluentQt::ComboBox *combo, const QString &projectType);
+
+FluentQt::EditableComboBox *createSerialBaudEditor(QWidget *parent);
 
 // Keep one copy of the same error visible for the lifetime of a notification.
 class ConnectionErrorNotice

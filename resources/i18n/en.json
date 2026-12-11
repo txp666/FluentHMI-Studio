@@ -1878,6 +1878,8 @@
   "没有满足误差要求的时序，请调整速率或最大速率误差": "No timing meets the error limit. Adjust the rate or maximum bitrate error",
   "没有链路接收该命令": "No link took the command",
   "波特率": "Baud rate",
+  "选择常用波特率或输入正整数（bps）": "Select a common baud rate or enter a positive integer (bps)",
+  "请输入有效的波特率（bps），例如 250000": "Enter a valid baud rate (bps), such as 250000",
   "活动": "Active",
   "活动报警声音提醒（确认或消音后停止）": "Sound for active alarms (stops when acknowledged or silenced)",
   "流向管道": "Flow pipe",
