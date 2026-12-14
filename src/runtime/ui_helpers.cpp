@@ -395,10 +395,18 @@ class TableWordWrapWatcher : public QObject
             table->viewport()->installEventFilter(this);
         if (auto *header = table->horizontalHeader())
             connect(header, &QHeaderView::sectionResized, this, [this] { schedule(); });
+        connect(table->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (m_scope == TableWrapScope::VisibleRows)
+                schedule();
+        });
         hookModel(table->model());
     }
 
-    void setMinRowHeight(int h) { m_minRowHeight = h; }
+    void configure(int minRowHeight, TableWrapScope scope)
+    {
+        m_minRowHeight = minRowHeight;
+        m_scope = scope;
+    }
 
     void hookModel(QAbstractItemModel *model)
     {
@@ -443,12 +451,20 @@ class TableWordWrapWatcher : public QObject
             return;
         const int rows = m_table->model()->rowCount();
         const int cols = m_table->model()->columnCount();
+        int first = 0;
+        int end = rows;
+        if (m_scope == TableWrapScope::VisibleRows) {
+            // Bound measurement by viewport size even when rows shrink after a column resize.
+            const int height = m_table->viewport()->height();
+            first = std::max(0, m_table->rowAt(0));
+            end = std::min(rows, first + height / std::max(1, m_minRowHeight) + 2);
+        }
         QStyleOptionViewItem opt;
         opt.initFrom(m_table);
         opt.widget = m_table;
         opt.features |= QStyleOptionViewItem::WrapText;
         opt.textElideMode = Qt::ElideNone;
-        for (int r = 0; r < rows; ++r) {
+        for (int r = first; r < end; ++r) {
             if (m_table->isRowHidden(r))
                 continue;
             int h = m_minRowHeight;
@@ -473,6 +489,7 @@ class TableWordWrapWatcher : public QObject
     QPointer<QAbstractItemModel> m_model;
     QTimer m_timer;
     int m_minRowHeight = 36;
+    TableWrapScope m_scope = TableWrapScope::AllRows;
 };
 
 } // namespace
@@ -498,7 +515,7 @@ void installWrappingTableDelegate(QTableView *table)
     new TableWheelFilter(table);
 }
 
-void enableTableWordWrap(QTableView *table, int minRowHeight)
+void enableTableWordWrap(QTableView *table, int minRowHeight, TableWrapScope scope)
 {
     if (!table)
         return;
@@ -508,13 +525,13 @@ void enableTableWordWrap(QTableView *table, int minRowHeight)
         vHeader->setDefaultSectionSize(minRowHeight);
         vHeader->setSectionResizeMode(QHeaderView::Fixed);
     }
-    if (auto *existing = table->findChild<QObject *>(QStringLiteral("_fhmiWordWrapWatcher"),
-                                                     Qt::FindDirectChildrenOnly)) {
-        static_cast<TableWordWrapWatcher *>(existing)->setMinRowHeight(minRowHeight);
-    } else {
-        auto *watcher = new TableWordWrapWatcher(table, minRowHeight);
+    auto *watcher = static_cast<TableWordWrapWatcher *>(
+        table->findChild<QObject *>(QStringLiteral("_fhmiWordWrapWatcher"), Qt::FindDirectChildrenOnly));
+    if (!watcher) {
+        watcher = new TableWordWrapWatcher(table, minRowHeight);
         watcher->setObjectName(QStringLiteral("_fhmiWordWrapWatcher"));
     }
+    watcher->configure(minRowHeight, scope);
 }
 
 void configureTablePanel(FluentQt::TableWidget *table, int rowHeight)
