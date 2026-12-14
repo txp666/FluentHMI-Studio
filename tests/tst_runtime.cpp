@@ -1747,7 +1747,8 @@ class TestRuntime : public QObject
             QCOMPARE(peer->write(expected), expected.size());
             QTRY_COMPARE(surface.context()->projectData()->values().value("Speed").toInt(), first ? 1500 : 2300);
             auto *records = surface.findChild<QWidget *>(QStringLiteral("DataTable"))->findChild<QTableWidget *>();
-            QVERIFY(records && records->rowCount() == 1);
+            QVERIFY(records);
+            QTRY_COMPARE(records->rowCount(), 1);
             QCOMPARE(records->item(0, 0)->text(), first ? QStringLiteral("1500") : QStringLiteral("2300"));
             const auto *display = surface.findChild<QWidget *>("Label");
             QVERIFY(display);
@@ -2084,6 +2085,113 @@ class TestRuntime : public QObject
         QCOMPARE(lineAlarms.size(), 0);
     }
 
+    void dataTableCoalescesOnlyTheLatestMatchingFrame()
+    {
+        RuntimeContext context;
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("DataTable", {{"sourceCardId", "A"}}));
+        widget->attach(&context);
+        auto *table = widget->findChild<QTableWidget *>();
+        auto *pause = widget->findChild<QToolButton *>("tablePause");
+        auto *clear = widget->findChild<QToolButton *>("tableClear");
+        QVERIFY(table && pause && clear);
+        QSignalSpy inserted(table->model(), &QAbstractItemModel::rowsInserted);
+        QSignalSpy changed(table, &QTableWidget::cellChanged);
+        const DataSource source{"A", nextDataStream(), {}};
+        for (int i = 0; i < 1000; ++i)
+            emit context.hub()->messageReceived({{"v", i}}, source);
+        emit context.hub()->messageReceived({{"b", 12}, {"a", 34}}, source);
+        emit context.hub()->messageReceived({{"other", 45}}, DataSource{"B", nextDataStream(), {}});
+        QCOMPARE(inserted.count(), 0);
+        QTRY_COMPARE(table->rowCount(), 2);
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(changed.count(), 4);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("b"));
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("34"));
+
+        emit context.hub()->messageReceived({{"b", 12}, {"a", 56}}, source);
+        pause->click();
+        QCOMPARE(changed.count(), 5);
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("56"));
+        emit context.hub()->messageReceived({{"paused", 0}}, source);
+        pause->click();
+        emit context.hub()->messageReceived({{"discard", 1}}, source);
+        clear->click();
+        QTest::qWait(80);
+        QCOMPARE(table->rowCount(), 0);
+        emit context.hub()->messageReceived({{"old", 1}}, source);
+        widget->detach();
+        widget->attach(&context);
+        pause->click();
+        QCOMPARE(table->rowCount(), 0);
+    }
+
+    void dataTableBatchesRecordsAndWrapsRowsOnScroll()
+    {
+        RuntimeContext context;
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("DataTable", {
+            {"recordMode", "逐行记录"}, {"maxRows", 500},
+            {"recordColumns", QJsonArray{QJsonObject{{"field", "@time"}, {"label", "time"}},
+                                         QJsonObject{{"field", "n"}}, QJsonObject{{"field", "note"}}}}}));
+        auto *records = dynamic_cast<DataTableWidget *>(widget.get());
+        QVERIFY(records);
+        widget->resize(480, 260);
+        widget->attach(&context);
+        widget->show();
+        auto *table = widget->findChild<QTableWidget *>();
+        auto *pause = widget->findChild<QToolButton *>("tablePause");
+        auto *clear = widget->findChild<QToolButton *>("tableClear");
+        QVERIFY(table && pause && clear);
+        QSignalSpy inserted(table->model(), &QAbstractItemModel::rowsInserted);
+        QSignalSpy removed(table->model(), &QAbstractItemModel::rowsRemoved);
+        const QString longNote = QStringLiteral("one\ntwo\nthree\nfour");
+        for (int i = 0; i < 1500; ++i)
+            emit context.hub()->messageReceived({{"n", i}, {"note", longNote}}, {});
+        emit context.hub()->messageReceived({{"unrelated", 1}}, {});
+        QCOMPARE(table->rowCount(), 0);
+        QTRY_COMPARE(table->rowCount(), 500);
+        QCOMPARE(inserted.count(), 1);
+        QCOMPARE(removed.count(), 0);
+        for (int row = 0; row < 500; ++row)
+            QCOMPARE(table->item(row, 1)->text(), QString::number(1000 + row));
+        const int base = table->verticalHeader()->defaultSectionSize();
+        QTRY_VERIFY(table->rowHeight(499) > base);
+        auto *scroll = table->verticalScrollBar();
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+        QCOMPARE(table->rowHeight(200), base);
+        table->scrollTo(table->model()->index(200, 0), QAbstractItemView::PositionAtTop);
+        QTRY_VERIFY(table->rowHeight(200) > base);
+
+        for (int i = 1500; i < 1510; ++i)
+            emit context.hub()->messageReceived({{"n", i}}, {});
+        pause->click();
+        QCOMPARE(inserted.count(), 2);
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("1010"));
+        QCOMPARE(table->item(499, 1)->text(), QStringLiteral("1509"));
+        QVERIFY(table->item(499, 2)->text().isEmpty());
+        clear->click();
+        emit context.hub()->messageReceived({{"n", -1}}, {});
+        pause->click();
+        emit context.hub()->messageReceived({{"n", 0}}, {});
+        clear->click();
+        emit context.hub()->messageReceived({{"n", 1}}, {});
+        QTest::qSleep(20); // Different arrival times in a single display batch.
+        emit context.hub()->messageReceived({{"n", 2}, {"note", "a,b"}}, {});
+        QTemporaryDir dir;
+        QFile csv(dir.filePath("table.csv"));
+        QString error;
+        QVERIFY2(records->saveCsv(csv.fileName(), &error), qPrintable(error));
+        QCOMPARE(table->rowCount(), 2);
+        const QString first = table->item(0, 0)->text();
+        const QString second = table->item(1, 0)->text();
+        QVERIFY(QTime::fromString(first, QStringLiteral("HH:mm:ss.zzz")).isValid());
+        QVERIFY(first != second);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        QCOMPARE(csv.readAll(), "\xef\xbb\xbftime,n,note\r\n" + first.toUtf8() + ",1,\r\n" + second.toUtf8() + ",2,\"a,b\"\r\n");
+    }
+
     void projectPointsKeepInvalidValuesOutOfRecordsAndCommands()
     {
         Project project;
@@ -2121,16 +2229,15 @@ class TestRuntime : public QObject
         auto *data = context.projectData();
         emit context.hub()->unitReceived({}, Message{{"rpm", 1500}, {"temp", 20}}, first);
         QCOMPARE(data->sample("temp").quality, DataQuality::Current);
-        QCOMPARE(display->rowCount(), 1);
-        QCOMPARE(display->item(0, 0)->text(), QStringLiteral("0.25"));
-        QCOMPARE(display->item(0, 1)->text(), QStringLiteral("1.25"));
         QVERIFY(context.inputValue(pointId));
         emit context.hub()->unitReceived({}, Message{{"rpm", 1400}, {"temp", 100}}, first);
         QCOMPARE(data->sample("temp").quality, DataQuality::ConversionFailed);
         QCOMPARE(data->sample("temp").value.toDouble(), 0.25);
         QVERIFY(!data->alarms().first().known);
         QVERIFY(!context.inputValue(pointId));
-        QCOMPARE(display->rowCount(), 2);
+        QTRY_COMPARE(display->rowCount(), 2);
+        QCOMPARE(display->item(0, 0)->text(), QStringLiteral("0.25"));
+        QCOMPARE(display->item(0, 1)->text(), QStringLiteral("1.25"));
         QVERIFY(display->item(1, 0)->text().isEmpty());
         emit context.hub()->unitReceived({}, Message{{"rpm", 900}}, second);
         QCOMPARE(data->sample("rpm").quality, DataQuality::Ambiguous);
@@ -11349,7 +11456,8 @@ class TestRuntime : public QObject
                      QStringLiteral("WARN_DC_BUS_HIGH(0x1204), BMS_CELL_TEMP_DERATING(0x2108), FAN_INTERLOCK_ENGAGED(0x0401), AUTO_RECOVERY_ARMED"));
         emit surface.context()->hub()->messageReceived(kvMsg, {});
         auto *kvTable = surface.context()->registeredWidget(QStringLiteral("kv"))->findChild<QTableWidget *>();
-        QVERIFY(kvTable && kvTable->rowCount() == 1);
+        QVERIFY(kvTable);
+        QTRY_COMPARE(kvTable->rowCount(), 1);
         QCOMPARE(kvTable->horizontalHeader()->defaultAlignment(), alignment);
         QTRY_VERIFY(kvTable->rowHeight(0) > kvTable->verticalHeader()->defaultSectionSize());
         surface.clear();

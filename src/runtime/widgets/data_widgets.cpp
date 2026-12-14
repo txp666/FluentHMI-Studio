@@ -53,6 +53,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace fhmi {
 
@@ -1071,21 +1072,36 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_table = new FluentQt::TableWidget(this);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    enableTableWordWrap(m_table, 34);
+    enableTableWordWrap(m_table, 34, TableWrapScope::VisibleRows);
     enableHorizontalWheelScroll(m_table);
+    // Wrapped rows can grow after scrollToBottom(). Follow that range change only at the tail.
+    auto *scroll = m_table->verticalScrollBar();
+    connect(scroll, &QScrollBar::rangeChanged, this, [this, scroll, last = scroll->maximum()](int, int maximum) mutable {
+        if (scroll->value() == std::exchange(last, maximum) && logging())
+            scroll->setValue(maximum);
+    });
     layout->addWidget(m_table, 1);
     m_recordHint = new FluentQt::BodyLabel(tr("请在设计器配置逐行记录的源字段和列标题"), this);
     m_recordHint->setAlignment(Qt::AlignCenter);
     m_recordHint->setWordWrap(true);
     layout->addWidget(m_recordHint, 1);
     m_recordTimer = new QTimer(this);
+    m_refreshTimer = new QTimer(this);
+    m_refreshTimer->setSingleShot(true);
+    m_refreshTimer->setInterval(40);
+    connect(m_refreshTimer, &QTimer::timeout, this, &DataTableWidget::flushPending);
 
     connect(m_pause, &QToolButton::toggled, this, [this](bool paused) {
         m_paused = paused;
+        if (paused)
+            flushPending();
         m_pause->setIcon(FluentQt::icon(paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
         m_pause->setToolTip(paused ? tr("恢复刷新") : tr("暂停刷新"));
     });
-    connect(clearBtn, &QToolButton::clicked, this, [this]() { m_table->setRowCount(0); });
+    connect(clearBtn, &QToolButton::clicked, this, [this] {
+        discardPending();
+        m_table->setRowCount(0);
+    });
     connect(exportBtn, &QToolButton::clicked, this, &DataTableWidget::exportCsv);
 }
 
@@ -1101,6 +1117,8 @@ bool DataTableWidget::loggingPoints() const
 
 void DataTableWidget::apply()
 {
+    discardPending();
+    m_maxRows = std::clamp(integer("maxRows"), 10, 50000);
     m_recordFields.clear();
     QStringList headers;
     const bool records = logging();
@@ -1176,6 +1194,7 @@ void DataTableWidget::onAttached()
 void DataTableWidget::onDetached()
 {
     m_recordTimer->stop();
+    discardPending();
     if (m_toolbar)
         m_toolbar->hide();
 }
@@ -1188,11 +1207,19 @@ void DataTableWidget::exportCsv()
         return;
     if (!path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive))
         path += QStringLiteral(".csv");
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (context())
-            context()->notify(tr("保存失败"), file.errorString(), NotifyType::Error);
-        return;
+    QString error;
+    if (!saveCsv(path, &error) && context())
+        context()->notify(tr("保存失败"), error, NotifyType::Error);
+}
+
+bool DataTableWidget::saveCsv(const QString &path, QString *error)
+{
+    flushPending();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = file.errorString();
+        return false;
     }
     const auto escape = [](QString cell) {
         if (cell.contains(QLatin1Char(',')) || cell.contains(QLatin1Char('"')) || cell.contains(QLatin1Char('\n'))) {
@@ -1216,22 +1243,83 @@ void DataTableWidget::exportCsv()
         }
         file.write(cells.join(QLatin1Char(',')).toUtf8() + "\r\n");
     }
+    if (!file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+QString DataTableWidget::recordTime()
+{
+    // Resolve the local time zone once per second, retaining the arrival millisecond of each row.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_recordSecond != now / 1000) {
+        m_recordSecond = now / 1000;
+        m_localSecond = QDateTime::fromSecsSinceEpoch(m_recordSecond).time();
+    }
+    return m_localSecond.addMSecs(int(now % 1000)).toString(QStringLiteral("HH:mm:ss.zzz"));
 }
 
 void DataTableWidget::appendRecord(const Message &values)
 {
     if (m_paused || m_recordFields.isEmpty() || !m_recordHint->isHidden())
         return;
-    if (m_table->rowCount() >= std::max(10, integer("maxRows")))
-        m_table->removeRow(0);
-    const int row = m_table->rowCount();
-    m_table->insertRow(row);
-    const QString stamp = QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz"));
-    for (int column = 0; column < m_recordFields.size(); ++column) {
-        const QString &field = m_recordFields.at(column);
-        const auto value = values.value(field);
-        const QString cell = field == kTimeField ? stamp : value.isValid() ? displayString(value) : QString();
-        m_table->setItem(row, column, new QTableWidgetItem(cell));
+    // Snapshot the selected values and time at receipt, even when several triggers share a repaint.
+    QStringList row;
+    row.reserve(m_recordFields.size());
+    QString stamp;
+    for (const QString &field : std::as_const(m_recordFields)) {
+        if (field == kTimeField) {
+            if (stamp.isEmpty())
+                stamp = recordTime();
+            row.append(stamp);
+        } else {
+            const auto value = values.value(field);
+            row.append(value.isValid() ? displayString(value) : QString());
+        }
+    }
+    if (m_pendingRecords.size() == m_maxRows)
+        m_pendingRecords.removeFirst();
+    m_pendingRecords.append(std::move(row));
+    scheduleRefresh();
+}
+
+void DataTableWidget::scheduleRefresh()
+{
+    // Restarting the timer for every message would starve the display on a continuous stream.
+    if (!m_refreshTimer->isActive())
+        m_refreshTimer->start();
+}
+
+void DataTableWidget::discardPending()
+{
+    m_refreshTimer->stop();
+    m_pendingFrame.reset();
+    m_pendingRecords.clear();
+}
+
+void DataTableWidget::flushPending()
+{
+    m_refreshTimer->stop();
+    if (m_pendingFrame) {
+        const auto frame = std::exchange(m_pendingFrame, std::nullopt);
+        showFrame(*frame);
+    }
+    if (m_pendingRecords.isEmpty())
+        return;
+    const auto records = std::exchange(m_pendingRecords, {});
+    const int count = int(records.size());
+    const int remove = m_table->rowCount() + count - m_maxRows;
+    if (remove > 0)
+        m_table->model()->removeRows(0, remove);
+    int row = m_table->rowCount();
+    m_table->setRowCount(row + count);
+    for (const auto &record : records) {
+        for (int column = 0; column < record.size(); ++column)
+            m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+        ++row;
     }
     m_table->scrollToBottom();
 }
@@ -1251,34 +1339,25 @@ void DataTableWidget::onMessage(const Message &message, const DataSource &source
         appendRecord(message);
         return;
     }
-    bool sameKeys = m_table->rowCount() == message.size();
-    if (sameKeys) {
-        int row = 0;
-        for (auto it = message.constBegin(); it != message.constEnd(); ++it, ++row) {
-            const auto *keyItem = m_table->item(row, 0);
-            if (!keyItem || keyItem->text() != it.key()) {
-                sameKeys = false;
-                break;
-            }
+    m_pendingFrame = message;
+    scheduleRefresh();
+}
+
+void DataTableWidget::showFrame(const Message &message)
+{
+    m_table->setRowCount(int(message.size()));
+    const auto setCell = [this](int row, int column, const QString &text) {
+        if (auto *item = m_table->item(row, column)) {
+            if (item->text() != text)
+                item->setText(text);
+        } else {
+            m_table->setItem(row, column, new QTableWidgetItem(text));
         }
-    }
-    if (sameKeys) {
-        int row = 0;
-        for (auto it = message.constBegin(); it != message.constEnd(); ++it, ++row) {
-            if (auto *valItem = m_table->item(row, 1)) {
-                valItem->setText(displayString(it.value()));
-            } else {
-                m_table->setItem(row, 1, new QTableWidgetItem(displayString(it.value())));
-            }
-        }
-        return;
-    }
-    m_table->setRowCount(0);
-    for (auto it = message.constBegin(); it != message.constEnd(); ++it) {
-        const int row = m_table->rowCount();
-        m_table->insertRow(row);
-        m_table->setItem(row, 0, new QTableWidgetItem(it.key()));
-        m_table->setItem(row, 1, new QTableWidgetItem(displayString(it.value())));
+    };
+    int row = 0;
+    for (auto it = message.constBegin(); it != message.constEnd(); ++it, ++row) {
+        setCell(row, 0, it.key());
+        setCell(row, 1, displayString(it.value()));
     }
 }
 

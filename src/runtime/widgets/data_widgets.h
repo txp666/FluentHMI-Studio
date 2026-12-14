@@ -5,6 +5,7 @@
 #include "core/modbus_map.h"
 #include "runtime/hmi_widget.h"
 
+#include <QtCore/QTime>
 #include <QtGui/QTextBlock>
 
 #include <deque>
@@ -113,6 +114,7 @@ class DataTableWidget : public HmiWidget
 {
   public:
     DataTableWidget(const WidgetMeta &meta, QWidget *parent);
+    bool saveCsv(const QString &path, QString *error = nullptr);
 
   protected:
     void apply() override;
@@ -122,6 +124,11 @@ class DataTableWidget : public HmiWidget
   private:
     void onMessage(const Message &message, const DataSource &source);
     void appendRecord(const Message &values);
+    QString recordTime();
+    void scheduleRefresh();
+    void flushPending();
+    void discardPending();
+    void showFrame(const Message &message);
     void exportCsv();
     bool logging() const;
     bool loggingPoints() const;
@@ -131,6 +138,12 @@ class DataTableWidget : public HmiWidget
     FluentQt::TableWidget *m_table = nullptr;
     FluentQt::BodyLabel *m_recordHint = nullptr;
     QTimer *m_recordTimer = nullptr;
+    QTimer *m_refreshTimer = nullptr;
+    std::optional<Message> m_pendingFrame;
+    QList<QStringList> m_pendingRecords;
+    qint64 m_recordSecond = -1;
+    QTime m_localSecond;
+    int m_maxRows = 500;
     QStringList m_recordFields;
     bool m_paused = false;
 };
