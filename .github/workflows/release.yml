@@ -214,5 +214,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/cos-publish.yml
+    secrets: inherit
     with:
       tag: ${{ github.ref_name }}
