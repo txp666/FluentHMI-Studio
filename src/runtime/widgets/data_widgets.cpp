@@ -31,6 +31,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtGui/QAbstractTextDocumentLayout>
@@ -43,6 +44,7 @@
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
+#include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QTextEdit>
@@ -104,18 +106,19 @@ bool acceptsEvent(const DataRoute &route, const DataSource &source)
 
 const QString kTimeField = QStringLiteral("@time");
 
-} // namespace
-
-QTextEdit *createTerminal(QWidget *parent)
+template <typename Edit>
+void configureTerminalWidget(Edit *edit, const QString &role)
 {
-    auto *edit = new FluentQt::TextEdit(parent);
     edit->setReadOnly(true);
+    edit->setUndoRedoEnabled(false);
     // Received messages keep their colours, so the terminal stays dark in both themes. The
     // selectors match Fluent's own TextEdit rules, which would otherwise win on specificity.
     const QString qss = QStringLiteral(
-        "QTextEdit[fqw=\"TextEdit\"], QTextEdit[fqw=\"TextEdit\"]:hover, QTextEdit[fqw=\"TextEdit\"]:focus {"
-        " font: 12px Menlo, Consolas, 'Courier New', monospace; color: #cdd6f4; background-color: #1e1e2e;"
-        " border: 1px solid #333; border-radius: 6px; padding: 4px; }");
+                            "%1[fqw=\"%2\"], %1[fqw=\"%2\"]:hover, %1[fqw=\"%2\"]:focus {"
+                            " font: 12px Menlo, Consolas, 'Courier New', monospace; color: #cdd6f4; background-color: #1e1e2e;"
+                            " border: 1px solid #333; border-radius: 6px; padding: 4px; }")
+                            .arg(role == QLatin1String("PlainTextEdit") ? QStringLiteral("QPlainTextEdit") : QStringLiteral("QTextEdit"),
+                                 role);
     FluentQt::FluentStyleSheet::setCustomStyleSheet(edit, qss, qss);
     if (QWidget *layer = edit->layer()) {
         layer->hide(); // the focus underline belongs to input fields, not to a read-only log
@@ -133,6 +136,21 @@ QTextEdit *createTerminal(QWidget *parent)
             }
         }
     }
+}
+
+QPlainTextEdit *createPlainTerminal(QWidget *parent)
+{
+    auto *edit = new FluentQt::PlainTextEdit(parent);
+    configureTerminalWidget(edit, QStringLiteral("PlainTextEdit"));
+    return edit;
+}
+
+} // namespace
+
+QTextEdit *createTerminal(QWidget *parent)
+{
+    auto *edit = new FluentQt::TextEdit(parent);
+    configureTerminalWidget(edit, QStringLiteral("TextEdit"));
     return edit;
 }
 
@@ -1049,6 +1067,11 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     auto *bar = new QHBoxLayout(m_toolbar);
     bar->setContentsMargins(2, 0, 2, 0);
     bar->setSpacing(4);
+    m_jumpLatest = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Down), tr("回到最新"), m_toolbar);
+    m_jumpLatest->setObjectName(QStringLiteral("tableJumpLatest"));
+    m_jumpLatest->setFixedHeight(26);
+    m_jumpLatest->hide();
+    bar->addWidget(m_jumpLatest);
     bar->addStretch(1);
     m_pause = new FluentQt::ToolButton(FluentQt::icon(FluentQt::FluentIcon::Pause), m_toolbar);
     m_pause->setObjectName(QStringLiteral("tablePause"));
@@ -1074,11 +1097,25 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     enableTableWordWrap(m_table, 34, TableWrapScope::VisibleRows);
     enableHorizontalWheelScroll(m_table);
-    // Wrapped rows can grow after scrollToBottom(). Follow that range change only at the tail.
+    // Wrapped rows can grow after scrollToBottom(). Follow that range change only while following the tail.
     auto *scroll = m_table->verticalScrollBar();
-    connect(scroll, &QScrollBar::rangeChanged, this, [this, scroll, last = scroll->maximum()](int, int maximum) mutable {
-        if (scroll->value() == std::exchange(last, maximum) && logging())
-            scroll->setValue(maximum);
+    connect(scroll, &QScrollBar::rangeChanged, this, [this, scroll](int, int maximum) {
+        if (!m_table || !logging() || !m_followTail || m_reviewing)
+            return;
+        const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        scroll->setValue(maximum);
+        syncSmoothScroll();
+    });
+    connect(scroll, &QScrollBar::valueChanged, this, [this, scroll](int value) {
+        if (!m_table || m_updatingScroll || !logging() || scroll->maximum() <= 0)
+            return;
+        const bool atBottom = value >= scroll->maximum();
+        if (!atBottom && m_followTail) {
+            m_followTail = false;
+            updateJumpLatestButton();
+        } else if (atBottom && !m_followTail) {
+            returnToLatest();
+        }
     });
     layout->addWidget(m_table, 1);
     m_recordHint = new FluentQt::BodyLabel(tr("请在设计器配置逐行记录的源字段和列标题"), this);
@@ -1091,6 +1128,7 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_refreshTimer->setInterval(40);
     connect(m_refreshTimer, &QTimer::timeout, this, &DataTableWidget::flushPending);
 
+    connect(m_jumpLatest, &QPushButton::clicked, this, &DataTableWidget::returnToLatest);
     connect(m_pause, &QToolButton::toggled, this, [this](bool paused) {
         m_paused = paused;
         if (paused)
@@ -1100,9 +1138,27 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     });
     connect(clearBtn, &QToolButton::clicked, this, [this] {
         discardPending();
-        m_table->setRowCount(0);
+        m_liveRecords.clear();
+        m_reviewing = false;
+        m_followTail = true;
+        m_unseenRecords = 0;
+        {
+            const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+            m_table->setRowCount(0);
+        }
+        updateJumpLatestButton();
     });
     connect(exportBtn, &QToolButton::clicked, this, &DataTableWidget::exportCsv);
+}
+
+DataTableWidget::~DataTableWidget()
+{
+    if (m_recordTimer)
+        m_recordTimer->stop();
+    if (m_refreshTimer)
+        m_refreshTimer->stop();
+    if (m_table && m_table->verticalScrollBar())
+        m_table->verticalScrollBar()->disconnect(this);
 }
 
 bool DataTableWidget::logging() const
@@ -1118,6 +1174,10 @@ bool DataTableWidget::loggingPoints() const
 void DataTableWidget::apply()
 {
     discardPending();
+    m_liveRecords.clear();
+    m_reviewing = false;
+    m_followTail = true;
+    m_unseenRecords = 0;
     m_maxRows = std::clamp(integer("maxRows"), 10, 50000);
     m_recordFields.clear();
     QStringList headers;
@@ -1157,13 +1217,19 @@ void DataTableWidget::apply()
             header->resizeSection(0, 170);
         }
     }
+    updateJumpLatestButton();
 }
 
 void DataTableWidget::onAttached()
 {
     m_paused = false;
+    m_liveRecords.clear();
+    m_reviewing = false;
+    m_followTail = true;
+    m_unseenRecords = 0;
     if (m_pause)
         m_pause->setChecked(false);
+    updateJumpLatestButton();
     if (m_toolbar)
         m_toolbar->setVisible(true);
     if (loggingPoints()) {
@@ -1195,6 +1261,11 @@ void DataTableWidget::onDetached()
 {
     m_recordTimer->stop();
     discardPending();
+    m_liveRecords.clear();
+    m_reviewing = false;
+    m_followTail = true;
+    m_unseenRecords = 0;
+    updateJumpLatestButton();
     if (m_toolbar)
         m_toolbar->hide();
 }
@@ -1235,13 +1306,23 @@ bool DataTableWidget::saveCsv(const QString &path, QString *error)
         headers.append(escape(item ? item->text() : QString()));
     }
     file.write(headers.join(QLatin1Char(',')).toUtf8() + "\r\n");
-    for (int r = 0; r < m_table->rowCount(); ++r) {
-        QStringList cells;
-        for (int c = 0; c < m_table->columnCount(); ++c) {
-            const auto *item = m_table->item(r, c);
-            cells.append(escape(item ? item->text() : QString()));
+    if (m_reviewing) {
+        for (const auto &record : m_liveRecords) {
+            QStringList cells;
+            cells.reserve(m_table->columnCount());
+            for (int c = 0; c < m_table->columnCount(); ++c)
+                cells.append(escape(record.value(c)));
+            file.write(cells.join(QLatin1Char(',')).toUtf8() + "\r\n");
         }
-        file.write(cells.join(QLatin1Char(',')).toUtf8() + "\r\n");
+    } else {
+        for (int r = 0; r < m_table->rowCount(); ++r) {
+            QStringList cells;
+            for (int c = 0; c < m_table->columnCount(); ++c) {
+                const auto *item = m_table->item(r, c);
+                cells.append(escape(item ? item->text() : QString()));
+            }
+            file.write(cells.join(QLatin1Char(',')).toUtf8() + "\r\n");
+        }
     }
     if (!file.commit()) {
         if (error)
@@ -1300,6 +1381,99 @@ void DataTableWidget::discardPending()
     m_pendingRecords.clear();
 }
 
+void DataTableWidget::syncSmoothScroll()
+{
+    if (auto *smooth = m_table->findChild<FluentQt::SmoothScrollDelegate *>(Qt::FindDirectChildrenOnly);
+        smooth && smooth->verticalScrollBar()) {
+        smooth->verticalScrollBar()->resetValue(m_table->verticalScrollBar()->value());
+    }
+}
+
+void DataTableWidget::updateJumpLatestButton()
+{
+    if (!m_jumpLatest)
+        return;
+    const bool show = logging() && !m_followTail;
+    m_jumpLatest->setVisible(show);
+    if (!show)
+        return;
+    m_jumpLatest->setText(m_unseenRecords > 0 ? tr("回到最新 (+%1)").arg(m_unseenRecords) : tr("回到最新"));
+}
+
+int DataTableWidget::topVisibleRow(int *pixelOffset) const
+{
+    const int row = m_table->rowAt(0);
+    if (row < 0) {
+        if (pixelOffset)
+            *pixelOffset = 0;
+        return -1;
+    }
+    if (pixelOffset) {
+        *pixelOffset = m_table->verticalScrollMode() == QAbstractItemView::ScrollPerPixel
+                           ? -m_table->visualRect(m_table->model()->index(row, 0)).top()
+                           : 0;
+    }
+    return row;
+}
+
+void DataTableWidget::restoreTopVisibleRow(int row, int pixelOffset)
+{
+    if (row < 0 || row >= m_table->rowCount())
+        return;
+    m_table->scrollTo(m_table->model()->index(row, 0), QAbstractItemView::PositionAtTop);
+    if (pixelOffset > 0 && m_table->verticalScrollMode() == QAbstractItemView::ScrollPerPixel) {
+        auto *scroll = m_table->verticalScrollBar();
+        scroll->setValue(scroll->value() + std::min(pixelOffset, std::max(0, m_table->rowHeight(row) - 1)));
+    }
+    syncSmoothScroll();
+}
+
+void DataTableWidget::returnToLatest()
+{
+    m_refreshTimer->stop();
+    const auto pending = std::exchange(m_pendingRecords, {});
+    if (m_reviewing) {
+        for (const auto &record : pending) {
+            if (m_liveRecords.size() == std::size_t(m_maxRows))
+                m_liveRecords.pop_front();
+            m_liveRecords.push_back(record);
+        }
+        const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        m_table->setRowCount(int(m_liveRecords.size()));
+        int row = 0;
+        for (const auto &record : m_liveRecords) {
+            for (int column = 0; column < record.size(); ++column) {
+                if (auto *item = m_table->item(row, column)) {
+                    if (item->text() != record.at(column))
+                        item->setText(record.at(column));
+                } else {
+                    m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+                }
+            }
+            ++row;
+        }
+        m_liveRecords.clear();
+        m_reviewing = false;
+        m_followTail = true;
+        m_unseenRecords = 0;
+        m_table->scrollToBottom();
+        syncSmoothScroll();
+        updateJumpLatestButton();
+        return;
+    }
+    m_followTail = true;
+    m_unseenRecords = 0;
+    if (!pending.isEmpty()) {
+        m_pendingRecords = pending;
+        flushPending();
+    } else {
+        const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        m_table->scrollToBottom();
+        syncSmoothScroll();
+    }
+    updateJumpLatestButton();
+}
+
 void DataTableWidget::flushPending()
 {
     m_refreshTimer->stop();
@@ -1311,17 +1485,75 @@ void DataTableWidget::flushPending()
         return;
     const auto records = std::exchange(m_pendingRecords, {});
     const int count = int(records.size());
-    const int remove = m_table->rowCount() + count - m_maxRows;
-    if (remove > 0)
-        m_table->model()->removeRows(0, remove);
-    int row = m_table->rowCount();
-    m_table->setRowCount(row + count);
-    for (const auto &record : records) {
-        for (int column = 0; column < record.size(); ++column)
-            m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
-        ++row;
+    if (m_reviewing) {
+        for (const auto &record : records) {
+            if (m_liveRecords.size() == std::size_t(m_maxRows))
+                m_liveRecords.pop_front();
+            m_liveRecords.push_back(record);
+        }
+        m_unseenRecords += count;
+        updateJumpLatestButton();
+        return;
     }
-    m_table->scrollToBottom();
+    const int remove = std::max(0, m_table->rowCount() + count - m_maxRows);
+    if (m_followTail) {
+        const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        if (remove > 0)
+            m_table->model()->removeRows(0, remove);
+        int row = m_table->rowCount();
+        m_table->setRowCount(row + count);
+        for (const auto &record : records) {
+            for (int column = 0; column < record.size(); ++column)
+                m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+            ++row;
+        }
+        m_table->scrollToBottom();
+        syncSmoothScroll();
+        return;
+    }
+
+    int pixelOffset = 0;
+    const int topRow = topVisibleRow(&pixelOffset);
+    if (topRow >= 0 && remove > topRow) {
+        // Freeze the visible review buffer so top-row eviction never deletes what the user is reading.
+        m_liveRecords.clear();
+        const int existingRows = m_table->rowCount();
+        const int columns = m_table->columnCount();
+        for (int r = 0; r < existingRows; ++r) {
+            QStringList rowValues;
+            rowValues.reserve(columns);
+            for (int c = 0; c < columns; ++c) {
+                const auto *item = m_table->item(r, c);
+                rowValues.append(item ? item->text() : QString());
+            }
+            m_liveRecords.push_back(std::move(rowValues));
+        }
+        for (const auto &record : records) {
+            if (m_liveRecords.size() == std::size_t(m_maxRows))
+                m_liveRecords.pop_front();
+            m_liveRecords.push_back(record);
+        }
+        m_reviewing = true;
+        m_unseenRecords += count;
+        updateJumpLatestButton();
+        return;
+    }
+
+    {
+        const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        if (remove > 0)
+            m_table->model()->removeRows(0, remove);
+        int row = m_table->rowCount();
+        m_table->setRowCount(row + count);
+        for (const auto &record : records) {
+            for (int column = 0; column < record.size(); ++column)
+                m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+            ++row;
+        }
+        restoreTopVisibleRow(std::max(0, topRow - remove), pixelOffset);
+    }
+    m_unseenRecords += count;
+    updateJumpLatestButton();
 }
 
 void DataTableWidget::onMessage(const Message &message, const DataSource &source)
@@ -1648,6 +1880,14 @@ void ModbusSlaveTableWidget::edited(QTableWidgetItem *item)
 // LogBox
 // ---------------------------------------------------------------------------
 
+namespace {
+
+constexpr int kLogRefreshMs = 50;
+constexpr int kLogDrainMs = 16;
+constexpr std::size_t kLogBatchRows = 64;
+
+} // namespace
+
 LogBoxWidget::LogBoxWidget(const WidgetMeta &meta, QWidget *parent) : HmiWidget(meta, parent)
 {
     auto *layout = new QVBoxLayout(this);
@@ -1673,20 +1913,109 @@ LogBoxWidget::LogBoxWidget(const WidgetMeta &meta, QWidget *parent) : HmiWidget(
     m_toolbar->hide();
     layout->addWidget(m_toolbar);
 
-    m_output = createTerminal(this);
+    m_output = createPlainTerminal(this);
     layout->addWidget(m_output, 1);
 
+    m_refreshTimer = new QTimer(this);
+    m_refreshTimer->setSingleShot(true);
+    m_refreshTimer->setInterval(kLogRefreshMs);
+    connect(m_refreshTimer, &QTimer::timeout, this, [this]() { flushPending(false); });
+
     connect(m_pause, &QToolButton::toggled, this, [this](bool paused) {
+        if (paused)
+            flushPending(true);
         m_paused = paused;
         m_pause->setIcon(FluentQt::icon(paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
         m_pause->setToolTip(paused ? tr("恢复日志") : tr("暂停日志"));
     });
-    connect(clearBtn, &QToolButton::clicked, this, [this]() { m_output->clear(); });
+    connect(clearBtn, &QToolButton::clicked, this, [this]() {
+        discardPending();
+        m_output->clear();
+    });
 }
 
 void LogBoxWidget::apply()
 {
-    m_output->document()->setMaximumBlockCount(std::max(50, integer("maxLines")));
+    m_maxLines = std::max(50, integer("maxLines"));
+    m_output->document()->setMaximumBlockCount(m_maxLines);
+    while (m_pending.size() > std::size_t(m_maxLines))
+        m_pending.pop_front();
+}
+
+QString LogBoxWidget::formatStamp()
+{
+    const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
+    if (m_stampSecond != nowSecs) {
+        m_stampSecond = nowSecs;
+        m_stampText = QDateTime::fromSecsSinceEpoch(nowSecs).time().toString(QStringLiteral("HH:mm:ss"));
+    }
+    return m_stampText;
+}
+
+void LogBoxWidget::scheduleRefresh(int intervalMs)
+{
+    if (!m_refreshTimer->isActive())
+        m_refreshTimer->start(intervalMs);
+}
+
+void LogBoxWidget::discardPending()
+{
+    m_refreshTimer->stop();
+    m_pending.clear();
+}
+
+void LogBoxWidget::flushPending(bool drainAll)
+{
+    m_refreshTimer->stop();
+    if (m_pending.empty())
+        return;
+
+    const std::size_t count = drainAll ? m_pending.size() : std::min(m_pending.size(), kLogBatchRows);
+    QTextCharFormat stampFormat;
+    stampFormat.setForeground(QColor(0x9399b2));
+    QHash<QString, QTextCharFormat> levelFormats;
+    const auto formatForLevel = [&](const QString &level) -> const QTextCharFormat & {
+        auto it = levelFormats.constFind(level);
+        if (it == levelFormats.constEnd()) {
+            const QString color = logColors().value(level, logColors().value(QStringLiteral("info")));
+            QTextCharFormat fmt;
+            fmt.setForeground(QColor(color));
+            it = levelFormats.insert(level, fmt);
+        }
+        return *it;
+    };
+
+    const QSignalBlocker editing(m_output);
+    auto *vertical = m_output->verticalScrollBar();
+    auto *horizontal = m_output->horizontalScrollBar();
+    const int y = vertical->value();
+    const int x = horizontal->value();
+    const bool atBottom = y == vertical->maximum();
+    const int beforeBlocks = m_output->document()->isEmpty() ? 0 : m_output->document()->blockCount();
+
+    QTextCursor cursor(m_output->document());
+    cursor.movePosition(QTextCursor::End);
+    cursor.beginEditBlock();
+    for (std::size_t i = 0; i < count; ++i) {
+        LogEntry entry = std::move(m_pending.front());
+        m_pending.pop_front();
+        if (!cursor.document()->isEmpty())
+            cursor.insertBlock();
+        cursor.insertText(QLatin1Char('[') + entry.stamp + QStringLiteral("] "), stampFormat);
+        cursor.insertText(entry.text, formatForLevel(entry.level));
+    }
+    cursor.endEditBlock();
+
+    if (atBottom) {
+        vertical->setValue(vertical->maximum());
+    } else {
+        const int evicted = std::max(0, beforeBlocks + int(count) - m_maxLines);
+        vertical->setValue(std::clamp(y - evicted, vertical->minimum(), vertical->maximum()));
+    }
+    horizontal->setValue(x);
+
+    if (!m_pending.empty())
+        scheduleRefresh(kLogDrainMs);
 }
 
 void LogBoxWidget::appendLog(const QString &text, const QString &level)
@@ -1694,15 +2023,16 @@ void LogBoxWidget::appendLog(const QString &text, const QString &level)
     if (m_paused) {
         return;
     }
-    const QString color = logColors().value(level, logColors().value(QStringLiteral("info")));
-    const QString stamp = QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
-    m_output->append(QStringLiteral("<span style=\"color:#9399b2\">[%1]</span> <span style=\"color:%2\">%3</span>")
-                         .arg(stamp, color, terminalEscape(text)));
+    m_pending.push_back({formatStamp(), text, level});
+    if (m_pending.size() > std::size_t(m_maxLines))
+        m_pending.pop_front();
+    scheduleRefresh(kLogRefreshMs);
 }
 
 void LogBoxWidget::onAttached()
 {
     m_paused = false;
+    discardPending();
     if (m_pause)
         m_pause->setChecked(false);
     if (m_toolbar)
@@ -1742,6 +2072,7 @@ void LogBoxWidget::onAttached()
 
 void LogBoxWidget::onDetached()
 {
+    discardPending();
     if (m_toolbar)
         m_toolbar->hide();
 }

@@ -10,6 +10,7 @@
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QDir>
 #include <QtCore/QTextStream>
+#include <QtCore/QTimer>
 #include <QtCore/QStandardPaths>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QStyleFactory>
@@ -91,7 +92,10 @@ int main(int argc, char *argv[])
     fhmi::MainWindow window;
     window.show();
     if (!projects.isEmpty()) {
-        window.openProject(projects.first());
+        if (!window.checkAutoRecovery(projects.first()))
+            window.openProject(projects.first());
+    } else {
+        QTimer::singleShot(0, &window, [&window]() { window.checkAutoRecovery(); });
     }
     return app.exec();
 }

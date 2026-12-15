@@ -21,6 +21,7 @@ class MainWindow : public FluentQt::FluentWindow
     DesignerPage *designer() const { return m_designer; }
     PreviewPage *preview() const { return m_preview; }
     void openProject(const QString &path);
+    bool checkAutoRecovery(const QString &openingProjectPath = {});
 
   protected:
     void closeEvent(QCloseEvent *event) override;

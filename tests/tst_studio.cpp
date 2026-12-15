@@ -22,6 +22,7 @@
 #include "studio/main_window.h"
 #include "studio/preview_page.h"
 #include "studio/project_data_page.h"
+#include "studio/project_recovery.h"
 #include "studio/update_controller.h"
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
@@ -2149,6 +2150,161 @@ class TestStudio : public QObject
         QCOMPARE(four.at(2), channels.last());
         QVERIFY(selectValue(preset, QStringLiteral("0")));
         QVERIFY(configuredCanChannels(item->properties()).isEmpty());
+    }
+
+    void projectAutoRecoverySavesOnEditAndClearsOnSaveOrClose()
+    {
+        QTemporaryDir projectDir;
+        QTemporaryDir recoveryDir;
+        QVERIFY(projectDir.isValid() && recoveryDir.isValid());
+
+        Project initial;
+        initial.appName = QStringLiteral("RecoverySaveTest");
+        const QString path = projectDir.filePath(QStringLiteral("test.uidp"));
+        QString error;
+        QVERIFY2(initial.saveForEditing(path, &error), qPrintable(error));
+
+        DesignerPage designer;
+        designer.setRecoveryDirectory(recoveryDir.path());
+        designer.setRecoveryIntervals(30, 100);
+        QVERIFY(designer.openProject(path));
+
+        designer.applyProjectEdit([](Project &p) {
+            p.logic.insert(QStringLiteral("points"),
+                           QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Speed")},
+                                                  {QStringLiteral("initialValue"), 42}}});
+        });
+        QTRY_COMPARE(QDir(recoveryDir.path()).entryList({QStringLiteral("*.recovery.json")}, QDir::Files).size(), 1);
+
+        QVERIFY(designer.save());
+        QCOMPARE(QDir(recoveryDir.path()).entryList({QStringLiteral("*.recovery.json")}, QDir::Files).size(), 0);
+        QCOMPARE(QDir(recoveryDir.path()).entryList({QStringLiteral("*.lock")}, QDir::Files).size(), 0);
+
+        designer.applyProjectEdit([](Project &p) {
+            p.logic.insert(QStringLiteral("points"),
+                           QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Speed")},
+                                                  {QStringLiteral("initialValue"), 99}}});
+        });
+        QTRY_COMPARE(QDir(recoveryDir.path()).entryList({QStringLiteral("*.recovery.json")}, QDir::Files).size(), 1);
+        designer.clearRecovery();
+        QCOMPARE(QDir(recoveryDir.path()).entryList({QStringLiteral("*.recovery.json")}, QDir::Files).size(), 0);
+    }
+
+    void projectAutoRecoveryRestoresOrphanedProjectWithRelativeAssets()
+    {
+        QTemporaryDir projectDir;
+        QTemporaryDir recoveryDir;
+        QVERIFY(projectDir.isValid() && recoveryDir.isValid());
+        QVERIFY(QDir(projectDir.path()).mkpath(QStringLiteral("assets")));
+
+        Project saved;
+        saved.appName = QStringLiteral("AssetRecovery");
+        saved.widgets.append(QJsonObject{
+            {"id", "img1"},
+            {"type", "ImageDisplay"},
+            {"geometry", QJsonObject{{"x", 10}, {"y", 10}, {"w", 100}, {"h", 100}}},
+            {"properties", QJsonObject{{"imagePath", "assets/panel.png"}}},
+        });
+        const QString path = projectDir.filePath(QStringLiteral("asset_app.uidp"));
+        QString error;
+        QVERIFY2(saved.saveForEditing(path, &error), qPrintable(error));
+
+        {
+            // Simulate an active session that exited abruptly without clearing its recovery snapshot.
+            ProjectRecoveryStore crashedStore(recoveryDir.path());
+            Project unsaved = saved;
+            unsaved.filePath = path;
+            unsaved.widgets.append(QJsonObject{
+                {"id", "lblRecovered"},
+                {"type", "Label"},
+                {"geometry", QJsonObject{{"x", 140}, {"y", 10}, {"w", 140}, {"h", 32}}},
+                {"properties", QJsonObject{{"text", "RecoveredEdit"}}},
+            });
+            QVERIFY2(crashedStore.saveSnapshot(unsaved, unsaved.toJson(), &error), qPrintable(error));
+        }
+
+        DesignerPage designer;
+        designer.setRecoveryDirectory(recoveryDir.path());
+        const auto entries = designer.orphanedRecoveries();
+        QCOMPARE(entries.size(), 1);
+        QVERIFY(designer.loadRecovered(entries.first()));
+        QVERIFY(designer.isModified());
+        const Project restored = designer.snapshot();
+        QCOMPARE(QFileInfo(restored.filePath).canonicalFilePath(), QFileInfo(path).canonicalFilePath());
+        QCOMPARE(QFileInfo(restored.assetBaseDir()).canonicalFilePath(),
+                 QFileInfo(projectDir.path()).canonicalFilePath());
+        QCOMPARE(restored.widgets.size(), 2);
+
+        // Old orphaned entry was replaced by current active session and clears once saved back to original path.
+        QVERIFY(designer.save());
+        QVERIFY(!designer.isModified());
+        QCOMPARE(designer.orphanedRecoveries().size(), 0);
+        Project reloaded;
+        QVERIFY2(Project::loadForEditing(path, &reloaded, &error), qPrintable(error));
+        QCOMPARE(reloaded.widgets.size(), 2);
+    }
+
+    void projectAutoRecoveryIsolatesLiveInstances()
+    {
+        QTemporaryDir recoveryDir;
+        QVERIFY(recoveryDir.isValid());
+
+        ProjectRecoveryStore liveA(recoveryDir.path());
+        Project project;
+        project.appName = QStringLiteral("LiveSession");
+        QString error;
+        QVERIFY2(liveA.saveSnapshot(project, project.toJson(), &error), qPrintable(error));
+
+        ProjectRecoveryStore liveB(recoveryDir.path());
+        QCOMPARE(liveB.scanOrphaned().size(), 0);
+    }
+
+    void mainWindowAutoRecoveryDialogAcceptAndDiscard()
+    {
+        QTemporaryDir recoveryDir;
+        QVERIFY(recoveryDir.isValid());
+
+        const auto createOrphan = [&](const QString &name) {
+            ProjectRecoveryStore store(recoveryDir.path());
+            Project p;
+            p.appName = name;
+            p.widgets.append(QJsonObject{
+                {"id", "lbl1"},
+                {"type", "Label"},
+                {"geometry", QJsonObject{{"x", 20}, {"y", 20}, {"w", 160}, {"h", 32}}},
+                {"properties", QJsonObject{{"text", name}}},
+            });
+            QString error;
+            QVERIFY2(store.saveSnapshot(p, p.toJson(), &error), qPrintable(error));
+        };
+
+        createOrphan(QStringLiteral("DiscardMe"));
+        MainWindow window;
+        window.designer()->setRecoveryDirectory(recoveryDir.path());
+        window.show();
+
+        QTimer::singleShot(0, &window, [&] {
+            auto *dlg = window.findChild<QDialog *>(QStringLiteral("projectRecoveryDialog"));
+            QVERIFY(dlg);
+            auto *discard = dlg->findChild<QPushButton *>(QStringLiteral("recoveryDiscardButton"));
+            QVERIFY(discard);
+            discard->click();
+        });
+        QVERIFY(!window.checkAutoRecovery());
+        QCOMPARE(window.designer()->orphanedRecoveries().size(), 0);
+
+        createOrphan(QStringLiteral("RestoreMe"));
+        QTimer::singleShot(0, &window, [&] {
+            auto *dlg = window.findChild<QDialog *>(QStringLiteral("projectRecoveryDialog"));
+            QVERIFY(dlg);
+            auto *accept = dlg->findChild<QPushButton *>(QStringLiteral("recoveryAcceptButton"));
+            QVERIFY(accept);
+            accept->click();
+        });
+        QVERIFY(window.checkAutoRecovery());
+        QVERIFY(window.designer()->isModified());
+        QCOMPARE(window.designer()->snapshot().appName, QStringLiteral("RestoreMe"));
+        window.designer()->clearRecovery();
     }
 };
 

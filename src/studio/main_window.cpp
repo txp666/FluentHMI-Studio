@@ -14,6 +14,7 @@
 #include <FluentQtWidgets/FluentIcon.h>
 #include <FluentQtWidgets/Navigation/NavigationInterface.h>
 #include <FluentQtWidgets/Widgets/Button.h>
+#include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/ProgressBar.h>
 
@@ -104,6 +105,84 @@ class ExportProgressDialog : public FluentQt::MessageBoxBase
     bool m_allowClose = false;
 };
 
+class RecoveryDialog : public FluentQt::MessageBoxBase
+{
+  public:
+    RecoveryDialog(const QList<ProjectRecoveryStore::RecoveryEntry> &entries, QWidget *parent)
+        : FluentQt::MessageBoxBase(parent), m_entries(entries)
+    {
+        setObjectName(QStringLiteral("projectRecoveryDialog"));
+        auto *title = new FluentQt::SubtitleLabel(tr("检测到未保存的工程"), this);
+        auto *intro = new FluentQt::BodyLabel(tr("上次退出时存在尚未保存的工程修改，是否恢复？"), this);
+        intro->setWordWrap(true);
+        viewLayout()->addWidget(title);
+        viewLayout()->addWidget(intro);
+
+        if (m_entries.size() > 1) {
+            m_selector = new FluentQt::ComboBox(this);
+            m_selector->setObjectName(QStringLiteral("recoveryEntrySelector"));
+            for (const auto &entry : m_entries) {
+                const QString name = entry.appName.isEmpty() ? tr("未命名") : entry.appName;
+                const QString when = entry.savedAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+                m_selector->addItem(QStringLiteral("%1 (%2)").arg(name, when));
+            }
+            viewLayout()->addWidget(m_selector);
+            connect(m_selector, &FluentQt::ComboBox::currentIndexChanged, this,
+                    [this](int index) { updateDetail(index); });
+        }
+
+        m_detail = new FluentQt::CaptionLabel(this);
+        m_detail->setObjectName(QStringLiteral("recoveryDetailLabel"));
+        m_detail->setWordWrap(true);
+        viewLayout()->addWidget(m_detail);
+        updateDetail(0);
+
+        yesButton()->setText(tr("恢复工程"));
+        yesButton()->setObjectName(QStringLiteral("recoveryAcceptButton"));
+        cancelButton()->setText(tr("稍后"));
+        cancelButton()->setObjectName(QStringLiteral("recoveryLaterButton"));
+
+        auto *discard = new FluentQt::PushButton(tr("放弃恢复"), this);
+        discard->setObjectName(QStringLiteral("recoveryDiscardButton"));
+        buttonLayout()->insertWidget(1, discard, 1, Qt::AlignVCenter);
+        connect(discard, &QPushButton::clicked, this, [this] {
+            m_discarded = true;
+            reject();
+        });
+    }
+
+    int selectedIndex() const { return m_selector ? std::max(0, m_selector->currentIndex()) : 0; }
+    bool discarded() const { return m_discarded; }
+
+  private:
+    void updateDetail(int index)
+    {
+        if (index < 0 || index >= m_entries.size())
+            return;
+        const auto &entry = m_entries.at(index);
+        const QString name = entry.appName.isEmpty() ? tr("未命名") : entry.appName;
+        const QString when = entry.savedAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        const QString path =
+            entry.sourceFilePath.isEmpty() ? tr("未命名工程") : QDir::toNativeSeparators(entry.sourceFilePath);
+        QStringList lines{
+            tr("工程名称：%1").arg(name),
+            tr("自动保存时间：%1").arg(when),
+            tr("原工程路径：%1").arg(path),
+        };
+        if (!entry.sourceFilePath.isEmpty() && entry.sourceLastModifiedMs > 0) {
+            const QFileInfo info(entry.sourceFilePath);
+            if (info.exists() && info.lastModified().toMSecsSinceEpoch() > entry.sourceLastModifiedMs)
+                lines.append(tr("注意：原工程文件在自动保存后有更新"));
+        }
+        m_detail->setText(lines.join(QLatin1Char('\n')));
+    }
+
+    QList<ProjectRecoveryStore::RecoveryEntry> m_entries;
+    FluentQt::ComboBox *m_selector = nullptr;
+    FluentQt::CaptionLabel *m_detail = nullptr;
+    bool m_discarded = false;
+};
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
@@ -172,6 +251,7 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
     connect(m_designer, &DesignerPage::warning, this, [this](const QString &title, const QString &content) {
         showInfoBar(this, title, content, NotifyType::Warning, 3000);
     });
+    connect(m_preview, &PreviewPage::previewStarting, m_designer, &DesignerPage::flushRecoverySnapshot);
     connect(m_preview, &PreviewPage::exportRequested, this, &MainWindow::exportApplication);
     connect(m_preview, &PreviewPage::endpointObserved, m_designer, &DesignerPage::rememberEndpoint);
     connect(m_preview, &PreviewPage::textSampleObserved, m_designer, &DesignerPage::rememberTextSample);
@@ -218,6 +298,39 @@ MainWindow::~MainWindow()
 void MainWindow::openProject(const QString &path)
 {
     m_designer->openProject(path);
+}
+
+bool MainWindow::checkAutoRecovery(const QString &openingProjectPath)
+{
+    QList<ProjectRecoveryStore::RecoveryEntry> entries = m_designer->orphanedRecoveries();
+    if (entries.isEmpty())
+        return false;
+
+    if (!openingProjectPath.isEmpty()) {
+        const QString target = QFileInfo(openingProjectPath).absoluteFilePath();
+        QList<ProjectRecoveryStore::RecoveryEntry> matching;
+        for (const auto &entry : entries) {
+            if (!entry.sourceFilePath.isEmpty() &&
+                QFileInfo(entry.sourceFilePath).absoluteFilePath() == target) {
+                matching.append(entry);
+            }
+        }
+        if (matching.isEmpty())
+            return false;
+        entries = matching;
+    }
+
+    RecoveryDialog dialog(entries, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        const int idx = dialog.selectedIndex();
+        return idx >= 0 && idx < entries.size() && m_designer->loadRecovered(entries.at(idx));
+    }
+    if (dialog.discarded()) {
+        const int idx = dialog.selectedIndex();
+        if (idx >= 0 && idx < entries.size())
+            m_designer->discardRecovery(entries.at(idx));
+    }
+    return false;
 }
 
 void MainWindow::updateTitle()
@@ -339,7 +452,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     m_preview->invalidate();
     FluentQt::FluentWindow::closeEvent(event);
-    if (event->isAccepted()) m_data->shutdown();
+    if (event->isAccepted()) {
+        m_designer->clearRecovery();
+        m_data->shutdown();
+    }
 }
 
 } // namespace fhmi

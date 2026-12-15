@@ -412,6 +412,10 @@ QJsonArray rebasedAssets(QJsonArray widgets, const QDir &from, const QDir &to)
 DesignerPage::DesignerPage(QWidget *parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("designerPage"));
+    m_recoveryDebounce.setSingleShot(true);
+    m_recoveryMaxWait.setSingleShot(true);
+    connect(&m_recoveryDebounce, &QTimer::timeout, this, &DesignerPage::flushRecoverySnapshot);
+    connect(&m_recoveryMaxWait, &QTimer::timeout, this, &DesignerPage::flushRecoverySnapshot);
     buildUi();
     load(blankProject());
 }
@@ -813,7 +817,86 @@ void DesignerPage::setModified(bool modified)
         const bool keepPreview = m_keepPreviewOnNextChange;
         m_keepPreviewOnNextChange = false;
         emit projectChanged(keepPreview);
+        scheduleRecoverySnapshot();
+    } else {
+        clearRecovery();
     }
+}
+
+void DesignerPage::setRecoveryDirectory(const QString &directory)
+{
+    m_lastRecoveredJson = {};
+    m_lastRecoveredSourcePath.clear();
+    m_recovery.setDirectory(directory);
+}
+
+void DesignerPage::setRecoveryIntervals(int debounceMs, int maxWaitMs)
+{
+    m_recoveryDebounceMs = std::max(1, debounceMs);
+    m_recoveryMaxWaitMs = std::max(m_recoveryDebounceMs, maxWaitMs);
+}
+
+void DesignerPage::scheduleRecoverySnapshot()
+{
+    m_recoveryDebounce.start(m_recoveryDebounceMs);
+    if (!m_recoveryMaxWait.isActive())
+        m_recoveryMaxWait.start(m_recoveryMaxWaitMs);
+}
+
+void DesignerPage::flushRecoverySnapshot()
+{
+    m_recoveryDebounce.stop();
+    m_recoveryMaxWait.stop();
+    if (!m_modified) {
+        clearRecovery();
+        return;
+    }
+    const Project current = snapshot();
+    const QJsonObject json = current.toJson();
+    if (json == m_lastRecoveredJson && current.filePath == m_lastRecoveredSourcePath)
+        return;
+    if (m_recovery.saveSnapshot(current, json)) {
+        m_lastRecoveredJson = json;
+        m_lastRecoveredSourcePath = current.filePath;
+    }
+}
+
+void DesignerPage::clearRecovery()
+{
+    m_recoveryDebounce.stop();
+    m_recoveryMaxWait.stop();
+    m_lastRecoveredJson = {};
+    m_lastRecoveredSourcePath.clear();
+    m_recovery.clearCurrent();
+}
+
+QList<ProjectRecoveryStore::RecoveryEntry> DesignerPage::orphanedRecoveries() const
+{
+    return m_recovery.scanOrphaned();
+}
+
+bool DesignerPage::loadRecovered(const ProjectRecoveryStore::RecoveryEntry &entry)
+{
+    Project project;
+    QString error;
+    if (!ProjectRecoveryStore::loadProject(entry, &project, &error)) {
+        emit notify(tr("无法恢复工程"), error, true);
+        return false;
+    }
+    if (!load(project))
+        return false;
+    m_savedIndex = -1;
+    setModified(true);
+    flushRecoverySnapshot();
+    ProjectRecoveryStore::removeEntry(entry);
+    const QString label = project.filePath.isEmpty() ? tr("未命名") : QFileInfo(project.filePath).fileName();
+    emit notify(tr("已恢复工程"), label, false);
+    return true;
+}
+
+void DesignerPage::discardRecovery(const ProjectRecoveryStore::RecoveryEntry &entry)
+{
+    ProjectRecoveryStore::removeEntry(entry);
 }
 
 void DesignerPage::showItemContextMenu(CanvasItem *target, const QPoint &globalPos)
@@ -928,13 +1011,13 @@ void DesignerPage::addPointFromPreview(const QJsonObject &binding, const QString
     m_keepPreviewOnNextChange = false;
 }
 
-void DesignerPage::load(const Project &project)
+bool DesignerPage::load(const Project &project)
 {
     QString error;
     m_scene->setAssetBaseDir(project.assetBaseDir());
     if (!m_scene->loadWidgets(project.widgets, &error)) {
         emit notify(tr("无法打开工程"), error, true);
-        return;
+        return false;
     }
     m_project = project;
     m_properties->showItem(nullptr);
@@ -948,6 +1031,7 @@ void DesignerPage::load(const Project &project)
     resetHistory();
     setModified(false);
     emit projectChanged();
+    return true;
 }
 
 void DesignerPage::applyAiProject(const Project &patched, const QStringList &selectIds)

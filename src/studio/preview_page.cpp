@@ -113,6 +113,7 @@ void PreviewPage::invalidate()
 
 void PreviewPage::start()
 {
+    emit previewStarting();
     m_surface->build(m_project);
     m_running = true;
     m_run->setText(tr("停止预览"));

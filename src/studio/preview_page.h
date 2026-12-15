@@ -29,6 +29,7 @@ class PreviewPage : public QWidget
     bool isRunning() const { return m_running; }
 
   signals:
+    void previewStarting();
     void exportRequested();
     void endpointObserved(const QString &connectionId, const QString &endpoint);
     void textSampleObserved(const QString &connectionId, const fhmi::Message &message);

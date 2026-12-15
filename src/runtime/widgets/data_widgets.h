@@ -5,6 +5,7 @@
 #include "core/modbus_map.h"
 #include "runtime/hmi_widget.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QTime>
 #include <QtGui/QTextBlock>
 
@@ -13,6 +14,7 @@
 #include <optional>
 #include <vector>
 
+class QPlainTextEdit;
 class QTableWidgetItem;
 class QTextEdit;
 class QTimer;
@@ -114,6 +116,7 @@ class DataTableWidget : public HmiWidget
 {
   public:
     DataTableWidget(const WidgetMeta &meta, QWidget *parent);
+    ~DataTableWidget() override;
     bool saveCsv(const QString &path, QString *error = nullptr);
 
   protected:
@@ -128,24 +131,35 @@ class DataTableWidget : public HmiWidget
     void scheduleRefresh();
     void flushPending();
     void discardPending();
+    void returnToLatest();
+    void updateJumpLatestButton();
+    void syncSmoothScroll();
+    int topVisibleRow(int *pixelOffset = nullptr) const;
+    void restoreTopVisibleRow(int row, int pixelOffset);
     void showFrame(const Message &message);
     void exportCsv();
     bool logging() const;
     bool loggingPoints() const;
 
-    QWidget *m_toolbar = nullptr;
-    FluentQt::ToolButton *m_pause = nullptr;
-    FluentQt::TableWidget *m_table = nullptr;
-    FluentQt::BodyLabel *m_recordHint = nullptr;
-    QTimer *m_recordTimer = nullptr;
-    QTimer *m_refreshTimer = nullptr;
+    QPointer<QWidget> m_toolbar;
+    QPointer<FluentQt::PushButton> m_jumpLatest;
+    QPointer<FluentQt::ToolButton> m_pause;
+    QPointer<FluentQt::TableWidget> m_table;
+    QPointer<FluentQt::BodyLabel> m_recordHint;
+    QPointer<QTimer> m_recordTimer;
+    QPointer<QTimer> m_refreshTimer;
     std::optional<Message> m_pendingFrame;
     QList<QStringList> m_pendingRecords;
+    std::deque<QStringList> m_liveRecords;
     qint64 m_recordSecond = -1;
     QTime m_localSecond;
     int m_maxRows = 500;
     QStringList m_recordFields;
     bool m_paused = false;
+    bool m_followTail = true;
+    bool m_reviewing = false;
+    bool m_updatingScroll = false;
+    int m_unseenRecords = 0;
 };
 
 // One area of a single Modbus slave's data table. In a live project, double-clicking edits that slave.
@@ -199,9 +213,26 @@ class LogBoxWidget : public HmiWidget
     void onDetached() override;
 
   private:
-    QWidget *m_toolbar = nullptr;
-    FluentQt::ToolButton *m_pause = nullptr;
-    QTextEdit *m_output = nullptr;
+    struct LogEntry
+    {
+        QString stamp;
+        QString text;
+        QString level;
+    };
+
+    QString formatStamp();
+    void scheduleRefresh(int intervalMs);
+    void flushPending(bool drainAll = false);
+    void discardPending();
+
+    QPointer<QWidget> m_toolbar;
+    QPointer<FluentQt::ToolButton> m_pause;
+    QPointer<QPlainTextEdit> m_output;
+    QPointer<QTimer> m_refreshTimer;
+    std::deque<LogEntry> m_pending;
+    qint64 m_stampSecond = -1;
+    QString m_stampText;
+    int m_maxLines = 500;
     bool m_paused = false;
 };
 

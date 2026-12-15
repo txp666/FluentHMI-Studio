@@ -11,7 +11,7 @@
   <a href="README.md">English</a> ·
   <a href="docs/guide.zh.md">使用手册</a> ·
   <a href="examples/tutorials/README.md">示例与实训</a> ·
-  <a href="docs/release-notes/v0.10.6.md#本版更新">v0.10.6 更新说明</a> ·
+  <a href="docs/release-notes/v0.10.7.md#本版更新">v0.10.7 更新说明</a> ·
   <a href="https://hmi.modusignal.cn/">官网</a> ·
   <a href="https://github.com/txp666/FluentHMI-Studio/releases">下载</a>
 </p>
@@ -113,7 +113,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## 相关工具与工程兼容
 
-Studio v0.10.6 可读取 UIDP 1.0 至 1.5。使用数值输入范围、HEX 发送换算或工程参数控制 Modbus 轮询的工程保存为 1.5。已有工程按所用功能保留最低格式版本。用 v0.10.6 重新导出独立应用，即可更新随包运行器并获得 CAN 滚动修复。[格式兼容与本版更新](docs/release-notes/v0.10.6.md#本版更新)
+Studio v0.10.7 可读取 UIDP 1.0 至 1.5。使用数值输入范围、HEX 发送换算或工程参数控制 Modbus 轮询的工程保存为 1.5。已有工程按所用功能保留最低格式版本。用 v0.10.7 重新导出独立应用，即可更新随包运行器并获得表格与日志框性能及滚动优化。[格式兼容与本版更新](docs/release-notes/v0.10.7.md#本版更新)
 
 | 工具 | 与 Studio 的关系 |
 | --- | --- |

@@ -58,6 +58,7 @@
 #include "studio/preview_page.h"
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
 #include <QtCore/QThread>
+#include <QtWidgets/QPlainTextEdit>
 
 #include <FluentQtWidgets/Config.h>
 #include <FluentQtWidgets/DateTime/CalendarPicker.h>
@@ -10577,7 +10578,7 @@ class TestRuntime : public QObject
 
         auto *logPause = logW->findChild<QToolButton *>(QStringLiteral("logPause"));
         auto *logClear = logW->findChild<QToolButton *>(QStringLiteral("logClear"));
-        auto *logEdit = logW->findChild<QTextEdit *>();
+        auto *logEdit = logW->findChild<QPlainTextEdit *>();
         QVERIFY(logPause && logClear && logEdit);
         logPause->setChecked(true);
         const QString beforePaused = logEdit->toPlainText();
@@ -10585,7 +10586,7 @@ class TestRuntime : public QObject
         QCOMPARE(logEdit->toPlainText(), beforePaused);
         logPause->setChecked(false);
         static_cast<LogBoxWidget *>(logW)->appendLog(QStringLiteral("visible-after-resume"));
-        QVERIFY(logEdit->toPlainText().contains(QStringLiteral("visible-after-resume")));
+        QTRY_VERIFY(logEdit->toPlainText().contains(QStringLiteral("visible-after-resume")));
         logClear->click();
         QVERIFY(logEdit->toPlainText().isEmpty());
 
@@ -11462,6 +11463,139 @@ class TestRuntime : public QObject
         QTRY_VERIFY(kvTable->rowHeight(0) > kvTable->verticalHeader()->defaultSectionSize());
         surface.clear();
         mon->detach();
+    }
+
+    void logBoxBatchesAndPreservesScrollPosition()
+    {
+        RuntimeContext context;
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("LogBox", {{"maxLines", 80}}));
+        auto *logW = dynamic_cast<LogBoxWidget *>(widget.get());
+        QVERIFY(logW);
+        widget->resize(420, 180);
+        widget->attach(&context);
+        widget->show();
+
+        auto *edit = widget->findChild<QPlainTextEdit *>();
+        auto *pause = widget->findChild<QToolButton *>("logPause");
+        auto *clear = widget->findChild<QToolButton *>("logClear");
+        QVERIFY(edit && pause && clear);
+
+        QSignalSpy blockSpy(edit->document(), &QTextDocument::blockCountChanged);
+        for (int i = 0; i < 120; ++i)
+            logW->appendLog(QStringLiteral("line-%1 <tag>&\"ok\"").arg(i), i % 3 == 0 ? QStringLiteral("warn") : QStringLiteral("info"));
+        QCOMPARE(edit->document()->blockCount(), 1); // empty document before batch flush
+        QTRY_COMPARE(edit->document()->blockCount(), 80);
+        // Batched into far fewer document updates than 120 individual appends.
+        QVERIFY(blockSpy.count() <= 3);
+        const QString text = edit->toPlainText();
+        QVERIFY(!text.contains(QStringLiteral("line-39 ")));
+        QVERIFY(text.contains(QStringLiteral("line-40 <tag>&\"ok\"")));
+        QVERIFY(text.contains(QStringLiteral("line-119 <tag>&\"ok\"")));
+
+        // Scroll up to review older lines and verify new incoming logs keep the reading position.
+        auto *vbar = edit->verticalScrollBar();
+        QTRY_VERIFY(vbar->maximum() > 0);
+        vbar->setValue(0);
+        QTest::qWait(20);
+        const int savedScroll = vbar->value();
+        QVERIFY(savedScroll < vbar->maximum());
+
+        for (int i = 120; i < 130; ++i)
+            logW->appendLog(QStringLiteral("line-%1").arg(i));
+        QTRY_VERIFY(edit->toPlainText().contains(QStringLiteral("line-129")));
+        QVERIFY(vbar->value() < vbar->maximum());
+
+        // Scroll back to bottom, then verify tail-following resumes.
+        vbar->setValue(vbar->maximum());
+        logW->appendLog(QStringLiteral("tail-line-130"));
+        QTRY_VERIFY(edit->toPlainText().contains(QStringLiteral("tail-line-130")));
+        QTRY_COMPARE(vbar->value(), vbar->maximum());
+
+        // Pause flushes pending entries immediately, ignores subsequent ones; clear discards pending.
+        logW->appendLog(QStringLiteral("before-pause"));
+        pause->click();
+        QVERIFY(edit->toPlainText().contains(QStringLiteral("before-pause")));
+        logW->appendLog(QStringLiteral("while-paused"));
+        QTest::qWait(60);
+        QVERIFY(!edit->toPlainText().contains(QStringLiteral("while-paused")));
+        pause->click();
+        logW->appendLog(QStringLiteral("discard-me"));
+        clear->click();
+        QTest::qWait(60);
+        QVERIFY(edit->toPlainText().isEmpty());
+    }
+
+    void dataTablePreservesReadingPositionAndJumpsToLatest()
+    {
+        RuntimeContext context;
+        context.setActive(true);
+        std::unique_ptr<HmiWidget> widget(createHmiWidget("DataTable", {
+            {"recordMode", "逐行记录"}, {"maxRows", 100},
+            {"recordColumns", QJsonArray{QJsonObject{{"field", "@time"}, {"label", "时间"}},
+                                         QJsonObject{{"field", "seq"}, {"label", "序号"}},
+                                         QJsonObject{{"field", "val"}, {"label", "数值"}}}}}));
+        auto *records = dynamic_cast<DataTableWidget *>(widget.get());
+        QVERIFY(records);
+        widget->resize(520, 260);
+        widget->attach(&context);
+        widget->show();
+
+        auto *table = widget->findChild<QTableWidget *>();
+        auto *jumpLatest = widget->findChild<QAbstractButton *>("tableJumpLatest");
+        QVERIFY(table && jumpLatest);
+        QVERIFY(jumpLatest->isHidden());
+
+        for (int i = 1; i <= 100; ++i)
+            emit context.hub()->messageReceived({{"seq", i}, {"val", i * 10}}, {});
+        QTRY_COMPARE(table->rowCount(), 100);
+        auto *scroll = table->verticalScrollBar();
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(jumpLatest->isHidden());
+
+        // Scroll up to row 0 (seq = 1).
+        table->scrollTo(table->model()->index(0, 0), QAbstractItemView::PositionAtTop);
+        QTRY_VERIFY(!jumpLatest->isHidden());
+        QCOMPARE(table->rowAt(0), 0);
+
+        // Stream 80 more rows past maxRows = 100.
+        for (int i = 101; i <= 180; ++i)
+            emit context.hub()->messageReceived({{"seq", i}, {"val", i * 10}}, {});
+        QTRY_VERIFY(jumpLatest->text().contains(QStringLiteral("+80")));
+
+        // Reading position stays pinned on seq = 1!
+        QCOMPARE(table->rowAt(0), 0);
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("1"));
+
+        // Background recording still captured the latest 100 rows (81..180) for CSV export.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString csvPath = dir.filePath(QStringLiteral("bg.csv"));
+        QString error;
+        QVERIFY2(records->saveCsv(csvPath, &error), qPrintable(error));
+        QFile csv(csvPath);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const QString csvText = QString::fromUtf8(csv.readAll());
+        QVERIFY(!csvText.contains(QStringLiteral(",1,10\r\n")));
+        QVERIFY(csvText.contains(QStringLiteral(",81,810\r\n")));
+        QVERIFY(csvText.contains(QStringLiteral(",180,1800\r\n")));
+
+        // Click "回到最新" -> jumps to latest 81..180 and hides button.
+        jumpLatest->click();
+        QCOMPARE(table->rowCount(), 100);
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("81"));
+        QCOMPARE(table->item(99, 1)->text(), QStringLiteral("180"));
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(jumpLatest->isHidden());
+
+        // Scrolling up then manually returning to maximum() also resumes tail following.
+        table->scrollTo(table->model()->index(10, 0), QAbstractItemView::PositionAtTop);
+        QTRY_VERIFY(!jumpLatest->isHidden());
+        scroll->setValue(scroll->maximum());
+        QVERIFY(jumpLatest->isHidden());
+        emit context.hub()->messageReceived({{"seq", 181}, {"val", 1810}}, {});
+        QTRY_COMPARE(table->item(99, 1)->text(), QStringLiteral("181"));
+        QTRY_COMPARE(scroll->value(), scroll->maximum());
     }
 };
 

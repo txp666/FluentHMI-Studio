@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.10.6
+    VERSION 0.10.7
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -397,6 +397,8 @@ add_library(fhmi_studio STATIC
     src/studio/export_service.h
     src/studio/project_data_page.cpp
     src/studio/project_data_page.h
+    src/studio/project_recovery.cpp
+    src/studio/project_recovery.h
     src/studio/main_window.cpp
     src/studio/main_window.h
     src/studio/preview_page.cpp

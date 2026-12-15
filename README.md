@@ -11,7 +11,7 @@
   <a href="README_zh.md">简体中文</a> ·
   <a href="docs/guide.en.md">User guide</a> ·
   <a href="examples/tutorials/README.md">Examples &amp; Tutorials</a> ·
-  <a href="docs/release-notes/v0.10.6.md#english">v0.10.6 Release notes</a> ·
+  <a href="docs/release-notes/v0.10.7.md#english">v0.10.7 Release notes</a> ·
   <a href="https://hmi.modusignal.cn/">Website</a> ·
   <a href="https://github.com/txp666/FluentHMI-Studio/releases">Downloads</a>
 </p>
@@ -113,7 +113,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## Related Tools and Project Compatibility
 
-Studio v0.10.6 reads UIDP 1.0 through 1.5. Numeric input limits, HEX value expressions, and Modbus polling controlled by project parameters use UIDP 1.5. Other projects keep the minimum format version their features require. Re-export standalone apps with v0.10.6 to update the bundled runtime and get the CAN scrolling fix. [Format compatibility and release notes](docs/release-notes/v0.10.6.md#english)
+Studio v0.10.7 reads UIDP 1.0 through 1.5. Numeric input limits, HEX value expressions, and Modbus polling controlled by project parameters use UIDP 1.5. Other projects keep the minimum format version their features require. Re-export standalone apps with v0.10.7 to update the bundled runtime with the data-table and log-box performance and scrolling improvements. [Format compatibility and release notes](docs/release-notes/v0.10.7.md#english)
 
 | Tool | Relationship to Studio |
 | --- | --- |

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "designer/project_edits.h"
+#include "studio/project_recovery.h"
 #include <QtCore/QPointer>
+#include <QtCore/QTimer>
 
 #include <QtCore/QHash>
 #include <QtCore/QJsonObject>
@@ -50,6 +52,14 @@ class DesignerPage : public QWidget
     bool save();
     bool saveAs();
 
+    void setRecoveryDirectory(const QString &directory);
+    void setRecoveryIntervals(int debounceMs, int maxWaitMs);
+    void flushRecoverySnapshot();
+    void clearRecovery();
+    QList<ProjectRecoveryStore::RecoveryEntry> orphanedRecoveries() const;
+    bool loadRecovered(const ProjectRecoveryStore::RecoveryEntry &entry);
+    void discardRecovery(const ProjectRecoveryStore::RecoveryEntry &entry);
+
     void undo();
     void redo();
     bool canUndo() const { return m_historyIndex > 0; }
@@ -75,9 +85,10 @@ class DesignerPage : public QWidget
 
   private:
     void buildUi();
-    void load(const Project &project);
+    bool load(const Project &project);
     bool saveTo(const QString &path);
     void setModified(bool modified);
+    void scheduleRecoverySnapshot();
     // Makes the design as it is now an undo step, or folds it into the last one when `mergeKey` (not empty)
     // is the one that step was recorded with.
     void recordChange(const QString &mergeKey = QString());
@@ -120,6 +131,13 @@ class DesignerPage : public QWidget
     WidgetOutline *m_outline = nullptr;
     PropertyEditor *m_properties = nullptr;
     AiAssistantPanel *m_aiAssistant = nullptr;
+    ProjectRecoveryStore m_recovery;
+    QTimer m_recoveryDebounce;
+    QTimer m_recoveryMaxWait;
+    int m_recoveryDebounceMs = 3000;
+    int m_recoveryMaxWaitMs = 30000;
+    QJsonObject m_lastRecoveredJson;
+    QString m_lastRecoveredSourcePath;
 };
 
 } // namespace fhmi
