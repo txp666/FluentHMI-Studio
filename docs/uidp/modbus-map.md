@@ -58,6 +58,24 @@
 | `pollMs`、`defaultValue`、`min`、`max` | 点的采集周期为 0 时继承设备设置。后三项可省略，记录工程量的默认值和上下限。 |
 | `enumTable`、`enums` | 点通过名称引用共享枚举。定义可用每行一个 `数值=文字\|#RRGGBB` 的文本，也接受以数值为键、文字及可选颜色为值的 JSON 对象。 |
 
+## 读取 mbmap 点表
+
+开放格式 [mbmap](https://github.com/nobrega8/mbmap-library)（版本 2，根对象含 `"mbmap": 2` 和 `registers` 数组）与 FluentHMI 点表同用 `.mbmap.json` 扩展名，二者按根键区分，导入向导和 `modbusMapFile` 都能读取。该库收录了大量真实设备的点表。
+
+| mbmap | 点表 |
+| --- | --- |
+| `model`、`vendor`、`unit_id` | `device.name`、`device.vendor`、`device.defaultSlave` |
+| 文件的 `byte_order`、`word_order` | `device.defaultRegOrder`：大/大为 `AB CD`，字序小为 `CD AB`，字节序小为 `BA DC`，两者皆小为 `DC BA` |
+| `area`：`coil`、`discrete`、`input`、`holding` | `co`、`di`、`ir`、`hr` |
+| `address`（减去 `address_base`） | 线上地址 |
+| `bool` 与 `bit` | 寄存器位 |
+| `scale`、`offset`、`unit`、`description`、`group`、`access` | 同名字段 |
+| `write_min`、`write_max` | `min`、`max` |
+| 与文件不同的 `byte_order`、`word_order` | 该点的 `regOrder` |
+| `enum`（表名或内联表） | `enumTable` 与 `enums` |
+
+没有对应关系的寄存器在预览中列为异常，读取附件时被略过：`string`、宽度大于 1 位的位字段、缩放系数寄存器 `scale_factor`、单个寄存器的字节交换、标签含有 `|` 或换行的枚举表。只读取版本 2。
+
 ## 连接卡附件
 
 串口、TCP、UDP 和 MQTT 卡片的 `properties.modbusMapFile` 指向标准点表，相对路径以工程目录为基准。多目标 TCP 客户端可在 `tcpTargets[].modbusMapFile` 指定各设备的文件，留空继承卡片设置。导入向导会预览所选端点的附件，另存标准点表或导入所选 JSON 点时会关联该文件。导出应用将附件复制到 `assets/`。

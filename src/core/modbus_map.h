@@ -68,6 +68,11 @@ struct ModbusMap
     // Without decodingIssues, loading requires a valid map.
     static std::optional<ModbusMap> fromJson(const QJsonObject &json, QString *error = nullptr,
                                              QList<ModbusMapIssue> *decodingIssues = nullptr);
+    // An mbmap register map, version 2 (https://github.com/nobrega8/mbmap-library, SPEC.md). fromJson hands a
+    // document with an "mbmap" key here. A register that has no equivalent in this model is reported in
+    // decodingIssues, or left out when decodingIssues is null.
+    static std::optional<ModbusMap> fromMbmap(const QJsonObject &json, QString *error = nullptr,
+                                              QList<ModbusMapIssue> *decodingIssues = nullptr);
     static std::optional<ModbusMap> load(const QString &path, QString *error = nullptr,
                                          QList<ModbusMapIssue> *decodingIssues = nullptr);
     static std::optional<ModbusMap> loadAttachment(const QString &baseDir, const QString &file);

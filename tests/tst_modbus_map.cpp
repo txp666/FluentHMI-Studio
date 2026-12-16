@@ -6,6 +6,7 @@
 #include "core/xlsx_reader.h"
 
 #include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QtEndian>
 #include <QtTest/QtTest>
@@ -370,6 +371,129 @@ class TestModbusMap : public QObject
         for (const auto &change : plan->changes)
             QCOMPARE(change.action, ModbusSyncAction::SkipUnchanged);
         QCOMPARE(extractModbusMapFromProject(project, route)->points.size(), 3);
+    }
+
+    void mbmapRegisterMap()
+    {
+        const auto doc = QJsonDocument::fromJson(R"({
+            "mbmap": 2, "vendor": "Example Corp", "model": "EM-100", "unit_id": 3,
+            "byte_order": "big", "word_order": "big", "address_base": 0,
+            "enums": {"relay": {"0": "Open", "1": "Closed"}},
+            "registers": [
+                {"name": "Voltage", "group": "Measurements", "area": "input", "address": 0,
+                 "type": "float32", "unit": "V", "description": "RMS voltage"},
+                {"name": "Frequency", "area": "input", "address": 70, "type": "uint16",
+                 "scale": 0.01, "offset": 1.5, "unit": "Hz"},
+                {"name": "Energy", "area": "holding", "address": 256, "type": "uint32",
+                 "word_order": "little", "access": "RW", "write_min": 0, "write_max": 100},
+                {"name": "Relay", "area": "holding", "address": 512, "type": "bool", "bit": 3,
+                 "enum": "relay"},
+                {"name": "Mode", "area": "holding", "address": 600, "type": "uint16",
+                 "enum": {"0": "Off", "1": "On"}},
+                {"name": "Reset", "area": "coil", "address": 0, "type": "bool", "access": "W"},
+                {"name": "Door", "area": "discrete", "address": 2, "type": "bool"}
+            ]})");
+        QString error;
+        const auto map = ModbusMap::fromJson(doc.object(), &error);
+        QVERIFY2(map, qPrintable(error));
+        QCOMPARE(map->device.name, QStringLiteral("EM-100"));
+        QCOMPARE(map->device.vendor, QStringLiteral("Example Corp"));
+        QCOMPARE(map->device.defaultSlave, 3);
+        QCOMPARE(modbusMapOrderCode(map->device.defaultRegOrder), QStringLiteral("AB CD"));
+        QCOMPARE(map->points.size(), 7);
+
+        const auto &voltage = map->points[0];
+        QCOMPARE(voltage.key, QStringLiteral("voltage"));
+        QCOMPARE(voltage.area, QStringLiteral("ir"));
+        QCOMPARE(voltage.dataType, QStringLiteral("float32"));
+        QCOMPARE(voltage.unit, QStringLiteral("V"));
+        QCOMPARE(voltage.group, QStringLiteral("Measurements"));
+        QCOMPARE(map->points[1].scale, 0.01);
+        QCOMPARE(map->points[1].offset, 1.5);
+
+        const auto &energy = map->points[2];
+        QCOMPARE(energy.access, ModbusAccess::ReadWrite);
+        QCOMPARE(modbusMapOrderCode(energy.regOrder), QStringLiteral("CD AB"));
+        QCOMPARE(*energy.min, 0.0);
+        QCOMPARE(*energy.max, 100.0);
+
+        const auto &relay = map->points[3];
+        QCOMPARE(relay.bit, 3);
+        QCOMPARE(relay.dataType, QStringLiteral("bool"));
+        QCOMPARE(relay.enumTable, QStringLiteral("relay"));
+        QCOMPARE(map->enums.value("relay"), QStringLiteral("0=Open\n1=Closed"));
+        QCOMPARE(map->points[4].enumTable, QStringLiteral("Mode"));
+        QCOMPARE(map->enums.value("Mode"), QStringLiteral("0=Off\n1=On"));
+        QCOMPARE(map->points[5].area, QStringLiteral("co"));
+        QCOMPARE(map->points[5].access, ModbusAccess::WriteOnly);
+        QCOMPARE(map->points[6].area, QStringLiteral("di"));
+        QVERIFY(map->validate(&error));
+    }
+
+    void mbmapAddressBaseOrderAndDuplicates()
+    {
+        const auto doc = QJsonDocument::fromJson(R"({
+            "mbmap": 2, "address_base": 1, "byte_order": "little", "word_order": "little",
+            "registers": [
+                {"name": "Value", "area": "holding", "address": 1, "type": "int32"},
+                {"name": "Value", "area": "holding", "address": 3, "type": "int32", "byte_order": "big",
+                 "word_order": "big"}
+            ]})");
+        const auto map = ModbusMap::fromJson(doc.object());
+        QVERIFY(map);
+        QCOMPARE(modbusMapOrderCode(map->device.defaultRegOrder), QStringLiteral("DC BA"));
+        QCOMPARE(map->points[0].address, 0);
+        QCOMPARE(map->points[0].regOrder, QString());
+        QCOMPARE(modbusMapOrderCode(map->points[1].regOrder), QStringLiteral("AB CD"));
+        QCOMPARE(map->points[1].address, 2);
+        QCOMPARE(map->points[1].name, QStringLiteral("Value (3)"));
+        QCOMPARE(map->points[1].key, QStringLiteral("value_3"));
+    }
+
+    void mbmapWhatHasNoEquivalent()
+    {
+        const auto doc = QJsonDocument::fromJson(R"({
+            "mbmap": 2,
+            "enums": {"bad": {"0": "a|b"}},
+            "registers": [
+                {"name": "Text", "area": "holding", "address": 0, "type": "string", "length": 8},
+                {"name": "Field", "area": "holding", "address": 10, "type": "uint16", "bit": 4, "bits": 4},
+                {"name": "Power", "area": "holding", "address": 11, "type": "int16", "scale_factor": "W_SF"},
+                {"name": "Swapped", "area": "holding", "address": 12, "type": "uint16", "byte_order": "little"},
+                {"name": "Label", "area": "holding", "address": 13, "type": "uint16", "enum": "bad"},
+                {"name": "Missing", "area": "holding", "address": 14, "type": "uint16", "enum": "nope"},
+                {"name": "Good", "area": "input", "address": 20, "type": "uint16"}
+            ]})");
+
+        // Loading an attachment leaves them out.
+        const auto strict = ModbusMap::fromJson(doc.object());
+        QVERIFY(strict);
+        QCOMPARE(strict->points.size(), 1);
+        QCOMPARE(strict->points[0].name, QStringLiteral("Good"));
+
+        // The preview keeps the rows, so its row numbers match the source.
+        QList<ModbusMapIssue> issues;
+        const auto preview = ModbusMap::fromJson(doc.object(), nullptr, &issues);
+        QVERIFY(preview);
+        QCOMPARE(preview->points.size(), 7);
+        QCOMPARE(issues.size(), 6);
+        QCOMPARE(issues[0].pointIndex, qsizetype(0));
+        QCOMPARE(issues[5].pointIndex, qsizetype(5));
+        QCOMPARE(preview->diagnose(issues).size(), 6);
+    }
+
+    void mbmapRefusesOtherVersionsAndLeavesFluentHmiFilesAlone()
+    {
+        QString error;
+        QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 1, "registers": []})").object(), &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2})").object(), &error));
+
+        ModbusMap own;
+        own.points.append(point("temperature", "Temperature", 10));
+        const auto reread = ModbusMap::fromJson(own.toJson(), &error);
+        QVERIFY2(reread, qPrintable(error));
+        QCOMPARE(reread->points.size(), 1);
     }
 
     void incrementalSync()
