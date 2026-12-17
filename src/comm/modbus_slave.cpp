@@ -299,7 +299,9 @@ std::optional<QJsonObject> ModbusSlaveStore::propertiesForMap(const ModbusMap &m
     QStringList lines, clipped;
     for (const auto &table : tables()) {
         int start = 65536, end = 0;
-        QMap<int, quint16> words;
+        // Whole points first, then the bits OR-ed over them, so a status word and its flags give one result whatever
+        // the order of the points.
+        QMap<int, quint16> words, bits;
         for (const auto &point : map.points) {
             if (point.area != table)
                 continue;
@@ -319,11 +321,13 @@ std::optional<QJsonObject> ModbusSlaveStore::propertiesForMap(const ModbusMap &m
                 return {};
             }
             if (point.bit >= 0)
-                words[point.address] |= quint16(registers->first() << point.bit);
+                bits[point.address] |= quint16(registers->first() << point.bit);
             else
                 for (int i = 0; i < registers->size(); ++i)
                     words.insert(point.address + i, registers->at(i));
         }
+        for (auto it = bits.cbegin(); it != bits.cend(); ++it)
+            words[it.key()] |= it.value();
         if (end == 0)
             start = 0;
         const int count = std::min(end - start, MaxAreaCount);

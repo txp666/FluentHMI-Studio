@@ -52,6 +52,8 @@ struct ModbusMapIssue
 {
     qsizetype pointIndex; // -1 for device or map fields
     QString field, message;
+    // A valid mbmap register with no equivalent here, as opposed to a malformed file.
+    bool unsupported = false;
 };
 
 struct ModbusMap

@@ -461,7 +461,6 @@ class TestModbusMap : public QObject
                 {"name": "Power", "area": "holding", "address": 11, "type": "int16", "scale_factor": "W_SF"},
                 {"name": "Swapped", "area": "holding", "address": 12, "type": "uint16", "byte_order": "little"},
                 {"name": "Label", "area": "holding", "address": 13, "type": "uint16", "enum": "bad"},
-                {"name": "Missing", "area": "holding", "address": 14, "type": "uint16", "enum": "nope"},
                 {"name": "Good", "area": "input", "address": 20, "type": "uint16"}
             ]})");
 
@@ -475,11 +474,112 @@ class TestModbusMap : public QObject
         QList<ModbusMapIssue> issues;
         const auto preview = ModbusMap::fromJson(doc.object(), nullptr, &issues);
         QVERIFY(preview);
-        QCOMPARE(preview->points.size(), 7);
-        QCOMPARE(issues.size(), 6);
+        QCOMPARE(preview->points.size(), 6);
+        QCOMPARE(issues.size(), 5);
         QCOMPARE(issues[0].pointIndex, qsizetype(0));
-        QCOMPARE(issues[5].pointIndex, qsizetype(5));
-        QCOMPARE(preview->diagnose(issues).size(), 6);
+        QCOMPARE(issues[4].pointIndex, qsizetype(4));
+        for (const auto &issue : issues)
+            QVERIFY(issue.unsupported);
+        QCOMPARE(preview->diagnose(issues).size(), 5);
+    }
+
+    void mbmapMalformedFilesFailInsteadOfLosingRows()
+    {
+        const auto load = [](const char *registers, QList<ModbusMapIssue> *issues = nullptr, QString *error = nullptr) {
+            const auto text = QByteArray(R"({"mbmap": 2, "registers": [)") + registers + "]}";
+            return ModbusMap::fromJson(QJsonDocument::fromJson(text).object(), error, issues);
+        };
+        const char *bad[] = {
+            R"(5)",
+            R"({"name": "", "area": "holding", "address": 0, "type": "uint16"})",
+            R"({"name": "A", "area": "nope", "address": 0, "type": "uint16"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "nope"})",
+            R"({"name": "A", "area": "holding", "address": 1.5, "type": "uint16"})",
+            R"({"name": "A", "area": "holding", "address": 70000, "type": "uint16"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "access": "X"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "scale": 0})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "write_min": 5, "write_max": 1})",
+            R"({"name": "A", "area": "input", "address": 0, "type": "uint16", "access": "RW"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "byte_order": "middle"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint32", "bit": 1})",
+            R"({"name": "A", "area": "coil", "address": 0, "type": "uint16"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "bit": 0, "bits": 0})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": "missing"})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": {}})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": {"1": "a", "0x1": "b"}})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": 3})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "unit": 5})",
+        };
+        for (const auto *registers : bad) {
+            QString error;
+            QVERIFY2(!load(registers, nullptr, &error), registers);
+            QVERIFY(!error.isEmpty());
+            QList<ModbusMapIssue> issues;
+            QVERIFY2(load(registers, &issues), registers); // The preview keeps the row and names the problem.
+            QCOMPARE(issues.size(), 1);
+            QVERIFY2(!issues[0].unsupported, registers);
+        }
+        QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "address_base": "1", "registers": []})").object()));
+        QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "address_base": 2, "registers": []})").object()));
+        QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "word_order": "x", "registers": []})").object()));
+    }
+
+    void mbmapHexIntegersAndEnumKeys()
+    {
+        const auto doc = QJsonDocument::fromJson(R"({
+            "mbmap": 2, "address_base": 1,
+            "enums": {"status": {"0x10": "Run", "0xFFFFFFFFFFFFFFFF": "Unimplemented", "-1": "Fault"}},
+            "registers": [
+                {"name": "Status", "area": "holding", "address": "0x0100", "type": "uint16", "enum": "status"},
+                {"name": "Mode", "area": "holding", "address": 258, "type": "uint16", "enum": {"0x1": "On"}}
+            ]})");
+        QString error;
+        const auto map = ModbusMap::fromJson(doc.object(), &error);
+        QVERIFY2(map, qPrintable(error));
+        QCOMPARE(map->points[0].address, 255);
+        QCOMPARE(map->points[1].address, 257);
+        const auto status = map->enums.value("status");
+        QVERIFY(status.contains(QStringLiteral("16=Run")));
+        QVERIFY(status.contains(QStringLiteral("18446744073709551615=Unimplemented")));
+        QVERIFY(status.contains(QStringLiteral("-1=Fault")));
+        QCOMPARE(map->enums.value("Mode"), QStringLiteral("1=On"));
+    }
+
+    void mbmapWholeRegisterAndItsBitsCoexist()
+    {
+        const auto doc = QJsonDocument::fromJson(R"({
+            "mbmap": 2,
+            "registers": [
+                {"name": "Status word", "area": "holding", "address": 0, "type": "uint16"},
+                {"name": "Running", "area": "holding", "address": 0, "type": "bool", "bit": 0},
+                {"name": "Fault", "area": "holding", "address": 0, "type": "bool", "bit": 1},
+                {"name": "Running again", "area": "holding", "address": 0, "type": "bool", "bit": 0}
+            ]})");
+        QList<ModbusMapIssue> issues;
+        const auto preview = ModbusMap::fromJson(doc.object(), nullptr, &issues);
+        QVERIFY(preview);
+        QVERIFY(issues.isEmpty());
+        const auto problems = preview->diagnose();
+        QCOMPARE(problems.size(), 1); // Only the second point on bit 0 overlaps.
+        QCOMPARE(problems[0].pointIndex, qsizetype(3));
+    }
+
+    void mbmapNamesAreTrimmedAndRowsWithProblemsClaimNothing()
+    {
+        const auto doc = QJsonDocument::fromJson(R"({
+            "mbmap": 2,
+            "registers": [
+                {"name": "Text", "area": "holding", "address": 0, "type": "string", "length": 4},
+                {"name": "Text", "area": "holding", "address": 8, "type": "uint16"},
+                {"name": "Level ", "area": "holding", "address": 9, "type": "uint16"},
+                {"name": "Level", "area": "holding", "address": 10, "type": "uint16"}
+            ]})");
+        const auto map = ModbusMap::fromJson(doc.object());
+        QVERIFY(map);
+        QCOMPARE(map->points.size(), 3);
+        QCOMPARE(map->points[0].name, QStringLiteral("Text")); // Not "Text (8)": the string row claimed nothing.
+        QCOMPARE(map->points[1].name, QStringLiteral("Level"));
+        QCOMPARE(map->points[2].name, QStringLiteral("Level (10)"));
     }
 
     void mbmapRefusesOtherVersionsAndLeavesFluentHmiFilesAlone()
