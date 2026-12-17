@@ -1678,6 +1678,32 @@ class TestStudio : public QObject
         QCOMPARE(project.logic, logic);
         QCOMPARE(path(), "saved.mbmap.json");
         QVERIFY(ModbusMap::load(dir.filePath(path())));
+
+        // An mbmap file with unsupported rows (such as string) still attaches, while a malformed one does not.
+        const auto mbmap = dir.filePath("meter.mbmap.json");
+        QVERIFY(writeFixture(mbmap, R"({"mbmap": 2, "registers": [
+            {"name": "Serial", "area": "holding", "address": 0, "type": "string", "length": 4},
+            {"name": "Grid voltage", "area": "input", "address": 10, "type": "uint16"}
+        ]})"));
+        QCOMPARE(run([&](AppDialog *dlg) {
+            chooseMapFile(dlg, mbmap);
+            dlg->findChild<QPushButton *>("browseModbusMap")->click();
+            dlg->yesButton()->click();
+        }), QStringList{"Grid voltage"});
+        QCOMPARE(path(), "meter.mbmap.json");
+        QCOMPARE(ModbusMap::load(dir.filePath(path()))->points.size(), 1);
+
+        const auto broken = dir.filePath("broken.mbmap.json");
+        QVERIFY(writeFixture(broken, R"({"mbmap": 2, "registers": [
+            {"name": "Serial", "area": "holding", "address": 0, "type": "string"},
+            {"name": "Grid current", "area": "input", "address": 12, "type": "uint16"}
+        ]})"));
+        QCOMPARE(run([&](AppDialog *dlg) {
+            chooseMapFile(dlg, broken);
+            dlg->findChild<QPushButton *>("browseModbusMap")->click();
+            dlg->yesButton()->click();
+        }), QStringList{"Grid current"});
+        QCOMPARE(path(), "meter.mbmap.json");
     }
 
     void modbusWorkbookColumnMappingAndGroups()

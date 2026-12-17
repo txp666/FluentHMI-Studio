@@ -298,6 +298,7 @@ class TestModbusMap : public QObject
         QVERIFY(map.validate());
         map.points[1].bit = 0;
         QVERIFY(!map.validate());
+        a = point("a", "A", 16);
         b.bit = -1;
         b.address = 13;
         b.dataType = "uint64";
@@ -504,6 +505,13 @@ class TestModbusMap : public QObject
             R"({"name": "A", "area": "holding", "address": 0, "type": "uint32", "bit": 1})",
             R"({"name": "A", "area": "coil", "address": 0, "type": "uint16"})",
             R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "bit": 0, "bits": 0})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "bits": 4})",
+            R"({"name": "A", "area": "coil", "address": 0, "type": "bool", "bit": 1})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "bit": 0, "bits": 2, "scale": 0})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "string"})",
+            R"({"name": "A", "area": "holding", "address": 65530, "type": "string", "length": 8})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "scale_factor": 5})",
+            R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "byte_order": "little", "access": "X"})",
             R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": "missing"})",
             R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": {}})",
             R"({"name": "A", "area": "holding", "address": 0, "type": "uint16", "enum": {"1": "a", "0x1": "b"}})",
@@ -522,6 +530,7 @@ class TestModbusMap : public QObject
         QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "address_base": "1", "registers": []})").object()));
         QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "address_base": 2, "registers": []})").object()));
         QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "word_order": "x", "registers": []})").object()));
+        QVERIFY(!ModbusMap::fromJson(QJsonDocument::fromJson(R"({"mbmap": 2, "enums": [], "registers": []})").object()));
     }
 
     void mbmapHexIntegersAndEnumKeys()

@@ -537,6 +537,8 @@ std::optional<ModbusMap> ModbusMap::fromMbmap(const QJsonObject &json, QString *
             return fail(tr("address_base 必须是整数 0 或 1"));
         addressBase = base.toInt();
     }
+    if (!json.value("enums").isUndefined() && !json.value("enums").isObject())
+        return fail(tr("mbmap 字段 %1 的类型无效").arg(QStringLiteral("enums")));
     const auto namedEnums = json.value("enums").toObject();
 
     static const QStringList numeric{"int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64"};
@@ -548,10 +550,11 @@ std::optional<ModbusMap> ModbusMap::fromMbmap(const QJsonObject &json, QString *
         ModbusMapPoint p;
         QString field, problem;
         // A register that is valid but has no equivalent here (string, wide bit field, scale_factor, ...) is
-        // left out of an attachment. Anything else is a malformed file.
+        // left out of an attachment. Anything else is a malformed file, which overrides an unsupported marker.
         bool unsupported = false;
+        const auto malformed = [&] { return !problem.isEmpty() && !unsupported; };
         const auto reject = [&](const QString &where, const QString &message, bool noEquivalent = false) {
-            if (problem.isEmpty()) {
+            if (problem.isEmpty() || (unsupported && !noEquivalent)) {
                 field = where;
                 problem = message;
                 unsupported = noEquivalent;
@@ -586,18 +589,21 @@ std::optional<ModbusMap> ModbusMap::fromMbmap(const QJsonObject &json, QString *
         const bool discrete = p.area == u"co" || p.area == u"di";
         const bool registerArea = p.area == u"hr" || p.area == u"ir";
         const bool hasBit = o.contains(QLatin1String("bit"));
-        if (!problem.isEmpty()) {
-            // Fall through to the bookkeeping below.
-        } else if (discrete) {
-            if (type != u"bool")
-                reject("dataType", tr("线圈和离散输入只能使用 bool 类型"));
-            p.dataType = QStringLiteral("bool");
-        } else if (numeric.contains(type) || type == u"bool" || isString) {
-            p.dataType = isString || type == u"bool" ? QStringLiteral("uint16") : type;
-        } else {
-            reject("dataType", tr("不支持的 mbmap 数据类型：%1").arg(type));
+        const bool hasBits = o.contains(QLatin1String("bits"));
+        if (!malformed()) {
+            if (discrete) {
+                if (type != u"bool")
+                    reject("dataType", tr("线圈和离散输入只能使用 bool 类型"));
+                if (hasBit || hasBits)
+                    reject("bit", tr("只有寄存器可指定位号 0 到 15"));
+                p.dataType = QStringLiteral("bool");
+            } else if (numeric.contains(type) || type == u"bool" || isString) {
+                p.dataType = isString || type == u"bool" ? QStringLiteral("uint16") : type;
+            } else {
+                reject("dataType", tr("不支持的 mbmap 数据类型：%1").arg(type));
+            }
         }
-        if (problem.isEmpty() && registerArea && (type == u"bool" || hasBit)) {
+        if (!malformed() && registerArea && (type == u"bool" || hasBit || hasBits)) {
             if (type != u"bool" && type != u"uint16")
                 reject("bit", tr("只有 bool 和 uint16 寄存器可以有位号"));
             // In the schema, bit and bits are JSON integers, not strings.
@@ -606,34 +612,48 @@ std::optional<ModbusMap> ModbusMap::fromMbmap(const QJsonObject &json, QString *
                 reject("bit", tr("寄存器中的位需要 0 到 15 的位号"));
             const auto bitsValue = o.value("bits");
             const auto bits = bitsValue.isUndefined() ? std::optional<qint64>(1)
-                                      : bitsValue.isDouble() ? mbmapInteger(bitsValue) : std::nullopt;
+                                      : (type == u"uint16" && bitsValue.isDouble()) ? mbmapInteger(bitsValue)
+                                                                                    : std::nullopt;
             if (!bits || *bits < 1 || *bits > 16 || (bit && *bit + *bits > 16))
                 reject("bit", tr("bits 必须是 1 到 16 的整数，且 bit 加 bits 不超过 16"));
             else if (*bits > 1)
                 reject("bit", tr("宽度大于 1 位的位字段无法表示"), true);
-            if (problem.isEmpty()) {
+            if (bit && *bit >= 0 && *bit <= 15) {
                 p.bit = int(*bit);
                 p.dataType = QStringLiteral("bool");
             }
         }
-        if (problem.isEmpty() && isString)
-            reject("dataType", tr("字符串寄存器无法表示"), true);
-        if (o.contains(QLatin1String("scale_factor")))
-            reject("scale", tr("缩放系数寄存器（scale_factor）无法表示"), true);
+        int words = registerArea && p.bit < 0 && !hasBits ? p.registerCount() : 1;
+        if (!malformed() && isString) {
+            const auto length = mbmapInteger(o.value("length"));
+            if (!length || *length < 1 || *length > 65536)
+                reject("length", tr("mbmap 字段 %1 的类型无效").arg(QStringLiteral("length")));
+            else {
+                words = int(*length);
+                reject("dataType", tr("字符串寄存器无法表示"), true);
+            }
+        }
+        if (o.contains(QLatin1String("scale_factor"))) {
+            const auto sf = o.value("scale_factor");
+            if (!sf.isString() || sf.toString().trimmed().isEmpty() || discrete || type == u"bool" || isString)
+                reject("scale", tr("mbmap 字段 %1 的类型无效").arg(QStringLiteral("scale_factor")));
+            else
+                reject("scale", tr("缩放系数寄存器（scale_factor）无法表示"), true);
+        }
 
         // A byte swap needs two registers to act on; the order of a single register is not applied.
         if (!validOrder(o.value("byte_order")) || !validOrder(o.value("word_order")))
             reject("regOrder", tr("byte_order 和 word_order 只能是 big 或 little"));
         const bool littleBytes = mbmapLittle(o, "byte_order", fileLittleBytes);
         const bool littleWords = mbmapLittle(o, "word_order", fileLittleWords);
-        if (problem.isEmpty() && registerArea && p.bit < 0) {
+        if (!malformed() && !isString && registerArea && p.bit < 0 && !hasBits) {
             if (p.registerCount() == 1 && littleBytes)
                 reject("regOrder", tr("单个寄存器的字节交换无法表示"), true);
             const auto order = mbmapOrder(littleBytes, littleWords);
             if (p.registerCount() > 1 && order != d.defaultRegOrder)
                 p.regOrder = order;
         }
-        if (problem.isEmpty() && (p.address < 0 || p.address > 65535 || p.address + (registerArea && p.bit < 0 ? p.registerCount() : 1) > 65536))
+        if (wire && (p.address < 0 || p.address > 65535 || p.address + words > 65536))
             reject("address", tr("寄存器地址或占用范围超出 0 到 65535"));
 
         if (o.contains(QLatin1String("access"))) {
@@ -672,15 +692,18 @@ std::optional<ModbusMap> ModbusMap::fromMbmap(const QJsonObject &json, QString *
         if (!enumValue.isUndefined()) {
             if (!enumValue.isString() && !enumValue.isObject()) {
                 reject("enumTable", tr("mbmap 字段 %1 的类型无效").arg(QStringLiteral("enum")));
+            } else if (const auto enumName = enumValue.toString();
+                       enumValue.isString() && (enumName.trimmed().isEmpty() || enumName != enumName.trimmed())) {
+                reject("enumTable", tr("找不到 mbmap 枚举表：%1").arg(enumName));
             } else {
-                const auto table = enumValue.isString() ? namedEnums.value(enumValue.toString()) : enumValue;
+                const auto table = enumValue.isString() ? namedEnums.value(enumName) : enumValue;
                 if (!table.isObject()) {
-                    reject("enumTable", tr("找不到 mbmap 枚举表：%1").arg(enumValue.toString()));
+                    reject("enumTable", tr("找不到 mbmap 枚举表：%1").arg(enumName));
                 } else if (const auto converted = mbmapEnum(table.toObject()); !converted.problem.isEmpty()) {
                     reject("enumTable", converted.problem, converted.unsupported);
                 } else {
                     enumText = converted.text;
-                    namedTable = enumValue.isString() ? enumValue.toString().trimmed() : QString();
+                    namedTable = enumValue.isString() ? enumName : QString();
                 }
             }
         }

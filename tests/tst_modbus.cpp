@@ -146,6 +146,16 @@ class TestModbus : public QObject
         map->points[0].defaultValue = 1e30;
         QVERIFY(!ModbusSlaveStore::propertiesForMap(*map, &error));
         QVERIFY(error.contains(map->points.first().name));
+
+        ModbusMap status;
+        ModbusMapPoint word, low, high;
+        word.key = "word"; word.name = "Word"; word.address = 10; word.defaultValue = 0xFFFF;
+        low.key = "b0"; low.name = "Bit0"; low.address = 10; low.bit = 0; low.dataType = "bool"; low.defaultValue = 0;
+        high.key = "b1"; high.name = "Bit1"; high.address = 10; high.bit = 1; high.dataType = "bool"; high.defaultValue = 1;
+        status.points = {low, word, high};
+        QCOMPARE(ModbusSlaveStore::propertiesForMap(status)->value("slaveInit").toString(), "hr10=65534");
+        status.points = {word, high, low};
+        QCOMPARE(ModbusSlaveStore::propertiesForMap(status)->value("slaveInit").toString(), "hr10=65534");
     }
 
     void mapGapCountsUnreadAddresses()

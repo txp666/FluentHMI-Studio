@@ -299,9 +299,9 @@ std::optional<QJsonObject> ModbusSlaveStore::propertiesForMap(const ModbusMap &m
     QStringList lines, clipped;
     for (const auto &table : tables()) {
         int start = 65536, end = 0;
-        // Whole points first, then the bits OR-ed over them, so a status word and its flags give one result whatever
+        // Whole points first, then the bits applied over them, so a status word and its flags give one result whatever
         // the order of the points.
-        QMap<int, quint16> words, bits;
+        QMap<int, quint16> words, bits, masks;
         for (const auto &point : map.points) {
             if (point.area != table)
                 continue;
@@ -320,14 +320,18 @@ std::optional<QJsonObject> ModbusSlaveStore::propertiesForMap(const ModbusMap &m
                     *detail = QCoreApplication::translate("fhmi", "%1 的默认值超出原始数据类型范围").arg(point.name);
                 return {};
             }
-            if (point.bit >= 0)
-                bits[point.address] |= quint16(registers->first() << point.bit);
-            else
+            if (point.bit >= 0) {
+                const quint16 mask = quint16(1 << point.bit);
+                masks[point.address] |= mask;
+                if (registers->first())
+                    bits[point.address] |= mask;
+            } else {
                 for (int i = 0; i < registers->size(); ++i)
                     words.insert(point.address + i, registers->at(i));
+            }
         }
-        for (auto it = bits.cbegin(); it != bits.cend(); ++it)
-            words[it.key()] |= it.value();
+        for (auto it = masks.cbegin(); it != masks.cend(); ++it)
+            words[it.key()] = quint16((words.value(it.key()) & ~it.value()) | bits.value(it.key()));
         if (end == 0)
             start = 0;
         const int count = std::min(end - start, MaxAreaCount);
