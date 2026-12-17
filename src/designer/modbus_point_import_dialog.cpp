@@ -659,6 +659,19 @@ class ImportDialog : public AppDialog
         sourceParsed();
     }
 
+    // A file whose only problems are registers with no equivalent here (string, wide bit fields, ...) still works as
+    // the attached map, which leaves those registers out. A malformed file does not.
+    bool canAttachFile() const
+    {
+        if (m_selectedFile.isEmpty() || !m_map)
+            return false;
+        if (m_decodingIssues.isEmpty())
+            return m_save->isEnabled();
+        const bool onlyUnsupported = std::all_of(m_decodingIssues.cbegin(), m_decodingIssues.cend(),
+                                                 [](const ModbusMapIssue &issue) { return issue.unsupported; });
+        return onlyUnsupported && m_map->diagnose(m_decodingIssues).size() == m_decodingIssues.size();
+    }
+
     void sourceParsed()
     {
         if (m_map && m_map->points.size() > std::numeric_limits<int>::max()) {
@@ -822,8 +835,9 @@ class ImportDialog : public AppDialog
                                                      .arg(invalid)
                                                      .arg(selected)
                                                : m_problem);
-        const bool attachOnly = unchanged > 0 && unchanged == m_table->rowCount() &&
-                                !m_selectedFile.isEmpty() && m_save->isEnabled();
+        // Registers the map cannot represent do not stop it from being attached; they are the rows left out.
+        const bool attachOnly = unchanged > 0 && canAttachFile() &&
+                                unchanged + m_decodingIssues.size() == m_table->rowCount();
         yesButton()->setEnabled((selected > 0 || attachOnly) && validNames && m_problem.isEmpty());
     }
 
@@ -896,7 +910,7 @@ class ImportDialog : public AppDialog
             if (!names.isEmpty() && !selectedMap.validate(&error))
                 return;
             // A partially valid file may supply selected points, but cannot serve as a runtime map.
-            if (!m_selectedFile.isEmpty() && m_save->isEnabled()) {
+            if (canAttachFile()) {
                 attached = associateMap(project, m_cards.at(m_card->currentIndex()), target, m_selectedFile);
                 if (!attached) {
                     stale = true;
