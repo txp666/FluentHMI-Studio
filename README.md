@@ -121,6 +121,7 @@ Studio v0.10.7 reads UIDP 1.0 through 1.5. Numeric input limits, HEX value expre
 | PyQt UI Designer | Exchanges UIDP projects that use the features both designers support. The Python designer exports editable Python or packages it with Nuitka. For Studio-specific features, ship the runtime from Studio’s export. [PyQt UI Designer](https://github.com/txp666/PyQt-UI-Designer) |
 | modusignal Custom Device | Runs supported projects in a browser using Web Serial for serial devices and WebSocket endpoints for network connections. [Custom Device](https://modusignal.cn/#custom) |
 | FluentPLC Simulator | Provides a classic S7 server for local PLC read/write tests. [FluentPLC Simulator](https://github.com/txp666/FluentPLC-Simulator) |
+| [ReMynd](https://remyndai.com) | 为你的 Mac 和 AI Agent 打造的本地照相记忆桌面应用。 |
 
 ## License
 
