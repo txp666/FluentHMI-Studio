@@ -11601,11 +11601,16 @@ class TestRuntime : public QObject
     void hexDisplayFormatPadsToSourceBitWidth()
     {
         Project project;
+        // Built step by step: QJsonArray{QJsonArray{...}} invokes the move constructor under
+        // CWG 2137 (Clang 17 / MSVC 2022), flattening a 1-row table into a 1D array.
+        QJsonArray hexFields;
+        hexFields.append(QJsonArray{"status32", 0, 4, "uint32"});
         const QJsonObject hexFormat{
             {"header", "AA55"},
             {"footer", ""},
             {"fixedLength", 6},
-            {"fields", QJsonArray{QJsonArray{"status32", 0, 4, "uint32"}}}};
+            {"fields", hexFields}};
+        QVERIFY(hexFrameConfig(hexFormat).has_value());
         project.frameTemplates = {
             {"status_frame", QJsonObject{{"name", "状态帧"}, {"parser", "hex"}, {"parserConfig", hexFormat}}}};
         const QJsonObject modbusBinding{{"parseMode", ParseMode::Modbus},
