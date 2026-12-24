@@ -82,8 +82,8 @@ void fillWritePointChoices(FluentQt::ComboBox *box, const Project &project, cons
         const auto point = entry.toObject();
         const auto name = point.value(QStringLiteral("name")).toString();
         candidate.insert(key, name);
-        if (resolvePointWrite(candidate, project.logic, widgets, project.parserType(), nullptr, widgetType,
-                              ModbusParserChoice::OnConnect))
+        if (resolvePointWritePoint(candidate, point, widgets, project.parserType(), nullptr, widgetType,
+                                   ModbusParserChoice::OnConnect))
             box->addItem(pointChoiceLabel(point), {}, name);
     }
     if (!configured.isEmpty() && box->findData(configured) < 0)

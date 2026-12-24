@@ -1247,25 +1247,41 @@ void RuntimeContext::onUnit(const QByteArray &bytes, const Message &message, con
     }
 }
 
-void RuntimeContext::applyMessage(const Message &message, const DataSource &source)
+void RuntimeContext::applyParsedBinding(const BindingEntry &binding, const Message &message, const DataSource &source)
+{
+    if (!acceptsMessage(binding, message, source))
+        return;
+    const QVariant value = binding.extractFromParsed(message);
+    const bool special = binding.typeName == QLatin1String("DigitalTimingChart") ||
+                         binding.typeName == QLatin1String("RotaryEncoder") ||
+                         binding.typeName == QLatin1String("StatusWordPanel") ||
+                         binding.typeName == QLatin1String("BmsCellMatrix") ||
+                         binding.typeName == QLatin1String("DcPowerSupply");
+    bool explicitlyPresent = (special || !binding.projectPoint.isEmpty()) &&
+                             binding.parseMode == ParseMode::KeyValue && message.contains(binding.key);
+    if ((special || !binding.projectPoint.isEmpty()) && (!value.isValid() || value.isNull()) &&
+        binding.parseMode == ParseMode::JsonPath) {
+        const auto dot = binding.jsonPath.indexOf(QLatin1Char('.'));
+        const auto first = dot < 0 ? binding.jsonPath : binding.jsonPath.left(dot);
+        if (message.contains(first)) {
+            if (dot < 0)
+                explicitlyPresent = true;
+            else
+                BindingEntry::resolvePath(message.value(first), binding.jsonPath.mid(dot + 1), &explicitlyPresent);
+        }
+    }
+    if ((value.isValid() && !value.isNull()) || explicitlyPresent) {
+        push(binding, value, source);
+    }
+}
+
+void RuntimeContext::applyMessage(const Message &message, const DataSource &source, bool includeProjectPoints)
 {
     for (const BindingEntry &binding : m_bindings) {
-        if (!acceptsMessage(binding, message, source) ||
-            (source.canText && !binding.projectPoint.isEmpty())) {
+        if ((!includeProjectPoints || source.canText) && !binding.projectPoint.isEmpty()) {
             continue;
         }
-        const QVariant value = binding.extractFromParsed(message);
-        const bool special = binding.typeName==QLatin1String("DigitalTimingChart")||binding.typeName==QLatin1String("RotaryEncoder")||binding.typeName==QLatin1String("StatusWordPanel")||binding.typeName==QLatin1String("BmsCellMatrix")||binding.typeName==QLatin1String("DcPowerSupply");
-        bool explicitlyPresent = (special || !binding.projectPoint.isEmpty()) &&
-                                 binding.parseMode == ParseMode::KeyValue && message.contains(binding.key);
-        if ((special || !binding.projectPoint.isEmpty()) && (!value.isValid() || value.isNull()) &&
-            binding.parseMode == ParseMode::JsonPath) {
-            const auto dot=binding.jsonPath.indexOf(QLatin1Char('.'));const auto first=dot<0?binding.jsonPath:binding.jsonPath.left(dot);
-            if(message.contains(first)){if(dot<0)explicitlyPresent=true;else BindingEntry::resolvePath(message.value(first),binding.jsonPath.mid(dot+1),&explicitlyPresent);}
-        }
-        if ((value.isValid() && !value.isNull()) || explicitlyPresent) {
-            push(binding, value, source);
-        }
+        applyParsedBinding(binding, message, source);
     }
 }
 
@@ -1308,13 +1324,10 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
     if (!m_active)
         return;
     // Confirm DBC and bit bindings together so calculations see a complete received frame.
-    for (const auto index : m_parsedProjectBindings) {
-        const auto &binding = m_bindings[index];
-        if (!acceptsMessage(binding, message, source))
-            continue;
-        const auto value = binding.extractFromParsed(message);
-        if (value.isValid())
-            push(binding, value, source);
+    if (!message.isEmpty()) {
+        for (const auto index : m_parsedProjectBindings) {
+            applyParsedBinding(m_bindings[index], message, source);
+        }
     }
     const auto applyBitBindings = [&](const CanId &id) {
         const auto it = m_canBindings.constFind(id.key());
@@ -1339,7 +1352,7 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
         }
     }
     if (!message.isEmpty())
-        applyMessage(message, source);
+        applyMessage(message, source, false);
     m_data->evaluate();
     onReplyCanFrame(frame, source);
 }

@@ -5,6 +5,7 @@
 #include "core/widget_meta.h"
 #include "designer/project_edits.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QPointer>
@@ -13,6 +14,7 @@
 #include <functional>
 
 class QFormLayout;
+class QPushButton;
 class QToolButton;
 class QVBoxLayout;
 
@@ -42,7 +44,8 @@ class PropertyEditor : public FluentQt::ScrollArea
     void setProject(Project *project);
     void setRouteEdits(ProjectEdits edits) { m_routeEdits = std::move(edits); }
     void editProjectLogic();
-    void applyProjectDraft(const Project &draft);
+    void applyProjectDraft(const Project &draft, bool syncSceneWidgets = true);
+    void updateProjectLogicSummary();
     void refreshForm();
     void focusBindingField(const QString &field);
     void addDataPoint(QJsonObject binding, const QString &suggestedName, CanvasItem *boundItem = nullptr);
@@ -149,6 +152,9 @@ class PropertyEditor : public FluentQt::ScrollArea
     ProjectEdits m_routeEdits;
     std::optional<ModbusMap> m_signalMap;
     QString m_signalMapPath;
+    QDateTime m_signalMapModified;
+    qint64 m_signalMapSize = -1;
+    QPointer<QPushButton> m_projectLogicButton;
     QString m_bitProfileName = QStringLiteral("default");
     QWidget *m_content = nullptr;
     int m_interactionDepth = 0;

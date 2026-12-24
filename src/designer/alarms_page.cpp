@@ -185,11 +185,21 @@ void AlarmsPage::write(const QString &field, const QJsonValue &value, bool merge
 
 void AlarmsPage::refresh(const Project &project, const QList<ProjectIssue> &issues)
 {
-    m_problems.clear();
+    QHash<QString, QStringList> newProblems;
     for (const auto &issue : issues)
         if (issue.ownerKind == ProjectOwnerKind::Alarm)
-            m_problems[issue.ownerKey] << issue.message;
+            newProblems[issue.ownerKey] << issue.message;
+    const bool alarmsChanged = !m_initialized || project.logic.value("alarms") != m_view.logic.value("alarms") ||
+                               project.logic.value("soundEnabled") != m_view.logic.value("soundEnabled") ||
+                               newProblems != m_problems;
+    m_problems = std::move(newProblems);
     m_view = project;
+    m_initialized = true;
+    if (!alarmsChanged) {
+        if (!m_key.isEmpty() && isVisible())
+            m_trial->setExpression(m_condition->text(), m_view.logic);
+        return;
+    }
     {
         QScopedValueRollback guard(m_loading, true);
         m_sound->setChecked(project.logic.value("soundEnabled").toBool());

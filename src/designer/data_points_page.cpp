@@ -319,7 +319,7 @@ QWidget *DataPointsPage::buildTable()
     table->setColumnWidth(PointTableModel::Route, 132);
     table->setColumnWidth(PointTableModel::Unit, 58);
     table->setColumnWidth(PointTableModel::References, 64);
-    enableTableWordWrap(table, 32);
+    enableTableWordWrap(table, 32, TableWrapScope::VisibleRows);
     box->addWidget(table, 1);
     m_count = new FluentQt::CaptionLabel(pane);
     box->addWidget(m_count);
@@ -420,8 +420,10 @@ void DataPointsPage::updateTree()
         title += QStringLiteral(" (%1)").arg(total.first);
         if (total.second > 0)
             title += tr(" · %1 异常").arg(total.second);
-        item->setText(0, title);
-        item->setToolTip(0, item->text(0));
+        if (item->text(0) != title) {
+            item->setText(0, title);
+            item->setToolTip(0, title);
+        }
         if (node == m_node)
             current = item;
         return item;
@@ -465,7 +467,9 @@ void DataPointsPage::updateTree()
         delete last.value();
         old.erase(last);
     }
-    m_tree->setCurrentItem(current ? current : all);
+    auto *target = current ? current : all;
+    if (m_tree->currentItem() != target)
+        m_tree->setCurrentItem(target);
     m_node = m_tree->currentItem()->data(0, Qt::UserRole).toStringList();
 }
 

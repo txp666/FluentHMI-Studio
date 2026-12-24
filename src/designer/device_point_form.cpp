@@ -11,6 +11,20 @@
 #include <QtWidgets/QVBoxLayout>
 
 namespace fhmi {
+namespace {
+QJsonArray parameterPointsSignature(const QJsonObject &logic)
+{
+    QJsonArray signature;
+    for (const auto &entry : logic.value(QStringLiteral("points")).toArray()) {
+        const auto point = entry.toObject();
+        if (!isProjectParameter(point))
+            continue;
+        signature.append(QJsonArray{point.value(QStringLiteral("name")), point.value(QStringLiteral("initialValue")),
+                                    dataPointGroup(point), point.value(QStringLiteral("unit")).toString().trimmed()});
+    }
+    return signature;
+}
+} // namespace
 
 DevicePointForm::DevicePointForm(QWidget *parent)
     : QWidget(parent), m_source(new CanvasItem(QStringLiteral("NumericDisplay"), {}, QStringLiteral("data-point"))),
@@ -23,6 +37,7 @@ DevicePointForm::DevicePointForm(QWidget *parent)
     m_period->setObjectName("pointStaleAfterMs");
     m_period->setRange(0, 86400000);
     m_period->setSpecialValueText(tr("不限"));
+    m_period->setKeyboardTracking(false);
     form->addRow(tr("数据有效时间(ms)"), m_period);
     box->addLayout(form);
     box->addWidget(m_editor, 1);
@@ -47,7 +62,8 @@ void DevicePointForm::setPoint(const Project &project, const QJsonObject &point)
         binding.insert("parseMode", ParseMode::KeyValue);
     const bool rebuild = m_name != name || m_source->binding() != binding || m_context.widgets != project.widgets ||
                          m_context.serial != project.serial || m_context.frameTemplates != project.frameTemplates ||
-                         m_context.filePath != project.filePath || m_context.logic.value("points") != project.logic.value("points");
+                         m_context.filePath != project.filePath ||
+                         parameterPointsSignature(m_context.logic) != parameterPointsSignature(project.logic);
     m_name = name;
     m_previous = m_context = project;
     const QSignalBlocker block(m_period);

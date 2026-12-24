@@ -124,37 +124,62 @@ bool PointTableModel::update(const Project &project, const QList<ProjectIssue> &
         }
     for (const auto &ref : references)
         ++counts[ref.target];
+    const QString parser = project.parserType();
+    const bool canReuse = !rows.isEmpty() && m_lastWidgets == project.widgets && m_lastParser == parser;
+    QHash<QString, int> prevByName;
+    if (canReuse) {
+        prevByName.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i)
+            prevByName.insert(rows.at(i).name, i);
+    }
+    m_lastWidgets = project.widgets;
+    m_lastParser = parser;
+    const auto pointsArray = project.logic.value("points").toArray();
     QList<PointRow> updated;
-    for (const auto &value : project.logic.value("points").toArray()) {
+    updated.reserve(pointsArray.size());
+    for (const auto &value : pointsArray) {
         const auto point = value.toObject();
+        const auto name = point.value("name").toString();
         PointRow row;
-        row.name = point.value("name").toString();
-        row.group = dataPointGroup(point);
-        row.unit = point.value("unit").toString();
-        row.mode = pointMode(point);
+        bool reused = false;
+        if (canReuse) {
+            const auto it = prevByName.constFind(name);
+            if (it != prevByName.cend() && rows.at(it.value()).rawPoint == point) {
+                row = rows.at(it.value());
+                reused = true;
+            }
+        }
+        if (!reused) {
+            row.name = name;
+            row.group = dataPointGroup(point);
+            row.unit = point.value("unit").toString();
+            row.mode = pointMode(point);
+            row.rawPoint = point;
+            const auto binding = point.value("binding").toObject();
+            if (row.mode == DevicePoint) {
+                row.card = binding.value("sourceCardId").toString();
+                row.endpoint = binding.value("sourceEndpoint").toString();
+                row.source = dataPointSourceText(binding);
+                DataRoute resolved;
+                const auto problem = dataPointSourceProblem(binding, project.widgets, parser,
+                                                            ModbusParserChoice::OnConnect, &resolved);
+                row.resolvedCard = resolved.connectionId;
+                if (row.endpoint.isEmpty())
+                    row.endpoint = resolved.endpoint;
+                row.intrinsicBadRoute = !problem.isEmpty() || row.resolvedCard.isEmpty();
+            } else {
+                row.source = row.mode == FormulaPoint ? point.value("expression").toString()
+                                                      : displayString(point.value("initialValue").toVariant());
+            }
+            row.search = QStringList{row.name,     row.group,
+                                     row.card,     row.resolvedCard,
+                                     row.endpoint, row.source,
+                                     row.unit,     QString::fromUtf8(QJsonDocument(binding).toJson(QJsonDocument::Compact))}
+                             .join(u'\n');
+        }
         row.references = counts.value(row.name);
         row.problems = problems.value(row.name);
-        const auto binding = point.value("binding").toObject();
-        if (row.mode == DevicePoint) {
-            row.card = binding.value("sourceCardId").toString();
-            row.endpoint = binding.value("sourceEndpoint").toString();
-            row.source = dataPointSourceText(binding);
-            DataRoute resolved;
-            const auto problem = dataPointSourceProblem(binding, project.widgets, project.parserType(),
-                                                        ModbusParserChoice::OnConnect, &resolved);
-            row.resolvedCard = resolved.connectionId;
-            if (row.endpoint.isEmpty())
-                row.endpoint = resolved.endpoint;
-            row.badRoute = badSources.contains(row.name) || !problem.isEmpty() || row.resolvedCard.isEmpty();
-        } else {
-            row.source = row.mode == FormulaPoint ? point.value("expression").toString()
-                                                  : displayString(point.value("initialValue").toVariant());
-        }
-        row.search = QStringList{row.name,     row.group,
-                                 row.card,     row.resolvedCard,
-                                 row.endpoint, row.source,
-                                 row.unit,     QString::fromUtf8(QJsonDocument(binding).toJson(QJsonDocument::Compact))}
-                         .join(u'\n');
+        row.badRoute = (row.mode == DevicePoint) && (badSources.contains(row.name) || row.intrinsicBadRoute);
         updated.append(std::move(row));
     }
     int first = 0;
@@ -185,8 +210,11 @@ bool PointTableModel::update(const Project &project, const QList<ProjectIssue> &
         const auto &a = rows.at(i);
         const auto &b = updated.at(i);
         if (a.search == b.search && a.references == b.references && a.problems == b.problems && a.mode == b.mode &&
-            a.badRoute == b.badRoute)
+            a.badRoute == b.badRoute) {
+            rows[i].rawPoint = b.rawPoint;
+            rows[i].intrinsicBadRoute = b.intrinsicBadRoute;
             continue;
+        }
         rows[i] = b;
         emit dataChanged(index(i, 0), index(i, Columns - 1));
     }

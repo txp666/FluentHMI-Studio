@@ -33,6 +33,7 @@ class ProjectLogicWorkspace : public QWidget
     ProjectEdits m_edits;
     Project m_view;
     bool m_initialized = false;
+    bool m_rulesDirty = false;
     FluentQt::SegmentedWidget *m_tabs;
     QPushButton *m_float;
     QStackedWidget *m_stack;

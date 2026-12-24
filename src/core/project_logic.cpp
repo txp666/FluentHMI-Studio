@@ -399,7 +399,7 @@ QJsonObject automationWriteProperties(const QJsonObject &point)
             {QStringLiteral("mbFunc"), function}};
 }
 
-std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJsonObject &logic,
+std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, const QJsonObject &point,
     const QJsonArray &widgets, const QString &projectParser, QString *error, QStringView widgetType,
     ModbusParserChoice parserChoice)
 {
@@ -413,7 +413,6 @@ std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJs
             *error = tr("数据点 %1 · %2").arg(name, reason);
         return std::nullopt;
     };
-    const auto point = findDataPoint(logic, name);
     if (!isDeviceDataPoint(point))
         return fail(tr("请选择同一协议的可写设备数据点"));
     const auto binding = BindingEntry::fromWidget(
@@ -501,6 +500,19 @@ std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJs
     if (function == 16 && !inputs.isEmpty() && inputs.first().dataType != binding->mbDataType)
         return fail(tr("写入列表首项的数据类型应为 %1").arg(binding->mbDataType));
     return output;
+}
+
+std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJsonObject &logic,
+    const QJsonArray &widgets, const QString &projectParser, QString *error, QStringView widgetType,
+    ModbusParserChoice parserChoice)
+{
+    const auto mode = props.value(QStringLiteral("commandMode")).toString();
+    const auto key = writePointKey(mode);
+    const auto name = key.isEmpty() ? QString() : props.value(key).toString();
+    if (name.isEmpty())
+        return props;
+    return resolvePointWritePoint(props, findDataPoint(logic, name), widgets, projectParser, error, widgetType,
+                                  parserChoice);
 }
 
 bool isProjectParameter(const QJsonObject &point) { return point.contains(QStringLiteral("initialValue")); }
@@ -628,7 +640,8 @@ QStringList dataPointReferences(const Project &project, const QString &name)
     return references;
 }
 
-static QString ruleProblem(const QJsonObject &rule, const QJsonObject &points, const QSet<QString> &names)
+static QString ruleProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
+                           const QSet<QString> &names)
 {
     const auto trigger = rule.value(QStringLiteral("trigger")).toString();
     const auto condition = rule.value(QStringLiteral("condition"));
@@ -664,7 +677,7 @@ static QString ruleProblem(const QJsonObject &rule, const QJsonObject &points, c
         const auto action = actions.at(i).toObject();
         const auto kind = action.value(QStringLiteral("kind")).toString();
         const auto target = action.value(QStringLiteral("target")).toString();
-        const auto point = points.value(target).toObject();
+        const auto point = points.value(target);
         QString problem;
         if (!hasOption(AutomationActionKind::options(), kind))
             problem = tr("请选择有效的动作类型");
@@ -684,11 +697,26 @@ static QString ruleProblem(const QJsonObject &rule, const QJsonObject &points, c
     return {};
 }
 
+QString automationRuleProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
+                              const QSet<QString> &names)
+{
+    return ruleProblem(rule, points, names);
+}
+
 QString automationRuleProblem(const QJsonObject &rule, const QJsonObject &logic)
 {
-    const auto points = pointsByName(logic);
-    const auto names = points.keys();
-    return ruleProblem(rule, points, QSet<QString>(names.cbegin(), names.cend()));
+    QHash<QString, QJsonObject> points;
+    QSet<QString> names;
+    const auto entries = logic.value(QStringLiteral("points")).toArray();
+    points.reserve(entries.size());
+    names.reserve(entries.size());
+    for (const auto &entry : entries) {
+        const auto point = entry.toObject();
+        const auto name = point.value(QStringLiteral("name")).toString();
+        points.insert(name, point);
+        names.insert(name);
+    }
+    return ruleProblem(rule, points, names);
 }
 
 QString projectLogicProblem(const QJsonObject &logic)
@@ -761,7 +789,12 @@ QString projectLogicProblem(const QJsonObject &logic)
     }
     const auto rules = logic.value(QStringLiteral("rules")).toArray();
     if (!rules.isEmpty()) {
-        const auto byName = pointsByName(logic);
+        QHash<QString, QJsonObject> byName;
+        byName.reserve(points.size());
+        for (const auto &entry : points) {
+            const auto point = entry.toObject();
+            byName.insert(point.value(QStringLiteral("name")).toString(), point);
+        }
         QSet<QString> ruleNames;
         for (const auto &entry : rules) {
             const auto rule = entry.toObject();

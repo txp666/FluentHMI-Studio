@@ -51,6 +51,10 @@ ProjectLogicWorkspace::ProjectLogicWorkspace(ProjectEdits edits, QWidget *parent
     connect(m_tabs, &FluentQt::SegmentedWidget::currentItemChanged, this, [this](const QString &key) {
         const QStringList keys{"points", "alarms", "frames", "rules"};
         m_stack->setCurrentIndex(int(keys.indexOf(key)));
+        if (m_stack->currentWidget() == m_rules && m_rulesDirty) {
+            m_rulesDirty = false;
+            m_rules->refresh(m_view);
+        }
     });
     m_tabs->setCurrentItem("points");
     refresh();
@@ -68,14 +72,20 @@ void ProjectLogicWorkspace::refresh()
     m_view = project;
     m_initialized = true;
     if (context) {
-        const auto issues = collectProjectIssues(project);
-        m_points->refresh(project, issues, collectDataPointReferences(project));
-        m_alarms->refresh(project, issues);
+        const auto inspection = inspectProject(project);
+        m_points->refresh(project, inspection.issues, inspection.references);
+        m_alarms->refresh(project, inspection.issues);
     }
     if (frames)
         m_frames->refresh();
-    if (rules || widgets)
-        m_rules->refresh();
+    if (rules || widgets) {
+        if (m_stack->currentWidget() == m_rules) {
+            m_rulesDirty = false;
+            m_rules->refresh(m_view);
+        } else {
+            m_rulesDirty = true;
+        }
+    }
 }
 void ProjectLogicWorkspace::navigate(ProjectOwnerKind kind, const QString &key, const QString &slot)
 {

@@ -1237,17 +1237,13 @@ QString modbusRouteDescription(const QJsonObject &card, const Project &project)
     return QStringLiteral("Modbus RTU");
 }
 
-QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
+QString automationRuleWidgetProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
+                                    const QHash<QString, QJsonObject> &widgetsById, const QJsonArray &widgets,
                                     const QString &projectParser)
 {
     const auto find = [&](const QString &id, QStringView type) {
-        QJsonObject found;
-        visitWidgets(widgets, [&](const QJsonObject &widget) {
-            if (widget.value(QStringLiteral("id")).toString() == id && widget.value(QStringLiteral("type")).toString() == type)
-                found = widget;
-            return found.isEmpty();
-        });
-        return found;
+        const auto found = widgetsById.value(id);
+        return found.value(QStringLiteral("type")).toString() == type ? found : QJsonObject{};
     };
     const auto trigger = rule.value(QStringLiteral("trigger")).toString();
     const auto tabId = rule.value(QStringLiteral("tabWidgetId")).toString();
@@ -1267,13 +1263,31 @@ QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &
         if (kind == AutomationActionKind::TriggerButton && find(target, u"PushButton").isEmpty())
             return QCoreApplication::translate("fhmi", "找不到按钮控件 %1").arg(target);
         if (kind == AutomationActionKind::WritePoint) {
-            const auto props = automationWriteProperties(findDataPoint(logic, target));
+            const auto point = points.value(target);
+            const auto props = automationWriteProperties(point);
             QString error;
-            if (!resolvePointWrite(props, logic, widgets, projectParser, &error, u"PushButton", ModbusParserChoice::OnConnect))
+            if (!resolvePointWritePoint(props, point, widgets, projectParser, &error, u"PushButton",
+                                        ModbusParserChoice::OnConnect))
                 return error;
         }
     }
     return {};
+}
+
+QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
+                                    const QString &projectParser)
+{
+    QHash<QString, QJsonObject> points;
+    for (const auto &entry : logic.value(QStringLiteral("points")).toArray()) {
+        const auto point = entry.toObject();
+        points.insert(point.value(QStringLiteral("name")).toString(), point);
+    }
+    QHash<QString, QJsonObject> widgetsById;
+    visitWidgets(widgets, [&](const QJsonObject &widget) {
+        widgetsById.insert(widget.value(QStringLiteral("id")).toString(), widget);
+        return true;
+    });
+    return automationRuleWidgetProblem(rule, points, widgetsById, widgets, projectParser);
 }
 
 Project::Project()

@@ -141,8 +141,8 @@ RuleDialog::RuleDialog(const Project &draft, int row, QWidget *parent)
         if (isProjectParameter(point))
             m_targets[AutomationActionKind::SetParameter].append({name, name});
         const auto props = automationWriteProperties(point);
-        if (!props.isEmpty() && resolvePointWrite(props, draft.logic, draft.widgets, draft.parserType(), nullptr,
-                                                  u"PushButton", ModbusParserChoice::OnConnect))
+        if (!props.isEmpty() && resolvePointWritePoint(props, point, draft.widgets, draft.parserType(), nullptr,
+                                                       u"PushButton", ModbusParserChoice::OnConnect))
             m_targets[AutomationActionKind::WritePoint].append({name, name});
     }
     visitWidgets(draft.widgets, [&](const QJsonObject &widget) {
@@ -454,7 +454,7 @@ AutomationRulesPage::AutomationRulesPage(ProjectEdits edits, QWidget *parent)
             }
         });
     });
-    connect(m_search, &QLineEdit::textChanged, this, &AutomationRulesPage::refresh);
+    connect(m_search, &QLineEdit::textChanged, this, [this] { refresh(); });
     refresh();
 }
 
@@ -500,11 +500,34 @@ void AutomationRulesPage::move(int delta)
 
 void AutomationRulesPage::refresh()
 {
+    refresh(m_edits.read());
+}
+
+void AutomationRulesPage::refresh(const Project &project)
+{
     const auto previous = selectedKey();
     const QSignalBlocker tableBlock(m_table);
-    const auto project = m_edits.read();
     const auto rules = project.logic.value("rules").toArray();
     const auto pages = pageChoices(project);
+    QHash<QString, QJsonObject> pointsByName;
+    QSet<QString> pointNames;
+    QHash<QString, QJsonObject> widgetsById;
+    if (!rules.isEmpty()) {
+        const auto points = project.logic.value(QStringLiteral("points")).toArray();
+        pointsByName.reserve(points.size());
+        pointNames.reserve(points.size());
+        for (const auto &entry : points) {
+            const auto point = entry.toObject();
+            const auto name = point.value(QStringLiteral("name")).toString();
+            pointsByName.insert(name, point);
+            pointNames.insert(name);
+        }
+        visitWidgets(project.widgets, [&](const QJsonObject &widget) {
+            widgetsById.insert(widget.value(QStringLiteral("id")).toString(), widget);
+            return true;
+        });
+    }
+    const QString parser = project.parserType();
     int row = 0;
     for (const auto &entry : rules) {
         const auto rule = entry.toObject();
@@ -571,9 +594,9 @@ void AutomationRulesPage::refresh()
             item->setText(cells.at(i));
             item->setToolTip(item->text());
         }
-        auto problem = automationRuleProblem(rule, project.logic);
+        auto problem = automationRuleProblem(rule, pointsByName, pointNames);
         if (problem.isEmpty())
-            problem = automationRuleWidgetProblem(rule, project.logic, project.widgets, project.parserType());
+            problem = automationRuleWidgetProblem(rule, pointsByName, widgetsById, project.widgets, parser);
         auto *name = m_table->item(row, 1);
         m_table->item(row, 3)->setToolTip(scope.join(u'\n'));
         m_table->item(row, 4)->setToolTip(steps.join(u'\n'));

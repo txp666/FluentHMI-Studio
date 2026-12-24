@@ -75,8 +75,14 @@ struct RowMeta
     QString group;
     QString formula;
     QJsonObject baseBinding;
+    QString baseConn;
+    QString baseEnd;
+    QString cachedSourceText;
+    QString cachedSourceConn;
+    QString cachedSourceEndpoint;
     int decimals = -1;
     bool isParameter = false;
+    bool sourceInitialized = false;
     bool lastWarning = false;
     bool warningInitialized = false;
 };
@@ -174,6 +180,8 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
         meta.group = dataPointGroup(point);
         meta.formula = point.value(QStringLiteral("expression")).toString();
         meta.baseBinding = point.value(QStringLiteral("binding")).toObject();
+        meta.baseConn = meta.baseBinding.value(QStringLiteral("sourceCardId")).toString();
+        meta.baseEnd = meta.baseBinding.value(QStringLiteral("sourceEndpoint")).toString();
         meta.decimals = dataPointDecimals(point);
         meta.isParameter = isProjectParameter(point);
         rowByName->insert(meta.name, int(row));
@@ -248,23 +256,36 @@ void openProjectDataMonitor(const QJsonObject &logic, ProjectData *data, QWidget
     const auto applyRow = [table, data, rows, filterRow](int row, bool dark) {
         RowMeta &meta = (*rows)[row];
         const auto sample = data->sample(meta.name);
-        QString source;
         if (meta.isParameter) {
-            source = tr("工程参数");
+            if (!meta.sourceInitialized) {
+                meta.cachedSourceText = tr("工程参数");
+                meta.sourceInitialized = true;
+            }
         } else if (!meta.formula.isEmpty()) {
-            source = meta.formula;
+            if (!meta.sourceInitialized) {
+                meta.cachedSourceText = meta.formula;
+                meta.sourceInitialized = true;
+            }
         } else {
-            QJsonObject binding = meta.baseBinding;
-            if (binding.value(QStringLiteral("sourceCardId")).toString().isEmpty() &&
-                !sample.source.connectionId.isEmpty()) {
-                binding.insert(QStringLiteral("sourceCardId"), sample.source.connectionId);
+            const QString effConn = !meta.baseConn.isEmpty() ? meta.baseConn : sample.source.connectionId;
+            const QString effEnd = !meta.baseEnd.isEmpty()
+                                       ? meta.baseEnd
+                                       : (sample.quality != DataQuality::Ambiguous ? sample.source.endpoint : QString());
+            if (!meta.sourceInitialized || meta.cachedSourceConn != effConn || meta.cachedSourceEndpoint != effEnd) {
+                QJsonObject binding = meta.baseBinding;
+                if (meta.baseConn.isEmpty() && !effConn.isEmpty()) {
+                    binding.insert(QStringLiteral("sourceCardId"), effConn);
+                }
+                if (meta.baseEnd.isEmpty() && !effEnd.isEmpty()) {
+                    binding.insert(QStringLiteral("sourceEndpoint"), effEnd);
+                }
+                meta.cachedSourceConn = effConn;
+                meta.cachedSourceEndpoint = effEnd;
+                meta.cachedSourceText = dataPointSourceText(binding);
+                meta.sourceInitialized = true;
             }
-            if (sample.quality != DataQuality::Ambiguous && !sample.source.endpoint.isEmpty() &&
-                binding.value(QStringLiteral("sourceEndpoint")).toString().isEmpty()) {
-                binding.insert(QStringLiteral("sourceEndpoint"), sample.source.endpoint);
-            }
-            source = dataPointSourceText(binding);
         }
+        const QString &source = meta.cachedSourceText;
         const auto value = meta.decimals < 0 ? sample.value : bindingDecimals(sample.value, QString::number(meta.decimals));
         const QString cells[] = {
             meta.name,

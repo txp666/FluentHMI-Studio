@@ -2332,6 +2332,96 @@ class TestStudio : public QObject
         QCOMPARE(window.designer()->snapshot().appName, QStringLiteral("RestoreMe"));
         window.designer()->clearRecovery();
     }
+
+    void editingPointDetailsPreservesBindingFormWidgets()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto mapFixture = QFINDTESTDATA("data/device.mbmap.json");
+        QVERIFY(QFile::copy(mapFixture, dir.filePath(QStringLiteral("device.mbmap.json"))));
+
+        Project project;
+        project.filePath = dir.filePath(QStringLiteral("points_perf.uidp"));
+        project.widgets = QJsonArray{
+            QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},
+                        {"properties", QJsonObject{{"defaultParser", "modbus_tcp"},
+                                                   {"modbusMapFile", "device.mbmap.json"}}}},
+        };
+        project.logic = QJsonObject{
+            {"points", QJsonArray{
+                QJsonObject{{"name", "OutletTemp"}, {"unit", "C"}, {"binding", QJsonObject{
+                    {"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"},
+                    {"mbArea", ModbusArea::HoldingRegisters}, {"mbRegIndex", 100},
+                    {"mbDataType", "int16"}, {"mbScale", 0.1}, {"mbMapKey", "outlet"}}}},
+                QJsonObject{{"name", "FlowRate"}, {"unit", "L/s"}, {"binding", QJsonObject{
+                    {"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"},
+                    {"mbArea", QStringLiteral("输入寄存器")}, {"mbRegIndex", 65534},
+                    {"mbDataType", "float32"}, {"mbMapKey", "flow"}}}},
+            }},
+            {"rules", QJsonArray{
+                QJsonObject{{"id", "r1"}, {"name", "CheckTemp"}, {"trigger", AutomationTrigger::ConditionRising},
+                            {"condition", QStringLiteral("T[\"OutletTemp\"] > 50")},
+                            {"actions", QJsonArray{QJsonObject{
+                                {"kind", AutomationActionKind::WritePoint},
+                                {"target", "OutletTemp"},
+                                {"expression", "25"}}}}},
+            }},
+        };
+        QString error;
+        QVERIFY2(project.save(project.filePath, &error), qPrintable(error));
+
+        MainWindow window;
+        window.openProject(project.filePath);
+        auto *dataPage = window.findChild<ProjectDataPage *>();
+        QVERIFY(dataPage);
+        dataPage->open(QStringLiteral("points"));
+        QCoreApplication::processEvents();
+
+        auto *table = dataPage->findChild<QTableView *>(QStringLiteral("projectDataPoints"));
+        auto *unitEdit = dataPage->findChild<QLineEdit *>(QStringLiteral("pointUnit"));
+        QVERIFY(table && unitEdit);
+        table->selectRow(0);
+        QCoreApplication::processEvents();
+
+        QPointer<QLineEdit> scaleEdit = dataPage->findChild<QLineEdit *>(QStringLiteral("binding.mbScale"));
+        QVERIFY(scaleEdit);
+
+        // Typing into pointUnit must NOT destroy/recreate DevicePointForm's binding editors
+        unitEdit->setText(QStringLiteral("°C"));
+        QCoreApplication::processEvents();
+        QVERIFY(scaleEdit);
+        QCOMPARE(dataPage->findChild<QLineEdit *>(QStringLiteral("binding.mbScale")), scaleEdit.data());
+        QCOMPARE(findDataPoint(window.designer()->snapshot().logic, QStringLiteral("OutletTemp"))
+                     .value(QStringLiteral("unit")).toString(),
+                 QStringLiteral("°C"));
+        QCOMPARE(table->model()->index(0, PointTableModel::Unit).data().toString(), QStringLiteral("°C"));
+
+        // Typing into binding.mbScale must also keep the editor alive and commit synchronously
+        scaleEdit->setText(QStringLiteral("0.25"));
+        QCoreApplication::processEvents();
+        QVERIFY(scaleEdit);
+        QCOMPARE(dataPage->findChild<QLineEdit *>(QStringLiteral("binding.mbScale")), scaleEdit.data());
+        QCOMPARE(findDataPoint(window.designer()->snapshot().logic, QStringLiteral("OutletTemp"))
+                     .value(QStringLiteral("binding")).toObject().value(QStringLiteral("mbScale")).toDouble(),
+                 0.25);
+
+        // Switching to the rules tab must synchronously flush lazy rule refreshes
+        dataPage->open(QStringLiteral("rules"));
+        QCoreApplication::processEvents();
+        auto *rulesTable = dataPage->findChild<QTableWidget *>(QStringLiteral("automationRulesTable"));
+        if (!rulesTable) {
+            for (auto *tw : dataPage->findChildren<QTableWidget *>()) {
+                if (tw->rowCount() == 1 && tw->columnCount() >= 5 && tw->item(0, 1) &&
+                    tw->item(0, 1)->text() == QLatin1String("CheckTemp")) {
+                    rulesTable = tw;
+                    break;
+                }
+            }
+        }
+        QVERIFY(rulesTable);
+        QCOMPARE(rulesTable->rowCount(), 1);
+        QVERIFY(rulesTable->item(0, 1)->data(Qt::UserRole + 2).toString().isEmpty());
+    }
 };
 
 QTEST_MAIN(TestStudio)

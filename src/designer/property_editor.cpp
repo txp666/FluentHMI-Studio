@@ -957,6 +957,12 @@ PropertyEditor::~PropertyEditor()
 
 void PropertyEditor::setProject(Project *project)
 {
+    if (!project) {
+        m_signalMap.reset();
+        m_signalMapPath.clear();
+        m_signalMapModified = {};
+        m_signalMapSize = -1;
+    }
     m_project = project;
     if (!m_item) {
         rebuild();
@@ -1016,8 +1022,7 @@ void PropertyEditor::refreshForm()
 
 void PropertyEditor::clearContent()
 {
-    m_signalMap.reset();
-    m_signalMapPath.clear();
+    m_projectLogicButton = nullptr;
     m_rows.clear();
     m_helpButtons.clear();
     m_bindingEditors.clear();
@@ -1846,6 +1851,7 @@ void PropertyEditor::buildProjectForm()
     auto *logicLayout = new QHBoxLayout(logicRow);
     logicLayout->setContentsMargins(0, 0, 0, 0);
     auto *logic = new FluentQt::PushButton(logicLabel, logicRow);
+    m_projectLogicButton = logic;
     logic->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     fluentToolTip(logic, logicLabel);
     logicLayout->addWidget(logic, 1);
@@ -1890,9 +1896,24 @@ void PropertyEditor::editProjectLogic()
     emit workspaceRequested({}, {});
 }
 
-void PropertyEditor::applyProjectDraft(const Project &draft)
+void PropertyEditor::updateProjectLogicSummary()
 {
-    const bool syncWidgets = m_scene && draft.widgets != m_scene->widgetsJson();
+    if (!m_project || !m_projectLogicButton)
+        return;
+    const int pointCount = int(m_project->logic.value(QStringLiteral("points")).toArray().size());
+    const int alarmCount = int(m_project->logic.value(QStringLiteral("alarms")).toArray().size());
+    const QString logicLabel = (pointCount > 0 || alarmCount > 0)
+                                   ? tr("工程数据与报警（%1 点 · %2 报警）…").arg(pointCount).arg(alarmCount)
+                                   : tr("工程数据与报警…");
+    if (m_projectLogicButton->text() != logicLabel) {
+        m_projectLogicButton->setText(logicLabel);
+        fluentToolTip(m_projectLogicButton, logicLabel);
+    }
+}
+
+void PropertyEditor::applyProjectDraft(const Project &draft, bool syncSceneWidgets)
+{
+    const bool syncWidgets = syncSceneWidgets && m_scene && draft.widgets != m_scene->widgetsJson();
     m_project->logic = draft.logic;
     m_project->serial = draft.serial;
     m_project->widgets = draft.widgets;
@@ -4238,6 +4259,7 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
         auto *box = new FluentQt::SpinBox(m_content);
         box->setRange(lo, hi);
         box->setValue(current);
+        box->setKeyboardTracking(false);
         return box;
     };
 
@@ -4406,14 +4428,27 @@ void PropertyEditor::updateModbusMapPicker(const QJsonArray &widgets, const Data
                 path = QDir(m_project->assetBaseDir()).absoluteFilePath(file);
         }
     }
-    if (path != m_signalMapPath) {
-        m_signalMapPath = path;
-        m_signalMap = path.isEmpty() ? std::nullopt : ModbusMap::load(path);
+    bool mapReloaded = false;
+    if (!path.isEmpty()) {
+        const QFileInfo info(path);
+        const QDateTime modified = info.lastModified();
+        const qint64 size = info.exists() ? info.size() : -1;
+        if (path != m_signalMapPath || modified != m_signalMapModified || size != m_signalMapSize) {
+            m_signalMapPath = path;
+            m_signalMapModified = modified;
+            m_signalMapSize = size;
+            m_signalMap = ModbusMap::load(path);
+            mapReloaded = true;
+        }
+    }
+    const ModbusMap *activeMap = (!path.isEmpty() && m_signalMap) ? &(*m_signalMap) : nullptr;
+    if ((activeMap && (mapReloaded || picker->count() == 0)) || (!activeMap && picker->count() > 0)) {
         const QSignalBlocker block(picker);
         picker->clear();
         QStringList labels;
-        if (m_signalMap) {
-            for (const auto &point : m_signalMap->points) {
+        if (activeMap) {
+            labels.reserve(activeMap->points.size());
+            for (const auto &point : activeMap->points) {
                 const auto address = ModbusMapAddress{point.area, point.address, point.bit}.preview();
                 const auto label = QStringLiteral("%1 · %2 · %3").arg(point.name, point.key, address);
                 picker->addItem(label, {}, point.key);
@@ -4421,9 +4456,15 @@ void PropertyEditor::updateModbusMapPicker(const QJsonArray &widgets, const Data
             }
         }
         complete(picker, labels);
-        picker->setCurrentIndex(picker->findData(m_item->binding().value("mbMapKey").toString()));
     }
-    setRowVisible(key, m_signalMap && !m_signalMap->points.isEmpty());
+    {
+        const QSignalBlocker block(picker);
+        const int match = activeMap ? picker->findData(m_item->binding().value(QStringLiteral("mbMapKey")).toString()) : -1;
+        picker->setCurrentIndex(match);
+        if (match < 0)
+            picker->setCurrentText(QString());
+    }
+    setRowVisible(key, activeMap && !activeMap->points.isEmpty());
 }
 
 void PropertyEditor::selectModbusMapPoint(int index)
@@ -5066,16 +5107,6 @@ void PropertyEditor::updateVisibility()
         const auto widgets = currentWidgets(m_project, m_scene);
         updateModbusMapPicker(widgets, route, mode == ParseMode::Modbus);
         source->setSources(m_project, m_scene, bindingRouteTransport(mode), sourceId);
-        auto *key = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("key")));
-        if (mode == ParseMode::JsonPath) {
-            auto *path = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("jsonPath")));
-            path->setNames(receivedFieldNames(m_project, widgets, route, true),
-                           tr("路径 (如 data.sensors.0.temp)"));
-        }
-        if (mode == ParseMode::DataPoint)
-            key->setNames(dataPointNames(m_project), tr("选择或搜索工程数据点"), pointChoiceLabels(m_project));
-        else
-            key->setNames(receivedFieldNames(m_project, widgets, route), tr("字段名 (如 temperature)"));
         const bool usesSource = mode != ParseMode::None && mode != ParseMode::DataPoint;
         updateRouteEndpoint(QStringLiteral("binding.sourceCardId"), QStringLiteral("binding.sourceEndpoint"), usesSource);
         for(const char *field:{"s7Address","s7DataType","s7Period"})
@@ -5083,6 +5114,16 @@ void PropertyEditor::updateVisibility()
         const bool usesTemplateField = updateTemplateFieldPicker(
             QStringLiteral("binding.receiveFormat.field"), ReceiveTarget::Binding, combo, mode,
             binding.value(QStringLiteral("key")).toString());
+        auto *key = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("key")));
+        if (mode == ParseMode::JsonPath) {
+            auto *path = static_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("jsonPath")));
+            path->setNames(receivedFieldNames(m_project, widgets, route, true),
+                           tr("路径 (如 data.sensors.0.temp)"));
+        } else if (mode == ParseMode::DataPoint) {
+            key->setNames(dataPointNames(m_project), tr("选择或搜索工程数据点"), pointChoiceLabels(m_project));
+        } else if (mode == ParseMode::KeyValue && !usesTemplateField) {
+            key->setNames(receivedFieldNames(m_project, widgets, route), tr("字段名 (如 temperature)"));
+        }
         setRowVisible(QStringLiteral("binding.key"), !usesTemplateField &&
                       (mode == ParseMode::KeyValue || mode == ParseMode::DataPoint));
         updateCanBindingRow(binding, false);

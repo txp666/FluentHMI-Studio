@@ -11,6 +11,7 @@
 #include <FluentQtWidgets/Widgets/SmoothScrollDelegate.h>
 #include <FluentQtWidgets/Widgets/ToolTip.h>
 
+#include <QtCore/QBitArray>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEvent>
@@ -394,7 +395,7 @@ class TableWordWrapWatcher : public QObject
         if (table->viewport())
             table->viewport()->installEventFilter(this);
         if (auto *header = table->horizontalHeader())
-            connect(header, &QHeaderView::sectionResized, this, [this] { schedule(); });
+            connect(header, &QHeaderView::sectionResized, this, [this] { invalidateAll(); });
         connect(table->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
             if (m_scope == TableWrapScope::VisibleRows)
                 schedule();
@@ -404,8 +405,11 @@ class TableWordWrapWatcher : public QObject
 
     void configure(int minRowHeight, TableWrapScope scope)
     {
-        m_minRowHeight = minRowHeight;
-        m_scope = scope;
+        if (m_minRowHeight != minRowHeight || m_scope != scope) {
+            m_minRowHeight = minRowHeight;
+            m_scope = scope;
+            invalidateAll();
+        }
     }
 
     void hookModel(QAbstractItemModel *model)
@@ -415,26 +419,46 @@ class TableWordWrapWatcher : public QObject
         if (m_model)
             disconnect(m_model, nullptr, this, nullptr);
         m_model = model;
+        m_measuredRows.clear();
         if (!model)
             return;
-        connect(model, &QAbstractItemModel::rowsInserted, this, [this] { schedule(); });
-        connect(model, &QAbstractItemModel::rowsRemoved, this, [this] { schedule(); });
-        connect(model, &QAbstractItemModel::dataChanged, this, [this] { schedule(); });
-        connect(model, &QAbstractItemModel::layoutChanged, this, [this] { schedule(); });
-        connect(model, &QAbstractItemModel::modelReset, this, [this] { schedule(); });
+        connect(model, &QAbstractItemModel::rowsInserted, this, [this] { invalidateAll(); });
+        connect(model, &QAbstractItemModel::rowsRemoved, this, [this] { invalidateAll(); });
+        connect(model, &QAbstractItemModel::dataChanged, this,
+                [this](const QModelIndex &topLeft, const QModelIndex &bottomRight) {
+                    if (!topLeft.isValid() || !bottomRight.isValid()) {
+                        invalidateAll();
+                        return;
+                    }
+                    const int lo = std::max(0, topLeft.row());
+                    const int hi = std::min(int(m_measuredRows.size()) - 1, bottomRight.row());
+                    for (int r = lo; r <= hi; ++r)
+                        m_measuredRows.clearBit(r);
+                    schedule();
+                });
+        connect(model, &QAbstractItemModel::layoutChanged, this, [this] { invalidateAll(); });
+        connect(model, &QAbstractItemModel::modelReset, this, [this] { invalidateAll(); });
     }
 
     bool eventFilter(QObject *, QEvent *event) override
     {
-        if (event->type() == QEvent::Show || event->type() == QEvent::Resize) {
+        const auto type = event->type();
+        if (type == QEvent::Show || type == QEvent::Resize || type == QEvent::FontChange ||
+            type == QEvent::StyleChange) {
             if (m_table)
                 hookModel(m_table->model());
-            schedule();
+            invalidateAll();
         }
         return false;
     }
 
   private:
+    void invalidateAll()
+    {
+        m_measuredRows.clear();
+        schedule();
+    }
+
     void schedule()
     {
         if (m_table && m_table->isVisible() && !m_timer.isActive())
@@ -451,6 +475,8 @@ class TableWordWrapWatcher : public QObject
             return;
         const int rows = m_table->model()->rowCount();
         const int cols = m_table->model()->columnCount();
+        if (m_measuredRows.size() != rows)
+            m_measuredRows.resize(rows);
         int first = 0;
         int end = rows;
         if (m_scope == TableWrapScope::VisibleRows) {
@@ -465,7 +491,9 @@ class TableWordWrapWatcher : public QObject
         opt.features |= QStyleOptionViewItem::WrapText;
         opt.textElideMode = Qt::ElideNone;
         for (int r = first; r < end; ++r) {
-            if (m_table->isRowHidden(r))
+            if (r >= m_measuredRows.size())
+                return;
+            if (m_table->isRowHidden(r) || m_measuredRows.testBit(r))
                 continue;
             int h = m_minRowHeight;
             for (int c = 0; c < cols; ++c) {
@@ -482,12 +510,16 @@ class TableWordWrapWatcher : public QObject
             }
             if (vHeader->sectionSize(r) != h)
                 vHeader->resizeSection(r, h);
+            if (r >= m_measuredRows.size())
+                return;
+            m_measuredRows.setBit(r, true);
         }
     }
 
     QPointer<QTableView> m_table;
     QPointer<QAbstractItemModel> m_model;
     QTimer m_timer;
+    QBitArray m_measuredRows;
     int m_minRowHeight = 36;
     TableWrapScope m_scope = TableWrapScope::AllRows;
 };

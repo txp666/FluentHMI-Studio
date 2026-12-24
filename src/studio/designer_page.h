@@ -82,6 +82,7 @@ class DesignerPage : public QWidget
 
   protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
   private:
     void buildUi();
@@ -92,6 +93,7 @@ class DesignerPage : public QWidget
     // Makes the design as it is now an undo step, or folds it into the last one when `mergeKey` (not empty)
     // is the one that step was recorded with.
     void recordChange(const QString &mergeKey = QString());
+    void recordChangeWithWidgets(const QString &mergeKey, const QJsonArray *knownWidgets);
     void resetHistory();
     void restore(int index);
     QHash<QString, int> editorPages() const;
@@ -104,6 +106,8 @@ class DesignerPage : public QWidget
     void applyAiProject(const Project &patched, const QStringList &selectIds);
 
     Project m_project;
+    const Project *m_activeSnapshot = nullptr;
+    bool m_propertiesRefreshPending = false;
     bool m_modified = false;
     bool m_keepPreviewOnNextChange = false;
     // Each undo step remembers the design and the view of its tab containers.

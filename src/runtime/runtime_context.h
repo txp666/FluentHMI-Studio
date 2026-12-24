@@ -155,7 +155,8 @@ class RuntimeContext : public QObject
     void clearReplyWaits();
 
     void onUnit(const QByteArray &bytes, const Message &message, const DataSource &source);
-    void applyMessage(const Message &message, const DataSource &source);
+    void applyParsedBinding(const BindingEntry &binding, const Message &message, const DataSource &source);
+    void applyMessage(const Message &message, const DataSource &source, bool includeProjectPoints = true);
     void applyRaw(const QByteArray &bytes, const DataSource &source, bool evaluateSamples);
     void onCanFrame(const CanFrame &frame, const Message &message, const DataSource &source);
     void push(const BindingEntry &binding, const QVariant &raw, const DataSource &source = {});

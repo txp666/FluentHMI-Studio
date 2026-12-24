@@ -29,6 +29,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QMetaMethod>
 #include <QtCore/QMimeData>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSet>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
@@ -43,6 +44,7 @@
 #include <QtGui/QPainter>
 #include <QtGui/QContextMenuEvent>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QShowEvent>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QApplication>
@@ -729,30 +731,58 @@ void DesignerPage::applyProjectSettings()
 
 Project DesignerPage::snapshot() const
 {
+    if (m_activeSnapshot)
+        return *m_activeSnapshot;
     Project project = m_project;
     project.widgets = m_scene->widgetsJson();
     return project;
 }
 
+void DesignerPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (m_propertiesRefreshPending) {
+        m_propertiesRefreshPending = false;
+        m_properties->refreshForm();
+    }
+}
+
 void DesignerPage::applyProjectEdit(const ProjectEdits::Mutation &mutation, const QString &mergeKey)
 {
+    m_activeSnapshot = nullptr;
     const auto before = snapshot();
     auto draft = before;
     mutation(draft);
     const bool enumsChanged = draft.enumTables != before.enumTables;
+    const bool widgetsChanged = draft.widgets != before.widgets;
     if (draft.logic == before.logic && draft.serial == before.serial && draft.frameTemplates == before.frameTemplates &&
-        draft.widgets == before.widgets && !enumsChanged)
+        !widgetsChanged && !enumsChanged)
         return;
     if (before.logic != draft.logic && !draft.logic.isEmpty() && !draft.logic.contains("id"))
         draft.logic.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
-    m_properties->applyProjectDraft(draft);
+    m_properties->applyProjectDraft(draft, widgetsChanged);
     m_project.enumTables = draft.enumTables;
     if (enumsChanged || before.serial != draft.serial || before.parserType() != draft.parserType())
         applyProjectSettings();
-    if (enumsChanged || before.widgets != draft.widgets || before.frameTemplates != draft.frameTemplates ||
-        before.logic.value(QStringLiteral("points")) != draft.logic.value(QStringLiteral("points")))
-        m_properties->refreshForm();
-    recordChange(mergeKey);
+    const auto scheduleOrRefreshProperties = [this] {
+        if (window() && window()->isVisible() && !m_properties->isVisible()) {
+            m_propertiesRefreshPending = true;
+        } else {
+            m_propertiesRefreshPending = false;
+            m_properties->refreshForm();
+        }
+    };
+    if (enumsChanged || widgetsChanged || before.frameTemplates != draft.frameTemplates ||
+        before.serial != draft.serial) {
+        scheduleOrRefreshProperties();
+    } else if (before.logic != draft.logic) {
+        if (!m_properties->currentItem()) {
+            m_properties->updateProjectLogicSummary();
+        } else if (before.logic.value(QStringLiteral("points")) != draft.logic.value(QStringLiteral("points"))) {
+            scheduleOrRefreshProperties();
+        }
+    }
+    recordChangeWithWidgets(mergeKey, widgetsChanged ? nullptr : &draft.widgets);
 }
 
 void DesignerPage::shareProjectActions(QWidget *host)
@@ -989,6 +1019,7 @@ void DesignerPage::showItemContextMenu(CanvasItem *target, const QPoint &globalP
 
 void DesignerPage::rememberEndpoint(const QString &connectionId, const QString &endpoint)
 {
+    m_activeSnapshot = nullptr;
     if (connectionId.isEmpty())
         return;
     auto &recent = m_project.recentEndpoints[connectionId];
@@ -1001,6 +1032,7 @@ void DesignerPage::rememberEndpoint(const QString &connectionId, const QString &
 
 void DesignerPage::rememberTextSample(const QString &connectionId, const Message &message)
 {
+    m_activeSnapshot = nullptr;
     m_project.recentTextSamples.insert(connectionId, message);
 }
 
@@ -1013,6 +1045,8 @@ void DesignerPage::addPointFromPreview(const QJsonObject &binding, const QString
 
 bool DesignerPage::load(const Project &project)
 {
+    m_activeSnapshot = nullptr;
+    m_propertiesRefreshPending = false;
     QString error;
     m_scene->setAssetBaseDir(project.assetBaseDir());
     if (!m_scene->loadWidgets(project.widgets, &error)) {
@@ -1036,6 +1070,8 @@ bool DesignerPage::load(const Project &project)
 
 void DesignerPage::applyAiProject(const Project &patched, const QStringList &selectIds)
 {
+    m_activeSnapshot = nullptr;
+    m_propertiesRefreshPending = false;
     m_properties->showItem(nullptr);
     QString error;
     if (!m_scene->loadWidgets(patched.widgets, &error)) {
@@ -1068,10 +1104,21 @@ void DesignerPage::resetHistory()
 
 void DesignerPage::recordChange(const QString &mergeKey)
 {
-    const QJsonObject state = snapshot().toJson();
+    recordChangeWithWidgets(mergeKey, nullptr);
+}
+
+void DesignerPage::recordChangeWithWidgets(const QString &mergeKey, const QJsonArray *knownWidgets)
+{
+    m_activeSnapshot = nullptr;
+    Project committed = m_project;
+    committed.widgets = knownWidgets ? *knownWidgets : m_scene->widgetsJson();
+    const QJsonObject state = committed.toJson();
     if (state == m_history.at(m_historyIndex).project) {
         return; // a click that moved nothing
     }
+    // Check widgetsChanged BEFORE `if (merge)` overwrites m_history[m_historyIndex].
+    const bool widgetsChanged =
+        state.value(QStringLiteral("widgets")) != m_history.at(m_historyIndex).project.value(QStringLiteral("widgets"));
     // A burst of edits is one step, but never folded into the saved design, which undo must still reach.
     const bool merge = !mergeKey.isEmpty() && mergeKey == m_lastMergeKey && m_historyIndex > 0 &&
                        m_historyIndex + 1 == m_history.size() && m_historyIndex != m_savedIndex;
@@ -1091,7 +1138,9 @@ void DesignerPage::recordChange(const QString &mergeKey)
         }
     }
     m_lastMergeKey = mergeKey;
-    m_outline->rebuild();
+    if (widgetsChanged)
+        m_outline->rebuild();
+    const QScopedValueRollback<const Project *> snapGuard(m_activeSnapshot, &committed);
     setModified(m_historyIndex != m_savedIndex);
     updateEditActions();
 }
@@ -1124,6 +1173,8 @@ QHash<QString, int> DesignerPage::editorPages() const
 
 void DesignerPage::restore(int index)
 {
+    m_activeSnapshot = nullptr;
+    m_propertiesRefreshPending = false;
     QStringList selected;
     for (const CanvasItem *item : m_scene->selectedCanvasItems()) {
         selected.append(item->widgetId());
@@ -1199,6 +1250,7 @@ void DesignerPage::copy()
 
 void DesignerPage::paste()
 {
+    m_activeSnapshot = nullptr;
     const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
     QByteArray content;
     std::optional<QJsonObject> document;

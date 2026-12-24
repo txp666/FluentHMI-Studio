@@ -29,6 +29,13 @@ struct ProjectIssue
     QString message;
 };
 
+struct ProjectInspection
+{
+    QList<ProjectIssue> issues;
+    QList<ProjectReference> references;
+};
+
+ProjectInspection inspectProject(const Project &project);
 QList<ProjectReference> collectDataPointReferences(const Project &project, const QString &pointName = {});
 QList<ProjectIssue> collectProjectIssues(const Project &project);
 // Local card and display settings are also checked at the strict document boundary.

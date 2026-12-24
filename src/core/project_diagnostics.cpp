@@ -13,6 +13,7 @@
 #include "core/widget_rules.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSet>
 
 #include <algorithm>
@@ -33,8 +34,9 @@ QString routeTarget(const DataRoute &route)
 class Inspector
 {
   public:
-    Inspector(const Project &project, bool diagnose, const QString &filter = {})
-        : project(project), diagnose(diagnose), filter(filter), parser(project.parserType())
+    Inspector(const Project &project, bool collectDiagnostics, bool collectReferences, const QString &filter = {})
+        : project(project), collectDiagnostics(collectDiagnostics), collectReferences(collectReferences), filter(filter),
+          parser(project.parserType())
     {
         const auto definitions = project.logic.value("points").toArray();
         for (const auto &entry : definitions)
@@ -45,7 +47,7 @@ class Inspector
         });
         for (const auto &entry : definitions)
             inspectPoint(entry.toObject());
-        if (diagnose)
+        if (collectDiagnostics)
             reportCycles(definitions);
         for (const auto &entry : project.logic.value("alarms").toArray()) {
             const auto alarm = entry.toObject();
@@ -68,10 +70,12 @@ class Inspector
     QList<ProjectIssue> issues;
 
   private:
+    bool activeDiagnose() const { return collectDiagnostics && !suppressDiagnostics; }
+
     void issue(const QString &code, const QString &slot, const QString &target, const QString &problem,
                bool includesOwner = false)
     {
-        if (!diagnose || problem.isEmpty())
+        if (!activeDiagnose() || problem.isEmpty())
             return;
         const QStringList identity{QString::number(int(owner)), key, slot, target, code};
         if (!seen.contains(identity)) {
@@ -84,10 +88,9 @@ class Inspector
     {
         if (target.isEmpty())
             return;
-        if (!diagnose) {
-            if (filter.isEmpty() || target == filter)
-                references.append({owner, key, slot, target, summary});
-        } else if (!points.contains(target)) {
+        if (collectReferences && (filter.isEmpty() || target == filter))
+            references.append({owner, key, slot, target, summary});
+        if (activeDiagnose() && !points.contains(target)) {
             issue("point.missing", slot, target, missingMessage.isEmpty()
                 ? tr("%1 引用的数据点不存在：%2").arg(summary, target) : missingMessage, true);
         }
@@ -136,13 +139,13 @@ class Inspector
         } else if (point.contains("expression") &&
                    (!point.contains("binding") || !point.value("expression").toString().trimmed().isEmpty())) {
             const auto refs = expression("expression", point.value("expression").toString(), tr("计算点 %1").arg(key));
-            if (diagnose)
+            if (activeDiagnose())
                 dependencies.insert(key, refs);
         } else {
             const auto binding = point.value("binding").toObject();
             if (binding.value("parseMode").toString() == ParseMode::Modbus)
                 inspectPollParameters(binding, QStringLiteral("binding"), tr("数据点 %1").arg(key));
-            if (!diagnose)
+            if (!activeDiagnose())
                 return;
             const DataRoute route{binding.value("sourceCardId").toString(), binding.value("sourceEndpoint").toString()};
             DataRoute resolved;
@@ -253,7 +256,7 @@ class Inspector
                     issue("rule.button", slot + "target", target, tr("找不到按钮控件 %1").arg(target));
             } else if (kind == AutomationActionKind::SetParameter || kind == AutomationActionKind::WritePoint) {
                 reference(slot + "target", target, summary);
-                if (diagnose && (target.isEmpty() || points.contains(target))) {
+                if (activeDiagnose() && (target.isEmpty() || points.contains(target))) {
                     const auto point = points.value(target);
                     if (kind == AutomationActionKind::SetParameter && !isProjectParameter(point))
                         issue("rule.parameter", slot + "target", target, tr("请选择已有的工程参数"));
@@ -263,16 +266,20 @@ class Inspector
                         if (props.isEmpty())
                             problem = tr("请选择可写的 Modbus 或 S7 设备数据点");
                         else
-                            resolvePointWrite(props, project.logic, project.widgets, parser, &problem, u"PushButton",
-                                              ModbusParserChoice::OnConnect);
+                            resolvePointWritePoint(props, point, project.widgets, parser, &problem, u"PushButton",
+                                                   ModbusParserChoice::OnConnect);
                         issue("rule.writePoint", slot + "target", target, problem);
                     }
                 }
             } else {
                 issue("rule.actionKind", slot + "kind", kind, tr("请选择有效的动作类型"));
             }
-            if (kind != AutomationActionKind::TriggerButton || (!diagnose && action.contains("expression")))
+            if (kind != AutomationActionKind::TriggerButton) {
                 expression(slot + "expression", action.value("expression").toString(), summary);
+            } else if (collectReferences && action.contains("expression")) {
+                const QScopedValueRollback<bool> quiet(suppressDiagnostics, true);
+                expression(slot + "expression", action.value("expression").toString(), summary);
+            }
         }
     }
 
@@ -317,7 +324,7 @@ class Inspector
         }
         if (mode == ParseMode::Modbus)
             inspectPollParameters(binding, slot, curve < 0 ? key : tr("%1 的曲线 %2").arg(key).arg(curve + 1));
-        if (!diagnose || mode == ParseMode::None)
+        if (!activeDiagnose() || mode == ParseMode::None)
             return;
         if (mode == ParseMode::CanSignal) {
             QString problem;
@@ -344,11 +351,15 @@ class Inspector
         const auto input = [&](const QString &id, const QString &slot, qsizetype row) {
             const auto target = pointNameForInput(id);
             const auto inputType = widgets.value(widgetIdForInput(id)).value("type").toString();
-            if (isLegacyPointInput(id) && inputType == u"LineEdit" && !points.contains(target))
-                return;
-            if (diagnose && isLegacyPointInput(id) && inputType == u"LineEdit") {
+            if (isLegacyPointInput(id) && inputType == u"LineEdit") {
+                if (!points.contains(target))
+                    return;
                 issue("widget.inputAmbiguous", slot, id, tr("%1 的发送来源 %2 有歧义，请重新选择").arg(key, id), true);
-            } else if (!target.isEmpty()) {
+                if (collectReferences && (filter.isEmpty() || target == filter))
+                    references.append({owner, key, slot, target, tr("%1 · 发送输入第 %2 行").arg(key).arg(row + 1)});
+                return;
+            }
+            if (!target.isEmpty()) {
                 reference(slot, target, tr("%1 · 发送输入第 %2 行").arg(key).arg(row + 1));
             } else if (inputType != u"LineEdit" && inputType != u"ComboBox") {
                 issue("widget.inputMissing", slot, id, tr("%1 的发送配置第 %2 行来源不存在：%3").arg(key).arg(row + 1).arg(id), true);
@@ -376,18 +387,25 @@ class Inspector
             inspectControlParameter(QStringLiteral("parameterName"), props.value("parameterName").toString(), key);
             return;
         }
-        if (!diagnose || !(isTimingChart(type) && TimingSource::usesChannels(props)))
+        if (isTimingChart(type) && TimingSource::usesChannels(props)) {
+            if (collectReferences) {
+                const QScopedValueRollback<bool> quiet(suppressDiagnostics, true);
+                inspectBinding(widget.value("binding").toObject());
+            }
+        } else {
             inspectBinding(widget.value("binding").toObject());
+        }
         for (const auto &field : {S7WritePoint, ModbusWritePoint}) {
             const auto target = props.value(field).toString();
             if (target.isEmpty())
                 continue;
             reference(field, target, tr("%1 · 写入地址").arg(key));
-            if (diagnose && points.contains(target)) {
+            if (activeDiagnose() && points.contains(target)) {
                 auto command = props;
                 command.insert("commandMode", field == S7WritePoint ? ParseMode::S7 : ParseMode::Modbus);
                 QString problem;
-                resolvePointWrite(command, project.logic, project.widgets, parser, &problem, type, ModbusParserChoice::OnConnect);
+                resolvePointWritePoint(command, points.value(target), project.widgets, parser, &problem, type,
+                                       ModbusParserChoice::OnConnect);
                 issue("widget.writePoint", field, target, problem);
             }
         }
@@ -410,7 +428,7 @@ class Inspector
                     reference(QStringLiteral("recordColumns[%1].field").arg(i), field, tr("%1 · 记录列").arg(key));
             }
         }
-        if (!diagnose)
+        if (!activeDiagnose())
             return;
         for (const auto &setting : widgetProtocolIssues(widget, project))
             issue(setting.code, setting.slot, setting.target, setting.message, true);
@@ -441,7 +459,9 @@ class Inspector
     }
 
     const Project &project;
-    bool diagnose;
+    bool collectDiagnostics;
+    bool collectReferences;
+    bool suppressDiagnostics = false;
     QString filter;
     QString parser;
     Owner owner = Owner::DataPoint;
@@ -519,13 +539,19 @@ QList<ProjectIssue> widgetConfigurationIssues(const QJsonObject &widget, const Q
     return result;
 }
 
+ProjectInspection inspectProject(const Project &project)
+{
+    Inspector inspector(project, true, true);
+    return {std::move(inspector.issues), std::move(inspector.references)};
+}
+
 QList<ProjectReference> collectDataPointReferences(const Project &project, const QString &pointName)
 {
-    return Inspector(project, false, pointName).references;
+    return Inspector(project, false, true, pointName).references;
 }
 
 QList<ProjectIssue> collectProjectIssues(const Project &project)
 {
-    return Inspector(project, true).issues;
+    return Inspector(project, true, false).issues;
 }
 } // namespace fhmi

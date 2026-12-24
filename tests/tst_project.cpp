@@ -2031,6 +2031,95 @@ class TestProject : public QObject
         QVERIFY2(Project::fromJson(saved, &restored, &error), qPrintable(error));
         QCOMPARE(restored.widgets, bitProject.widgets);
     }
+
+    void inspectProjectMatchesSeparateQueries()
+    {
+        // Exercise all 4 semantic forks between issue diagnostics and reference collection:
+        // 1) TriggerButton rule action with a dormant "expression" referencing a missing/bad expression
+        // 2) Multi-channel DigitalTimingChart with a dormant top-level "binding" referencing a point
+        // 3) Missing point reference in alarm/formula/widget
+        // 4) Ambiguous legacy "@data:gain" input where both point "gain" and LineEdit "@data:gain" exist
+        Project project;
+        project.widgets = QJsonArray{
+            QJsonObject{{"id", "plc"}, {"type", "TcpConfigCard"},
+                        {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}},
+            QJsonObject{{"id", "btn1"}, {"type", "PushButton"},
+                        {"properties", QJsonObject{
+                            {"commandTemplate", "{gain}"},
+                            {"commandInputs", QJsonArray{QJsonObject{{"inputId", "@data:gain"}}}}}}},
+            QJsonObject{{"id", "@data:gain"}, {"type", "LineEdit"}},
+            QJsonObject{{"id", "timing"}, {"type", "DigitalTimingChart"},
+                        {"binding", QJsonObject{{"parseMode", ParseMode::DataPoint}, {"key", "DormantPt"}}},
+                        {"properties", QJsonObject{
+                            {TimingSource::Property, TimingSource::Channels},
+                            {"curveCount", 1},
+                            {"_curve_0_parseMode", ParseMode::DataPoint},
+                            {"_curve_0_key", "Voltage"}}}},
+            QJsonObject{{"id", "disp"}, {"type", "NumericDisplay"},
+                        {"binding", QJsonObject{{"parseMode", ParseMode::DataPoint}, {"key", "MissingPt"}}}},
+        };
+        project.logic = QJsonObject{
+            {"points", QJsonArray{
+                QJsonObject{{"name", "Voltage"}, {"binding", QJsonObject{
+                    {"parseMode", ParseMode::Modbus}, {"sourceCardId", "plc"}, {"mbRegIndex", 10}}}},
+                QJsonObject{{"name", "gain"}, {"initialValue", 1.5}},
+                QJsonObject{{"name", "Calc"}, {"expression", QStringLiteral("T[\"Voltage\"] + T[\"MissingCalc\"]")}},
+            }},
+            {"alarms", QJsonArray{
+                QJsonObject{{"id", "Alm1"}, {"condition", QStringLiteral("T[\"Voltage\"] > 100")}, {"level", 2}},
+            }},
+            {"rules", QJsonArray{
+                QJsonObject{{"id", "r1"}, {"name", "Rule1"}, {"trigger", AutomationTrigger::Startup},
+                            {"actions", QJsonArray{
+                                QJsonObject{{"kind", AutomationActionKind::TriggerButton},
+                                            {"target", "btn1"},
+                                            {"expression", QStringLiteral("T[\"DormantRulePt\"] + value")}}}}},
+            }},
+        };
+
+        const auto separateIssues = collectProjectIssues(project);
+        const auto separateRefs = collectDataPointReferences(project);
+        const auto combined = inspectProject(project);
+
+        QCOMPARE(combined.issues.size(), separateIssues.size());
+        for (qsizetype i = 0; i < separateIssues.size(); ++i) {
+            QCOMPARE(combined.issues.at(i).code, separateIssues.at(i).code);
+            QCOMPARE(combined.issues.at(i).ownerKind, separateIssues.at(i).ownerKind);
+            QCOMPARE(combined.issues.at(i).ownerKey, separateIssues.at(i).ownerKey);
+            QCOMPARE(combined.issues.at(i).slot, separateIssues.at(i).slot);
+            QCOMPARE(combined.issues.at(i).target, separateIssues.at(i).target);
+            QCOMPARE(combined.issues.at(i).message, separateIssues.at(i).message);
+        }
+
+        QCOMPARE(combined.references.size(), separateRefs.size());
+        for (qsizetype i = 0; i < separateRefs.size(); ++i) {
+            QCOMPARE(combined.references.at(i).ownerKind, separateRefs.at(i).ownerKind);
+            QCOMPARE(combined.references.at(i).ownerKey, separateRefs.at(i).ownerKey);
+            QCOMPARE(combined.references.at(i).slot, separateRefs.at(i).slot);
+            QCOMPARE(combined.references.at(i).target, separateRefs.at(i).target);
+            QCOMPARE(combined.references.at(i).summary, separateRefs.at(i).summary);
+        }
+
+        // Verify all 4 forks actually exercised non-trivial entries
+        QVERIFY(std::any_of(combined.issues.cbegin(), combined.issues.cend(), [](const auto &issue) {
+            return issue.code == u"widget.inputAmbiguous";
+        }));
+        QVERIFY(std::any_of(combined.references.cbegin(), combined.references.cend(), [](const auto &ref) {
+            return ref.target == u"gain" && ref.ownerKey == u"btn1";
+        }));
+        QVERIFY(std::any_of(combined.references.cbegin(), combined.references.cend(), [](const auto &ref) {
+            return ref.target == u"DormantRulePt";
+        }));
+        QVERIFY(std::none_of(combined.issues.cbegin(), combined.issues.cend(), [](const auto &issue) {
+            return issue.target == u"DormantRulePt" || issue.code == u"expression.value";
+        }));
+        QVERIFY(std::any_of(combined.references.cbegin(), combined.references.cend(), [](const auto &ref) {
+            return ref.target == u"DormantPt";
+        }));
+        QVERIFY(std::none_of(combined.issues.cbegin(), combined.issues.cend(), [](const auto &issue) {
+            return issue.target == u"DormantPt";
+        }));
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProject)

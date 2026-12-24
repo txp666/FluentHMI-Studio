@@ -15,6 +15,7 @@ class AutomationRulesPage : public QWidget
   public:
     AutomationRulesPage(ProjectEdits edits, QWidget *parent);
     void refresh();
+    void refresh(const Project &project);
     void selectRule(const QString &nameOrId, const QString &slot = {});
   private:
     void edit(const QString &key, const QString &slot = {});

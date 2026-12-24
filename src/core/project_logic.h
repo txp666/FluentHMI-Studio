@@ -1,7 +1,9 @@
 #pragma once
 #include "core/data_source.h"
+#include <QtCore/QHash>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
+#include <QtCore/QSet>
 #include <QtCore/QStringList>
 #include <optional>
 
@@ -32,7 +34,12 @@ const QList<AutomationOption> &options();
 } // namespace AutomationActionKind
 
 QString automationRuleProblem(const QJsonObject &rule, const QJsonObject &logic);
+QString automationRuleProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
+                              const QSet<QString> &names);
 QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
+                                    const QString &projectParser);
+QString automationRuleWidgetProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
+                                    const QHash<QString, QJsonObject> &widgetsById, const QJsonArray &widgets,
                                     const QString &projectParser);
 // The same command properties drive write validation, the target picker and runtime encoding.
 QJsonObject automationWriteProperties(const QJsonObject &point);
@@ -63,6 +70,9 @@ QString widgetIdForInput(const QString &id);
 inline const QString S7WritePoint = QStringLiteral("s7WritePoint");
 inline const QString ModbusWritePoint = QStringLiteral("mbWritePoint");
 QString writePointKey(QStringView mode);
+std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, const QJsonObject &point,
+    const QJsonArray &widgets, const QString &projectParser, QString *error = nullptr, QStringView widgetType = u"PushButton",
+    ModbusParserChoice parserChoice = ModbusParserChoice::Project);
 std::optional<QJsonObject> resolvePointWrite(const QJsonObject &props, const QJsonObject &logic,
     const QJsonArray &widgets, const QString &projectParser, QString *error = nullptr, QStringView widgetType = u"PushButton",
     ModbusParserChoice parserChoice = ModbusParserChoice::Project);

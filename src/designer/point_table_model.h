@@ -18,9 +18,11 @@ struct PointRow
 {
     QString name, group, card, endpoint, resolvedCard, source, unit, search;
     QStringList problems;
+    QJsonObject rawPoint;
     int references = 0;
     PointMode mode;
     bool badRoute = false;
+    bool intrinsicBadRoute = false;
     bool matches(const QStringList &node) const;
 };
 
@@ -54,6 +56,10 @@ class PointTableModel : public QAbstractTableModel
     QList<PointRow> rows;
     // Returns true when a structural reset requires restoring the selection by name.
     bool update(const Project &project, const QList<ProjectIssue> &issues, const QList<ProjectReference> &references);
+
+  private:
+    QJsonArray m_lastWidgets;
+    QString m_lastParser;
 };
 
 class PointFilter : public QSortFilterProxyModel

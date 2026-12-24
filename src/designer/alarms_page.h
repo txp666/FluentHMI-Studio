@@ -33,6 +33,7 @@ class AlarmsPage : public QWidget
     Project m_view;
     QHash<QString, QStringList> m_problems;
     QString m_key;
+    bool m_initialized = false;
     bool m_loading = false;
     QWidget *m_detail;
     QTableWidget *m_table;
