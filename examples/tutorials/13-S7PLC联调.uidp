@@ -1,5 +1,5 @@
 {
-  "version": "1.1",
+  "version": "1.5",
   "appName": "S7 PLC 联调入门",
   "canvas": {
     "width": 1000,
@@ -79,13 +79,8 @@
         "fontSize": 32
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBD4",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "温度"
       }
     },
     {
@@ -105,13 +100,8 @@
         "fontSize": 32
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBD8",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "压力"
       }
     },
     {
@@ -131,13 +121,8 @@
         "fontSize": 32
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBW2",
-          "dataType": "INT",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "转速"
       }
     },
     {
@@ -156,13 +141,8 @@
         "unit": "°C"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBD4",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "温度"
       }
     },
     {
@@ -185,16 +165,12 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "泵启停"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBX0.0",
-          "dataType": "BOOL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "泵启停"
       }
     },
     {
@@ -218,7 +194,8 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "转速"
       }
     },
     {
@@ -240,7 +217,8 @@
           "value": "900",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "转速"
       }
     },
     {
@@ -270,13 +248,8 @@
         "title": "实时压力 · REAL",
         "curveCount": 1,
         "_curve_0_name": "压力 (bar)",
-        "_curve_0_parseMode": "S7",
-        "_curve_0_sourceCardId": "lesson-plc",
-        "_curve_0_s7": {
-          "address": "DB1.DBD8",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "压力"
       }
     },
     {
@@ -293,5 +266,71 @@
         "fontSize": 12
       }
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "过程监测",
+      "控制参数"
+    ],
+    "points": [
+      {
+        "name": "温度",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBD4",
+            "dataType": "REAL",
+            "period": 0
+          }
+        },
+        "group": "过程监测",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "压力",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBD8",
+            "dataType": "REAL",
+            "period": 0
+          }
+        },
+        "group": "过程监测",
+        "unit": "bar",
+        "decimals": 2
+      },
+      {
+        "name": "转速",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBW2",
+            "dataType": "INT",
+            "period": 0
+          }
+        },
+        "group": "控制参数",
+        "unit": "rpm",
+        "decimals": 0
+      },
+      {
+        "name": "泵启停",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBX0.0",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        },
+        "group": "控制参数"
+      }
+    ]
+  }
 }

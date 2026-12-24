@@ -1,5 +1,5 @@
 {
-  "version": "1.3",
+  "version": "1.5",
   "appName": "17.6 Modbus混合寄存器",
   "canvas": {
     "width": 1120,
@@ -120,7 +120,8 @@
         "mbFunc": "06 写单寄存器",
         "mbAddress": 100,
         "mbSlave": 1,
-        "mbDataType": "uint16"
+        "mbDataType": "uint16",
+        "mbWritePoint": "Kp回读"
       }
     },
     {
@@ -186,7 +187,8 @@
             "dataType": "int16"
           }
         ],
-        "buttonStyle": "强调"
+        "buttonStyle": "强调",
+        "mbWritePoint": "Kp回读"
       }
     },
     {
@@ -206,7 +208,8 @@
         "mbAddress": 0,
         "mbSlave": 1,
         "confirmBeforeSend": true,
-        "showSendConfirmationDetails": true
+        "showSendConfirmationDetails": true,
+        "mbWritePoint": "线圈回读"
       },
       "binding": {
         "parseMode": "工程数据点",

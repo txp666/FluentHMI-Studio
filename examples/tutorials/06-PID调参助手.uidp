@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "PID 调参助手",
   "canvas": {
     "width": 900,
@@ -61,8 +61,8 @@
         "curveCount": 2,
         "currentCurve": 1,
         "curveName": "实际",
-        "curveParseMode": "键值匹配",
-        "curveKey": "pos",
+        "curveParseMode": "工程数据点",
+        "curveKey": "实际位置",
         "curveJsonPath": "",
         "curveByteOffset": 0,
         "curveDataType": "float32",
@@ -75,9 +75,11 @@
         "curveMbFcFilter": -1,
         "curveMbSlaveFilter": -1,
         "_curve_0_name": "目标",
-        "_curve_0_key": "tgt",
+        "_curve_0_key": "目标位置",
         "_curve_1_name": "实际",
-        "_curve_1_key": "pos"
+        "_curve_1_key": "实际位置",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_1_parseMode": "工程数据点"
       },
       "binding": null
     },
@@ -98,20 +100,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "kp",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "Kp回读"
       }
     },
     {
@@ -131,20 +121,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "ki",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "Ki回读"
       }
     },
     {
@@ -164,20 +142,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "kd",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "Kd回读"
       }
     },
     {
@@ -347,5 +313,61 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "PID参数",
+      "闭环曲线"
+    ],
+    "points": [
+      {
+        "name": "Kp回读",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_1e0997",
+          "key": "kp"
+        },
+        "group": "PID参数",
+        "decimals": 2
+      },
+      {
+        "name": "Ki回读",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_1e0997",
+          "key": "ki"
+        },
+        "group": "PID参数",
+        "decimals": 2
+      },
+      {
+        "name": "Kd回读",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_1e0997",
+          "key": "kd"
+        },
+        "group": "PID参数",
+        "decimals": 2
+      },
+      {
+        "name": "目标位置",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_1e0997",
+          "key": "tgt"
+        },
+        "group": "闭环曲线"
+      },
+      {
+        "name": "实际位置",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_1e0997",
+          "key": "pos"
+        },
+        "group": "闭环曲线"
+      }
+    ]
   }
 }

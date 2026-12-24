@@ -1,4 +1,5 @@
 #include "runtime/runtime_context.h"
+#include "runtime/widgets/industrial_widget.h"
 #include "core/can_channels.h"
 #include "core/can_frame.h"
 #include "core/dbc.h"
@@ -153,6 +154,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             }
             push(binding, values.value(binding.key));
         }
+        refreshMultiPointWidgets(&values);
     });
     connect(m_data, &ProjectData::alarmRaised, this, [this](const AlarmState &alarm) {
         notify(tr("%1 级报警 · %2").arg(alarm.level).arg(alarm.id), alarm.text,
@@ -243,6 +245,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                 applyWidgetSample(binding, sample->sample());
         }
         m_data->invalidateStream(source.stream);
+        refreshMultiPointWidgets();
     });
 }
 
@@ -314,6 +317,72 @@ void RuntimeContext::addBinding(BindingEntry binding)
         m_parsedProjectBindings.append(m_bindings.size());
     }
     m_bindings.push_back(std::move(binding));
+}
+
+void RuntimeContext::addMultiPointWidget(const QString &widgetId, HmiWidget *widget)
+{
+    if (!widget || widgetId.isEmpty())
+        return;
+    const QString type = widget->typeName();
+    const auto props = widget->properties();
+    QStringList points;
+    if (type == QLatin1String("DcPowerSupply")) {
+        for (const auto *key : {"voltagePoint", "currentPoint", "modePoint"}) {
+            const QString name = props.value(QLatin1String(key)).toString();
+            if (!name.isEmpty())
+                points.append(name);
+        }
+    } else if (type == QLatin1String("BmsCellMatrix")) {
+        for (const auto &entry : props.value(QStringLiteral("cellPoints")).toArray()) {
+            const QString name = entry.toString();
+            if (!name.isEmpty())
+                points.append(name);
+        }
+    }
+    widget->setBindingStatus(HmiWidget::BindingStatus::Waiting);
+    m_multiPointWidgets.append({widgetId, type, points});
+}
+
+void RuntimeContext::refreshMultiPointWidget(const MultiPointWidget &entry)
+{
+    auto *industrial = dynamic_cast<IndustrialWidget *>(m_widgets.value(entry.widgetId).data());
+    if (!industrial)
+        return;
+    const auto props = industrial->properties();
+    if (entry.typeName == QLatin1String("DcPowerSupply")) {
+        const QString vName = props.value(QStringLiteral("voltagePoint")).toString();
+        const QString cName = props.value(QStringLiteral("currentPoint")).toString();
+        const QString mName = props.value(QStringLiteral("modePoint")).toString();
+        if (vName.isEmpty() || cName.isEmpty())
+            return;
+        const auto vSample = m_data->sample(vName);
+        const auto cSample = m_data->sample(cName);
+        const auto mSample = mName.isEmpty() ? std::nullopt : std::optional<DataPointSample>(m_data->sample(mName));
+        industrial->applyPointSupply(vSample, cSample, mSample);
+    } else if (entry.typeName == QLatin1String("BmsCellMatrix")) {
+        QList<DataPointSample> samples;
+        const auto cells = props.value(QStringLiteral("cellPoints")).toArray();
+        samples.reserve(cells.size());
+        for (const auto &cell : cells) {
+            const QString name = cell.toString();
+            if (!name.isEmpty())
+                samples.append(m_data->sample(name));
+        }
+        industrial->applyPointCells(samples);
+    }
+}
+
+void RuntimeContext::refreshMultiPointWidgets(const Message *changed)
+{
+    for (const auto &entry : std::as_const(m_multiPointWidgets)) {
+        if (changed) {
+            const bool touches = std::any_of(entry.points.cbegin(), entry.points.cend(),
+                                             [&](const QString &name) { return changed->contains(name); });
+            if (!touches)
+                continue;
+        }
+        refreshMultiPointWidget(entry);
+    }
 }
 
 int RuntimeContext::resolveBindingDisplayBits(const BindingEntry &binding) const
@@ -539,6 +608,7 @@ void RuntimeContext::clear()
     m_canSignalSets.clear();
     m_widgetSamples.clear();
     m_bindings.clear();
+    m_multiPointWidgets.clear();
     m_canBindings.clear();
     m_parsedProjectBindings.clear();
     m_curveNeeds.clear();
@@ -644,8 +714,10 @@ void RuntimeContext::setActive(bool active)
         m_widgetSamples.clear();
         m_data->clearValues();
         m_data->flushHistory();
-    } else
+    } else {
         m_data->evaluate();
+        refreshMultiPointWidgets();
+    }
     emit activeChanged(active);
     if (!active) {
         for (BindingEntry &binding : m_bindings) {
@@ -1197,33 +1269,44 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
     const QString id = widget->property("fhmiWidgetId").toString();
     if (id.isEmpty())
         return;
-    for (const BindingEntry &binding : m_bindings) {
-        if (binding.widgetId != id || binding.parseMode != ParseMode::Modbus || binding.mbAccess == u"R" ||
-            !binding.expression.trimmed().isEmpty())
-            continue;
-        const QString table = ModbusArea::prefix(binding.mbArea);
+    const auto writeEntry = [&](const BindingEntry &target) {
+        if (target.parseMode != ParseMode::Modbus || target.mbAccess == u"R" || !target.expression.trimmed().isEmpty())
+            return;
+        const QString table = ModbusArea::prefix(target.mbArea);
         if (table.isEmpty())
-            continue;
-        const auto route = binding.route();
+            return;
+        const auto route = target.route();
         const auto slaves = m_hub->modbusSlaves(route);
         if (slaves.size() != 1)
-            continue;
+            return;
         ModbusSlave *slave = slaves.first();
-        if (binding.mbSlaveFilter < 0 || slave->settings().slave == binding.mbSlaveFilter) {
+        if (target.mbSlaveFilter < 0 || slave->settings().slave == target.mbSlaveFilter) {
             if ((table == QLatin1String("hr") || table == QLatin1String("ir")) &&
-                binding.mbBit >= 0 && binding.mbBit <= 15) {
-                slave->writeBit(table, binding.mbRegIndex, binding.mbBit,
+                target.mbBit >= 0 && target.mbBit <= 15) {
+                slave->writeBit(table, target.mbRegIndex, target.mbBit,
                                 value != 0 ? ModbusBitAction::Set : ModbusBitAction::Clear);
-            } else if ((table == u"hr" || table == u"ir") && (binding.mbScale != 1.0 || binding.mbOffset != 0.0)) {
+            } else if ((table == u"hr" || table == u"ir") && (target.mbScale != 1.0 || target.mbOffset != 0.0)) {
                 QString error;
-                const auto words = CommandEncoder::modbusRegisters(QString::number(value, 'g', 17), binding.mbDataType,
-                    binding.mbRegOrder, &error, binding.mbScale, binding.mbOffset);
+                const auto words = CommandEncoder::modbusRegisters(QString::number(value, 'g', 17), target.mbDataType,
+                    target.mbRegOrder, &error, target.mbScale, target.mbOffset);
                 if (words)
-                    slave->write(table, binding.mbRegIndex, *words);
+                    slave->write(table, target.mbRegIndex, *words);
                 else
                     notify(tr("提示"), error, NotifyType::Warning);
             } else {
-                slave->writeValue(table, binding.mbRegIndex, value, binding.mbDataType, binding.mbRegOrder);
+                slave->writeValue(table, target.mbRegIndex, value, target.mbDataType, target.mbRegOrder);
+            }
+        }
+    };
+    for (const BindingEntry &binding : m_bindings) {
+        if (binding.widgetId != id || !binding.expression.trimmed().isEmpty())
+            continue;
+        if (binding.parseMode == ParseMode::Modbus) {
+            writeEntry(binding);
+        } else if (binding.parseMode == ParseMode::DataPoint && !binding.key.isEmpty()) {
+            for (const BindingEntry &pointBinding : m_bindings) {
+                if (pointBinding.projectPoint == binding.key)
+                    writeEntry(pointBinding);
             }
         }
     }
@@ -1431,8 +1514,12 @@ void RuntimeContext::applyWidgetSample(const BindingEntry &binding, const DataPo
             ((type == u"ProgressBar" || type == u"GaugeMeter") && !widget->prop("colorRanges").toArray().isEmpty())) {
             widget->applyBoundValue(value, *applied);
         } else if (isIndustrialCategory(widget->meta().category)) {
-            const auto numeric = bindingFloat(value);
-            widget->applyBoundValue(numeric ? QVariant(*numeric) : QVariant(), *applied);
+            if (value.typeId() == QMetaType::QString && !widget->prop("stateMap").toArray().isEmpty()) {
+                widget->applyBoundValue(value, *applied);
+            } else {
+                const auto numeric = bindingFloat(value);
+                widget->applyBoundValue(numeric ? QVariant(*numeric) : QVariant(), *applied);
+            }
         } else {
             widget->applyBoundValue(applied->formatValue(value), *applied);
         }

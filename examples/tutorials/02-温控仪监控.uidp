@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "温控仪监控",
   "canvas": {
     "width": 900,
@@ -63,21 +63,8 @@
         "maximum": 100.0
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "value * 0.1",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "int16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "实测温度"
       }
     },
     {
@@ -95,21 +82,8 @@
         "maximum": 100
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 2,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "加热功率"
       }
     },
     {
@@ -129,21 +103,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 1,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "设定温度"
       }
     },
     {
@@ -169,7 +130,8 @@
         "byteOrder": "大端(BE)",
         "mbSlave": 1,
         "mbFunc": "06 写单寄存器",
-        "mbAddress": 1
+        "mbAddress": 1,
+        "mbWritePoint": "设定温度"
       },
       "binding": null
     },
@@ -190,21 +152,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 3,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "运行状态"
       }
     },
     {
@@ -253,8 +202,8 @@
         "curveCount": 2,
         "currentCurve": 1,
         "curveName": "设定",
-        "curveParseMode": "Modbus",
-        "curveKey": "",
+        "curveParseMode": "工程数据点",
+        "curveKey": "设定温度",
         "curveJsonPath": "",
         "curveByteOffset": 0,
         "curveDataType": "float32",
@@ -267,12 +216,11 @@
         "curveMbFcFilter": -1,
         "curveMbSlaveFilter": -1,
         "_curve_0_name": "实测",
-        "_curve_0_parseMode": "Modbus",
-        "_curve_0_regIndex": 4,
-        "_curve_0_mbDataType": "float32",
+        "_curve_0_parseMode": "工程数据点",
         "_curve_1_name": "设定",
-        "_curve_1_parseMode": "Modbus",
-        "_curve_1_regIndex": 1
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_0_key": "实测温度浮点",
+        "_curve_1_key": "设定温度"
       },
       "binding": null
     },
@@ -301,5 +249,77 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "温控测量",
+      "温控设定与状态"
+    ],
+    "points": [
+      {
+        "name": "实测温度",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "SerialConfigCard_0b8ae5",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 0,
+          "mbDataType": "int16",
+          "expression": "value * 0.1"
+        },
+        "group": "温控测量",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "设定温度",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "SerialConfigCard_0b8ae5",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 1,
+          "mbDataType": "uint16"
+        },
+        "group": "温控设定与状态",
+        "unit": "°C",
+        "decimals": 0
+      },
+      {
+        "name": "加热功率",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "SerialConfigCard_0b8ae5",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 2,
+          "mbDataType": "uint16"
+        },
+        "group": "温控测量",
+        "unit": "%",
+        "decimals": 0
+      },
+      {
+        "name": "运行状态",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "SerialConfigCard_0b8ae5",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 3,
+          "mbDataType": "uint16"
+        },
+        "group": "温控设定与状态"
+      },
+      {
+        "name": "实测温度浮点",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "SerialConfigCard_0b8ae5",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 4,
+          "mbDataType": "float32"
+        },
+        "group": "温控测量",
+        "unit": "°C",
+        "decimals": 2
+      }
+    ]
   }
 }

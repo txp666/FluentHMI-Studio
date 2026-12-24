@@ -1,5 +1,5 @@
 {
-  "version": "1.3",
+  "version": "1.5",
   "appName": "S7 local demo",
   "canvas": {
     "width": 1040,
@@ -52,13 +52,8 @@
         "unit": "°C"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "s7Local",
-        "s7": {
-          "address": "DB1.DBD4",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Temperature"
       }
     },
     {
@@ -76,13 +71,8 @@
         "unit": "rpm"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "s7Local",
-        "s7": {
-          "address": "DB1.DBW12",
-          "dataType": "INT",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Speed"
       }
     },
     {
@@ -98,13 +88,8 @@
         "label": "Heartbeat"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "s7Local",
-        "s7": {
-          "address": "M0.0",
-          "dataType": "BOOL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Heartbeat"
       }
     },
     {
@@ -126,16 +111,12 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Start Command"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "s7Local",
-        "s7": {
-          "address": "DB1.DBX0.0",
-          "dataType": "BOOL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Run Status"
       }
     },
     {
@@ -157,7 +138,8 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Start Command"
       }
     },
     {
@@ -180,7 +162,8 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Speed"
       }
     },
     {
@@ -204,16 +187,12 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Speed"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "s7Local",
-        "s7": {
-          "address": "DB1.DBW12",
-          "dataType": "INT",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Speed"
       }
     },
     {
@@ -238,16 +217,12 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Speed"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "s7Local",
-        "s7": {
-          "address": "DB1.DBW12",
-          "dataType": "INT",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Speed"
       }
     },
     {
@@ -261,9 +236,18 @@
       },
       "properties": {
         "options": [
-          {"label": "Low", "value": "500"},
-          {"label": "Medium", "value": "1200"},
-          {"label": "High", "value": "1800"}
+          {
+            "label": "Low",
+            "value": "500"
+          },
+          {
+            "label": "Medium",
+            "value": "1200"
+          },
+          {
+            "label": "High",
+            "value": "1800"
+          }
         ],
         "sendOnSelect": true,
         "commandMode": "S7",
@@ -274,7 +258,8 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Speed"
       }
     },
     {
@@ -290,22 +275,104 @@
         "title": "Temperature and pressure",
         "curveCount": 2,
         "_curve_0_name": "Temperature",
-        "_curve_0_parseMode": "S7",
-        "_curve_0_sourceCardId": "s7Local",
-        "_curve_0_s7": {
-          "address": "DB1.DBD4",
-          "dataType": "REAL",
-          "period": 0
-        },
+        "_curve_0_parseMode": "工程数据点",
         "_curve_1_name": "Pressure",
-        "_curve_1_parseMode": "S7",
-        "_curve_1_sourceCardId": "s7Local",
-        "_curve_1_s7": {
-          "address": "DB1.DBD8",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_0_key": "Temperature",
+        "_curve_1_key": "Pressure"
       }
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "Process",
+      "Control"
+    ],
+    "points": [
+      {
+        "name": "Temperature",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7Local",
+          "s7": {
+            "address": "DB1.DBD4",
+            "dataType": "REAL",
+            "period": 0
+          }
+        },
+        "group": "Process",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "Pressure",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7Local",
+          "s7": {
+            "address": "DB1.DBD8",
+            "dataType": "REAL",
+            "period": 0
+          }
+        },
+        "group": "Process",
+        "unit": "bar",
+        "decimals": 2
+      },
+      {
+        "name": "Speed",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7Local",
+          "s7": {
+            "address": "DB1.DBW12",
+            "dataType": "INT",
+            "period": 0
+          }
+        },
+        "group": "Control",
+        "unit": "rpm",
+        "decimals": 0
+      },
+      {
+        "name": "Run Status",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7Local",
+          "s7": {
+            "address": "DB1.DBX0.0",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        },
+        "group": "Control"
+      },
+      {
+        "name": "Start Command",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7Local",
+          "s7": {
+            "address": "DB1.DBX0.1",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        },
+        "group": "Control"
+      },
+      {
+        "name": "Heartbeat",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7Local",
+          "s7": {
+            "address": "M0.0",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        },
+        "group": "Process"
+      }
+    ]
+  }
 }

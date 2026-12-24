@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "分页与控件风格",
   "canvas": {
     "width": 1050,
@@ -523,5 +523,28 @@
         }
       ]
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "界面参数"
+    ],
+    "points": [
+      {
+        "name": "当前工位",
+        "initialValue": "A线装配",
+        "group": "界面参数"
+      },
+      {
+        "name": "目标节拍",
+        "initialValue": 45,
+        "group": "界面参数",
+        "unit": "s"
+      },
+      {
+        "name": "自动运行",
+        "initialValue": true,
+        "group": "界面参数"
+      }
+    ]
+  }
 }

@@ -1,5 +1,5 @@
 {
-  "version": "1.1",
+  "version": "1.5",
   "appName": "S7 first PLC lab",
   "canvas": {
     "width": 1000,
@@ -79,13 +79,8 @@
         "fontSize": 32
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBD4",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Temperature"
       }
     },
     {
@@ -105,13 +100,8 @@
         "fontSize": 32
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBD8",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Pressure"
       }
     },
     {
@@ -131,13 +121,8 @@
         "fontSize": 32
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBW2",
-          "dataType": "INT",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Speed"
       }
     },
     {
@@ -156,13 +141,8 @@
         "unit": "°C"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBD4",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Temperature"
       }
     },
     {
@@ -185,16 +165,12 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Pump Enable"
       },
       "binding": {
-        "parseMode": "S7",
-        "sourceCardId": "lesson-plc",
-        "s7": {
-          "address": "DB1.DBX0.0",
-          "dataType": "BOOL",
-          "period": 0
-        }
+        "parseMode": "工程数据点",
+        "key": "Pump Enable"
       }
     },
     {
@@ -218,7 +194,8 @@
           "value": "1",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Speed"
       }
     },
     {
@@ -240,7 +217,8 @@
           "value": "900",
           "onValue": "1",
           "offValue": "0"
-        }
+        },
+        "s7WritePoint": "Speed"
       }
     },
     {
@@ -270,13 +248,8 @@
         "title": "Live pressure · REAL",
         "curveCount": 1,
         "_curve_0_name": "Pressure (bar)",
-        "_curve_0_parseMode": "S7",
-        "_curve_0_sourceCardId": "lesson-plc",
-        "_curve_0_s7": {
-          "address": "DB1.DBD8",
-          "dataType": "REAL",
-          "period": 0
-        }
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "Pressure"
       }
     },
     {
@@ -293,5 +266,71 @@
         "fontSize": 12
       }
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "Process",
+      "Control"
+    ],
+    "points": [
+      {
+        "name": "Temperature",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBD4",
+            "dataType": "REAL",
+            "period": 0
+          }
+        },
+        "group": "Process",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "Pressure",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBD8",
+            "dataType": "REAL",
+            "period": 0
+          }
+        },
+        "group": "Process",
+        "unit": "bar",
+        "decimals": 2
+      },
+      {
+        "name": "Speed",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBW2",
+            "dataType": "INT",
+            "period": 0
+          }
+        },
+        "group": "Control",
+        "unit": "rpm",
+        "decimals": 0
+      },
+      {
+        "name": "Pump Enable",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "lesson-plc",
+          "s7": {
+            "address": "DB1.DBX0.0",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        },
+        "group": "Control"
+      }
+    ]
+  }
 }

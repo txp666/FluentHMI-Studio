@@ -5,6 +5,7 @@
 #include "core/command_encoder.h"
 #include "core/expression.h"
 #include "core/frame_templates.h"
+#include "core/industrial_catalog.h"
 #include "core/project.h"
 #include "core/project_logic.h"
 #include "core/tcp_targets.h"
@@ -387,13 +388,31 @@ class Inspector
             inspectControlParameter(QStringLiteral("parameterName"), props.value("parameterName").toString(), key);
             return;
         }
-        if (isTimingChart(type) && TimingSource::usesChannels(props)) {
+        if ((isTimingChart(type) && TimingSource::usesChannels(props)) || usesIndustrialPointInputs(type, props)) {
             if (collectReferences) {
                 const QScopedValueRollback<bool> quiet(suppressDiagnostics, true);
                 inspectBinding(widget.value("binding").toObject());
             }
         } else {
             inspectBinding(widget.value("binding").toObject());
+        }
+        if (type == u"DcPowerSupply") {
+            const bool activePoints = usesIndustrialPointInputs(type, props);
+            if (activePoints || collectReferences) {
+                const QScopedValueRollback<bool> quiet(suppressDiagnostics, suppressDiagnostics || !activePoints);
+                reference("voltagePoint", props.value("voltagePoint").toString(), tr("%1 · 电压数据点").arg(key));
+                reference("currentPoint", props.value("currentPoint").toString(), tr("%1 · 电流数据点").arg(key));
+                reference("modePoint", props.value("modePoint").toString(), tr("%1 · 稳压/恒流点").arg(key));
+            }
+        } else if (type == u"BmsCellMatrix") {
+            const bool activePoints = usesIndustrialPointInputs(type, props);
+            if (activePoints || collectReferences) {
+                const QScopedValueRollback<bool> quiet(suppressDiagnostics, suppressDiagnostics || !activePoints);
+                const auto cells = props.value("cellPoints").toArray();
+                for (qsizetype i = 0; i < cells.size(); ++i)
+                    reference(QStringLiteral("cellPoints[%1]").arg(i), cells.at(i).toString(),
+                              tr("%1 · 单体 C%2").arg(key).arg(i + 1));
+            }
         }
         for (const auto &field : {S7WritePoint, ModbusWritePoint}) {
             const auto target = props.value(field).toString();
@@ -535,6 +554,13 @@ QList<ProjectIssue> widgetConfigurationIssues(const QJsonObject &widget, const Q
         const auto warning = props.value("chargeWarning").toDouble(40);
         if (!(low >= 0 && warning <= 100 && low <= warning))
             add("widget.chargeThreshold", "chargeLow", tr("电量阈值必须满足 0 ≤ 低电量 ≤ 预警 ≤ 100"));
+    }
+    if (props.contains("stateMap") && !props.value("stateMap").toArray().isEmpty()) {
+        const auto caps = industrialCapabilities(type, props.value("feedbackMode").toString());
+        if (caps.supportsStateMap) {
+            const QString problem = validateIndustrialStateMap(props.value("stateMap"), caps.sampleMaximum);
+            local("widget.stateMap", "stateMap", problem);
+        }
     }
     return result;
 }

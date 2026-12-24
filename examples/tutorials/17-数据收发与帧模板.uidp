@@ -240,9 +240,8 @@
         "decimals": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "sourceCardId": "device",
-        "key": "rpm"
+        "parseMode": "工程数据点",
+        "key": "设备收到的目标"
       }
     },
     {
@@ -258,9 +257,8 @@
         "title": "反馈转速曲线",
         "curveCount": 1,
         "_curve_0_name": "反馈转速 (rpm)",
-        "_curve_0_parseMode": "键值匹配",
-        "_curve_0_sourceCardId": "hmi",
-        "_curve_0_key": "rpm"
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "反馈转速"
       }
     },
     {

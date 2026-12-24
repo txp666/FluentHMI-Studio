@@ -15,7 +15,7 @@
 - `AdcChannel` 默认按 12 位 ADC 的 0–4095 显示，10 位 ADC 可将最大值设为 1023。`PwmDuty` 显示当前占空比，0% 为恒低，100% 为恒高。图中的两个周期用于表示高低电平所占比例。
 - `UartRxBuffer` 接收缓冲区当前已用字节数，把 `maximum` 设为实际容量。`WirelessRssi` 直接接收 dBm 读数。`I2cAddress` 接收 7 位地址，十进制 `60` 显示为 `0x3C`。如果取到总线上的首字节，用 `value >> 1` 去掉最低位的读写标志。
 
-回放工程按用途分页。「车身与充电」「传感与显示」「固件诊断」分别演示车门开合、数码管段码和串口错误等反馈。在工程目录运行 `python3 replay.py --frames 电子反馈.jsonl`，在桌面预览点击「本机回放」连接。网页端使用装有 PyQt5 的 Python，在同一命令末尾加 `--web`，然后连接 `ws://127.0.0.1:8765`。[电子控件回放工程](../../examples/industrial/电子控件回放.uidp) · [模拟反馈帧](../../examples/industrial/电子反馈.jsonl)
+回放工程按用途分页。「车身与充电」「传感与显示」「固件诊断」与新增的「协议适配与多点」页分别演示车门开合、BMS 状态码映射（`0x10`）、数码管 0–F 译码、I2C 首字节右移以及多点直驱电芯矩阵/直流电源等反馈。在工程目录运行 `python3 replay.py --frames 电子反馈.jsonl`，在桌面预览点击「本机回放」连接。网页端使用装有 PyQt5 的 Python，在同一命令末尾加 `--web`，然后连接 `ws://127.0.0.1:8765`。[电子控件回放工程](../../examples/industrial/电子控件回放.uidp) · [模拟反馈帧](../../examples/industrial/电子反馈.jsonl)
 
 ## 共享位定义与复合反馈
 
@@ -76,6 +76,9 @@
 | 旋转编码器 `RotaryEncoder` | `{"encoder_count":256}` | 带符号累计脉冲数。每圈脉冲数 `properties.pulsesPerTurn` 默认为 1024，此时 256 是 0.250 圈。相邻计数从 512 降到 256 显示反向，连续相等显示停止，首个有效值只确定位置。 |
 | 电芯电压矩阵 `BmsCellMatrix` | `{"cell_voltages":[3.692,3.701,3.687]}` | 数组顺序对应 C1、C2、C3。C3 最低，边框为蓝色，C2 最高，边框为橙色，压差为 14 mV。电压全部相等时所有单体同色。 |
 | 直流电源面板 `DcPowerSupply` | `{"bench_supply":{"voltage":11.7,"current":1.0,"mode":"CC"}}` | 面板显示 11.70 V、1.000 A，并按设备上报点亮 CV（恒压）或 CC（恒流）。 |
+
+- `DoorStatus`、`UartErrors`、`StackLight`、`RgbLed`、`SevenSegmentDisplay`、`GpioBank` 和 `I2cAddress` 支持 `bitOffset`（位偏移 0–31，先右移再取值）、`maskHighBits`（是否忽略高位，默认 `false`）和 `activeLevel`（`"高电平有效"` 或 `"低电平有效"`）。`SevenSegmentDisplay` 还支持 `segmentMode`（`"原始段码"` 或 `"十六进制数字(0-F)"`，后者将 0–15 自动译码为 0–F 段码）。
+- `DcPowerSupply` 与 `BmsCellMatrix` 支持 `inputSource`（`"JSON复合输入"` 或 `"工程数据点"`）。在 `"工程数据点"` 模式下：`DcPowerSupply` 通过 `voltagePoint`、`currentPoint`、`modePoint` 分别绑定电压、电流与稳压/恒流数据点，并由 `ccModeRule`（`"非零为CC(恒流)"` 或 `"零为CC(恒流)"`）判定数值模式；`BmsCellMatrix` 通过 `cellPoints` 按顺序绑定多节单体电压数据点，支持 `cellUnit`（`"V"` 或 `"mV"`）以及 `showLimits`、`lowLimit`、`highLimit` 过欠压红框告警。
 
 电芯矩阵接收非空数字数组（V），电源面板接收含数字电压、电流和模式的对象。可用键值匹配取 JSON 的整个顶层字段，用 `"parseMode":"JSON路径"` 和 `"jsonPath":"data.bench_supply"` 取嵌套字段，或绑定到存有完整数组或对象的工程数据点。全景工程的「信号与诊断」页把这些读数与三位四通换向阀放在同屏，可用同一份反馈回放。[全景工程](../../examples/industrial/动态控件全景.uidp) · [回放数据](../../examples/industrial/动态反馈.jsonl)
 

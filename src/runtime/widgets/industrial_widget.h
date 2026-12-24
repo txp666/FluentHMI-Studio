@@ -2,8 +2,11 @@
 
 #include "core/industrial_catalog.h"
 #include "runtime/hmi_widget.h"
+#include "runtime/project_data.h"
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QTimer>
+
+#include <optional>
 
 namespace fhmi {
 class IndustrialWidget : public HmiWidget
@@ -11,6 +14,10 @@ class IndustrialWidget : public HmiWidget
   public:
     IndustrialWidget(const WidgetMeta &meta, QWidget *parent);
     void applyBoundValue(const QVariant &value, const BindingEntry &binding) override;
+    void previewInput(const QVariant &value);
+    void applyPointSupply(const DataPointSample &voltage, const DataPointSample &current,
+                          const std::optional<DataPointSample> &modeSample);
+    void applyPointCells(const QList<DataPointSample> &samples);
     void setBitProfiles(const QJsonObject &profiles);
     QJsonObject bitProfile() const;
     std::optional<int> encoderDirection() const { return m_encoderDirection; }
@@ -33,7 +40,7 @@ class IndustrialWidget : public HmiWidget
     void onDetached() override;
 
   private:
-    void setReading(const QVariant &value);
+    void setReading(const QVariant &value, bool livePipeline);
     void updateReadingDescription();
     void validateReading();
     bool limitsEnabled() const;
@@ -43,6 +50,7 @@ class IndustrialWidget : public HmiWidget
     double encoderPulses() const;
     bool active() const;
     bool moving() const;
+    bool blinking() const;
     void updateAnimation();
     bool m_dataError = false;
     QJsonObject m_bitProfiles;
@@ -50,12 +58,18 @@ class IndustrialWidget : public HmiWidget
     std::optional<int> m_encoderDirection;
     QList<double> m_cells;
     QVariantMap m_supply;
+    QString m_mappedLabel;
+    QString m_mappedColor;
+    QString m_rawCodeText;
+    QString m_invalidDetail;
+    std::optional<int> m_sevenSegDigit;
 
     QJsonObject m_definition;
     IndustrialCapabilities m_capabilities;
     std::optional<double> m_reading;
     QTimer m_timer;
     double m_phase = 0;
+    double m_blinkPhase = 0;
     QElapsedTimer m_animationClock;
 };
 } // namespace fhmi

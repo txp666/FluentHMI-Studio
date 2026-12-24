@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "恒压供水泵站监控",
   "canvas": {
     "width": 960,
@@ -72,7 +72,8 @@
         "mbSlave": 1,
         "mbFunc": "16 写多个寄存器",
         "mbAddress": 200,
-        "mbDataType": "float32"
+        "mbDataType": "float32",
+        "mbWritePoint": "目标压力"
       },
       "geometry": {
         "x": 110,
@@ -96,11 +97,8 @@
         "h": 90
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 100,
-        "mbDataType": "float32"
+        "parseMode": "工程数据点",
+        "key": "出水压力"
       }
     },
     {
@@ -118,11 +116,8 @@
         "h": 90
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 102,
-        "mbDataType": "float32"
+        "parseMode": "工程数据点",
+        "key": "瞬时流量"
       }
     },
     {
@@ -140,11 +135,8 @@
         "h": 90
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 200,
-        "mbDataType": "float32"
+        "parseMode": "工程数据点",
+        "key": "目标压力"
       }
     },
     {
@@ -163,11 +155,8 @@
         "h": 180
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 104,
-        "expression": "value * 0.1"
+        "parseMode": "工程数据点",
+        "key": "水泵频率"
       }
     },
     {
@@ -183,10 +172,8 @@
         "h": 130
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 105
+        "parseMode": "工程数据点",
+        "key": "水箱液位"
       }
     },
     {
@@ -204,10 +191,8 @@
         "h": 30
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "线圈",
-        "mbRegIndex": 0
+        "parseMode": "工程数据点",
+        "key": "1号泵运行"
       }
     },
     {
@@ -225,10 +210,8 @@
         "h": 30
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "线圈",
-        "mbRegIndex": 1
+        "parseMode": "工程数据点",
+        "key": "2号泵运行"
       }
     },
     {
@@ -246,10 +229,8 @@
         "h": 30
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "线圈",
-        "mbRegIndex": 2
+        "parseMode": "工程数据点",
+        "key": "故障报警"
       }
     },
     {
@@ -259,7 +240,8 @@
         "label": "系统启停",
         "commandMode": "Modbus",
         "mbSlave": 1,
-        "mbAddress": 3
+        "mbAddress": 3,
+        "mbWritePoint": "系统启停"
       },
       "geometry": {
         "x": 750,
@@ -268,10 +250,8 @@
         "h": 30
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbSlaveFilter": 1,
-        "mbArea": "线圈",
-        "mbRegIndex": 3
+        "parseMode": "工程数据点",
+        "key": "系统启停"
       }
     },
     {
@@ -282,17 +262,11 @@
         "displayPoints": 300,
         "curveCount": 2,
         "_curve_0_name": "出水压力",
-        "_curve_0_parseMode": "Modbus",
-        "_curve_0_mbArea": "保持寄存器",
-        "_curve_0_regIndex": 100,
-        "_curve_0_mbDataType": "float32",
-        "_curve_0_mbSlaveFilter": 1,
+        "_curve_0_parseMode": "工程数据点",
         "_curve_1_name": "目标压力",
-        "_curve_1_parseMode": "Modbus",
-        "_curve_1_mbArea": "保持寄存器",
-        "_curve_1_regIndex": 200,
-        "_curve_1_mbDataType": "float32",
-        "_curve_1_mbSlaveFilter": 1
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_0_key": "出水压力",
+        "_curve_1_key": "目标压力"
       },
       "geometry": {
         "x": 20,
@@ -301,5 +275,127 @@
         "h": 330
       }
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "过程测量",
+      "设定控制",
+      "泵站状态"
+    ],
+    "points": [
+      {
+        "name": "出水压力",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 100,
+          "mbDataType": "float32"
+        },
+        "group": "过程测量",
+        "unit": "MPa",
+        "decimals": 2
+      },
+      {
+        "name": "瞬时流量",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 102,
+          "mbDataType": "float32"
+        },
+        "group": "过程测量",
+        "unit": "m³/h",
+        "decimals": 1
+      },
+      {
+        "name": "水泵频率",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 104,
+          "expression": "value * 0.1"
+        },
+        "group": "过程测量",
+        "unit": "Hz",
+        "decimals": 1
+      },
+      {
+        "name": "水箱液位",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 105
+        },
+        "group": "过程测量",
+        "unit": "%",
+        "decimals": 0
+      },
+      {
+        "name": "目标压力",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 200,
+          "mbDataType": "float32"
+        },
+        "group": "设定控制",
+        "unit": "MPa",
+        "decimals": 2
+      },
+      {
+        "name": "1号泵运行",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "线圈",
+          "mbRegIndex": 0
+        },
+        "group": "泵站状态"
+      },
+      {
+        "name": "2号泵运行",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "线圈",
+          "mbRegIndex": 1
+        },
+        "group": "泵站状态"
+      },
+      {
+        "name": "故障报警",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "线圈",
+          "mbRegIndex": 2
+        },
+        "group": "泵站状态"
+      },
+      {
+        "name": "系统启停",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "plc_link",
+          "mbSlaveFilter": 1,
+          "mbArea": "线圈",
+          "mbRegIndex": 3
+        },
+        "group": "设定控制"
+      }
+    ]
+  }
 }

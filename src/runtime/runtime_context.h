@@ -59,6 +59,7 @@ class RuntimeContext : public QObject
     std::optional<QJsonObject> pointWriteProperties(const QJsonObject &properties, QStringView widgetType,
                                                    QString *error) const;
     void addBinding(BindingEntry binding);
+    void addMultiPointWidget(const QString &widgetId, HmiWidget *widget);
     void clear();
     void configureData(const Project &project);
     const QString &projectBaseDir() const { return m_projectBaseDir; }
@@ -161,6 +162,14 @@ class RuntimeContext : public QObject
     void onCanFrame(const CanFrame &frame, const Message &message, const DataSource &source);
     void push(const BindingEntry &binding, const QVariant &raw, const DataSource &source = {});
     void applyWidgetSample(const BindingEntry &binding, const DataPointSample &sample);
+    struct MultiPointWidget
+    {
+        QString widgetId;
+        QString typeName;
+        QStringList points;
+    };
+    void refreshMultiPointWidget(const MultiPointWidget &entry);
+    void refreshMultiPointWidgets(const Message *changed = nullptr);
     int resolveBindingDisplayBits(const BindingEntry &binding) const;
 
     AutomationEngine *m_automation = nullptr;
@@ -186,6 +195,7 @@ class RuntimeContext : public QObject
     QString m_projectParser = QStringLiteral("line");
     QHash<QString, RoutedSample> m_widgetSamples;
     std::vector<BindingEntry> m_bindings;
+    QList<MultiPointWidget> m_multiPointWidgets;
     QHash<quint64, QList<size_t>> m_canBindings; // CanId::key() -> the CAN信号 bindings' indices in m_bindings
     QList<size_t> m_parsedProjectBindings;
     QList<QPair<const QObject *, QList<ModbusNeed>>> m_curveNeeds; // in the order charts registered

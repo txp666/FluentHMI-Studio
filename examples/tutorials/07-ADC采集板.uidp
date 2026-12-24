@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "ADC 采集板",
   "canvas": {
     "width": 900,
@@ -65,20 +65,8 @@
         "decimals": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "adc0",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "ADC0原值"
       }
     },
     {
@@ -99,20 +87,8 @@
         "decimals": "2"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "adc0",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "value * 3.3 / 4095",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "ADC0电压"
       }
     },
     {
@@ -133,20 +109,8 @@
         "decimals": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "st",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "状态寄存器"
       }
     },
     {
@@ -166,20 +130,8 @@
         "maximum": 60.0
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "adc1",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "value * 330 / 4095",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "采集温度"
       }
     },
     {
@@ -199,20 +151,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "st",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "value & 1",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "运行标志"
       }
     },
     {
@@ -232,20 +172,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "st",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "(value >> 1) & 1",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "加热标志"
       }
     },
     {
@@ -265,20 +193,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "st",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "(value >> 2) & 1",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "过温标志"
       }
     },
     {
@@ -298,20 +214,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "adc0",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": "value * 3.3 / 4095 < 1",
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "欠压告警"
       }
     },
     {
@@ -355,5 +259,78 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "原始采集",
+      "工程换算",
+      "状态位"
+    ],
+    "points": [
+      {
+        "name": "ADC0原值",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_58d7bf",
+          "key": "adc0"
+        },
+        "group": "原始采集",
+        "decimals": 0
+      },
+      {
+        "name": "ADC1原值",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_58d7bf",
+          "key": "adc1"
+        },
+        "group": "原始采集",
+        "decimals": 0
+      },
+      {
+        "name": "状态寄存器",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_58d7bf",
+          "key": "st"
+        },
+        "group": "原始采集",
+        "decimals": 0
+      },
+      {
+        "name": "ADC0电压",
+        "expression": "T[\"ADC0原值\"] * 3.3 / 4095",
+        "group": "工程换算",
+        "unit": "V",
+        "decimals": 2
+      },
+      {
+        "name": "采集温度",
+        "expression": "T[\"ADC1原值\"] * 330 / 4095",
+        "group": "工程换算",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "运行标志",
+        "expression": "T[\"状态寄存器\"] & 1",
+        "group": "状态位"
+      },
+      {
+        "name": "加热标志",
+        "expression": "(T[\"状态寄存器\"] >> 1) & 1",
+        "group": "状态位"
+      },
+      {
+        "name": "过温标志",
+        "expression": "(T[\"状态寄存器\"] >> 2) & 1",
+        "group": "状态位"
+      },
+      {
+        "name": "欠压告警",
+        "expression": "T[\"ADC0电压\"] < 1",
+        "group": "状态位"
+      }
+    ]
   }
 }

@@ -130,6 +130,22 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
         for (const auto &key : {S7WritePoint, ModbusWritePoint})
             if (props.value(key).toString() == previous)
                 props.insert(key, current);
+        if (type == QLatin1String("DcPowerSupply")) {
+            for (const auto *field : {"voltagePoint", "currentPoint", "modePoint"})
+                if (props.value(QLatin1String(field)).toString() == previous)
+                    props.insert(QLatin1String(field), current);
+        } else if (type == QLatin1String("BmsCellMatrix") && props.contains(QStringLiteral("cellPoints"))) {
+            auto cells = props.value(QStringLiteral("cellPoints")).toArray();
+            bool changed = false;
+            for (qsizetype index = 0; index < cells.size(); ++index) {
+                if (cells.at(index).toString() == previous) {
+                    cells[index] = current;
+                    changed = true;
+                }
+            }
+            if (changed)
+                props.insert(QStringLiteral("cellPoints"), cells);
+        }
         if (type == QLatin1String("DataTable") &&
             props.value(QStringLiteral("recordSource")).toString() == QLatin1String("points")) {
             if (props.value(QStringLiteral("recordTriggerPoint")).toString() == previous)

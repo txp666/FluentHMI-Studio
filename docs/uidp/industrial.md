@@ -52,16 +52,29 @@ FluentHMI Studio 的工业设备、工业仪表、汽车电子、电子 DIY 和�
 - 电机和气缸还有 `feedbackMode` 属性。电机默认 `"转速"`，有符号 rpm 指示方向。选 `"运行位"` 时反馈 0 为停止、1 为运行。气缸默认 `"行程"`，选 `"端位状态"` 时 0 表示两端均未确认，1 表示缩回，2 表示伸出。收到端位冲突值 3 时显示数据异常，两端均未确认时隐藏活塞位置。
 - `FlowTotalizer` 直接显示仪表累计读数，复位后跟随设备回到零。`PowerMeter` 默认正值为输入，负值为输出，现场约定相反时可用 `-value`。`StackLight` 以位 0、1、2 表示绿、黄、红，反馈 5 同时点亮绿灯和红灯。
 - `DirectionalValve` 显示三位四通换向阀的实际位置。反馈 0 点亮封闭的中位，1 点亮 P→A、B→T，2 点亮 P→B、A→T。P 和 T 是供给和回流口，A 和 B 是工作口。
+- 离散状态类控件（含电机的 `运行位` 与气缸的 `端位状态` 模式）支持 `stateMap`（状态码映射规则数组，每项包含 `match`、`state` 与可选的 `label`、`color`，支持十进制、`0x` 十六进制、`0b` 二进制、`a..b` 区间、`>=`/`<=`/`>`/`<` 比较、`&mask` 位掩码、文本与 `*` 通配符）和 `valueFormat`（`"仅状态名"` 或 `"编码与状态"`）。
+- `FlowPipe`、`OnOffValve`、`ControlValve`、`Pump`、`Motor`、`Fan`、`Cylinder`、`Gripper`、`LinearAxis`、`BeltConveyor`、`ScrewConveyor` 和 `IrBeam` 支持 `graphicRotation`（`"0°"`、`"90°"`、`"180°"`、`"270°"`）与 `graphicMirror`（布尔值，水平镜像），仅旋转或镜像图形本身，保持标题与读值水平显示。
+- `CircuitBreaker`、`Contactor`、`RelayModule`、`OnOffValve` 和 `Pump` 支持 `colorConvention`（`"通用工业(绿合/红分)"` 或 `"电力继保(红合/绿分)"`）。
+- `FlowPipe`、`Tank`、`Silo` 和 `CoolantTemperature` 支持 `mediumColor`（自定义介质/流体/物料颜色 `#RRGGBB`）。
+- 带运行动效的设备控件支持 `animate`（布尔值，默认 `true`，关闭可停止旋转/输送动画）；`TurnIndicators`、`ChargeState`、`StackLight` 和 `Buzzer` 支持 `blinkActive`（布尔值，激活状态闪烁提示）。
+
+### 文字锁定与电池颜色
+
+[控件风格和动力电池的配置入口](../guide.zh.md#分页导航与控件外观)
+
+`textPositionLocked` 默认 `false`，开启后锁定属性面板中的文字定位与四个偏移值；数值与位置继续保存，解锁后可再次编辑。中心偏移始终相对于控件中心，改变外框大小不会放大偏移。
+
+`TractionBattery` 的 `chargeColors` 默认 `false`，保留 0.8 之前版本的绿色填充。开启后 `chargeLow`（默认 20）与 `chargeWarning`（默认 40）划分百分比区间：读值 ≤ 低电量上限使用 `chargeLowColor`，低电量上限 < 读值 ≤ 预警上限使用 `chargeWarningColor`，更高使用 `chargeNormalColor`。默认依次为红 `#e55252`、黄 `#e8b643`、绿 `#3dbd84`；要求 0 ≤ 低电量 ≤ 预警 ≤ 100。没有有效数据时保持未知显示。
 
 ## 可直接运行的示例
 
-全景工程按用途展示工业仪表、工业设备、汽车电子、电子 DIY 和嵌入式控件。「反馈模式」页还可对照电机运行位、气缸端位和不同布局的管道。用 HMI 或 Python 打开工程，在示例目录运行 `python3 replay.py --port 8766 --frames 动态反馈.jsonl`，再点「动态回放」的连接。顶部显示当前阶段，每两秒切换，依次覆盖正反转、量程两端、状态组合、无效输入与恢复。[动态控件全景](../../examples/industrial/动态控件全景.uidp) · [反馈数据](../../examples/industrial/动态反馈.jsonl)
+全景工程按用途展示工业仪表、工业设备、汽车电子、电子 DIY 和嵌入式控件，并在「反馈模式」「协议适配与外观」「多点直连」页演示电机运行位、气缸端位、`stateMap` 协议映射、位偏移/低电平、数码管十六进制译码、P&ID 90° 旋转配色以及工程数据点多点直驱。用 HMI 或 Python 打开工程，在示例目录运行 `python3 replay.py --port 8766 --frames 动态反馈.jsonl`，再点「动态回放」的连接。顶部显示当前阶段，每两秒切换，依次覆盖正反转、量程两端、状态组合、无效输入与恢复。[动态控件全景](../../examples/industrial/动态控件全景.uidp) · [反馈数据](../../examples/industrial/动态反馈.jsonl)
 
 网页独立演示可直接选择同一组反馈帧。在网页「自定义设备」编辑器里打开工程时，用装有 PyQt5 的 Python 运行 `python replay.py --web --port 8767 --frames 动态反馈.jsonl`，在通信卡片中连接 `ws://127.0.0.1:8767`。这两个端口可同时使用。
 
-打开[恒压供水泵站](../../examples/industrial/恒压供水泵站.uidp)，TCP 卡片沿用供水教程的默认地址。压力和流量分别读保持寄存器 100、102（各占两个寄存器）。104 用 `value * 0.1` 换算 Hz，105 是液位。线圈 0 和 1 分别是两台泵的运行反馈，线圈 2 对应整站故障灯。
+打开[恒压供水泵站](../../examples/industrial/恒压供水泵站.uidp)，TCP 卡片沿用供水教程的默认地址。压力和流量分别读保持寄存器 100、102（各占两个寄存器）。104 用 `value * 0.1` 换算 Hz，105 是液位。线圈 0 和 1 分别是两台泵的运行反馈，线圈 2 对应整站故障灯（已启用激活闪烁）。
 
-没有 PLC 时可打开[工业控件回放](../../examples/industrial/工业控件回放.uidp)。在工程所在目录运行 `python3 replay.py`，在 HMI 或 Python 预览里点「本机回放」的连接。用本地网页时，在装有 PyQt5 的 Python 环境运行 `python replay.py --web`，用相同的工程连接 `ws://127.0.0.1:8765`。每个连接从第一帧开始，每两秒切换一次，依次展示正向、停止、反向、超限、故障、无效输入与恢复。按 Ctrl+C 结束。[回放程序](../../examples/industrial/replay.py) · [模拟反馈帧](../../examples/industrial/反馈回放.jsonl)
+没有 PLC 时可打开[工业控件回放](../../examples/industrial/工业控件回放.uidp)（含「管路与继保」页签，演示 PLC 状态映射、90° 竖向管阀与电力继保红合/绿分配色）。在工程所在目录运行 `python3 replay.py`，在 HMI 或 Python 预览里点「本机回放」的连接。用本地网页时，在装有 PyQt5 的 Python 环境运行 `python replay.py --web`，用相同的工程连接 `ws://127.0.0.1:8765`。每个连接从第一帧开始，每两秒切换一次，依次展示正向、停止、反向、超限、故障、无效输入与恢复。按 Ctrl+C 结束。[回放程序](../../examples/industrial/replay.py) · [模拟反馈帧](../../examples/industrial/反馈回放.jsonl)
 
 <!-- 以下类型表由 tools/industrial_catalog.py 生成 -->
 
@@ -111,11 +124,3 @@ FluentHMI Studio 的工业设备、工业仪表、汽车电子、电子 DIY 和�
 | `VFD` | 变频器 | Hz | 0…50 | 37.5 | 1 | — |
 | `StackLight` | 三色灯塔 | — | 0…7 | 1 | 0 | 0 全灭，1 绿，2 黄，3 绿＋黄，4 红，5 绿＋红，6 黄＋红，7 红＋黄＋绿 |
 | `DirectionalValve` | 三位四通换向阀 | — | 0…2 | 1 | 0 | 0 中位封闭，1 P→A，B→T，2 P→B，A→T |
-
-### 文字锁定与电池颜色
-
-[控件风格和动力电池的配置入口](../guide.zh.md#分页导航与控件外观)
-
-`textPositionLocked` 默认 `false`，开启后锁定属性面板中的文字定位与四个偏移值；数值与位置继续保存，解锁后可再次编辑。中心偏移始终相对于控件中心，改变外框大小不会放大偏移。
-
-`TractionBattery` 的 `chargeColors` 默认 `false`，保留 0.8 之前版本的绿色填充。开启后 `chargeLow`（默认 20）与 `chargeWarning`（默认 40）划分百分比区间：读值 ≤ 低电量上限使用 `chargeLowColor`，低电量上限 < 读值 ≤ 预警上限使用 `chargeWarningColor`，更高使用 `chargeNormalColor`。默认依次为红 `#e55252`、黄 `#e8b643`、绿 `#3dbd84`；要求 0 ≤ 低电量 ≤ 预警 ≤ 100。没有有效数据时保持未知显示。

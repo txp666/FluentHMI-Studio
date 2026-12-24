@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "工业控件回放",
   "canvas": {
     "width": 940,
@@ -53,7 +53,7 @@
         "h": 419
       },
       "properties": {
-        "tabNames": "过程仪表\n电量与专用仪表\n泵阀与储料\n执行与输送\n热工与配电\n工位设备",
+        "tabNames": "过程仪表\n电量与专用仪表\n泵阀与储料\n执行与输送\n热工与配电\n工位设备\n管路与继保",
         "currentTab": 0,
         "tabLayout": "自由"
       },
@@ -68,10 +68,15 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "pressure_gauge"
+            "parseMode": "工程数据点",
+            "key": "压力表"
           },
-          "tabIndex": 0
+          "tabIndex": 0,
+          "properties": {
+            "showLimits": true,
+            "lowLimit": 0.2,
+            "highLimit": 1.2
+          }
         },
         {
           "type": "FlowMeter",
@@ -83,8 +88,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "flow_meter"
+            "parseMode": "工程数据点",
+            "key": "瞬时流量计"
           },
           "tabIndex": 0
         },
@@ -98,8 +103,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "thermometer"
+            "parseMode": "工程数据点",
+            "key": "温度计"
           },
           "tabIndex": 0
         },
@@ -113,8 +118,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "magnetic_level_gauge"
+            "parseMode": "工程数据点",
+            "key": "磁翻板液位计"
           },
           "tabIndex": 0
         },
@@ -128,8 +133,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "differential_pressure_gauge"
+            "parseMode": "工程数据点",
+            "key": "差压表"
           },
           "tabIndex": 0
         },
@@ -143,8 +148,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "vacuum_gauge"
+            "parseMode": "工程数据点",
+            "key": "真空表"
           },
           "tabIndex": 0
         },
@@ -158,8 +163,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "rotameter"
+            "parseMode": "工程数据点",
+            "key": "转子流量计"
           },
           "tabIndex": 1
         },
@@ -173,8 +178,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "flow_totalizer"
+            "parseMode": "工程数据点",
+            "key": "累积流量计"
           },
           "tabIndex": 1
         },
@@ -188,8 +193,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "tachometer"
+            "parseMode": "工程数据点",
+            "key": "转速表"
           },
           "tabIndex": 1
         },
@@ -203,8 +208,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "ammeter"
+            "parseMode": "工程数据点",
+            "key": "电流表"
           },
           "tabIndex": 1
         },
@@ -218,8 +223,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "voltmeter"
+            "parseMode": "工程数据点",
+            "key": "电压表"
           },
           "tabIndex": 1
         },
@@ -233,8 +238,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "power_meter"
+            "parseMode": "工程数据点",
+            "key": "功率表"
           },
           "tabIndex": 1
         },
@@ -248,8 +253,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "pump"
+            "parseMode": "工程数据点",
+            "key": "离心水泵"
           },
           "tabIndex": 2
         },
@@ -263,8 +268,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "on_off_valve"
+            "parseMode": "工程数据点",
+            "key": "开关阀"
           },
           "tabIndex": 2
         },
@@ -278,8 +283,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "control_valve"
+            "parseMode": "工程数据点",
+            "key": "调节阀"
           },
           "tabIndex": 2
         },
@@ -293,8 +298,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "flow_pipe"
+            "parseMode": "工程数据点",
+            "key": "流向管道"
           },
           "tabIndex": 2
         },
@@ -308,10 +313,16 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "tank"
+            "parseMode": "工程数据点",
+            "key": "液位水箱"
           },
-          "tabIndex": 2
+          "tabIndex": 2,
+          "properties": {
+            "showLimits": true,
+            "lowLimit": 20,
+            "highLimit": 80,
+            "mediumColor": "#0ea5e9"
+          }
         },
         {
           "type": "Silo",
@@ -323,10 +334,13 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "silo"
+            "parseMode": "工程数据点",
+            "key": "粉料仓"
           },
-          "tabIndex": 2
+          "tabIndex": 2,
+          "properties": {
+            "mediumColor": "#d9a05b"
+          }
         },
         {
           "type": "Motor",
@@ -338,8 +352,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "motor"
+            "parseMode": "工程数据点",
+            "key": "电机"
           },
           "tabIndex": 3
         },
@@ -353,8 +367,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "fan"
+            "parseMode": "工程数据点",
+            "key": "轴流风机"
           },
           "tabIndex": 3
         },
@@ -368,8 +382,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "belt_conveyor"
+            "parseMode": "工程数据点",
+            "key": "带式输送机"
           },
           "tabIndex": 3
         },
@@ -383,8 +397,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "screw_conveyor"
+            "parseMode": "工程数据点",
+            "key": "螺旋输送机"
           },
           "tabIndex": 3
         },
@@ -398,8 +412,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "cylinder"
+            "parseMode": "工程数据点",
+            "key": "气缸"
           },
           "tabIndex": 3
         },
@@ -413,8 +427,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "linear_axis"
+            "parseMode": "工程数据点",
+            "key": "直线滑台"
           },
           "tabIndex": 3
         },
@@ -428,8 +442,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "heater"
+            "parseMode": "工程数据点",
+            "key": "电加热器"
           },
           "tabIndex": 4
         },
@@ -443,8 +457,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "heat_exchanger"
+            "parseMode": "工程数据点",
+            "key": "换热器"
           },
           "tabIndex": 4
         },
@@ -458,8 +472,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "cooling_tower"
+            "parseMode": "工程数据点",
+            "key": "冷却塔"
           },
           "tabIndex": 4
         },
@@ -473,8 +487,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "boiler"
+            "parseMode": "工程数据点",
+            "key": "蒸汽锅炉"
           },
           "tabIndex": 4
         },
@@ -488,8 +502,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "vfd"
+            "parseMode": "工程数据点",
+            "key": "变频器"
           },
           "tabIndex": 4
         },
@@ -503,10 +517,13 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "stack_light"
+            "parseMode": "工程数据点",
+            "key": "三色灯塔"
           },
-          "tabIndex": 4
+          "tabIndex": 4,
+          "properties": {
+            "blinkActive": true
+          }
         },
         {
           "type": "WeighHopper",
@@ -518,8 +535,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "weigh_hopper"
+            "parseMode": "工程数据点",
+            "key": "称重料斗"
           },
           "tabIndex": 5
         },
@@ -533,8 +550,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "mixer"
+            "parseMode": "工程数据点",
+            "key": "搅拌罐"
           },
           "tabIndex": 5
         },
@@ -548,8 +565,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "air_compressor"
+            "parseMode": "工程数据点",
+            "key": "空压机"
           },
           "tabIndex": 5
         },
@@ -563,8 +580,8 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "gripper"
+            "parseMode": "工程数据点",
+            "key": "气动夹爪"
           },
           "tabIndex": 5
         },
@@ -578,10 +595,13 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "circuit_breaker"
+            "parseMode": "工程数据点",
+            "key": "断路器"
           },
-          "tabIndex": 5
+          "tabIndex": 5,
+          "properties": {
+            "valueFormat": "编码与状态"
+          }
         },
         {
           "type": "Contactor",
@@ -593,12 +613,526 @@
             "h": 162
           },
           "binding": {
-            "parseMode": "键值匹配",
-            "key": "contactor"
+            "parseMode": "工程数据点",
+            "key": "接触器"
           },
-          "tabIndex": 5
+          "tabIndex": 5,
+          "properties": {
+            "valueFormat": "编码与状态"
+          }
+        },
+        {
+          "type": "Pump",
+          "id": "plc_pump_mapped",
+          "geometry": {
+            "x": 14,
+            "y": 47,
+            "w": 278,
+            "h": 162
+          },
+          "properties": {
+            "title": "水泵 · PLC状态码映射",
+            "stateMap": [
+              {
+                "match": "0",
+                "state": 0
+              },
+              {
+                "match": "10",
+                "state": 1
+              },
+              {
+                "match": "&0x80",
+                "state": 2,
+                "label": "过载故障",
+                "color": "#e55252"
+              }
+            ],
+            "valueFormat": "编码与状态"
+          },
+          "binding": {
+            "parseMode": "工程数据点",
+            "key": "PLC水泵状态码"
+          },
+          "tabIndex": 6
+        },
+        {
+          "type": "FlowPipe",
+          "id": "vertical_pipe",
+          "geometry": {
+            "x": 306,
+            "y": 47,
+            "w": 278,
+            "h": 162
+          },
+          "properties": {
+            "title": "竖向主管 · 90°旋转",
+            "pipeShape": "直管",
+            "graphicRotation": "90°",
+            "mediumColor": "#0ea5e9"
+          },
+          "binding": {
+            "parseMode": "工程数据点",
+            "key": "流向管道"
+          },
+          "tabIndex": 6
+        },
+        {
+          "type": "OnOffValve",
+          "id": "vertical_valve",
+          "geometry": {
+            "x": 598,
+            "y": 47,
+            "w": 278,
+            "h": 162
+          },
+          "properties": {
+            "title": "竖向切断阀 · 90°旋转",
+            "graphicRotation": "90°",
+            "valueFormat": "编码与状态"
+          },
+          "binding": {
+            "parseMode": "工程数据点",
+            "key": "开关阀"
+          },
+          "tabIndex": 6
+        },
+        {
+          "type": "CircuitBreaker",
+          "id": "relay_cb",
+          "geometry": {
+            "x": 14,
+            "y": 225,
+            "w": 278,
+            "h": 162
+          },
+          "properties": {
+            "title": "进线断路器 · 红合绿分",
+            "colorConvention": "电力继保(红合/绿分)",
+            "valueFormat": "编码与状态"
+          },
+          "binding": {
+            "parseMode": "工程数据点",
+            "key": "断路器"
+          },
+          "tabIndex": 6
+        },
+        {
+          "type": "Contactor",
+          "id": "relay_km",
+          "geometry": {
+            "x": 306,
+            "y": 225,
+            "w": 278,
+            "h": 162
+          },
+          "properties": {
+            "title": "主接触器 · 红合绿分",
+            "colorConvention": "电力继保(红合/绿分)",
+            "valueFormat": "编码与状态"
+          },
+          "binding": {
+            "parseMode": "工程数据点",
+            "key": "接触器"
+          },
+          "tabIndex": 6
+        },
+        {
+          "type": "Motor",
+          "id": "static_motor",
+          "geometry": {
+            "x": 598,
+            "y": 225,
+            "w": 278,
+            "h": 162
+          },
+          "properties": {
+            "title": "备用电机 · 静态显示",
+            "animate": false
+          },
+          "binding": {
+            "parseMode": "工程数据点",
+            "key": "电机"
+          },
+          "tabIndex": 6
         }
       ]
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "过程仪表",
+      "电量与专用仪表",
+      "泵阀与储料",
+      "执行与输送",
+      "热工与配电",
+      "工位设备",
+      "管路与继保"
+    ],
+    "points": [
+      {
+        "name": "压力表",
+        "group": "过程仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "pressure_gauge",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "MPa"
+      },
+      {
+        "name": "瞬时流量计",
+        "group": "过程仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "flow_meter",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "m³/h"
+      },
+      {
+        "name": "温度计",
+        "group": "过程仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "thermometer",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "°C"
+      },
+      {
+        "name": "磁翻板液位计",
+        "group": "过程仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "magnetic_level_gauge",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "mm"
+      },
+      {
+        "name": "差压表",
+        "group": "过程仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "differential_pressure_gauge",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "kPa"
+      },
+      {
+        "name": "真空表",
+        "group": "过程仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "vacuum_gauge",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "kPa"
+      },
+      {
+        "name": "转子流量计",
+        "group": "电量与专用仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "rotameter",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "L/min"
+      },
+      {
+        "name": "累积流量计",
+        "group": "电量与专用仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "flow_totalizer",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "m³"
+      },
+      {
+        "name": "转速表",
+        "group": "电量与专用仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "tachometer",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "rpm"
+      },
+      {
+        "name": "电流表",
+        "group": "电量与专用仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "ammeter",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "A"
+      },
+      {
+        "name": "电压表",
+        "group": "电量与专用仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "voltmeter",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "V"
+      },
+      {
+        "name": "功率表",
+        "group": "电量与专用仪表",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "power_meter",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "kW"
+      },
+      {
+        "name": "离心水泵",
+        "group": "泵阀与储料",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "pump",
+          "sourceCardId": "replay_link"
+        }
+      },
+      {
+        "name": "开关阀",
+        "group": "泵阀与储料",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "on_off_valve",
+          "sourceCardId": "replay_link"
+        }
+      },
+      {
+        "name": "调节阀",
+        "group": "泵阀与储料",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "control_valve",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "%"
+      },
+      {
+        "name": "流向管道",
+        "group": "泵阀与储料",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "flow_pipe",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "m³/h"
+      },
+      {
+        "name": "液位水箱",
+        "group": "泵阀与储料",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "tank",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "%"
+      },
+      {
+        "name": "粉料仓",
+        "group": "泵阀与储料",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "silo",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "%"
+      },
+      {
+        "name": "电机",
+        "group": "执行与输送",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "motor",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "rpm"
+      },
+      {
+        "name": "轴流风机",
+        "group": "执行与输送",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "fan",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "rpm"
+      },
+      {
+        "name": "带式输送机",
+        "group": "执行与输送",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "belt_conveyor",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "m/s"
+      },
+      {
+        "name": "螺旋输送机",
+        "group": "执行与输送",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "screw_conveyor",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "rpm"
+      },
+      {
+        "name": "气缸",
+        "group": "执行与输送",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "cylinder",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "%"
+      },
+      {
+        "name": "直线滑台",
+        "group": "执行与输送",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "linear_axis",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "mm"
+      },
+      {
+        "name": "电加热器",
+        "group": "热工与配电",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "heater",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "%"
+      },
+      {
+        "name": "换热器",
+        "group": "热工与配电",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "heat_exchanger",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "°C"
+      },
+      {
+        "name": "冷却塔",
+        "group": "热工与配电",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "cooling_tower",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "rpm"
+      },
+      {
+        "name": "蒸汽锅炉",
+        "group": "热工与配电",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "boiler",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "MPa"
+      },
+      {
+        "name": "变频器",
+        "group": "热工与配电",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "vfd",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "Hz"
+      },
+      {
+        "name": "三色灯塔",
+        "group": "热工与配电",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "stack_light",
+          "sourceCardId": "replay_link"
+        }
+      },
+      {
+        "name": "称重料斗",
+        "group": "工位设备",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "weigh_hopper",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "kg"
+      },
+      {
+        "name": "搅拌罐",
+        "group": "工位设备",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "mixer",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "rpm"
+      },
+      {
+        "name": "空压机",
+        "group": "工位设备",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "air_compressor",
+          "sourceCardId": "replay_link"
+        }
+      },
+      {
+        "name": "气动夹爪",
+        "group": "工位设备",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "gripper",
+          "sourceCardId": "replay_link"
+        },
+        "unit": "mm"
+      },
+      {
+        "name": "断路器",
+        "group": "工位设备",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "circuit_breaker",
+          "sourceCardId": "replay_link"
+        }
+      },
+      {
+        "name": "接触器",
+        "group": "工位设备",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "contactor",
+          "sourceCardId": "replay_link"
+        }
+      },
+      {
+        "name": "PLC水泵状态码",
+        "group": "管路与继保",
+        "binding": {
+          "parseMode": "键值匹配",
+          "key": "plc_pump_code",
+          "sourceCardId": "replay_link"
+        }
+      }
+    ]
+  }
 }

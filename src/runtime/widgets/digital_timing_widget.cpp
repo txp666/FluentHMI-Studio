@@ -53,8 +53,11 @@ constexpr qreal kMinimumSpan = 0.02;
 
 std::optional<bool> digitalLevel(const BindingEntry &binding, const QVariant &raw)
 {
-    const auto value = bindingFloat(binding.evaluateStrict(raw));
-    return value && (*value == 0 || *value == 1) ? std::optional<bool>(*value != 0) : std::nullopt;
+    const auto result = binding.evaluateStrict(raw);
+    if (result.typeId() == QMetaType::Bool)
+        return result.toBool();
+    const auto value = bindingFloat(result);
+    return value && std::isfinite(*value) ? std::optional<bool>(*value != 0.0) : std::nullopt;
 }
 
 QString levelText(std::optional<bool> level)

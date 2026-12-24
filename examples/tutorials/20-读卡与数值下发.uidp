@@ -256,7 +256,8 @@
             "inputId": "reject",
             "dataType": "uint32"
           }
-        ]
+        ],
+        "mbWritePoint": "卡号"
       }
     },
     {
@@ -301,7 +302,8 @@
             "inputId": "clamp",
             "dataType": "uint32"
           }
-        ]
+        ],
+        "mbWritePoint": "卡号"
       }
     },
     {

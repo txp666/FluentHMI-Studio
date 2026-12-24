@@ -1,5 +1,6 @@
 #include "runtime/runtime_surface.h"
 
+#include "core/industrial_catalog.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/runtime_context.h"
 #include "runtime/widgets/container_widgets.h"
@@ -119,7 +120,9 @@ void RuntimeSurface::buildWidget(const QJsonObject &data, HmiWidget *container, 
 
     const QString id = data.value(QStringLiteral("id")).toString();
     m_context->registerWidget(id, widget);
-    if (widgetReadsStoredBinding(widget->meta(), widget->properties())) {
+    if (usesIndustrialPointInputs(widget->meta().typeName, widget->properties())) {
+        m_context->addMultiPointWidget(id, widget);
+    } else if (widgetReadsStoredBinding(widget->meta(), widget->properties())) {
         if (auto binding = BindingEntry::fromWidget(data)) {
             m_context->addBinding(std::move(*binding));
         }

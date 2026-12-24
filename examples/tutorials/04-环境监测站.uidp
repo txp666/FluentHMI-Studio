@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "环境监测站",
   "canvas": {
     "width": 900,
@@ -81,20 +81,8 @@
             "displayFormat": "自动"
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "env.temp",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "环境温度"
           }
         },
         {
@@ -114,20 +102,8 @@
             "displayFormat": "自动"
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "env.humi",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "环境湿度"
           }
         },
         {
@@ -147,20 +123,8 @@
             "displayFormat": "自动"
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "sensors.0.lux",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "光照强度"
           }
         },
         {
@@ -178,8 +142,8 @@
             "curveCount": 2,
             "currentCurve": 1,
             "curveName": "湿度",
-            "curveParseMode": "JSON路径",
-            "curveKey": "",
+            "curveParseMode": "工程数据点",
+            "curveKey": "环境湿度",
             "curveJsonPath": "env.humi",
             "curveByteOffset": 0,
             "curveDataType": "float32",
@@ -192,11 +156,11 @@
             "curveMbFcFilter": -1,
             "curveMbSlaveFilter": -1,
             "_curve_0_name": "温度",
-            "_curve_0_parseMode": "JSON路径",
-            "_curve_0_jsonPath": "env.temp",
+            "_curve_0_parseMode": "工程数据点",
             "_curve_1_name": "湿度",
-            "_curve_1_parseMode": "JSON路径",
-            "_curve_1_jsonPath": "env.humi"
+            "_curve_1_parseMode": "工程数据点",
+            "_curve_0_key": "环境温度",
+            "_curve_1_key": "环境湿度"
           },
           "binding": null
         },
@@ -215,20 +179,8 @@
             "maximum": 100
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "air.pm25",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "PM2.5"
           },
           "tabIndex": 1
         },
@@ -249,20 +201,8 @@
             "maximum": 2000.0
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "air.co2",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "二氧化碳"
           },
           "tabIndex": 1
         },
@@ -299,20 +239,8 @@
             "maximum": 100
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "bat",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "电池电量"
           },
           "tabIndex": 2
         },
@@ -333,20 +261,8 @@
             "displayFormat": "自动"
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "rssi",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "信号强度"
           },
           "tabIndex": 2
         },
@@ -367,20 +283,8 @@
             "offValue": "0"
           },
           "binding": {
-            "parseMode": "JSON路径",
-            "key": "",
-            "jsonPath": "led",
-            "byteOffset": 0,
-            "dataType": "uint16",
-            "byteOrder": "大端(BE)",
-            "expression": null,
-            "frameHeader": "",
-            "frameTail": "",
-            "mbRegIndex": 0,
-            "mbDataType": "uint16",
-            "mbRegOrder": "大端(AB CD)",
-            "mbFcFilter": -1,
-            "mbSlaveFilter": -1
+            "parseMode": "工程数据点",
+            "key": "指示LED"
           },
           "tabIndex": 2
         },
@@ -428,5 +332,100 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "气象环境",
+      "空气质量",
+      "终端状态"
+    ],
+    "points": [
+      {
+        "name": "环境温度",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "env.temp"
+        },
+        "group": "气象环境",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "环境湿度",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "env.humi"
+        },
+        "group": "气象环境",
+        "unit": "%",
+        "decimals": 1
+      },
+      {
+        "name": "光照强度",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "sensors.0.lux"
+        },
+        "group": "气象环境",
+        "unit": "lx",
+        "decimals": 0
+      },
+      {
+        "name": "PM2.5",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "air.pm25"
+        },
+        "group": "空气质量",
+        "unit": "μg/m³",
+        "decimals": 0
+      },
+      {
+        "name": "二氧化碳",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "air.co2"
+        },
+        "group": "空气质量",
+        "unit": "ppm",
+        "decimals": 0
+      },
+      {
+        "name": "电池电量",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "bat"
+        },
+        "group": "终端状态",
+        "unit": "%",
+        "decimals": 0
+      },
+      {
+        "name": "信号强度",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "rssi"
+        },
+        "group": "终端状态",
+        "unit": "dBm",
+        "decimals": 0
+      },
+      {
+        "name": "指示LED",
+        "binding": {
+          "parseMode": "JSON路径",
+          "sourceCardId": "SerialConfigCard_57b300",
+          "jsonPath": "led"
+        },
+        "group": "终端状态"
+      }
+    ]
   }
 }

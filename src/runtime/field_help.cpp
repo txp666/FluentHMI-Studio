@@ -175,6 +175,19 @@ QTreeWidgetItem *populateGuideTree(QTreeWidget *tree, bool english)
         else
             addGuideSection(chapter, section);
     }
+    if (!english) {
+        constexpr int uiDesignGroup = 5;
+        auto *designRoot = roots.at(uiDesignGroup);
+        for (const QString &docPath : {QStringLiteral("uidp/industrial.md"), QStringLiteral("uidp/electronics.md")}) {
+            QTreeWidgetItem *docChapter = designRoot;
+            for (const auto &sec : guideSections(docPath)) {
+                if (sec.level == 1)
+                    docChapter = addGuideSection(designRoot, sec);
+                else if (sec.level == 2)
+                    addGuideSection(docChapter, sec);
+            }
+        }
+    }
     roots.first()->setExpanded(true);
     group->setExpanded(true);
     return roots.first()->child(0);
@@ -555,6 +568,18 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("检查与导出"), QT_TR_NOOP("在预览确认表格新增行后，再用表格工具栏导出 CSV。")},
         },
         "uidp/data.md#数据表格"}, // i18n: ignore
+    {FieldHelpTopic::IndustrialInputContract, "industrial.contract", QT_TR_NOOP("动态控件状态码与输入契约"),
+        QT_TR_NOOP("每个动态控件在「接收与绑定」上方都会说明期望的数值含义。设备协议编码与默认状态码不一致时，可直接配置「状态码映射」或位偏移/有效电平。"),
+        {
+            {QT_TR_NOOP("状态码映射条件示例（十进制 / 十六进制 / 区间 / 掩码）"), "0x10, 10..15, &0x80, CHARGING, *"},
+            {QT_TR_NOOP("通过转换表达式提取状态字中的单一位"), "(value >> 2) & 1"},
+        },
+        {
+            {QT_TR_NOOP("状态码映射"), QT_TR_NOOP("按顺序匹配第一条命中的规则，可将任意设备数值、区间或 PLC 位掩码映射到内置姿态 0..N，也可自定义显示文字与颜色。")},
+            {QT_TR_NOOP("位偏移与有效电平"), QT_TR_NOOP("四门状态、三色灯、数码管、GPIO 与 I2C 地址支持先右移位偏移、可选忽略高位、并支持低电平有效取反。")},
+            {QT_TR_NOOP("多点绑定"), QT_TR_NOOP("直流电源面板与 BMS 电芯电压矩阵可将「数据来源」切为「工程数据点」，直接绑定独立的 Modbus、CAN 或 S7 数据点。")},
+        },
+        "uidp/industrial.md#状态和专有选项"}, // i18n: ignore
 };
 // clang-format on
 

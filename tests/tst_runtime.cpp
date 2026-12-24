@@ -10506,12 +10506,31 @@ class TestRuntime : public QObject
         QCOMPARE(tabs->editorPage(), 1);
 
         // 2. PropertyEditor Modbus FC dropdown, 32-bit span hint, and S7 address builder button
-        Project modbusProj;
         const QDir root(QStringLiteral(FHMI_EXAMPLES_DIR));
         {
             DesignerPage page;
             QVERIFY(page.openProject(root.filePath(QStringLiteral("tutorials/10-PLC恒压供水.uidp"))));
             auto *pgScene = page.findChild<DesignScene *>();
+            QVERIFY(pgScene);
+            for (CanvasItem *item : pgScene->allItems()) {
+                if (item->widgetId() == QLatin1String("pressure")) {
+                    QCOMPARE(item->binding().value(QStringLiteral("parseMode")).toString(), ParseMode::DataPoint);
+                    item->setSelected(true);
+                }
+            }
+            Project directModbus;
+            directModbus.widgets = QJsonArray{
+                QJsonObject{{"id", "plc_link"}, {"type", "TcpConfigCard"}, {"geometry", QJsonObject{{"x", 20}, {"y", 20}, {"w", 300}, {"h", 140}}},
+                            {"properties", QJsonObject{{"defaultParser", "modbus_tcp"}}}},
+                QJsonObject{{"id", "pressure"}, {"type", "NumericDisplay"}, {"geometry", QJsonObject{{"x", 20}, {"y", 180}, {"w", 160}, {"h", 80}}},
+                            {"binding", QJsonObject{{"parseMode", "Modbus"}, {"sourceCardId", "plc_link"}, {"mbSlaveFilter", 1},
+                                                    {"mbArea", "保持寄存器"}, {"mbRegIndex", 100}, {"mbDataType", "float32"}}}}};
+            QTemporaryDir dir;
+            const QString modbusPath = dir.filePath(QStringLiteral("direct_modbus.uidp"));
+            QString err;
+            QVERIFY2(directModbus.save(modbusPath, &err), qPrintable(err));
+            QVERIFY(page.openProject(modbusPath));
+            pgScene = page.findChild<DesignScene *>();
             QVERIFY(pgScene);
             for (CanvasItem *item : pgScene->allItems()) {
                 if (item->widgetId() == QLatin1String("pressure"))
@@ -10528,6 +10547,25 @@ class TestRuntime : public QObject
             DesignerPage page;
             QVERIFY(page.openProject(root.filePath(QStringLiteral("s7-demo.uidp"))));
             auto *pgScene = page.findChild<DesignScene *>();
+            QVERIFY(pgScene);
+            for (CanvasItem *item : pgScene->allItems()) {
+                if (item->widgetId() == QLatin1String("temperature")) {
+                    QCOMPARE(item->binding().value(QStringLiteral("parseMode")).toString(), ParseMode::DataPoint);
+                    item->setSelected(true);
+                }
+            }
+            Project directS7;
+            directS7.widgets = QJsonArray{
+                QJsonObject{{"id", "s7Local"}, {"type", "S7ConfigCard"}, {"geometry", QJsonObject{{"x", 20}, {"y", 20}, {"w", 300}, {"h", 140}}}},
+                QJsonObject{{"id", "temperature"}, {"type", "GaugeMeter"}, {"geometry", QJsonObject{{"x", 20}, {"y", 180}, {"w", 160}, {"h", 160}}},
+                            {"binding", QJsonObject{{"parseMode", "S7"}, {"sourceCardId", "s7Local"},
+                                                    {"s7", QJsonObject{{"address", "DB1.DBD4"}, {"dataType", "REAL"}, {"period", 0}}}}}}};
+            QTemporaryDir dir;
+            const QString s7Path = dir.filePath(QStringLiteral("direct_s7.uidp"));
+            QString err;
+            QVERIFY2(directS7.save(s7Path, &err), qPrintable(err));
+            QVERIFY(page.openProject(s7Path));
+            pgScene = page.findChild<DesignScene *>();
             QVERIFY(pgScene);
             for (CanvasItem *item : pgScene->allItems()) {
                 if (item->widgetId() == QLatin1String("temperature"))
@@ -10753,7 +10791,7 @@ class TestRuntime : public QObject
         QVERIFY2(Project::load(root.filePath(QStringLiteral("tutorials/12-CAN收发测试.uidp")), &canDemo, &err),
                  qPrintable(err));
         int txCount = 0;
-        int rxCount = 0;
+        int rxWidgetCount = 0;
         for (const QJsonValue &v : canDemo.widgets) {
             const QJsonObject w = v.toObject();
             const QJsonObject props = w.value(QStringLiteral("properties")).toObject();
@@ -10762,13 +10800,44 @@ class TestRuntime : public QObject
                 ++txCount;
             }
             const QJsonObject binding = w.value(QStringLiteral("binding")).toObject();
-            if (binding.contains(QStringLiteral("sourceCardId"))) {
-                QCOMPARE(binding.value(QStringLiteral("sourceCardId")).toString(), QStringLiteral("can2"));
-                ++rxCount;
+            if (!binding.isEmpty()) {
+                QCOMPARE(binding.value(QStringLiteral("parseMode")).toString(), ParseMode::DataPoint);
+                ++rxWidgetCount;
             }
         }
+        int rxPointCount = 0;
+        for (const QJsonValue &v : canDemo.logic.value(QStringLiteral("points")).toArray()) {
+            const QJsonObject binding = v.toObject().value(QStringLiteral("binding")).toObject();
+            if (binding.value(QStringLiteral("sourceCardId")).toString() == QLatin1String("can2"))
+                ++rxPointCount;
+        }
         QVERIFY(txCount >= 5);
-        QVERIFY(rxCount >= 5);
+        QVERIFY(rxWidgetCount >= 5);
+        QVERIFY(rxPointCount >= 5);
+    }
+
+    void tutorial11SlaveSliderWritesThroughDataPoint()
+    {
+        Project project;
+        QString error;
+        QVERIFY2(Project::load(QStringLiteral(FHMI_EXAMPLES_DIR "/tutorials/11-温控仪模拟器.uidp"), &project, &error),
+                 qPrintable(error));
+        RuntimeSurface surface;
+        surface.build(project);
+        QCOMPARE(surface.context()->hub()->modbusSlaves().size(), 1);
+        ModbusSlave *slave = surface.context()->hub()->modbusSlaves().first();
+        QApplication::processEvents();
+
+        auto *tempRawWidget = surface.context()->registeredWidget(QStringLiteral("tempRaw"));
+        QVERIFY(tempRawWidget);
+        auto *slider = tempRawWidget->findChild<QSlider *>();
+        QVERIFY(slider);
+        slider->setValue(368);
+        QApplication::processEvents();
+
+        QCOMPARE(slave->store().value(QStringLiteral("hr"), 0), quint16(368));
+        QCOMPARE(surface.context()->projectData()->values().value(QStringLiteral("实测温度原值")).toInt(), 368);
+        QVERIFY(qAbs(surface.context()->projectData()->values().value(QStringLiteral("实测温度")).toDouble() - 36.8) < 1e-6);
     }
 
     void tcpGroupedCardConnectsAndRoutesEachDevice()

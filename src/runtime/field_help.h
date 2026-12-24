@@ -30,6 +30,7 @@ enum class FieldHelpTopic
     S7Addressing,
     ReceiveFraming,
     IndustrialTextLayout,
+    IndustrialInputContract,
     EnumDisplay,
     ValueThreshold,
     ProjectLogic,

@@ -9,6 +9,11 @@
         "运行模式": "10=手动\n42=自动\n90=维护"
     },
     "logic": {
+        "dataPointGroups": [
+            "运行监测",
+            "控制状态",
+            "报警状态"
+        ],
         "points": [
             {
                 "binding": {
@@ -17,7 +22,18 @@
                     "parseMode": "键值匹配",
                     "sourceCardId": "coolLink"
                 },
-                "name": "出水温度"
+                "group": "运行监测",
+                "name": "出水温度",
+                "unit": "℃"
+            },
+            {
+                "binding": {
+                    "key": "mode",
+                    "parseMode": "键值匹配",
+                    "sourceCardId": "coolLink"
+                },
+                "group": "控制状态",
+                "name": "运行模式"
             },
             {
                 "binding": {
@@ -25,6 +41,7 @@
                     "parseMode": "键值匹配",
                     "sourceCardId": "coolLink"
                 },
+                "group": "报警状态",
                 "name": "故障码"
             }
         ]
@@ -124,9 +141,8 @@
         },
         {
             "binding": {
-                "key": "mode",
-                "parseMode": "键值匹配",
-                "sourceCardId": "coolLink"
+                "key": "运行模式",
+                "parseMode": "工程数据点"
             },
             "geometry": {
                 "h": 40,

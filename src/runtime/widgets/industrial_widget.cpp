@@ -16,6 +16,63 @@
 #include <sstream>
 
 namespace fhmi {
+namespace {
+
+bool numericPayload(const QVariant &v)
+{
+    return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::Float || v.typeId() == QMetaType::Int ||
+           v.typeId() == QMetaType::UInt || v.typeId() == QMetaType::LongLong || v.typeId() == QMetaType::ULongLong;
+}
+
+QString compactRawText(const QVariant &v)
+{
+    if (v.typeId() == QMetaType::Bool)
+        return v.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+    if (const auto number = bindingFloat(v)) {
+        if (std::floor(*number) == *number && std::abs(*number) <= 9007199254740991.0)
+            return QString::number(qint64(std::llround(*number)));
+        return QString::number(*number, 'g', 8);
+    }
+    if (v.typeId() == QMetaType::QString)
+        return v.toString().trimmed();
+    return {};
+}
+
+QString replaceColorInGroup(QString svg, const QString &groupMarker, const QString &fromAttr, const QString &toAttr)
+{
+    const qsizetype start = svg.indexOf(groupMarker);
+    if (start < 0)
+        return svg;
+    int depth = 0;
+    qsizetype pos = start;
+    qsizetype end = -1;
+    while (pos < svg.size()) {
+        const qsizetype nextOpen = svg.indexOf(QLatin1String("<g"), pos);
+        const qsizetype nextClose = svg.indexOf(QLatin1String("</g>"), pos);
+        if (nextClose < 0)
+            break;
+        if (nextOpen >= 0 && nextOpen < nextClose) {
+            ++depth;
+            pos = nextOpen + 2;
+        } else {
+            --depth;
+            pos = nextClose + 4;
+            if (depth <= 0) {
+                end = pos;
+                break;
+            }
+        }
+    }
+    if (end < 0)
+        return svg;
+    QString block = svg.mid(start, end - start);
+    block.replace(fromAttr, toAttr);
+    svg.replace(start, end - start, block);
+    return svg;
+}
+
+} // namespace
+
 IndustrialWidget::IndustrialWidget(const WidgetMeta &meta, QWidget *parent)
     : HmiWidget(meta, parent), m_definition(industrialDefinition(meta.typeName))
 {
@@ -26,9 +83,17 @@ IndustrialWidget::IndustrialWidget(const WidgetMeta &meta, QWidget *parent)
             return;
         }
         const double elapsed = m_animationClock.restart() / 1000.0;
-        m_phase = std::fmod(m_phase + animationRate() * elapsed, 1);
-        if (m_phase < 0) {
-            m_phase += 1;
+        const double rate = animationRate();
+        if (rate != 0.0) {
+            m_phase = std::fmod(m_phase + rate * elapsed, 1);
+            if (m_phase < 0) {
+                m_phase += 1;
+            }
+        }
+        if (blinking()) {
+            m_blinkPhase = std::fmod(m_blinkPhase + 2.0 * elapsed, 1.0);
+        } else {
+            m_blinkPhase = 0;
         }
         update();
     });
@@ -38,23 +103,17 @@ IndustrialWidget::IndustrialWidget(const WidgetMeta &meta, QWidget *parent)
             [this] { update(); });
 }
 
-namespace {
-bool numericPayload(const QVariant &v)
-{
-    return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::Float || v.typeId() == QMetaType::Int ||
-           v.typeId() == QMetaType::UInt || v.typeId() == QMetaType::LongLong || v.typeId() == QMetaType::ULongLong;
-}
-} // namespace
 QJsonObject IndustrialWidget::bitProfile() const
 {
     return effectiveBitProfile(m_bitProfiles,
                                text("bitProfile").isEmpty() ? QStringLiteral("default") : text("bitProfile"));
 }
+
 void IndustrialWidget::setBitProfiles(const QJsonObject &profiles)
 {
     m_bitProfiles = profiles;
     if (!isLive() && typeName() == QLatin1String("StatusWordPanel")) {
-        setReading(prop("value").toVariant());
+        setReading(prop("value").toVariant(), false);
         return;
     }
     const bool wasKnown = m_reading.has_value();
@@ -65,13 +124,91 @@ void IndustrialWidget::setBitProfiles(const QJsonObject &profiles)
     update();
 }
 
-void IndustrialWidget::setReading(const QVariant &value)
+void IndustrialWidget::previewInput(const QVariant &value)
 {
-    m_reading = bindingFloat(value);
+    setReading(value, true);
+}
+
+void IndustrialWidget::setReading(const QVariant &value, bool livePipeline)
+{
+    m_mappedLabel.clear();
+    m_mappedColor.clear();
+    m_rawCodeText.clear();
+    m_invalidDetail.clear();
+    m_sevenSegDigit.reset();
+
     const QString mode = m_definition.value(QStringLiteral("mode")).toString();
+    const bool sevenSegHex = typeName() == QLatin1String("SevenSegmentDisplay") &&
+                             text("segmentMode") == QStringLiteral("十六进制数字(0-F)"); // i18n: value
+
+    if (livePipeline && m_capabilities.supportsStateMap) {
+        const auto rules = prop("stateMap").toArray();
+        if (!rules.isEmpty()) {
+            m_rawCodeText = compactRawText(value);
+            const auto hit = evaluateIndustrialStateMap(rules, value, m_capabilities.sampleMaximum);
+            if (hit && hit->state >= 0) {
+                m_reading = double(hit->state);
+                m_mappedLabel = hit->label;
+                m_mappedColor = hit->color;
+                m_dataError = false;
+            } else {
+                m_reading.reset();
+                m_invalidDetail = m_rawCodeText;
+                m_dataError = true;
+            }
+            updateReadingDescription();
+            updateAnimation();
+            update();
+            return;
+        }
+    }
+
+    if (m_capabilities.supportsBitAdapt) {
+        if (sevenSegHex) {
+            const int bitOffset = livePipeline ? integer("bitOffset") : 0;
+            const bool maskHigh = livePipeline && flag("maskHighBits");
+            const auto decoded = decodeIndustrialBitValue(value, 4, bitOffset, maskHigh, false);
+            if (decoded) {
+                m_sevenSegDigit = *decoded;
+                m_reading = double(sevenSegmentPatternForDigit(*decoded));
+            } else {
+                m_reading.reset();
+                m_invalidDetail = compactRawText(value);
+            }
+            m_dataError = !m_reading;
+            updateReadingDescription();
+            updateAnimation();
+            update();
+            return;
+        }
+        if (livePipeline) {
+            const int bitOffset = integer("bitOffset");
+            const bool maskHigh = flag("maskHighBits");
+            const bool activeLow = text("activeLevel") == QStringLiteral("低电平有效"); // i18n: value
+            if (const auto decoded =
+                    decodeIndustrialBitValue(value, m_capabilities.bitWidth, bitOffset, maskHigh, activeLow)) {
+                m_reading = double(*decoded);
+            } else {
+                m_reading.reset();
+                m_invalidDetail = compactRawText(value);
+            }
+            m_dataError = !m_reading;
+            updateReadingDescription();
+            updateAnimation();
+            update();
+            return;
+        }
+    }
+
+    m_reading = bindingFloat(value);
+    if (m_capabilities.supportsStateMap && m_reading)
+        m_rawCodeText = compactRawText(value);
+
     if (mode == QLatin1String("cells")) {
         m_cells.clear();
         m_reading.reset();
+        const double unitScale =
+            livePipeline && text("cellUnit") == QLatin1String("mV") ? 0.001 : 1.0;
         if (value.typeId() == QMetaType::QVariantList) {
             const auto cells = value.toList();
             bool valid = !cells.isEmpty();
@@ -82,8 +219,9 @@ void IndustrialWidget::setReading(const QVariant &value)
                     valid = false;
                     break;
                 }
-                m_cells.append(*number);
-                total += *number;
+                const double volts = *number * unitScale;
+                m_cells.append(volts);
+                total += volts;
             }
             if (valid)
                 m_reading = double(total / cells.size());
@@ -97,18 +235,170 @@ void IndustrialWidget::setReading(const QVariant &value)
             auto data = value.toMap();
             const auto voltage = bindingFloat(data.value(QStringLiteral("voltage"))),
                        current = bindingFloat(data.value(QStringLiteral("current")));
-            const QString mode = data.value(QStringLiteral("mode")).toString().trimmed().toUpper();
+            const QString supplyMode = data.value(QStringLiteral("mode")).toString().trimmed().toUpper();
             if (numericPayload(data.value(QStringLiteral("voltage"))) &&
                 numericPayload(data.value(QStringLiteral("current"))) && voltage && current &&
-                (mode == QLatin1String("CV") || mode == QLatin1String("CC"))) {
-                data.insert(QStringLiteral("mode"), mode);
+                (supplyMode == QLatin1String("CV") || supplyMode == QLatin1String("CC"))) {
+                data.insert(QStringLiteral("mode"), supplyMode);
                 m_supply = data;
                 m_reading = *voltage;
             }
         }
     }
+    const auto preValidate = m_reading;
     validateReading();
+    if (preValidate && !m_reading)
+        m_invalidDetail = compactRawText(value);
     m_dataError = !m_reading;
+    updateReadingDescription();
+    updateAnimation();
+    update();
+}
+
+void IndustrialWidget::applyPointSupply(const DataPointSample &voltage, const DataPointSample &current,
+                                        const std::optional<DataPointSample> &modeSample)
+{
+    m_invalidDetail.clear();
+    const bool anyWaiting = voltage.quality == DataQuality::Waiting || current.quality == DataQuality::Waiting ||
+                            (modeSample && modeSample->quality == DataQuality::Waiting);
+    const auto isErrorQuality = [](DataQuality q) {
+        return q == DataQuality::Invalid || q == DataQuality::ConversionFailed || q == DataQuality::Ambiguous ||
+               q == DataQuality::ConfigurationError;
+    };
+    const bool anyError = isErrorQuality(voltage.quality) || isErrorQuality(current.quality) ||
+                          (modeSample && isErrorQuality(modeSample->quality));
+    const bool anyOld = voltage.quality == DataQuality::Old || current.quality == DataQuality::Old ||
+                        (modeSample && modeSample->quality == DataQuality::Old);
+
+    const auto v = bindingFloat(voltage.value);
+    const auto c = bindingFloat(current.value);
+    QString resolvedMode = QStringLiteral("CV");
+    bool modeOk = true;
+    if (modeSample) {
+        const QString s = modeSample->value.toString().trimmed().toUpper();
+        if (s == QLatin1String("CV") || s == QLatin1String("CC")) {
+            resolvedMode = s;
+        } else if (const auto num = bindingFloat(modeSample->value)) {
+            const bool zeroIsCc = text("ccModeRule") == QStringLiteral("零为CC(恒流)"); // i18n: value
+            const bool isCc = zeroIsCc ? (*num == 0.0) : (*num != 0.0);
+            resolvedMode = isCc ? QStringLiteral("CC") : QStringLiteral("CV");
+        } else if (modeSample->value.typeId() == QMetaType::Bool) {
+            const bool zeroIsCc = text("ccModeRule") == QStringLiteral("零为CC(恒流)"); // i18n: value
+            const bool isCc = zeroIsCc ? !modeSample->value.toBool() : modeSample->value.toBool();
+            resolvedMode = isCc ? QStringLiteral("CC") : QStringLiteral("CV");
+        } else if (modeSample->quality != DataQuality::Waiting) {
+            modeOk = false;
+        }
+    }
+
+    if (anyError) {
+        const QString detail = !voltage.detail.isEmpty() ? voltage.detail
+                             : !current.detail.isEmpty() ? current.detail
+                             : modeSample ? modeSample->detail : QString();
+        setBindingProblem(dataQualityText(DataQuality::ConversionFailed), detail);
+        m_supply.clear();
+        m_reading.reset();
+        m_dataError = true;
+        setBindingStatus(BindingStatus::Stale);
+    } else if (anyWaiting && (!v || !c)) {
+        setBindingProblem({}, {});
+        m_supply.clear();
+        m_reading.reset();
+        m_dataError = false;
+        setBindingStatus(BindingStatus::Waiting);
+    } else if (v && c && modeOk) {
+        m_supply = QVariantMap{{QStringLiteral("voltage"), *v},
+                               {QStringLiteral("current"), *c},
+                               {QStringLiteral("mode"), resolvedMode}};
+        m_reading = *v;
+        m_dataError = false;
+        if (anyOld) {
+            setBindingProblem(dataQualityText(DataQuality::Old), {});
+            setBindingStatus(BindingStatus::Stale);
+        } else {
+            setBindingProblem({}, {});
+            setBindingStatus(BindingStatus::Live);
+        }
+    } else {
+        m_supply.clear();
+        m_reading.reset();
+        m_dataError = true;
+    }
+    updateReadingDescription();
+    updateAnimation();
+    update();
+}
+
+void IndustrialWidget::applyPointCells(const QList<DataPointSample> &samples)
+{
+    m_invalidDetail.clear();
+    if (samples.isEmpty()) {
+        m_cells.clear();
+        m_reading.reset();
+        m_dataError = false;
+        setBindingStatus(BindingStatus::Waiting);
+        updateReadingDescription();
+        update();
+        return;
+    }
+    const auto isErrorQuality = [](DataQuality q) {
+        return q == DataQuality::Invalid || q == DataQuality::ConversionFailed || q == DataQuality::Ambiguous ||
+               q == DataQuality::ConfigurationError;
+    };
+    const double unitScale = text("cellUnit") == QLatin1String("mV") ? 0.001 : 1.0;
+    bool anyWaiting = false;
+    bool anyOld = false;
+    bool anyError = false;
+    QString errorDetail;
+    QList<double> values;
+    values.reserve(samples.size());
+    long double total = 0;
+    for (const auto &s : samples) {
+        if (isErrorQuality(s.quality)) {
+            anyError = true;
+            if (errorDetail.isEmpty())
+                errorDetail = s.detail;
+            break;
+        }
+        if (s.quality == DataQuality::Waiting) {
+            anyWaiting = true;
+            continue;
+        }
+        if (s.quality == DataQuality::Old)
+            anyOld = true;
+        const auto num = bindingFloat(s.value);
+        if (!num) {
+            anyError = true;
+            break;
+        }
+        const double volts = *num * unitScale;
+        values.append(volts);
+        total += volts;
+    }
+    if (anyError) {
+        setBindingProblem(dataQualityText(DataQuality::ConversionFailed), errorDetail);
+        m_cells.clear();
+        m_reading.reset();
+        m_dataError = true;
+        setBindingStatus(BindingStatus::Stale);
+    } else if (anyWaiting) {
+        setBindingProblem({}, {});
+        m_cells.clear();
+        m_reading.reset();
+        m_dataError = false;
+        setBindingStatus(BindingStatus::Waiting);
+    } else {
+        m_cells = std::move(values);
+        m_reading = double(total / m_cells.size());
+        m_dataError = false;
+        if (anyOld) {
+            setBindingProblem(dataQualityText(DataQuality::Old), {});
+            setBindingStatus(BindingStatus::Stale);
+        } else {
+            setBindingProblem({}, {});
+            setBindingStatus(BindingStatus::Live);
+        }
+    }
     updateReadingDescription();
     updateAnimation();
     update();
@@ -148,7 +438,8 @@ void IndustrialWidget::apply()
     m_capabilities = industrialCapabilities(typeName(), text("feedbackMode"));
     if (!isLive()) {
         setReading(m_capabilities.structuredInput ? m_definition.value(QStringLiteral("value")).toVariant()
-                                                  : prop("value").toVariant());
+                                                  : prop("value").toVariant(),
+                   false);
     }
     const bool hadReading = m_reading.has_value();
     validateReading();
@@ -174,7 +465,8 @@ void IndustrialWidget::applyBoundValue(const QVariant &value, const BindingEntry
     const bool boolean = value.typeId() == QMetaType::Bool;
     setReading(boolean && (typeName() == QLatin1String("RotaryEncoder") || typeName() == QLatin1String("StatusWordPanel"))
                    ? QVariant()
-                   : value);
+                   : value,
+               true);
     if (typeName() == QLatin1String("RotaryEncoder")) {
         m_encoderDirection = m_reading && m_previousEncoder ? std::optional<int>(*m_reading > *m_previousEncoder   ? 1
                                                                                  : *m_reading < *m_previousEncoder ? -1
@@ -217,6 +509,9 @@ double IndustrialWidget::animationRate() const
     if (!active()) {
         return 0;
     }
+    if (m_capabilities.animatable && !flag("animate")) {
+        return 0;
+    }
     if (typeName() == QLatin1String("Motor") && !m_capabilities.numericReadout) {
         return 0.55;
     }
@@ -235,16 +530,19 @@ double IndustrialWidget::animationRate() const
 
 bool IndustrialWidget::moving() const { return animationRate() != 0; }
 
+bool IndustrialWidget::blinking() const { return m_capabilities.blinkable && flag("blinkActive") && active(); }
+
 void IndustrialWidget::updateAnimation()
 {
     if (isVisible() && !visibleRegion().isEmpty() && isLive() && context()->isActive() &&
-        bindingStatus() != BindingStatus::Stale && moving()) {
+        bindingStatus() != BindingStatus::Stale && (moving() || blinking())) {
         if (!m_timer.isActive()) {
             m_animationClock.start();
             m_timer.start();
         }
     } else {
         m_timer.stop();
+        m_blinkPhase = 0;
     }
 }
 
@@ -255,6 +553,11 @@ void IndustrialWidget::onAttached()
     m_supply.clear();
     m_previousEncoder.reset();
     m_encoderDirection.reset();
+    m_mappedLabel.clear();
+    m_mappedColor.clear();
+    m_rawCodeText.clear();
+    m_invalidDetail.clear();
+    m_sevenSegDigit.reset();
     setBitProfiles(context()->bitProfiles());
     live(connect(context(), &RuntimeContext::bitProfilesChanged, this,
                  [this] { setBitProfiles(context()->bitProfiles()); }));
@@ -288,7 +591,11 @@ QString IndustrialWidget::readingText() const
 QString IndustrialWidget::sampleText() const
 {
     if (!m_reading) {
-        return QString::fromUtf8("— · ") + (m_dataError ? tr("数据异常") : tr("待数据"));
+        if (m_dataError) {
+            return m_invalidDetail.isEmpty() ? QString::fromUtf8("— · ") + tr("数据异常")
+                                             : QString::fromUtf8("— · ") + tr("数据异常（%1）").arg(m_invalidDetail);
+        }
+        return QString::fromUtf8("— · ") + tr("待数据");
     }
     if (typeName() == QLatin1String("StatusWordPanel"))
         return QStringLiteral("0x%1").arg(
@@ -296,8 +603,8 @@ QString IndustrialWidget::sampleText() const
                 .rightJustified(bitProfile().value(QStringLiteral("width")).toInt() / 4, QLatin1Char('0'))
                 .toUpper());
     if (typeName() == QLatin1String("RotaryEncoder")) {
-        const qint64 ppr = qint64(encoderPulses()), count = qint64(*m_reading), magnitude = count < 0 ? -count : count;
-        qint64 turns = magnitude / ppr, millis = ((magnitude % ppr) * 1000 + ppr / 2) / ppr;
+        const qint64 ppr = qint64(encoderPulses()), count = qint64(*m_reading), mag = count < 0 ? -count : count;
+        qint64 turns = mag / ppr, millis = ((mag % ppr) * 1000 + ppr / 2) / ppr;
         if (millis == 1000) {
             ++turns;
             millis = 0;
@@ -330,6 +637,11 @@ QString IndustrialWidget::sampleText() const
             .arg(*high, 0, 'f', 3)
             .arg(QString::fromStdString(spread.str()));
     }
+    if (m_sevenSegDigit) {
+        return QStringLiteral("%1 (0x%2)")
+            .arg(QString::number(*m_sevenSegDigit, 16).toUpper(),
+                 QString::number(int(*m_reading), 16).rightJustified(2, QLatin1Char('0')).toUpper());
+    }
     if (m_definition.value(QStringLiteral("mode")).toString() == QLatin1String("byte")) {
         return QStringLiteral("0x%1").arg(
             QString::number(int(*m_reading), 16).rightJustified(2, QLatin1Char('0')).toUpper());
@@ -342,15 +654,22 @@ QString IndustrialWidget::sampleText() const
                 .toString();
         }
         const auto labels = m_definition.value(english ? QStringLiteral("flagsEn") : QStringLiteral("flags")).toArray();
-        QStringList active;
+        QStringList activeLabels;
         for (int bit = 0; bit < labels.size() && bit < 8; ++bit) {
             if (bits & (1 << bit))
-                active.append(labels.at(bit).toString());
+                activeLabels.append(labels.at(bit).toString());
         }
-        return active.join(english ? QStringLiteral(", ") : QString::fromUtf8("、")); // i18n: ignore
+        return activeLabels.join(english ? QStringLiteral(", ") : QString::fromUtf8("、")); // i18n: ignore
     }
-    if (!m_capabilities.states.isEmpty())
-        return m_capabilities.states.at(int(*m_reading));
+    if (!m_capabilities.states.isEmpty()) {
+        const QString baseLabel =
+            !m_mappedLabel.isEmpty() ? m_mappedLabel : m_capabilities.states.at(int(*m_reading));
+        if (m_capabilities.supportsStateMap && text("valueFormat") == QStringLiteral("编码与状态")) { // i18n: value
+            const QString code = m_rawCodeText.isEmpty() ? QString::number(int(*m_reading)) : m_rawCodeText;
+            return QStringLiteral("%1 · %2").arg(code, baseLabel);
+        }
+        return baseLabel;
+    }
     QString reading = QLocale::c().toString(*m_reading, 'f', std::clamp(integer("decimals"), 0, 6));
     if (!text("unit").isEmpty()) {
         reading += QLatin1Char(' ') + text("unit");
@@ -441,8 +760,9 @@ bool IndustrialWidget::limitsEnabled() const
 {
     const auto low = bindingFloat(prop("lowLimit").toVariant());
     const auto high = bindingFloat(prop("highLimit").toVariant());
-    return m_definition.value(QStringLiteral("limits")).toArray().size() == 2 && flag("showLimits") && low && high &&
-           industrialLimitsValid(*low, *high);
+    const bool hasLimits = m_definition.value(QStringLiteral("limits")).toArray().size() == 2 ||
+                           typeName() == QLatin1String("BmsCellMatrix");
+    return hasLimits && flag("showLimits") && low && high && industrialLimitsValid(*low, *high);
 }
 
 QByteArray IndustrialWidget::renderedSvg() const
@@ -454,6 +774,22 @@ QByteArray IndustrialWidget::renderedSvg() const
     const double value = m_reading.value_or(0);
     const bool known = m_reading.has_value();
     const double lo = real("minimum"), hi = real("maximum");
+    const bool relayConvention =
+        m_capabilities.switchgearColors &&
+        text("colorConvention") == QStringLiteral("电力继保(红合/绿分)"); // i18n: value
+
+    if (relayConvention) {
+        if (typeName() == QLatin1String("CircuitBreaker") || typeName() == QLatin1String("RelayModule")) {
+            svg = replaceColorInGroup(svg, QStringLiteral(R"(<g opacity="{{state0}}">)"),
+                                      QStringLiteral(R"(stroke="{{edge}}")"), QStringLiteral(R"(stroke="#3dbd84")"));
+        } else if (typeName() == QLatin1String("Contactor")) {
+            svg = replaceColorInGroup(svg, QStringLiteral(R"(<g opacity="{{state0}}">)"),
+                                      QStringLiteral(R"(stroke="{{edge}}")"), QStringLiteral(R"(stroke="#3dbd84")"));
+            svg = replaceColorInGroup(svg, QStringLiteral(R"(<g opacity="{{state1}}">)"),
+                                      QStringLiteral(R"(stroke="{{edge}}")"), QStringLiteral(R"(stroke="#e55252")"));
+        }
+    }
+
     const auto drivers = svgDrivers();
     const auto templateSlots = m_definition.value(QStringLiteral("slots")).toObject();
     for (auto it = templateSlots.begin(); it != templateSlots.end(); ++it) {
@@ -474,6 +810,26 @@ QByteArray IndustrialWidget::renderedSvg() const
                                    {"green", "#3dbd84"},
                                    {"yellow", "#e8b643"},
                                    {"grain", "#cfa568"}};
+    if (relayConvention) {
+        if (typeName() == QLatin1String("OnOffValve")) {
+            colors[QStringLiteral("accent")] = known && value == 1 ? QStringLiteral("#e55252")
+                                             : known && value == 2 ? QStringLiteral("#e8b643")
+                                                                   : QStringLiteral("#3dbd84");
+        } else {
+            colors[QStringLiteral("accent")] = QStringLiteral("#e55252");
+            colors[QStringLiteral("danger")] = QStringLiteral("#e8b643");
+        }
+    }
+    if (m_capabilities.hasMediumColor) {
+        const QColor custom(text("mediumColor").trimmed());
+        if (custom.isValid()) {
+            const QString hex = custom.name();
+            colors[QStringLiteral("liquid")] = hex;
+            colors[QStringLiteral("grain")] = hex;
+            if (typeName() == QLatin1String("FlowPipe"))
+                colors[QStringLiteral("accent")] = hex;
+        }
+    }
     if (typeName() == QLatin1String("TractionBattery") && flag("chargeColors") && known) {
         const char *key = value <= real("chargeLow")       ? "chargeLowColor"
                           : value <= real("chargeWarning") ? "chargeWarningColor"
@@ -481,6 +837,16 @@ QByteArray IndustrialWidget::renderedSvg() const
         const QColor color(text(key));
         if (color.isValid())
             colors[QStringLiteral("green")] = color.name();
+    }
+    if (!m_mappedColor.isEmpty() && known) {
+        const QColor mapped(m_mappedColor);
+        if (mapped.isValid()) {
+            const QString hex = mapped.name();
+            colors[QStringLiteral("green")] = hex;
+            colors[QStringLiteral("accent")] = hex;
+            colors[QStringLiteral("danger")] = hex;
+            colors[QStringLiteral("warm")] = hex;
+        }
     }
     for (auto it = colors.begin(); it != colors.end(); ++it) {
         replace(it.key(), it.value());
@@ -565,12 +931,19 @@ QByteArray IndustrialWidget::renderedSvg() const
                      w = cellW - gap, h = cellH - gap;
         const auto low = std::min_element(m_cells.begin(), m_cells.end()),
                    high = std::max_element(m_cells.begin(), m_cells.end());
+        const bool limits = limitsEnabled();
+        const double lowLim = real("lowLimit"), highLim = real("highLimit");
         for (int i = 0; i < count; ++i) {
-            const auto value = m_cells.at(i);
-            const QString outline = *low == *high    ? colors.value(QStringLiteral("muted"))
-                                    : value == *low  ? colors.value(QStringLiteral("liquid"))
-                                    : value == *high ? colors.value(QStringLiteral("warm"))
-                                                     : colors.value(QStringLiteral("muted"));
+            const auto cellValue = m_cells.at(i);
+            QString outline;
+            if (limits && (cellValue <= lowLim || cellValue >= highLim)) {
+                outline = colors.value(QStringLiteral("danger"));
+            } else {
+                outline = *low == *high        ? colors.value(QStringLiteral("muted"))
+                          : cellValue == *low  ? colors.value(QStringLiteral("liquid"))
+                          : cellValue == *high ? colors.value(QStringLiteral("warm"))
+                                               : colors.value(QStringLiteral("muted"));
+            }
             items += item({{QStringLiteral("x"), n(8 + (i % columns) * cellW)},
                            {QStringLiteral("y"), n(8 + (i / columns) * cellH)},
                            {QStringLiteral("w"), n(w)},
@@ -581,7 +954,7 @@ QByteArray IndustrialWidget::renderedSvg() const
                            {QStringLiteral("nameSize"), n(std::min({11.0, .30 * h, .20 * w}))},
                            {QStringLiteral("valueSize"), n(std::min({16.0, .33 * h, .23 * w}))},
                            {QStringLiteral("name"), QStringLiteral("C%1").arg(i + 1)},
-                           {QStringLiteral("valueText"), QString::number(value, 'f', 3)},
+                           {QStringLiteral("valueText"), QString::number(cellValue, 'f', 3)},
                            {QStringLiteral("outline"), outline}});
         }
     }
@@ -608,13 +981,42 @@ void IndustrialWidget::paintEvent(QPaintEvent *)
     QRectF graphic = available;
     QSvgRenderer renderer(renderedSvg());
     if (renderer.isValid()) {
-        QSizeF size = renderer.viewBoxF().size();
-        size.scale(available.size(), Qt::KeepAspectRatio);
-        graphic = QRectF(available.center() - QPointF(size.width() / 2, size.height() / 2), size);
+        int rotation = 0;
+        bool mirror = false;
+        if (m_capabilities.rotatable) {
+            const QString rotText = text("graphicRotation");
+            if (rotText == QStringLiteral("90°"))
+                rotation = 90;
+            else if (rotText == QStringLiteral("180°"))
+                rotation = 180;
+            else if (rotText == QStringLiteral("270°"))
+                rotation = 270;
+            mirror = flag("graphicMirror");
+        }
+        const QSizeF viewSize = renderer.viewBoxF().size();
+        const bool quarterTurn = rotation == 90 || rotation == 270;
+        QSizeF visualSize = quarterTurn ? QSizeF(viewSize.height(), viewSize.width()) : viewSize;
+        visualSize.scale(available.size(), Qt::KeepAspectRatio);
+        graphic = QRectF(available.center() - QPointF(visualSize.width() / 2, visualSize.height() / 2), visualSize);
         painter.save();
-        if (stale)
+        if (stale) {
             painter.setOpacity(0.6);
-        renderer.render(&painter, graphic);
+        } else if (blinking()) {
+            const qreal pulse = 0.675 + 0.325 * std::cos(2.0 * M_PI * m_blinkPhase);
+            painter.setOpacity(pulse);
+        }
+        if (rotation != 0 || mirror) {
+            const QSizeF drawSize = quarterTurn ? QSizeF(visualSize.height(), visualSize.width()) : visualSize;
+            painter.translate(graphic.center());
+            if (rotation != 0)
+                painter.rotate(rotation);
+            if (mirror)
+                painter.scale(-1.0, 1.0);
+            renderer.render(&painter,
+                            QRectF(-drawSize.width() / 2.0, -drawSize.height() / 2.0, drawSize.width(), drawSize.height()));
+        } else {
+            renderer.render(&painter, graphic);
+        }
         painter.restore();
     }
     if (titleVisible) {

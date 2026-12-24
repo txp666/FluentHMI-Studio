@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "电机控制板",
   "canvas": {
     "width": 900,
@@ -63,20 +63,8 @@
         "maximum": 3000.0
       },
       "binding": {
-        "parseMode": "HEX字节提取",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "float32",
-        "byteOrder": "小端(LE)",
-        "expression": null,
-        "frameHeader": "AA 55",
-        "frameTail": "0D 0A",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "实际转速"
       }
     },
     {
@@ -96,20 +84,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "HEX字节提取",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 4,
-        "dataType": "int16",
-        "byteOrder": "小端(LE)",
-        "expression": null,
-        "frameHeader": "AA 55",
-        "frameTail": "0D 0A",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "目标转速"
       }
     },
     {
@@ -129,20 +105,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "HEX字节提取",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 6,
-        "dataType": "uint16",
-        "byteOrder": "小端(LE)",
-        "expression": null,
-        "frameHeader": "AA 55",
-        "frameTail": "0D 0A",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "电机电流"
       }
     },
     {
@@ -162,20 +126,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "HEX字节提取",
-        "key": "",
-        "jsonPath": "",
-        "byteOffset": 8,
-        "dataType": "uint8",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "AA 55",
-        "frameTail": "0D 0A",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "运行状态"
       }
     },
     {
@@ -251,8 +203,8 @@
         "curveCount": 2,
         "currentCurve": 1,
         "curveName": "目标转速",
-        "curveParseMode": "HEX字节提取",
-        "curveKey": "",
+        "curveParseMode": "工程数据点",
+        "curveKey": "目标转速",
         "curveJsonPath": "",
         "curveByteOffset": 4,
         "curveDataType": "int16",
@@ -265,17 +217,11 @@
         "curveMbFcFilter": -1,
         "curveMbSlaveFilter": -1,
         "_curve_0_name": "实际转速",
-        "_curve_0_parseMode": "HEX字节提取",
-        "_curve_0_byteOrder": "小端(LE)",
-        "_curve_0_frameHeader": "AA 55",
-        "_curve_0_frameTail": "0D 0A",
+        "_curve_0_parseMode": "工程数据点",
         "_curve_1_name": "目标转速",
-        "_curve_1_parseMode": "HEX字节提取",
-        "_curve_1_byteOffset": 4,
-        "_curve_1_dataType": "int16",
-        "_curve_1_byteOrder": "小端(LE)",
-        "_curve_1_frameHeader": "AA 55",
-        "_curve_1_frameTail": "0D 0A"
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_0_key": "实际转速",
+        "_curve_1_key": "目标转速"
       },
       "binding": null
     },
@@ -304,5 +250,71 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "电机遥测",
+      "运行状态"
+    ],
+    "points": [
+      {
+        "name": "实际转速",
+        "binding": {
+          "parseMode": "HEX字节提取",
+          "sourceCardId": "SerialConfigCard_ad8c0b",
+          "byteOffset": 0,
+          "dataType": "float32",
+          "byteOrder": "小端(LE)",
+          "frameHeader": "AA 55",
+          "frameTail": "0D 0A"
+        },
+        "group": "电机遥测",
+        "unit": "rpm",
+        "decimals": 1
+      },
+      {
+        "name": "目标转速",
+        "binding": {
+          "parseMode": "HEX字节提取",
+          "sourceCardId": "SerialConfigCard_ad8c0b",
+          "byteOffset": 4,
+          "dataType": "int16",
+          "byteOrder": "小端(LE)",
+          "frameHeader": "AA 55",
+          "frameTail": "0D 0A"
+        },
+        "group": "电机遥测",
+        "unit": "rpm",
+        "decimals": 0
+      },
+      {
+        "name": "电机电流",
+        "binding": {
+          "parseMode": "HEX字节提取",
+          "sourceCardId": "SerialConfigCard_ad8c0b",
+          "byteOffset": 6,
+          "dataType": "uint16",
+          "byteOrder": "小端(LE)",
+          "frameHeader": "AA 55",
+          "frameTail": "0D 0A"
+        },
+        "group": "电机遥测",
+        "unit": "mA",
+        "decimals": 0
+      },
+      {
+        "name": "运行状态",
+        "binding": {
+          "parseMode": "HEX字节提取",
+          "sourceCardId": "SerialConfigCard_ad8c0b",
+          "byteOffset": 8,
+          "dataType": "uint8",
+          "byteOrder": "大端(BE)",
+          "frameHeader": "AA 55",
+          "frameTail": "0D 0A"
+        },
+        "group": "运行状态"
+      }
+    ]
   }
 }

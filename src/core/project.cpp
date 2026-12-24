@@ -14,6 +14,7 @@
 #include "core/data_source.h"
 #include "core/expression.h"
 #include "core/frame_templates.h"
+#include "core/industrial_catalog.h"
 #include "core/isotp.h"
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
@@ -334,11 +335,21 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
             value.type() != prop.defaultValue.type())
             return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, prop.name));
     }
-    if (!fieldsHaveType(props, QJsonValue::Array, {"receiveFrameTemplateIds", "colorRanges"}, id, error))
+    if (!fieldsHaveType(props, QJsonValue::Array, {"receiveFrameTemplateIds", "colorRanges", "stateMap", "cellPoints"}, id, error))
         return false;
     for (const auto &value : props.value(FrameTemplates::ReceiveIds).toArray())
         if (!value.isString())
             return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, FrameTemplates::ReceiveIds));
+    for (const auto &value : props.value(QStringLiteral("cellPoints")).toArray())
+        if (!value.isString())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, QStringLiteral("cellPoints")));
+    if (!objectRows(props, QStringLiteral("stateMap"), {"match", "label", "color"}, id, error))
+        return false;
+    for (const auto &rule : props.value(QStringLiteral("stateMap")).toArray()) {
+        const auto state = rule.toObject().value(QStringLiteral("state"));
+        if (!state.isUndefined() && !state.isDouble())
+            return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, QStringLiteral("stateMap.state")));
+    }
     if (!objectRows(props, QStringLiteral("colorRanges"), {"color"}, id, error))
         return false;
     for (const auto &range : props.value(QStringLiteral("colorRanges")).toArray()) {
@@ -553,6 +564,27 @@ bool usesV15Features(const QJsonArray &widgets, const QJsonObject &logic)
             !visitSendExpressions(props, [](const QString &, const QJsonValue &expression) {
                 return expression.toString().trimmed().isEmpty();
             }))
+            return false;
+        if (!props.value(QStringLiteral("stateMap")).toArray().isEmpty() ||
+            props.value(QStringLiteral("valueFormat")).toString() == QStringLiteral("编码与状态") || // i18n: value
+            props.value(QStringLiteral("bitOffset")).toInt(0) != 0 ||
+            props.value(QStringLiteral("maskHighBits")).toBool(false) ||
+            props.value(QStringLiteral("activeLevel")).toString() == QStringLiteral("低电平有效") || // i18n: value
+            props.value(QStringLiteral("segmentMode")).toString() == QStringLiteral("十六进制数字(0-F)") || // i18n: value
+            usesIndustrialPointInputs(type, props) ||
+            !props.value(QStringLiteral("voltagePoint")).toString().isEmpty() ||
+            !props.value(QStringLiteral("currentPoint")).toString().isEmpty() ||
+            !props.value(QStringLiteral("modePoint")).toString().isEmpty() ||
+            !props.value(QStringLiteral("cellPoints")).toArray().isEmpty() ||
+            props.value(QStringLiteral("cellUnit")).toString() == QLatin1String("mV") ||
+            (type == u"BmsCellMatrix" && props.value(QStringLiteral("showLimits")).toBool(false)) ||
+            (!props.value(QStringLiteral("graphicRotation")).toString().isEmpty() &&
+             props.value(QStringLiteral("graphicRotation")).toString() != QStringLiteral("0°")) ||
+            props.value(QStringLiteral("graphicMirror")).toBool(false) ||
+            props.value(QStringLiteral("colorConvention")).toString() == QStringLiteral("电力继保(红合/绿分)") || // i18n: value
+            !props.value(QStringLiteral("mediumColor")).toString().trimmed().isEmpty() ||
+            (props.contains(QStringLiteral("animate")) && !props.value(QStringLiteral("animate")).toBool(true)) ||
+            props.value(QStringLiteral("blinkActive")).toBool(false))
             return false;
         const int curves = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
         for (int i = 0; i < curves; ++i) {
@@ -1663,8 +1695,24 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
             };
             if (!(type == u"ToggleSwitch" && !widgetSendsCommands(type, props)) &&
                 !(isTimingChart(type) && TimingSource::usesChannels(props)) &&
+                !usesIndustrialPointInputs(type, props) &&
                 !checkPoint(widget.value(QStringLiteral("binding")).toObject()))
                 return false;
+            if (usesIndustrialPointInputs(type, props) && !allowExternalReferences) {
+                if (type == u"DcPowerSupply") {
+                    for (const auto *field : {"voltagePoint", "currentPoint", "modePoint"}) {
+                        const QString target = props.value(QLatin1String(field)).toString();
+                        if (!target.isEmpty() && !pointNames.contains(target))
+                            return fail(error, QCoreApplication::translate("fhmi", "%1 绑定的数据点不存在：%2").arg(widgetId, target));
+                    }
+                } else if (type == u"BmsCellMatrix") {
+                    for (const auto &entry : props.value(QStringLiteral("cellPoints")).toArray()) {
+                        const QString target = entry.toString();
+                        if (!target.isEmpty() && !pointNames.contains(target))
+                            return fail(error, QCoreApplication::translate("fhmi", "%1 绑定的数据点不存在：%2").arg(widgetId, target));
+                    }
+                }
+            }
             if (usesChartSeries(type, props) && (checkUniqueRoutes || !isTimingChart(type))) {
                 const int count = chartCurveCount(type, props);
                 for (int i = 0; i < count; ++i)

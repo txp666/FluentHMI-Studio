@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "温湿度采集",
   "canvas": {
     "width": 900,
@@ -63,20 +63,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "temp",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "环境温度"
       }
     },
     {
@@ -96,20 +84,8 @@
         "displayFormat": "自动"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "humi",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "环境湿度"
       }
     },
     {
@@ -129,20 +105,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "fan",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "风扇运行"
       }
     },
     {
@@ -191,8 +155,8 @@
         "curveCount": 2,
         "currentCurve": 1,
         "curveName": "湿度",
-        "curveParseMode": "键值匹配",
-        "curveKey": "humi",
+        "curveParseMode": "工程数据点",
+        "curveKey": "环境湿度",
         "curveJsonPath": "",
         "curveByteOffset": 0,
         "curveDataType": "float32",
@@ -205,9 +169,11 @@
         "curveMbFcFilter": -1,
         "curveMbSlaveFilter": -1,
         "_curve_0_name": "温度",
-        "_curve_0_key": "temp",
+        "_curve_0_key": "环境温度",
         "_curve_1_name": "湿度",
-        "_curve_1_key": "humi"
+        "_curve_1_key": "环境湿度",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_1_parseMode": "工程数据点"
       },
       "binding": null
     }
@@ -221,5 +187,44 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "环境采集",
+      "设备状态"
+    ],
+    "points": [
+      {
+        "name": "环境温度",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_98a4db",
+          "key": "temp"
+        },
+        "group": "环境采集",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "环境湿度",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_98a4db",
+          "key": "humi"
+        },
+        "group": "环境采集",
+        "unit": "%",
+        "decimals": 1
+      },
+      {
+        "name": "风扇运行",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_98a4db",
+          "key": "fan"
+        },
+        "group": "设备状态"
+      }
+    ]
   }
 }

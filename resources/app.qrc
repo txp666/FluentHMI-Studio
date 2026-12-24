@@ -6,6 +6,8 @@
         <file alias="help/guide.en.md">../docs/guide.en.md</file>
         <file alias="help/conversion-expressions.zh.md">../docs/help/conversion-expressions.zh.md</file>
         <file alias="help/conversion-expressions.en.md">../docs/help/conversion-expressions.en.md</file>
+        <file alias="help/industrial.md">../docs/uidp/industrial.md</file>
+        <file alias="help/electronics.md">../docs/uidp/electronics.md</file>
         <file alias="licenses/pcbusb/LICENSE">../third_party/pcbusb/LICENSE</file>
         <file alias="licenses/pcbusb/NOTICE">../third_party/pcbusb/NOTICE</file>
     </qresource>

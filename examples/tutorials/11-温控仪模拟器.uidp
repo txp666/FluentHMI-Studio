@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.5",
   "appName": "温控仪模拟器",
   "canvas": {
     "width": 900,
@@ -86,11 +86,8 @@
         "maximum": 100.0
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 0,
-        "mbDataType": "int16",
-        "expression": "value * 0.1"
+        "parseMode": "工程数据点",
+        "key": "实测温度"
       }
     },
     {
@@ -122,10 +119,8 @@
         "value": 253
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 0,
-        "mbDataType": "int16"
+        "parseMode": "工程数据点",
+        "key": "实测温度原值"
       }
     },
     {
@@ -157,10 +152,8 @@
         "value": 25
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 4,
-        "mbDataType": "float32"
+        "parseMode": "工程数据点",
+        "key": "曲线温度"
       }
     },
     {
@@ -192,10 +185,8 @@
         "value": 35
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 2,
-        "mbDataType": "uint16"
+        "parseMode": "工程数据点",
+        "key": "加热功率"
       }
     },
     {
@@ -211,10 +202,8 @@
         "label": "运行状态 hr3"
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 3,
-        "mbDataType": "uint16"
+        "parseMode": "工程数据点",
+        "key": "运行状态"
       }
     },
     {
@@ -246,10 +235,8 @@
         "displayFormat": "十进制"
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "保持寄存器",
-        "mbRegIndex": 1,
-        "mbDataType": "uint16"
+        "parseMode": "工程数据点",
+        "key": "设定温度"
       }
     },
     {
@@ -268,10 +255,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "Modbus",
-        "mbArea": "线圈",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16"
+        "parseMode": "工程数据点",
+        "key": "启停命令"
       }
     },
     {
@@ -301,5 +286,93 @@
         "maxLines": 500
       }
     }
-  ]
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "从站寄存器",
+      "工程换算"
+    ],
+    "points": [
+      {
+        "name": "实测温度原值",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "serial",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 0,
+          "mbDataType": "int16"
+        },
+        "group": "从站寄存器",
+        "decimals": 0
+      },
+      {
+        "name": "实测温度",
+        "expression": "T[\"实测温度原值\"] * 0.1",
+        "group": "工程换算",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "设定温度",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "serial",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 1,
+          "mbDataType": "uint16"
+        },
+        "group": "从站寄存器",
+        "unit": "°C",
+        "decimals": 0
+      },
+      {
+        "name": "加热功率",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "serial",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 2,
+          "mbDataType": "uint16"
+        },
+        "group": "从站寄存器",
+        "unit": "%",
+        "decimals": 0
+      },
+      {
+        "name": "运行状态",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "serial",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 3,
+          "mbDataType": "uint16"
+        },
+        "group": "从站寄存器"
+      },
+      {
+        "name": "曲线温度",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "serial",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 4,
+          "mbDataType": "float32"
+        },
+        "group": "从站寄存器",
+        "unit": "°C",
+        "decimals": 1
+      },
+      {
+        "name": "启停命令",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "serial",
+          "mbArea": "线圈",
+          "mbRegIndex": 0,
+          "mbDataType": "uint16"
+        },
+        "group": "从站寄存器"
+      }
+    ]
+  }
 }

@@ -101,6 +101,16 @@
         "name": "单位热负荷",
         "unit": "°C/L",
         "expression": "round(T[\"腔体温度\"] / T[\"冷却流量\"], 2) if T[\"冷却流量\"] > 0 else 0"
+      },
+      {
+        "name": "腔体温度原值",
+        "binding": {
+          "parseMode": "Modbus",
+          "sourceCardId": "sim",
+          "mbArea": "保持寄存器",
+          "mbRegIndex": 0,
+          "mbDataType": "int16"
+        }
       }
     ],
     "alarms": [
@@ -268,7 +278,7 @@
     },
     "stopBits": 1
   },
-  "version": "1.4",
+  "version": "1.5",
   "widgets": [
     {
       "id": "lessonTitle",
@@ -443,14 +453,12 @@
                 "mbSlave": 1,
                 "minimum": 0,
                 "sendOnRelease": false,
-                "value": 260
+                "value": 260,
+                "mbWritePoint": "腔体温度原值"
               },
               "binding": {
-                "mbArea": "保持寄存器",
-                "mbDataType": "int16",
-                "mbRegIndex": 0,
-                "parseMode": "Modbus",
-                "sourceCardId": "sim"
+                "parseMode": "工程数据点",
+                "key": "腔体温度原值"
               }
             },
             {
@@ -471,7 +479,8 @@
                 "mbSlave": 1,
                 "mbValue": "620",
                 "text": "按下升温至 62 °C",
-                "triggerMode": "按下即发"
+                "triggerMode": "按下即发",
+                "mbWritePoint": "腔体温度原值"
               }
             },
             {
@@ -493,7 +502,8 @@
                 "mbSlave": 1,
                 "mbValue": "260",
                 "text": "按下回落至 26 °C",
-                "triggerMode": "按下即发"
+                "triggerMode": "按下即发",
+                "mbWritePoint": "腔体温度原值"
               }
             },
             {

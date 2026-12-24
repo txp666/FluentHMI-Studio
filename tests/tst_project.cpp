@@ -1424,6 +1424,59 @@ class TestProject : public QObject
         QCOMPARE(reloaded.toJson(), project.toJson());
     }
 
+    void allExamplesOperateViaDataPoints()
+    {
+        QDirIterator it(QStringLiteral(FHMI_EXAMPLES_DIR), {QStringLiteral("*.uidp")}, QDir::Files,
+                        QDirIterator::Subdirectories);
+        int count = 0;
+        QStringList allErrors;
+        while (it.hasNext()) {
+            const QString path = it.next();
+            ++count;
+            Project project;
+            QString error;
+            if (!Project::load(path, &project, &error)) {
+                allErrors.append(path + u": load failed: " + error);
+                continue;
+            }
+            const QJsonArray points = project.logic.value(QStringLiteral("points")).toArray();
+            if (points.isEmpty())
+                allErrors.append(path + QStringLiteral(": has no engineering data points"));
+            const auto report = inspectProject(project);
+            for (const auto &issue : report.issues) {
+                // Tutorial 16 intentionally omits a link card so the "压力过高" alarm demonstrates a waiting state.
+                if (path.endsWith(QStringLiteral("16-输入与状态筛选.uidp")) && issue.code == u"point.source")
+                    continue;
+                allErrors.append(path + u": diagnostic " + issue.code + u":" + issue.slot + u":" + issue.message);
+            }
+            visitWidgets(project.widgets, [&](const QJsonObject &widget) {
+                const QString id = widget.value(QStringLiteral("id")).toString();
+                const QString type = widget.value(QStringLiteral("type")).toString();
+                const QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
+                const QJsonObject binding = widget.value(QStringLiteral("binding")).toObject();
+                const QString mode = binding.value(QStringLiteral("parseMode")).toString();
+                if (!mode.isEmpty() && mode != ParseMode::None && mode != ParseMode::DataPoint) {
+                    allErrors.append(path + QStringLiteral(": widget %1 uses direct parseMode %2").arg(id, mode));
+                }
+                if (type == QLatin1String("RealtimeChart") ||
+                    (type == QLatin1String("DigitalTimingChart") && TimingSource::usesChannels(props))) {
+                    const int curves = chartCurveCount(type, props);
+                    for (int i = 0; i < curves; ++i) {
+                        const QJsonObject curve = chartCurveBinding(props, i);
+                        const QString curveMode = curve.value(QStringLiteral("parseMode")).toString();
+                        if (!curveMode.isEmpty() && curveMode != ParseMode::None && curveMode != ParseMode::DataPoint) {
+                            allErrors.append(
+                                path + QStringLiteral(": chart %1 curve %2 uses direct parseMode %3").arg(id).arg(i).arg(curveMode));
+                        }
+                    }
+                }
+                return true;
+            });
+        }
+        QVERIFY2(allErrors.isEmpty(), qPrintable(allErrors.join(QLatin1Char('\n'))));
+        QVERIFY2(count >= 37, qPrintable(QStringLiteral("Expected at least 37 examples, found %1").arg(count)));
+    }
+
     void rejectsInvalidDocuments_data()
     {
         QTest::addColumn<QByteArray>("json");

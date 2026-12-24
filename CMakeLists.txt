@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.10.7
+    VERSION 0.10.8
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -336,6 +336,8 @@ add_library(fhmi_designer STATIC
     src/designer/property_editor.cpp
     src/designer/enum_mapping_editor.cpp
     src/designer/enum_mapping_editor.h
+    src/designer/industrial_state_editor.cpp
+    src/designer/industrial_state_editor.h
     src/designer/property_editor.h
     src/designer/can_signal_editor.cpp
     src/designer/can_signal_editor.h
@@ -550,6 +552,7 @@ if(FHMI_BUILD_TESTS)
 
     add_executable(tst_industrial tests/tst_industrial.cpp resources/app.qrc resources/widget_icons.qrc)
     target_link_libraries(tst_industrial PRIVATE fhmi_designer Qt6::Test)
+    target_compile_definitions(tst_industrial PRIVATE FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
     add_test(NAME industrial COMMAND tst_industrial)
 
     add_executable(tst_runtime tests/tst_runtime.cpp

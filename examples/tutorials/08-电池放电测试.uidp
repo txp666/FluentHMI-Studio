@@ -1,5 +1,5 @@
 {
-  "version": "1.3",
+  "version": "1.5",
   "appName": "电池放电测试",
   "canvas": {
     "width": 900,
@@ -62,8 +62,8 @@
         "curveCount": 1,
         "currentCurve": 0,
         "curveName": "电压",
-        "curveParseMode": "键值匹配",
-        "curveKey": "v",
+        "curveParseMode": "工程数据点",
+        "curveKey": "电池电压",
         "curveJsonPath": "",
         "curveByteOffset": 0,
         "curveDataType": "float32",
@@ -76,7 +76,8 @@
         "curveMbFcFilter": -1,
         "curveMbSlaveFilter": -1,
         "_curve_0_name": "电压",
-        "_curve_0_key": "v"
+        "_curve_0_key": "电池电压",
+        "_curve_0_parseMode": "工程数据点"
       },
       "binding": null
     },
@@ -91,13 +92,26 @@
       },
       "properties": {
         "recordColumns": [
-          {"field": "@time", "label": "时间"},
-          {"field": "v", "label": "v"},
-          {"field": "i", "label": "i"},
-          {"field": "mah", "label": "mah"}
+          {
+            "field": "@time",
+            "label": "时间"
+          },
+          {
+            "field": "电池电压",
+            "label": "电压 (V)"
+          },
+          {
+            "field": "放电电流",
+            "label": "电流 (A)"
+          },
+          {
+            "field": "累计容量",
+            "label": "容量 (mAh)"
+          }
         ],
         "recordMode": "逐行记录",
-        "maxRows": 2000
+        "maxRows": 2000,
+        "recordSource": "points"
       },
       "binding": null
     },
@@ -163,20 +177,8 @@
         "offValue": "0"
       },
       "binding": {
-        "parseMode": "键值匹配",
-        "key": "run",
-        "jsonPath": "",
-        "byteOffset": 0,
-        "dataType": "uint16",
-        "byteOrder": "大端(BE)",
-        "expression": null,
-        "frameHeader": "",
-        "frameTail": "",
-        "mbRegIndex": 0,
-        "mbDataType": "uint16",
-        "mbRegOrder": "大端(AB CD)",
-        "mbFcFilter": -1,
-        "mbSlaveFilter": -1
+        "parseMode": "工程数据点",
+        "key": "放电状态"
       }
     }
   ],
@@ -189,5 +191,55 @@
     "parserConfig": {
       "separator": ","
     }
+  },
+  "logic": {
+    "dataPointGroups": [
+      "放电采集",
+      "运行状态"
+    ],
+    "points": [
+      {
+        "name": "电池电压",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_a96314",
+          "key": "v"
+        },
+        "group": "放电采集",
+        "unit": "V",
+        "decimals": 3
+      },
+      {
+        "name": "放电电流",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_a96314",
+          "key": "i"
+        },
+        "group": "放电采集",
+        "unit": "A",
+        "decimals": 3
+      },
+      {
+        "name": "累计容量",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_a96314",
+          "key": "mah"
+        },
+        "group": "放电采集",
+        "unit": "mAh",
+        "decimals": 1
+      },
+      {
+        "name": "放电状态",
+        "binding": {
+          "parseMode": "键值匹配",
+          "sourceCardId": "SerialConfigCard_a96314",
+          "key": "run"
+        },
+        "group": "运行状态"
+      }
+    ]
   }
 }

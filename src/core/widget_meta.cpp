@@ -193,6 +193,8 @@ bool widgetReadsStoredBinding(const WidgetMeta &meta, const QJsonObject &propert
 {
     if (isTimingChart(meta.typeName) && TimingSource::usesChannels(properties))
         return false;
+    if (usesIndustrialPointInputs(meta.typeName, properties))
+        return false;
     if (meta.typeName == u"ToggleSwitch" && !widgetSendsCommands(meta.typeName, properties))
         return false;
     if (!meta.bindProperty().isEmpty())

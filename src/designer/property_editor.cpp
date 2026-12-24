@@ -4,6 +4,7 @@
 #include "designer/command_preview.h"
 #include "designer/connection_source_edit.h"
 #include "designer/enum_mapping_editor.h"
+#include "designer/industrial_state_editor.h"
 #include "designer/frame_template_editor.h"
 #include "designer/modbus_point_import_dialog.h"
 #include "designer/project_can_signals.h"
@@ -1351,6 +1352,12 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
     if (def.name == QLatin1String("value") && m_item && isIndustrialCategory(m_item->meta().category)) {
         const auto caps = industrialCapabilities(m_item->typeName(),
                           m_item->propertyValue(QStringLiteral("feedbackMode")).toString());
+        if (caps.supportsStateMap || caps.supportsBitAdapt) {
+            if (auto *editor = createIndustrialValueEditor(m_item->typeName(), caps, m_item->properties(), value,
+                                                           m_content, commit)) {
+                return editor;
+            }
+        }
         if (!caps.states.isEmpty()) {
             auto *box = new FluentQt::ComboBox(m_content);
             box->addItems(caps.states);
@@ -1358,6 +1365,24 @@ QWidget *PropertyEditor::createEditor(const PropDef &def, const QJsonValue &valu
             connect(box, &FluentQt::ComboBox::currentIndexChanged, this, [commit](int index) { commit(index); });
             return box;
         }
+    }
+    if (def.name == QLatin1String("voltagePoint") || def.name == QLatin1String("currentPoint") ||
+        def.name == QLatin1String("modePoint")) {
+        auto *box = new PointChoiceBox(m_content);
+        box->addItem(def.name == QLatin1String("modePoint") ? tr("固定 CV（不绑定）") : tr("未选择"), {}, QString());
+        if (m_project) {
+            for (const auto &entry : m_project->logic.value(QStringLiteral("points")).toArray()) {
+                const auto point = entry.toObject();
+                box->addItem(pointChoiceLabel(point), {}, point.value(QStringLiteral("name")).toString());
+            }
+        }
+        const QString saved = value.toString();
+        if (!saved.isEmpty() && !selectValue(box, saved)) {
+            box->addItem(saved, {}, saved);
+            box->setCurrentIndex(box->count() - 1);
+        }
+        connect(box, &FluentQt::ComboBox::currentIndexChanged, this, [box, commit] { commit(selectedValue(box)); });
+        return box;
     }
     if (def.name == u"curveKey" || def.name == u"curveJsonPath") {
         auto *edit = new BindingKeyEdit(m_content);
@@ -2631,7 +2656,8 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
                                              QStringLiteral("defaultParser"), QStringLiteral("options"),
                                              QStringLiteral("recordColumns"), QStringLiteral("commandInputs"), QStringLiteral("enumTable"),
                                              QStringLiteral("colorRanges"),
-                                             QStringLiteral("feedbackMode"), QStringLiteral("parameterName")};
+                                             QStringLiteral("feedbackMode"), QStringLiteral("parameterName"),
+                                             QStringLiteral("inputSource"), QStringLiteral("segmentMode")};
     const bool modbusEditorChanged = (name == QLatin1String("mbFunc") || name == QLatin1String("mbDataType")) &&
                                      m_item->meta().prop(QStringLiteral("mbValue"));
     const bool numberEditorChanged = m_item->meta().typeName == QLatin1String("SpinBox") &&
@@ -3389,6 +3415,49 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
             connect(edit, &QPushButton::clicked, this, &PropertyEditor::editFrameTemplate);
         } else if (name == u"canChannels") {
             addCanChannelsRow(form, *def);
+        } else if (name == u"stateMap") {
+            const auto caps = industrialCapabilities(m_item->typeName(),
+                                                     m_item->propertyValue(QStringLiteral("feedbackMode")).toString());
+            const auto rules = itemValue(*def).toArray();
+            const auto labelFor = [maxState = caps.sampleMaximum](const QJsonArray &arr) {
+                return arr.isEmpty() ? tr("配置状态码映射（默认 0–%1）…").arg(std::max(0, maxState))
+                                     : tr("已配置状态映射（%1 条）…").arg(arr.size());
+            };
+            auto *edit = new FluentQt::PushButton(labelFor(rules), m_content);
+            edit->setObjectName(QStringLiteral("editIndustrialStateMap"));
+            addRow(form, name, translated(def->label), edit, def->helpKey);
+            connect(edit, &QPushButton::clicked, this, [this, name, edit, labelFor] {
+                const QPointer<CanvasItem> item = m_item;
+                if (!item)
+                    return;
+                const auto caps = industrialCapabilities(item->typeName(),
+                                                         item->propertyValue(QStringLiteral("feedbackMode")).toString());
+                const QJsonObject tables = m_project ? m_project->enumTables : QJsonObject{};
+                const auto updated = editIndustrialStateMap(item->typeName(), caps, item->properties(), tables, window());
+                if (!updated || !item || item != m_item)
+                    return;
+                commitProperty(name, *updated);
+                edit->setText(labelFor(*updated));
+            });
+        } else if (name == u"cellPoints") {
+            const auto cells = itemValue(*def).toArray();
+            const auto labelFor = [](const QJsonArray &arr) {
+                return arr.isEmpty() ? tr("选择单体数据点…") : tr("已选 %1 节单体…").arg(arr.size());
+            };
+            auto *edit = new FluentQt::PushButton(labelFor(cells), m_content);
+            edit->setObjectName(QStringLiteral("editBmsCellPoints"));
+            addRow(form, name, translated(def->label), edit, def->helpKey);
+            connect(edit, &QPushButton::clicked, this, [this, name, edit, labelFor] {
+                const QPointer<CanvasItem> item = m_item;
+                if (!item)
+                    return;
+                const QJsonObject logic = m_project ? m_project->logic : QJsonObject{};
+                const auto updated = editBmsCellPoints(item->propertyValue(name).toArray(), logic, window());
+                if (!updated || !item || item != m_item)
+                    return;
+                commitProperty(name, *updated);
+                edit->setText(labelFor(*updated));
+            });
         } else if (!def->columns.isEmpty()) {
             const auto rows = itemValue(*def).toArray();
             auto *edit = new FluentQt::PushButton(tr("编辑（%1 项）").arg(rows.size()), m_content);
@@ -4263,6 +4332,17 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
         return box;
     };
 
+    if (isIndustrialCategory(m_item->meta().category)) {
+        const auto caps = industrialCapabilities(m_item->typeName(),
+                                                 m_item->propertyValue(QStringLiteral("feedbackMode")).toString());
+        if (!caps.contractSummary.isEmpty()) {
+            auto *contract = new FluentQt::CaptionLabel(caps.contractSummary, m_content);
+            contract->setObjectName(QStringLiteral("industrialInputContractLabel"));
+            contract->setWordWrap(true);
+            addRow(form, QStringLiteral("binding.contract"), tr("输入契约"), contract,
+                   QStringLiteral("industrial.contract"));
+        }
+    }
     const QString mode = value("parseMode", binding.isEmpty() ? ParseMode::None : ParseMode::KeyValue).toString();
     QStringList modes{ParseMode::None, ParseMode::KeyValue, ParseMode::DataPoint, ParseMode::JsonPath,
                       ParseMode::HexBytes, ParseMode::Modbus, ParseMode::S7};
@@ -4613,6 +4693,18 @@ void PropertyEditor::updateVisibility()
             setRowVisible(QLatin1String(field), caps.scale);
         for (const char *field : {"unit", "decimals"})
             setRowVisible(QLatin1String(field), caps.numericReadout);
+        setRowVisible(QStringLiteral("stateMap"), caps.supportsStateMap);
+        setRowVisible(QStringLiteral("valueFormat"), caps.supportsStateMap);
+        if (meta.typeName == QLatin1String("DcPowerSupply")) {
+            const bool byPoints = usesIndustrialPointInputs(meta.typeName, m_item->properties());
+            for (const char *field : {"voltagePoint", "currentPoint", "modePoint", "ccModeRule"})
+                setRowVisible(QLatin1String(field), byPoints);
+        } else if (meta.typeName == QLatin1String("BmsCellMatrix")) {
+            const bool byPoints = usesIndustrialPointInputs(meta.typeName, m_item->properties());
+            setRowVisible(QStringLiteral("cellPoints"), byPoints);
+        }
+        if (auto *contract = qobject_cast<QLabel *>(m_rows.value(QStringLiteral("binding.contract")).second))
+            contract->setText(caps.contractSummary);
         const bool showLimits = m_item->propertyValue(QStringLiteral("showLimits")).toBool();
         for (const char *field : {"lowLimit", "highLimit"})
             setRowVisible(QLatin1String(field), showLimits);

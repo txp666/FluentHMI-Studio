@@ -4,6 +4,7 @@
 #include "comm/modbus_slave.h"
 #include "core/hex_utils.h"
 #include "core/modbus_map.h"
+#include "core/project_logic.h"
 #include "core/tcp_targets.h"
 #include "core/project.h"
 
@@ -466,6 +467,12 @@ class TestModbus : public QObject
             }
             return true;
         });
+        for (const QJsonValue &entry : project.logic.value(QStringLiteral("points")).toArray()) {
+            const QJsonObject point = entry.toObject();
+            if (isDeviceDataPoint(point)) {
+                add(QJsonObject{{"type", "NumericDisplay"}, {"binding", point.value(QStringLiteral("binding"))}});
+            }
+        }
         for (ModbusNeed &need : needs) {
             if (need.slave <= 0) {
                 need.slave = 1; // the poller's fallback slave: a link card's default modbusSlave
