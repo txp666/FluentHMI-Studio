@@ -75,8 +75,23 @@ class TestDocs : public QObject
         const QString updated = withGenerated(document, generated, marker);
         QVERIFY2(!updated.isEmpty(), qPrintable(QStringLiteral("docs/%1 has lost the marker line of its "
                                                                "generated part").arg(name)));
-        QVERIFY2(updated == document, qPrintable(QStringLiteral("docs/%1 is out of date: run <build dir>/uidp_reference "
-                                                                "docs from the source directory").arg(name)));
+        QString diffDetail;
+        if (updated != document) {
+            const QStringList actualLines = updated.split(QLatin1Char('\n'));
+            const QStringList expectedLines = document.split(QLatin1Char('\n'));
+            const qsizetype limit = std::min(actualLines.size(), expectedLines.size());
+            qsizetype line = 0;
+            while (line < limit && actualLines.at(line) == expectedLines.at(line))
+                ++line;
+            diffDetail = QStringLiteral(" (first diff at line %1: actual=<%2> expected=<%3>)")
+                             .arg(line + 1)
+                             .arg(line < actualLines.size() ? actualLines.at(line) : QStringLiteral("<EOF>"),
+                                  line < expectedLines.size() ? expectedLines.at(line) : QStringLiteral("<EOF>"));
+        }
+        QVERIFY2(updated == document,
+                 qPrintable(QStringLiteral("docs/%1 is out of date: run <build dir>/uidp_reference "
+                                           "docs from the source directory%2")
+                                .arg(name, diffDetail)));
     }
 
     void sharedReferencesRestoreEveryProperty()

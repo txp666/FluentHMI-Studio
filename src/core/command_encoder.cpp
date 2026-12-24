@@ -1382,7 +1382,8 @@ QString inputToken(const QString &variable)
 
 QStringList hexDataTypes()
 {
-    return {kRawHex, QStringLiteral("uint8"), QStringLiteral("int8"), QStringLiteral("uint16"),
+    return {QStringLiteral("HEX字符串"), // i18n: value
+            QStringLiteral("uint8"), QStringLiteral("int8"), QStringLiteral("uint16"),
             QStringLiteral("int16"), QStringLiteral("uint32"), QStringLiteral("int32"), QStringLiteral("float32")};
 }
 

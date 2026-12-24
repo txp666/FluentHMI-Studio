@@ -101,29 +101,77 @@ PropDef parserConfig()
             "空对象表示沿用工程设置（模式相同时）或默认值")};                                  // i18n: ignore
 }
 
-const QStringList kCommandModes = {QStringLiteral("文本"), // i18n: value
-                                   QStringLiteral("HEX"), QStringLiteral("JSON"), QStringLiteral("Modbus"),
-                                   QStringLiteral("CAN"), QStringLiteral("S7")};
-const QStringList kHexTypes = CommandEncoder::hexDataTypes();
-const QStringList kNumericTypes = {QStringLiteral("uint8"),  QStringLiteral("int8"),  QStringLiteral("uint16"),
-                                   QStringLiteral("int16"),  QStringLiteral("uint32"), QStringLiteral("int32"),
-                                   QStringLiteral("float32")};
-const QStringList kByteOrders = {QStringLiteral("大端(BE)"), QStringLiteral("小端(LE)")};             // i18n: value
-const QStringList kNewlines = {QStringLiteral("无"), QStringLiteral("\\r\\n"), QStringLiteral("\\n"), // i18n: value
-                               QStringLiteral("\\r")};
-const QStringList kAllFunctions = CommandEncoder::functionOptions();
-const QStringList kInputFunctions = CommandEncoder::functionOptions({0x03, 0x04, 0x05, 0x06, 0x10});
-const QStringList kWriteFunctions = CommandEncoder::functionOptions({0x05, 0x06, 0x10});
-const QStringList kNotifyTypes = {QStringLiteral("成功"), QStringLiteral("信息"), QStringLiteral("警告"), // i18n: value
-                                  QStringLiteral("错误")};                                                // i18n: value
-const QStringList kDisplayFormats = {QStringLiteral("自动"), QStringLiteral("十进制"),                    // i18n: value
+const QStringList &kCommandModes()
+{
+    static const QStringList list = {QStringLiteral("文本"), // i18n: value
+                                     QStringLiteral("HEX"), QStringLiteral("JSON"), QStringLiteral("Modbus"),
+                                     QStringLiteral("CAN"), QStringLiteral("S7")};
+    return list;
+}
+const QStringList &kHexTypes()
+{
+    static const QStringList list = CommandEncoder::hexDataTypes();
+    return list;
+}
+const QStringList &kNumericTypes()
+{
+    static const QStringList list = {QStringLiteral("uint8"),  QStringLiteral("int8"),  QStringLiteral("uint16"),
+                                     QStringLiteral("int16"),  QStringLiteral("uint32"), QStringLiteral("int32"),
+                                     QStringLiteral("float32")};
+    return list;
+}
+const QStringList &kByteOrders()
+{
+    static const QStringList list = {QStringLiteral("大端(BE)"), QStringLiteral("小端(LE)")}; // i18n: value
+    return list;
+}
+const QStringList &kNewlines()
+{
+    static const QStringList list = {QStringLiteral("无"), QStringLiteral("\\r\\n"), QStringLiteral("\\n"), // i18n: value
+                                     QStringLiteral("\\r")};
+    return list;
+}
+const QStringList &kAllFunctions()
+{
+    static const QStringList list = CommandEncoder::functionOptions();
+    return list;
+}
+const QStringList &kInputFunctions()
+{
+    static const QStringList list = CommandEncoder::functionOptions({0x03, 0x04, 0x05, 0x06, 0x10});
+    return list;
+}
+const QStringList &kWriteFunctions()
+{
+    static const QStringList list = CommandEncoder::functionOptions({0x05, 0x06, 0x10});
+    return list;
+}
+const QStringList &kNotifyTypes()
+{
+    static const QStringList list = {QStringLiteral("成功"), QStringLiteral("信息"), QStringLiteral("警告"), // i18n: value
+                                     QStringLiteral("错误")};                                                // i18n: value
+    return list;
+}
+const QStringList &kDisplayFormats()
+{
+    static const QStringList list = {QStringLiteral("自动"), QStringLiteral("十进制"),                    // i18n: value
                                      QStringLiteral("十六进制(HEX)"), QStringLiteral("二进制(BIN)")};     // i18n: value
-const QStringList kDecimals = {QStringLiteral("自动"), QStringLiteral("0"), QStringLiteral("1"),          // i18n: value
-                               QStringLiteral("2"),    QStringLiteral("3"), QStringLiteral("4"),
-                               QStringLiteral("5"),    QStringLiteral("6")};
-const QStringList kLinkParsers = {
-    LinkParser::Inherit,       QStringLiteral("line"),        QStringLiteral("hex"),
-    QStringLiteral("modbus"),   QStringLiteral("modbus_tcp"), QStringLiteral("modbus_ascii")};
+    return list;
+}
+const QStringList &kDecimals()
+{
+    static const QStringList list = {QStringLiteral("自动"), QStringLiteral("0"), QStringLiteral("1"), // i18n: value
+                                     QStringLiteral("2"),    QStringLiteral("3"), QStringLiteral("4"),
+                                     QStringLiteral("5"),    QStringLiteral("6")};
+    return list;
+}
+const QStringList &kLinkParsers()
+{
+    static const QStringList list = {
+        LinkParser::Inherit,     QStringLiteral("line"),       QStringLiteral("hex"),
+        QStringLiteral("modbus"), QStringLiteral("modbus_tcp"), QStringLiteral("modbus_ascii")};
+    return list;
+}
 
 // A link card's parser: its mode; what it hands the Modbus poller while its link is connected and parses
 // Modbus (including a mode inherited from the project); its frame format. A serial,
@@ -132,7 +180,7 @@ QList<PropDef> linkParsing(bool slave)
 {
     QList<PropDef> props{choice(QStringLiteral("defaultParser"), QT_TR_NOOP("默认解析模式"),
                                 LinkParser::Inherit,
-                                kLinkParsers).withHelp("receive.framing")};
+                                kLinkParsers()).withHelp("receive.framing")};
     if (slave) {
         props.append(described(choice(QStringLiteral("modbusRole"), QT_TR_NOOP("Modbus 角色"),
                                       QStringLiteral("主站"),                                            // i18n: value
@@ -177,14 +225,14 @@ QList<PropDef> hexFraming(const QStringList &dataTypes, const QString &dataTypeD
     QList<PropDef> out{str(QStringLiteral("frameHeader"), QT_TR_NOOP("帧头(HEX)"), QString()),
                        str(QStringLiteral("frameTail"), QT_TR_NOOP("帧尾(HEX)"), QString())};
     const PropDef newline =
-        choice(QStringLiteral("commandNewline"), QT_TR_NOOP("换行符"), QStringLiteral("\\r\\n"), kNewlines);
+        choice(QStringLiteral("commandNewline"), QT_TR_NOOP("换行符"), QStringLiteral("\\r\\n"), kNewlines());
     if (newlineFirst) {
         out.append(newline);
     }
     out.append(choice(QStringLiteral("dataType"), QT_TR_NOOP("数据类型"), dataTypeDefault, dataTypes));
     out.append(choice(QStringLiteral("byteOrder"), QT_TR_NOOP("字节序"),
                       QStringLiteral("大端(BE)"), // i18n: value
-                      kByteOrders));
+                      kByteOrders()));
     if (!newlineFirst) {
         out.append(newline);
     }
@@ -220,7 +268,7 @@ QList<PropDef> notification(const QString &event, const QString &content, const 
     return {boolean(QStringLiteral("notify"), event, false),
             str(QStringLiteral("notifyTitle"), QT_TR_NOOP("通知标题"), QT_TR_NOOP("提示")),
             str(QStringLiteral("notifyContent"), QT_TR_NOOP("通知内容"), content),
-            choice(QStringLiteral("notifyType"), QT_TR_NOOP("通知类型"), type, kNotifyTypes),
+            choice(QStringLiteral("notifyType"), QT_TR_NOOP("通知类型"), type, kNotifyTypes()),
             integer(QStringLiteral("notifyDuration"), QT_TR_NOOP("通知时长(ms)"), 3000, 500, 30000)};
 }
 
@@ -245,12 +293,12 @@ QList<WidgetMeta> basicWidgets()
 {
     const PropDef mode =
         choice(QStringLiteral("commandMode"), QT_TR_NOOP("发送模式"), QStringLiteral("文本"), // i18n: value
-               kCommandModes).withHelp("command.templates");
+               kCommandModes()).withHelp("command.templates");
     const PropDef tpl = str(QStringLiteral("commandTemplate"), QT_TR_NOOP("发送模板"), QStringLiteral("{value}")).withHelp("can.signal-command");
     // JSON mode's own line ending, so that it defaults to none while 文本 keeps CR LF.
     const PropDef jsonNewline = choice(QStringLiteral("commandJsonNewline"), QT_TR_NOOP("换行符"),
                                        QStringLiteral("无"), // i18n: value
-                                       kNewlines);
+                                       kNewlines());
     const PropDef slave = integer(QStringLiteral("mbSlave"), QT_TR_NOOP("从站地址"), 1, 1, 247);
     const PropDef address = integer(QStringLiteral("mbAddress"), QT_TR_NOOP("寄存器地址"), 0, 0, 65535).withHelp("modbus.addressing");
     // A count for reads, or a value as text to preserve the full range of the selected type.
@@ -276,10 +324,10 @@ QList<WidgetMeta> basicWidgets()
                                 {CommandEncoder::ValueExpression, QT_TR_NOOP("发送数值换算")}}),
                           command(QStringLiteral("command"), QT_TR_NOOP("发送内容")),
                           command(QStringLiteral("releaseCommand"), QT_TR_NOOP("松开发送内容")), tpl, jsonNewline};
-    button += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
+    button += hexFraming(kHexTypes(), QStringLiteral("HEX字符串"), false); // i18n: value
     button += {slave,
                choice(QStringLiteral("mbFunc"), QT_TR_NOOP("功能码"), QStringLiteral("03 读保持寄存器"), // i18n: value
-                      kAllFunctions),
+                      kAllFunctions()),
                address,
                integer(QStringLiteral("mbBit"), QT_TR_NOOP("位号"), CommandEncoder::WholeRegister, -1, 15),
                choice(QStringLiteral("mbBitAction"), QT_TR_NOOP("位操作"), CommandEncoder::bitActions().first(),
@@ -300,9 +348,9 @@ QList<WidgetMeta> basicWidgets()
         choice(QStringLiteral("alignment"), QT_TR_NOOP("对齐"), QStringLiteral("Left"),
                {QStringLiteral("Left"), QStringLiteral("Center"), QStringLiteral("Right")}),
         choice(QStringLiteral("displayFormat"), QT_TR_NOOP("显示格式"), QStringLiteral("自动"), // i18n: value
-               kDisplayFormats),
+               kDisplayFormats()),
         choice(QStringLiteral("decimals"), QT_TR_NOOP("小数位数"), QStringLiteral("自动"), // i18n: value
-               kDecimals)};
+               kDecimals())};
 
     const QList<QJsonValue> numericInputs{QStringLiteral("integer"), QStringLiteral("decimal")};
     QList<PropDef> lineEdit{str(QStringLiteral("title"), QT_TR_NOOP("标题"), QString()),
@@ -324,12 +372,12 @@ QList<WidgetMeta> basicWidgets()
                             mode,
                             tpl,
                             jsonNewline};
-    lineEdit += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
+    lineEdit += hexFraming(kHexTypes(), QStringLiteral("HEX字符串"), false); // i18n: value
     lineEdit.append(str(CommandEncoder::SendValueExpression, QT_TR_NOOP("发送数值换算"), QString())
                        .withHelp("command.hex-conversion"));
     lineEdit += {slave,
                  choice(QStringLiteral("mbFunc"), QT_TR_NOOP("功能码"), QStringLiteral("06 写单寄存器"), // i18n: value
-                        kInputFunctions),
+                        kInputFunctions()),
                  address, dataType, regOrder};
     lineEdit += canCommand();
     lineEdit += s7Command();
@@ -349,10 +397,10 @@ QList<WidgetMeta> basicWidgets()
                          mode,
                          tpl,
                          jsonNewline};
-    combo += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
+    combo += hexFraming(kHexTypes(), QStringLiteral("HEX字符串"), false); // i18n: value
     combo += {slave,
               choice(QStringLiteral("mbFunc"), QT_TR_NOOP("功能码"), QStringLiteral("06 写单寄存器"), // i18n: value
-                     kInputFunctions),
+                     kInputFunctions()),
               address,
               dataType,
               regOrder};
@@ -378,7 +426,7 @@ QList<WidgetMeta> basicWidgets()
                           command(QStringLiteral("offCommand"), QT_TR_NOOP("关闭命令")),
                           tpl,
                           jsonNewline};
-    toggle += hexFraming(kHexTypes, QStringLiteral("HEX字符串"), false); // i18n: value
+    toggle += hexFraming(kHexTypes(), QStringLiteral("HEX字符串"), false); // i18n: value
     toggle += {slave,
                choice(QStringLiteral("mbArea"), QT_TR_NOOP("写入区"), QStringLiteral("线圈"), // i18n: value
                       {QStringLiteral("线圈"), ModbusArea::HoldingRegisters, ModbusArea::HoldingRegisterBit}), // i18n: value
@@ -396,10 +444,10 @@ QList<WidgetMeta> basicWidgets()
             props.append(str(QStringLiteral("suffix"), QT_TR_NOOP("后缀"), QString()));
         }
         props += {boolean(QStringLiteral("sendOnChange"), QT_TR_NOOP("变化时向设备下发"), false), mode, tpl, jsonNewline};
-        props += hexFraming(kNumericTypes, QStringLiteral("uint16"), true);
+        props += hexFraming(kNumericTypes(), QStringLiteral("uint16"), true);
         props += {slave,
                   choice(QStringLiteral("mbFunc"), QT_TR_NOOP("功能码"), QStringLiteral("06 写单寄存器"), // i18n: value
-                         kWriteFunctions),
+                         kWriteFunctions()),
                   address, dataType, regOrder};
         props += canCommand();
     props += s7Command();
@@ -525,14 +573,14 @@ QList<WidgetMeta> displayWidgets()
               str(QStringLiteral("unit"), QT_TR_NOOP("单位"), QStringLiteral("°C")),
               integer(QStringLiteral("fontSize"), QT_TR_NOOP("字号"), 28, 12, 72),
               choice(QStringLiteral("displayFormat"), QT_TR_NOOP("显示格式"), QStringLiteral("自动"), // i18n: value
-                     kDisplayFormats + QStringList{QStringLiteral("枚举")}),                          // i18n: value
+                     kDisplayFormats() + QStringList{QStringLiteral("枚举")}),                          // i18n: value
               text(QStringLiteral("textList"), QT_TR_NOOP("枚举映射"), QString()).withHelp("display.enum"),
               str(QStringLiteral("unknownText"), QT_TR_NOOP("未匹配文字"), QString()),
               str(QStringLiteral("enumTable"), QT_TR_NOOP("工程枚举表"), QString()),
               color(QStringLiteral("unknownColor"), QT_TR_NOOP("未匹配颜色"), QStringLiteral("#d13438")),
               choice(QStringLiteral("decimals"), QT_TR_NOOP("小数位数"),
                      QStringLiteral("自动"), // i18n: value
-                     kDecimals),
+                     kDecimals()),
               colorRanges().visibleWhen("displayFormat", {QStringLiteral("枚举")}, true)}), // i18n: value
         meta(QStringLiteral("ProgressBar"), QT_TR_NOOP("进度条"), WidgetCategory::Display,
              QStringLiteral("progress_bar"), 250, 20,
@@ -593,10 +641,10 @@ QList<PropDef> chartSeriesProperties(bool timing)
             str(QStringLiteral("curveJsonPath"), QT_TR_NOOP("JSON路径"), QString()),
             integer(QStringLiteral("curveByteOffset"), QT_TR_NOOP("字节偏移"), 0, 0, 9999),
             choice(QStringLiteral("curveDataType"), QT_TR_NOOP("数据类型(HEX)"), QStringLiteral("float32"),
-                   kNumericTypes),
+                   kNumericTypes()),
             choice(QStringLiteral("curveByteOrder"), QT_TR_NOOP("字节序(HEX)"),
                    QStringLiteral("大端(BE)"), // i18n: value
-                   kByteOrders),
+                   kByteOrders()),
             str(QStringLiteral("curveFrameHeader"), QT_TR_NOOP("帧头(HEX)"), QString()),
             str(QStringLiteral("curveFrameTail"), QT_TR_NOOP("帧尾(HEX)"), QString()),
             choice(QStringLiteral("curveMbArea"), QT_TR_NOOP("寄存器区"), ModbusArea::HoldingRegisters,
