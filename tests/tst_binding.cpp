@@ -465,12 +465,83 @@ class TestBinding : public QObject
         auto e = BindingEntry::fromWidget(widget("Label", {{"key", "k"}}, {{"displayFormat", "十六进制(HEX)"}}));
         QCOMPARE(e->formatValue(qlonglong(10)).toString(), QStringLiteral("0x0A"));
         QCOMPARE(e->formatValue(qlonglong(-255)).toString(), QStringLiteral("-0xFF"));
+        QCOMPARE(e->formatValue(qlonglong(0x102)).toString(), QStringLiteral("0x0102"));
+        QCOMPARE(e->formatValue(qlonglong(0x10002)).toString(), QStringLiteral("0x00010002"));
+        QCOMPARE(e->formatValue(qulonglong(0x100000002ULL)).toString(), QStringLiteral("0x0000000100000002"));
         e->displayFormat = QStringLiteral("二进制(BIN)");
         QCOMPARE(e->formatValue(5.9).toString(), QStringLiteral("0b00000101"));
+        QCOMPARE(e->formatValue(qlonglong(0x102)).toString(), QStringLiteral("0b0000000100000010"));
         e->displayFormat = QStringLiteral("自动");
         e->decimals = QStringLiteral("2");
         QCOMPARE(e->formatValue(3.14159).toString(), QStringLiteral("3.14"));
         QCOMPARE(e->formatValue(QStringLiteral("abc")).toString(), QStringLiteral("abc"));
+
+        auto mb16 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::Modbus}, {"mbArea", "保持寄存器"}, {"mbDataType", "uint16"}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(mb16);
+        QCOMPARE(mb16->displayBits, 16);
+        QCOMPARE(mb16->formatValue(qlonglong(2)).toString(), QStringLiteral("0x0002"));
+        mb16->displayFormat = QStringLiteral("二进制(BIN)");
+        QCOMPARE(mb16->formatValue(qlonglong(2)).toString(), QStringLiteral("0b0000000000000010"));
+
+        auto mb32 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::Modbus}, {"mbArea", "保持寄存器"}, {"mbDataType", "uint32"}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(mb32);
+        QCOMPARE(mb32->displayBits, 32);
+        QCOMPARE(mb32->formatValue(qlonglong(0x10002)).toString(), QStringLiteral("0x00010002"));
+        QCOMPARE(mb32->formatValue(qlonglong(2)).toString(), QStringLiteral("0x00000002"));
+
+        auto mb64 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::Modbus}, {"mbArea", "保持寄存器"}, {"mbDataType", "uint64"}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(mb64);
+        QCOMPARE(mb64->displayBits, 64);
+        QCOMPARE(mb64->formatValue(qlonglong(2)).toString(), QStringLiteral("0x0000000000000002"));
+
+        auto mbScaled = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::Modbus}, {"mbArea", "保持寄存器"}, {"mbDataType", "uint32"}, {"mbScale", 0.5}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(mbScaled);
+        QCOMPARE(mbScaled->displayBits, 0);
+        QCOMPARE(mbScaled->formatValue(qlonglong(2)).toString(), QStringLiteral("0x02"));
+
+        auto hex8 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::HexBytes}, {"dataType", "uint8"}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        auto hex16 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::HexBytes}, {"dataType", "uint16"}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        auto hex32 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::HexBytes}, {"dataType", "uint32"}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(hex8 && hex16 && hex32);
+        QCOMPARE(hex8->formatValue(qlonglong(2)).toString(), QStringLiteral("0x02"));
+        QCOMPARE(hex16->formatValue(qlonglong(2)).toString(), QStringLiteral("0x0002"));
+        QCOMPARE(hex32->formatValue(qlonglong(2)).toString(), QStringLiteral("0x00000002"));
+
+        auto s7Word = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::S7}, {"s7", QJsonObject{{"address", "DB1.DBW0"}, {"dataType", "WORD"}}}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        auto s7Dword = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::S7}, {"s7", QJsonObject{{"address", "DB1.DBD0"}, {"dataType", "DWORD"}}}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(s7Word && s7Dword);
+        QCOMPARE(s7Word->formatValue(qlonglong(2)).toString(), QStringLiteral("0x0002"));
+        QCOMPARE(s7Dword->formatValue(qlonglong(2)).toString(), QStringLiteral("0x00000002"));
+
+        auto can12 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::CanSignal}, {"canId", "100"}, {"canStartBit", 0}, {"canBitLength", 12}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        auto can32 = BindingEntry::fromWidget(
+            widget("Label", {{"parseMode", ParseMode::CanSignal}, {"canId", "100"}, {"canStartBit", 0}, {"canBitLength", 32}},
+                   {{"displayFormat", "十六进制(HEX)"}}));
+        QVERIFY(can12 && can32);
+        QCOMPARE(can12->formatValue(qlonglong(5)).toString(), QStringLiteral("0x005"));
+        can12->displayFormat = QStringLiteral("二进制(BIN)");
+        QCOMPARE(can12->formatValue(qlonglong(5)).toString(), QStringLiteral("0b000000000101"));
+        QCOMPARE(can32->formatValue(qlonglong(0x10002)).toString(), QStringLiteral("0x00010002"));
     }
 
     void valueConversions()

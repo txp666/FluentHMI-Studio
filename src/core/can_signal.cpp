@@ -920,6 +920,40 @@ bool CanSignalSet::definesSignal(const CanId &frameId, const QString &key) const
                        });
 }
 
+int CanSignalSet::signalBitWidth(const QString &key) const
+{
+    int matchedBits = 0;
+    const auto consider = [&](const CanSignalDef &signal) -> bool {
+        if (signal.valueType != CanSignalDef::ValueType::Integer || signal.factor != 1.0 || signal.offset != 0.0 ||
+            signal.length <= 1) {
+            return false;
+        }
+        if (matchedBits != 0 && matchedBits != signal.length)
+            return false;
+        matchedBits = signal.length;
+        return true;
+    };
+    if (m_dbc) {
+        for (const CanMessageDef &message : m_dbc->messages) {
+            for (const CanSignalDef &signal : message.signalDefs) {
+                if (key == signal.name || key == message.name + QLatin1Char('.') + signal.name) {
+                    if (!consider(signal))
+                        return 0;
+                }
+            }
+        }
+    }
+    for (const CanId &id : m_inlineOrder) {
+        for (const CanSignalDef &signal : m_inline.value(id.key())) {
+            if (key == signal.name || key == inlineSignalKey(id, signal.name)) {
+                if (!consider(signal))
+                    return 0;
+            }
+        }
+    }
+    return matchedBits;
+}
+
 QStringList CanSignalSet::warnings() const
 {
     return m_dbc ? m_dbc->warnings : QStringList();

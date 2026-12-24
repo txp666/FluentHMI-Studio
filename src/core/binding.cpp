@@ -488,6 +488,7 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     if (!props.contains(QStringLiteral("offValue"))) {
         entry.ledOffValue = QStringLiteral("0");
     }
+    entry.displayBits = entry.intrinsicBitWidth();
     return entry;
 }
 
@@ -828,6 +829,44 @@ std::optional<double> BindingEntry::chartSample(const QVariant &raw) const
     return bindingFloat(evaluateStrict(raw));
 }
 
+int integerDataTypeBits(QStringView dataType)
+{
+    if (dataType == u"uint8" || dataType == u"int8")
+        return 8;
+    if (dataType == u"uint16" || dataType == u"int16")
+        return 16;
+    if (dataType == u"uint32" || dataType == u"int32")
+        return 32;
+    if (dataType == u"uint64" || dataType == u"int64")
+        return 64;
+    return 0;
+}
+
+int BindingEntry::intrinsicBitWidth() const
+{
+    if (!expression.trimmed().isEmpty())
+        return 0;
+    if (parseMode == ParseMode::HexBytes)
+        return integerDataTypeBits(dataType);
+    if (parseMode == ParseMode::Modbus) {
+        if (mbScale != 1.0 || mbOffset != 0.0)
+            return 0;
+        const QString table = ModbusArea::prefix(mbArea);
+        if ((table != QLatin1String("hr") && table != QLatin1String("ir")) || mbBit >= 0)
+            return 0;
+        return integerDataTypeBits(mbDataType);
+    }
+    if (parseMode == ParseMode::S7)
+        return (s7 && s7->type.isInteger()) ? s7->type.byteCount * 8 : 0;
+    if (parseMode == ParseMode::CanSignal) {
+        return (canSignal.valueType == CanSignalDef::ValueType::Integer && canSignal.factor == 1.0 &&
+                canSignal.offset == 0.0 && canSignal.length > 1)
+                   ? canSignal.length
+                   : 0;
+    }
+    return 0;
+}
+
 QVariant BindingEntry::formatValue(const QVariant &value) const
 {
     // Numeric inputs own their precision; display formatting must not turn an
@@ -837,10 +876,10 @@ QVariant BindingEntry::formatValue(const QVariant &value) const
     if (propName != QLatin1String("text") && propName != QLatin1String("value")) {
         return value;
     }
-    return formatDisplayValue(value, displayFormat, decimals);
+    return formatDisplayValue(value, displayFormat, decimals, displayBits);
 }
 
-QVariant formatDisplayValue(const QVariant &value, const QString &format, const QString &decimals)
+QVariant formatDisplayValue(const QVariant &value, const QString &format, const QString &decimals, int displayBits)
 {
     if (format == QStringLiteral("自动")) { // i18n: value
         return bindingDecimals(value, decimals);
@@ -864,10 +903,20 @@ QVariant formatDisplayValue(const QVariant &value, const QString &format, const 
             sign = QStringLiteral("-");
     }
     if (format == QStringLiteral("十六进制(HEX)")) { // i18n: value
-        return sign + QStringLiteral("0x") + padded(QString::number(magnitude, 16).toUpper(), 2);
+        const QString digits = QString::number(magnitude, 16).toUpper();
+        int width = displayBits > 0 ? std::max(2, (displayBits + 3) / 4) : 2;
+        if (digits.size() > width) {
+            width = digits.size() <= 4 ? 4 : digits.size() <= 8 ? 8 : 16;
+        }
+        return sign + QStringLiteral("0x") + padded(digits, width);
     }
     if (format == QStringLiteral("二进制(BIN)")) { // i18n: value
-        return sign + QStringLiteral("0b") + padded(QString::number(magnitude, 2), 8);
+        const QString digits = QString::number(magnitude, 2);
+        int width = displayBits > 0 ? displayBits : 8;
+        if (digits.size() > width) {
+            width = digits.size() <= 16 ? 16 : digits.size() <= 32 ? 32 : 64;
+        }
+        return sign + QStringLiteral("0b") + padded(digits, width);
     }
     if (format == QStringLiteral("十进制")) { // i18n: value
         return sign + QString::number(magnitude);

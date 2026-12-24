@@ -168,6 +168,7 @@ class CanSignalSet
     QStringList messageNames() const;
     QStringList signalKeys() const;
     bool definesSignal(const CanId &id, const QString &key) const;
+    int signalBitWidth(const QString &key) const;
     QStringList warnings() const;
 
   private:

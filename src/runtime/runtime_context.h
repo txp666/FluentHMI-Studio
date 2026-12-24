@@ -13,12 +13,14 @@
 #include <QtCore/QPointer>
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace fhmi {
 
 class AppDialog;
 class AutomationEngine;
+class CanSignalSet;
 class HmiWidget;
 class ModbusPoller;
 class PeriodicSender;
@@ -158,6 +160,7 @@ class RuntimeContext : public QObject
     void onCanFrame(const CanFrame &frame, const Message &message, const DataSource &source);
     void push(const BindingEntry &binding, const QVariant &raw, const DataSource &source = {});
     void applyWidgetSample(const BindingEntry &binding, const DataPointSample &sample);
+    int resolveBindingDisplayBits(const BindingEntry &binding) const;
 
     AutomationEngine *m_automation = nullptr;
     bool m_stoppingAutomation = false;
@@ -188,6 +191,7 @@ class RuntimeContext : public QObject
     bool m_active = false;
     QJsonObject m_bitProfiles;
     QJsonObject m_frameTemplates;
+    mutable QHash<QString, std::shared_ptr<const CanSignalSet>> m_canSignalSets;
     QElapsedTimer m_steady;
     std::function<qint64()> m_clock;
 };

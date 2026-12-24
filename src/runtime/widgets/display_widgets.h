@@ -72,6 +72,7 @@ class NumericDisplayWidget : public HmiWidget
     void updateThresholdMarkers();
     QVariant m_reading;
     int m_pointDecimals = -1;
+    int m_displayBits = 0;
     QHash<QString, ValueText> m_enumEntries;
     QList<ColorRange> m_ranges;
     FluentQt::CaptionLabel *m_title = nullptr;

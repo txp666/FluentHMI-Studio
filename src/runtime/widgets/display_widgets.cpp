@@ -445,8 +445,11 @@ void NumericDisplayWidget::apply()
     const bool enumeration = text("displayFormat") == QStringLiteral("枚举"); // i18n: value
     m_unit->setVisible(!enumeration && (!badge || !m_unit->text().isEmpty()));
     m_unit->setMinimumHeight(m_unit->fontMetrics().height());
-    if (!isLive())
+    if (!isLive()) {
         m_reading = prop("value").toVariant();
+        m_pointDecimals = -1;
+        m_displayBits = 0;
+    }
     m_enumEntries = enumeration ? parseValueText(enumMapping(properties(), enumTables())) : QHash<QString, ValueText>();
     m_ranges = enumeration ? QList<ColorRange>{} : parseColorRanges(prop("colorRanges"));
     showValue(m_reading);
@@ -458,6 +461,7 @@ void NumericDisplayWidget::applyBoundValue(const QVariant &value, const BindingE
 {
     m_reading = value;
     m_pointDecimals = binding.pointDecimals;
+    m_displayBits = binding.displayBits;
     showValue(value);
 }
 
@@ -472,7 +476,7 @@ void NumericDisplayWidget::showValue(const QVariant &value)
     auto decimals = text("decimals");
     if (decimals == QStringLiteral("自动") && m_pointDecimals >= 0) // i18n: value
         decimals = QString::number(m_pointDecimals);
-    const auto formatted = formatDisplayValue(value, format, decimals);
+    const auto formatted = formatDisplayValue(value, format, decimals, m_displayBits);
     QString label = formatted.isValid() ? displayString(formatted) : QString::fromUtf8("—");
     QColor color = accentColor();
     bool mutedState = bindingStatus() == BindingStatus::Waiting || bindingStatus() == BindingStatus::Stale;

@@ -11597,6 +11597,119 @@ class TestRuntime : public QObject
         QTRY_COMPARE(table->item(99, 1)->text(), QStringLiteral("181"));
         QTRY_COMPARE(scroll->value(), scroll->maximum());
     }
+
+    void hexDisplayFormatPadsToSourceBitWidth()
+    {
+        Project project;
+        const QJsonObject hexFormat{
+            {"header", "AA55"},
+            {"footer", ""},
+            {"fixedLength", 6},
+            {"fields", QJsonArray{QJsonArray{"status32", 0, 4, "uint32"}}}};
+        project.frameTemplates = {
+            {"status_frame", QJsonObject{{"name", "状态帧"}, {"parser", "hex"}, {"parserConfig", hexFormat}}}};
+        const QJsonObject modbusBinding{{"parseMode", ParseMode::Modbus},
+                                        {"sourceCardId", "mb"},
+                                        {"mbArea", "保持寄存器"},
+                                        {"mbRegIndex", 0},
+                                        {"mbDataType", "uint32"}};
+        const QJsonObject hexBinding{{"parseMode", ParseMode::KeyValue},
+                                     {"sourceCardId", "ser"},
+                                     {"key", "status32"}};
+        const QJsonObject canBinding{{"parseMode", ParseMode::CanField},
+                                     {"sourceCardId", "can"},
+                                     {"key", "Word32"}};
+        project.logic = {
+            {"points", QJsonArray{QJsonObject{{"name", "Reg32"}, {"binding", modbusBinding}, {"staleAfterMs", 5000}}}}};
+        project.widgets = {
+            QJsonObject{{"id", "mb"},
+                        {"type", "SerialConfigCard"},
+                        {"geometry", QJsonObject{{"x", 0}, {"y", 0}, {"w", 360}, {"h", 260}}},
+                        {"properties", QJsonObject{{"defaultParser", "modbus"}}}},
+            QJsonObject{{"id", "ser"},
+                        {"type", "SerialConfigCard"},
+                        {"geometry", QJsonObject{{"x", 0}, {"y", 270}, {"w", 360}, {"h", 260}}},
+                        {"properties", QJsonObject{{FrameTemplates::ReceiveId, "status_frame"}}}},
+            QJsonObject{{"id", "can"},
+                        {"type", "CanConfigCard"},
+                        {"geometry", QJsonObject{{"x", 0}, {"y", 540}, {"w", 360}, {"h", 260}}},
+                        {"properties", QJsonObject{{"canSignals", "100 Word32 : 0|32@1+ (1,0)"}}}},
+            QJsonObject{{"id", "mbNum"},
+                        {"type", "NumericDisplay"},
+                        {"geometry", QJsonObject{{"x", 380}, {"y", 0}, {"w", 200}, {"h", 90}}},
+                        {"properties", QJsonObject{{"displayFormat", "十六进制(HEX)"}}},
+                        {"binding", modbusBinding}},
+            QJsonObject{{"id", "mbLabel"},
+                        {"type", "Label"},
+                        {"geometry", QJsonObject{{"x", 380}, {"y", 100}, {"w", 200}, {"h", 30}}},
+                        {"properties", QJsonObject{{"displayFormat", "十六进制(HEX)"}}},
+                        {"binding", modbusBinding}},
+            QJsonObject{{"id", "ptNum"},
+                        {"type", "NumericDisplay"},
+                        {"geometry", QJsonObject{{"x", 380}, {"y", 140}, {"w", 200}, {"h", 90}}},
+                        {"properties", QJsonObject{{"displayFormat", "十六进制(HEX)"}}},
+                        {"binding", QJsonObject{{"parseMode", ParseMode::DataPoint}, {"key", "Reg32"}}}},
+            QJsonObject{{"id", "hexNum"},
+                        {"type", "NumericDisplay"},
+                        {"geometry", QJsonObject{{"x", 380}, {"y", 240}, {"w", 200}, {"h", 90}}},
+                        {"properties", QJsonObject{{"displayFormat", "十六进制(HEX)"}}},
+                        {"binding", hexBinding}},
+            QJsonObject{{"id", "canLabel"},
+                        {"type", "Label"},
+                        {"geometry", QJsonObject{{"x", 380}, {"y", 340}, {"w", 200}, {"h", 30}}},
+                        {"properties", QJsonObject{{"displayFormat", "十六进制(HEX)"}}},
+                        {"binding", canBinding}},
+        };
+
+        RuntimeSurface surface;
+        surface.build(project);
+        const auto widgets = surface.widgets();
+        auto *mbNum = widgets.at(3)->findChild<QLabel *>("numericDisplayValue");
+        auto *mbLabel = widgets.at(4)->findChild<QLabel *>();
+        auto *ptNum = widgets.at(5)->findChild<QLabel *>("numericDisplayValue");
+        auto *hexNum = widgets.at(6)->findChild<QLabel *>("numericDisplayValue");
+        auto *canLabel = widgets.at(7)->findChild<QLabel *>();
+        QVERIFY(mbNum && mbLabel && ptNum && hexNum && canLabel);
+
+        auto *hub = surface.context()->hub();
+        FakeLink mbLink;
+        mbLink.setParser(QStringLiteral("modbus"), {});
+        hub->addLink(&mbLink, QStringLiteral("mb"));
+
+        DataSource mbSource = mbLink.dataSource();
+        mbSource.modbus = true;
+        emit hub->unitReceived({}, {{"slave", 1}, {"fc", 3}, {"hr0", 0x0001}, {"hr1", 0x0002}}, mbSource);
+        QCOMPARE(mbNum->text(), QStringLiteral("0x00010002"));
+        QCOMPARE(mbLabel->text(), QStringLiteral("0x00010002"));
+        QCOMPARE(ptNum->text(), QStringLiteral("0x00010002"));
+
+        emit hub->unitReceived({}, {{"slave", 1}, {"fc", 3}, {"hr0", 0x0000}, {"hr1", 0x0002}}, mbSource);
+        QCOMPARE(mbNum->text(), QStringLiteral("0x00000002"));
+        QCOMPARE(mbLabel->text(), QStringLiteral("0x00000002"));
+        QCOMPARE(ptNum->text(), QStringLiteral("0x00000002"));
+
+        // Retain 32-bit padding when the point goes stale.
+        surface.context()->projectData()->invalidateStream(mbSource.stream);
+        QCOMPARE(ptNum->text(), QStringLiteral("0x00000002"));
+
+        DataSource hexSource;
+        hexSource.connectionId = QStringLiteral("ser");
+        hexSource.stream = 102;
+        emit hub->unitReceived({}, {{"status32", qlonglong(0x00010002)}}, hexSource);
+        QCOMPARE(hexNum->text(), QStringLiteral("0x00010002"));
+        emit hub->unitReceived({}, {{"status32", qlonglong(2)}}, hexSource);
+        QCOMPARE(hexNum->text(), QStringLiteral("0x00000002"));
+
+        DataSource canSource;
+        canSource.connectionId = QStringLiteral("can");
+        canSource.stream = 103;
+        CanFrame canFrame;
+        canFrame.id = 0x100;
+        emit hub->canFrameDecoded(canFrame, {{"Word32", qlonglong(0x00010002)}}, canSource);
+        QCOMPARE(canLabel->text(), QStringLiteral("0x00010002"));
+        emit hub->canFrameDecoded(canFrame, {{"Word32", qlonglong(2)}}, canSource);
+        QCOMPARE(canLabel->text(), QStringLiteral("0x00000002"));
+    }
 };
 
 QTEST_MAIN(TestRuntime)

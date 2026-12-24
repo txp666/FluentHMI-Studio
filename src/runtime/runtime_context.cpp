@@ -1,9 +1,12 @@
 #include "runtime/runtime_context.h"
+#include "core/can_channels.h"
 #include "core/can_frame.h"
+#include "core/dbc.h"
 #include "core/frame_templates.h"
 #include "core/i18n.h"
 #include "core/industrial_catalog.h"
 #include "core/project_logic.h"
+#include "core/protocol_parser.h"
 
 #include "comm/can/can_link.h"
 #include "comm/modbus_slave.h"
@@ -16,6 +19,7 @@
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaMethod>
@@ -31,6 +35,40 @@
 namespace fhmi {
 
 namespace {
+
+int hexFormatFieldBits(const LinkParser::Format &format, const QString &key)
+{
+    if (key.isEmpty())
+        return 0;
+    if (format.type == QLatin1String("hex")) {
+        if (const auto cfg = hexFrameConfig(format.settings)) {
+            for (const auto &field : cfg->fields) {
+                if (field.name == key)
+                    return integerDataTypeBits(field.type);
+            }
+        }
+        return 0;
+    }
+    if (format.type == LinkParser::HexGroup) {
+        if (const auto variants = hexFrameVariants(format.settings)) {
+            int matchedBits = 0;
+            for (const auto &variant : *variants) {
+                for (const auto &field : variant.frame.fields) {
+                    const bool matches = hexTemplateFieldKey(variant.id, field.name) == key ||
+                                         (variant.unqualifiedFields.contains(key) && field.name == key);
+                    if (!matches)
+                        continue;
+                    const int bits = integerDataTypeBits(field.type);
+                    if (bits <= 0 || (matchedBits != 0 && matchedBits != bits))
+                        return 0;
+                    matchedBits = bits;
+                }
+            }
+            return matchedBits;
+        }
+    }
+    return 0;
+}
 
 QString commandSummary(const EncodedCommand &command, const QString &mode)
 {
@@ -271,10 +309,83 @@ void RuntimeContext::addBinding(BindingEntry binding)
     }
     if (binding.parseMode == ParseMode::DataPoint && binding.typeName == u"NumericDisplay")
         binding.pointDecimals = dataPointDecimals(findDataPoint(m_projectLogic, binding.key));
+    binding.displayBits = resolveBindingDisplayBits(binding);
     if (!binding.projectPoint.isEmpty() && binding.usesParsedData()) {
         m_parsedProjectBindings.append(m_bindings.size());
     }
     m_bindings.push_back(std::move(binding));
+}
+
+int RuntimeContext::resolveBindingDisplayBits(const BindingEntry &binding) const
+{
+    if (!binding.expression.trimmed().isEmpty())
+        return 0;
+    if (const int direct = binding.intrinsicBitWidth(); direct > 0)
+        return direct;
+    if (binding.parseMode == ParseMode::DataPoint) {
+        const auto point = findDataPoint(m_projectLogic, binding.key);
+        if (!isDeviceDataPoint(point))
+            return 0;
+        auto source = BindingEntry::fromWidget({{QStringLiteral("type"), QStringLiteral("NumericDisplay")},
+                                                {QStringLiteral("binding"), point.value(QStringLiteral("binding"))}});
+        if (!source || source->parseMode == ParseMode::DataPoint || !resolveBindingSource(*source))
+            return 0;
+        return resolveBindingDisplayBits(*source);
+    }
+    if (binding.sourceCardId.isEmpty() || binding.sourceCardId.startsWith(QLatin1Char('*')))
+        return 0;
+    QJsonObject cardProps;
+    bool foundCard = false;
+    for (const auto &entry : m_connectionCards) {
+        const auto card = entry.toObject();
+        if (card.value(QStringLiteral("id")).toString() == binding.sourceCardId) {
+            cardProps = card.value(QStringLiteral("properties")).toObject();
+            foundCard = true;
+            break;
+        }
+    }
+    if (!foundCard)
+        return 0;
+    if (binding.parseMode == ParseMode::KeyValue) {
+        const auto serial = m_hub->projectSerial();
+        LinkParser::Format projectDefault{serial.value(QStringLiteral("parser")).toString(QStringLiteral("line")),
+                                          serial.value(QStringLiteral("parserConfig")).toObject()};
+        if (const auto entry = FrameTemplates::find(m_frameTemplates, serial.value(FrameTemplates::ReceiveId).toString()))
+            projectDefault = entry->format;
+        const auto format = FrameTemplates::linkFormat(
+            m_frameTemplates, FrameTemplates::receiveIds(cardProps),
+            cardProps.value(QStringLiteral("defaultParser")).toString(),
+            cardProps.value(QStringLiteral("parserConfig")).toObject(), projectDefault);
+        return hexFormatFieldBits(format, binding.key);
+    }
+    if (binding.parseMode == ParseMode::CanField) {
+        const QString cacheKey = binding.sourceCardId + QLatin1Char('\n') + binding.sourceEndpoint;
+        auto it = m_canSignalSets.constFind(cacheKey);
+        if (it == m_canSignalSets.cend()) {
+            QString dbcPath = cardProps.value(QStringLiteral("dbcFile")).toString().trimmed();
+            if (!binding.sourceEndpoint.isEmpty()) {
+                for (const auto &channel : configuredCanChannels(cardProps)) {
+                    if (channel.id == binding.sourceEndpoint) {
+                        dbcPath = effectiveCanChannelDbc(cardProps, channel).trimmed();
+                        break;
+                    }
+                }
+            }
+            if (!dbcPath.isEmpty() && QDir::isRelativePath(dbcPath) && !m_projectBaseDir.isEmpty())
+                dbcPath = QDir(m_projectBaseDir).absoluteFilePath(dbcPath);
+            std::shared_ptr<const CanDatabase> dbc;
+            if (!dbcPath.isEmpty()) {
+                if (auto loaded = Dbc::load(dbcPath))
+                    dbc = std::make_shared<const CanDatabase>(std::move(*loaded));
+            }
+            std::shared_ptr<const CanSignalSet> set;
+            if (auto built = CanSignalSet::build(dbc, cardProps.value(QStringLiteral("canSignals")).toString()))
+                set = std::make_shared<const CanSignalSet>(std::move(*built));
+            it = m_canSignalSets.insert(cacheKey, std::move(set));
+        }
+        return *it ? (*it)->signalBitWidth(binding.key) : 0;
+    }
+    return 0;
 }
 
 bool RuntimeContext::resolveBindingSource(BindingEntry &binding, QString *error) const
@@ -377,6 +488,7 @@ void RuntimeContext::configureData(const Project &project)
     m_connectionCards = {};
     m_projectLogic = project.logic;
     m_frameTemplates = project.frameTemplates;
+    m_canSignalSets.clear();
     m_projectParser = project.parserType();
     visitWidgets(project.widgets, [this](const QJsonObject &widget) {
         if (isConnectionCard(widget.value(QStringLiteral("type")).toString()))
@@ -424,6 +536,7 @@ void RuntimeContext::clear()
     m_connectionCards = {};
     m_projectLogic = {};
     m_frameTemplates = {};
+    m_canSignalSets.clear();
     m_widgetSamples.clear();
     m_bindings.clear();
     m_canBindings.clear();
@@ -1280,16 +1393,35 @@ void RuntimeContext::applyWidgetSample(const BindingEntry &binding, const DataPo
             }
         }
         widget->setBindingProblem({});
+        const BindingEntry *applied = &binding;
+        BindingEntry dynamicBinding;
+        if (binding.displayBits == 0 && binding.expression.trimmed().isEmpty()) {
+            int dynamicBits = 0;
+            if (binding.parseMode == ParseMode::CanField) {
+                if (const auto *can = qobject_cast<CanLink *>(m_hub->sourceLink(sample.source)); can && can->signalSet())
+                    dynamicBits = can->signalSet()->signalBitWidth(binding.key);
+            } else if (binding.parseMode == ParseMode::KeyValue) {
+                if (const auto *link = m_hub->sourceLink(sample.source);
+                    link && (link->parserType() == QLatin1String("hex") || link->parserType() == LinkParser::HexGroup)) {
+                    dynamicBits = hexFormatFieldBits({link->parserType(), link->parserConfig()}, binding.key);
+                }
+            }
+            if (dynamicBits > 0) {
+                dynamicBinding = binding;
+                dynamicBinding.displayBits = dynamicBits;
+                applied = &dynamicBinding;
+            }
+        }
         if (type == QLatin1String("BmsCellMatrix") || type == QLatin1String("DcPowerSupply") ||
             type == QLatin1String("StatusWordPanel") || type == QLatin1String("DigitalTimingChart") ||
             type == QLatin1String("RotaryEncoder") || type == u"NumericDisplay" ||
             ((type == u"ProgressBar" || type == u"GaugeMeter") && !widget->prop("colorRanges").toArray().isEmpty())) {
-            widget->applyBoundValue(value, binding);
+            widget->applyBoundValue(value, *applied);
         } else if (isIndustrialCategory(widget->meta().category)) {
             const auto numeric = bindingFloat(value);
-            widget->applyBoundValue(numeric ? QVariant(*numeric) : QVariant(), binding);
+            widget->applyBoundValue(numeric ? QVariant(*numeric) : QVariant(), *applied);
         } else {
-            widget->applyBoundValue(binding.formatValue(value), binding);
+            widget->applyBoundValue(applied->formatValue(value), *applied);
         }
     }
 }

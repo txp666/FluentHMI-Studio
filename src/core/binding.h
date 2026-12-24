@@ -113,7 +113,8 @@ std::optional<double> bindingFloat(const QVariant &value); // finite only
 std::optional<bool> bindingBoolean(const QVariant &value); // true/on/yes, false/off/no, or a number
 std::optional<bool> bindingLed(const QVariant &value, const QString &onValue, const QString &offValue);
 QVariant bindingDecimals(const QVariant &value, const QString &places);
-QVariant formatDisplayValue(const QVariant &value, const QString &format, const QString &decimals);
+int integerDataTypeBits(QStringView dataType);
+QVariant formatDisplayValue(const QVariant &value, const QString &format, const QString &decimals, int displayBits = 0);
 
 const QStringList &rawBindingDataTypes();
 
@@ -168,6 +169,7 @@ class BindingEntry
     QString displayFormat = QStringLiteral("自动"); // i18n: value
     QString decimals = QStringLiteral("自动");      // i18n: value
     int pointDecimals = -1; // Display preference from the source project data point.
+    int displayBits = 0;    // Integer source bit width for HEX/BIN zero-padding; 0 falls back to byte-aligned width.
     QString ledOnValue = QStringLiteral("1");
     QString ledOffValue = QStringLiteral("0");
     // CAN信号: the frames it reads and its signal in them, built once here so a busy bus costs a lookup per
@@ -201,6 +203,7 @@ class BindingEntry
     QVariant evaluateStrict(const QVariant &raw) const;
     // Charts require a finite source before applying an expression; bad results retain that source.
     std::optional<double> chartSample(const QVariant &raw) const;
+    int intrinsicBitWidth() const;
     QVariant formatValue(const QVariant &value) const;
 
     static QVariant resolvePath(const QVariant &data, const QString &path, bool *found = nullptr);
