@@ -686,7 +686,9 @@ QList<WidgetMeta> chartWidgets()
         meta(QStringLiteral("RealtimeChart"), QT_TR_NOOP("实时曲线"), WidgetCategory::Chart, QStringLiteral("market"),
              400, 280,
              QList<PropDef>{str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("实时曲线")),
-                            integer(QStringLiteral("displayPoints"), QT_TR_NOOP("显示点数"), 200, 10, 10000)} +
+                            integer(QStringLiteral("displayPoints"), QT_TR_NOOP("显示点数"), 200, 10, 10000),
+                            choice(QStringLiteral("xAxisMode"), QT_TR_NOOP("时间轴模式"), QStringLiteral("采样序号"), // i18n: value
+                                   {QStringLiteral("采样序号"), QStringLiteral("相对时间"), QStringLiteral("真实时间")})} + // i18n: value
                  chartSeriesProperties(false),
              200, 150),
         meta(QStringLiteral("GaugeMeter"), QT_TR_NOOP("仪表盘"), WidgetCategory::Chart, QStringLiteral("speed_high"),

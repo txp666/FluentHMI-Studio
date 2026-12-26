@@ -70,9 +70,10 @@ std::optional<QString> confirmPointDeletion(QWidget *parent, const QList<Referen
     dialog.viewLayout()->addWidget(target);
     dialog.yesButton()->setText(tr("替换为其他数据点并删除"));
     dialog.yesButton()->setEnabled(!targets.isEmpty());
-    auto *keep = new FluentQt::PushButton(tr("仍要删除（保留待修复引用）"), &dialog);
+    auto *keep = new FluentQt::PushButton(tr("仍要删除（保留待修复引用）"), dialog.buttonGroup());
     keep->setObjectName("deleteKeepReferences");
-    dialog.buttonLayout()->insertWidget(1, keep, 1);
+    initExtraDialogButton(keep);
+    dialog.buttonLayout()->insertWidget(1, keep, 1, Qt::AlignVCenter);
     bool keepReferences = false;
     QObject::connect(keep, &QPushButton::clicked, &dialog, [&] { keepReferences = true; dialog.accept(); });
     if (dialog.exec() != QDialog::Accepted)

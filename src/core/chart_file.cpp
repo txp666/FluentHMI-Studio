@@ -2,6 +2,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDataStream>
+#include <QtCore/QDateTime>
 #include <QtCore/QIODevice>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -845,6 +846,11 @@ ChartHistory::~ChartHistory() = default;
 
 bool ChartHistory::append(double value, QString *error)
 {
+    return append(value, QDateTime::currentMSecsSinceEpoch(), error);
+}
+
+bool ChartHistory::append(double value, qint64 timestampMs, QString *error)
+{
     if (!std::isfinite(value)) {
         return false;
     }
@@ -866,9 +872,16 @@ bool ChartHistory::append(double value, QString *error)
     if (m_file->write(bytes, sizeof bytes) != qint64(sizeof bytes)) {
         return fail(error, m_file->errorString());
     }
+    if (!m_firstTimestampMs) {
+        m_firstTimestampMs = timestampMs;
+    }
     m_cache.push_back(value);
+    m_timeCache.push_back(timestampMs);
     if (qsizetype(m_cache.size()) > m_capacity) {
         m_cache.pop_front();
+    }
+    if (qsizetype(m_timeCache.size()) > m_capacity) {
+        m_timeCache.pop_front();
     }
     ++m_count;
     return true;
@@ -878,6 +891,20 @@ QList<double> ChartHistory::tail(int n) const
 {
     const auto take = std::min<qsizetype>(std::max(0, n), qsizetype(m_cache.size()));
     return QList<double>(m_cache.end() - take, m_cache.end());
+}
+
+QList<ChartHistory::TimedSample> ChartHistory::timedTail(int n) const
+{
+    const auto available = std::min<qsizetype>(qsizetype(m_cache.size()), qsizetype(m_timeCache.size()));
+    const auto take = std::min<qsizetype>(std::max(0, n), available);
+    QList<TimedSample> out;
+    out.reserve(take);
+    const auto valueStart = m_cache.end() - take;
+    const auto timeStart = m_timeCache.end() - take;
+    for (qsizetype i = 0; i < take; ++i) {
+        out.append({*(timeStart + i), *(valueStart + i)});
+    }
+    return out;
 }
 
 std::optional<double> ChartHistory::last() const
@@ -928,6 +955,8 @@ void ChartHistory::clear()
 {
     m_file.reset();
     m_cache.clear();
+    m_timeCache.clear();
+    m_firstTimestampMs.reset();
     m_count = 0;
     m_readSinceWrite = false;
 }

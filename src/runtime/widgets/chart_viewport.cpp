@@ -25,6 +25,10 @@ ChartViewport::ChartViewport(QWidget *parent) : RealtimePlotWidget(parent)
     setMinimumSize(1, 1);
     setLegendVisible(false);
     setValueTagsVisible(false);
+    connect(this, &RealtimePlotWidget::seriesChanged, this, [this]() {
+        if (m_inMousePress)
+            m_legendToggledInPress = true;
+    });
 }
 
 QRectF ChartViewport::plotArea() const
@@ -78,8 +82,11 @@ void ChartViewport::mousePressEvent(QMouseEvent *event)
         event->accept();
         return;
     }
+    m_legendToggledInPress = false;
+    m_inMousePress = true;
     RealtimePlotWidget::mousePressEvent(event);
-    m_clickPending = event->button() == Qt::LeftButton && plotArea().contains(position);
+    m_inMousePress = false;
+    m_clickPending = event->button() == Qt::LeftButton && !m_legendToggledInPress && plotArea().contains(position);
     m_pressPosition = position;
 }
 

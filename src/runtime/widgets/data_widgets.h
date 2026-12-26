@@ -62,6 +62,10 @@ class RealtimeChartWidget : public HmiWidget
 
     // A sample for a curve, as one arriving from a link is added.
     void appendSample(int curve, double value);
+    void appendSampleAt(int curve, double value, qint64 timestampMs);
+    QString xAxisMode() const;
+    void setXAxisMode(const QString &mode);
+    QString formatXAxisTick(double x) const;
     // What 保存 and 加载 do once a file is chosen; a failure shows in the toolbar, where 实时 or the cursor's
     // sample does.
     void saveHistory(const QString &path);
@@ -83,6 +87,11 @@ class RealtimeChartWidget : public HmiWidget
     void rebuildCurves();
     void setDisplayPoints(int points);
     void applyTheme();
+    void updatePlotFormatters();
+    bool isTimedAxis() const;
+    qint64 earliestTimestampMs() const;
+    double currentXSpan() const;
+    QString formatCursorX(double x) const;
     // The plot and the header from the samples now; data arriving schedules it.
     void refresh();
     // The sample number the live window starts at, which a loaded run is lined up with.
@@ -100,6 +109,7 @@ class RealtimeChartWidget : public HmiWidget
     ChartPlot *m_plot = nullptr;
     FluentQt::CaptionLabel *m_mode = nullptr;
     FluentQt::LineEdit *m_displayEdit = nullptr;
+    FluentQt::ComboBox *m_xAxisCombo = nullptr;
     FluentQt::ToolButton *m_pause = nullptr;
     FluentQt::ToolButton *m_clearReference = nullptr;
     QTimer *m_refreshTimer = nullptr;
@@ -107,6 +117,8 @@ class RealtimeChartWidget : public HmiWidget
     bool m_hasCanCurves = false; // any curve in CAN信号 mode, so a frame batch is skipped at once when none is
     std::vector<std::unique_ptr<ChartHistory>> m_histories;
     QList<Reference> m_references;
+    QString m_xAxisMode;
+    qint64 m_emptyEpochMs = 0;
     int m_displayPoints = 200;
     bool m_paused = false;
     bool m_cursorMode = false;

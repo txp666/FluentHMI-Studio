@@ -35,6 +35,8 @@ class ChartViewport : public FluentQt::RealtimePlotWidget
     std::optional<qreal> m_cursor;
     bool m_draggingCursor = false;
     bool m_clickPending = false;
+    bool m_inMousePress = false;
+    bool m_legendToggledInPress = false;
     QPointF m_pressPosition;
 };
 

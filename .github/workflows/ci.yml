@@ -13,7 +13,7 @@ concurrency:
 env:
   # One Qt for every job and for the local builds. aqtinstall comes from GitHub until a release reads
   # the Windows x64 repository layout of Qt 6.11 and later (miurahr/aqtinstall#1000).
-  QT_VERSION: "6.12.0"
+  QT_VERSION: "6.12.1"
   AQT_SOURCE: "git+https://github.com/miurahr/aqtinstall.git"
 
 jobs:

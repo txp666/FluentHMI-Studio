@@ -108,11 +108,12 @@ CanTimingDialog::CanTimingDialog(const CanSettings &settings, QWidget *parent)
     m_copy = new FluentQt::PushButton(tr("复制参数"), buttonGroup());
     m_copy->setObjectName(QStringLiteral("timingCalculatorCopy"));
     m_copy->setAutoDefault(false);
+    initExtraDialogButton(m_copy);
     m_apply = yesButton();
     m_apply->setText(tr("应用到卡片"));
     m_apply->setObjectName(QStringLiteral("timingCalculatorApply"));
     m_apply->setDefault(true);
-    buttonLayout()->insertWidget(0, m_copy);
+    buttonLayout()->insertWidget(0, m_copy, 0, Qt::AlignVCenter);
     setValidator([this] { return !selectedTiming().isEmpty(); });
     connect(m_copy, &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(selectedTiming()); });
     connect(m_table, &QTableWidget::itemSelectionChanged, this, &CanTimingDialog::updateSelection);

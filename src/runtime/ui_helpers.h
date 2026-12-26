@@ -24,6 +24,13 @@ namespace fhmi {
 // padding and 32 px minimum, which would push the icon off centre at that size.
 void keepSquareBeside(QAbstractButton *button, QWidget *field);
 
+// Matches extra dialog action buttons (e.g. "Skip", "Don't save") to FluentQtWidgets 0.3.3's
+// 32 px MessageBoxBase / DialogActionLayout action buttons.
+void initExtraDialogButton(QAbstractButton *button);
+
+// Repairs QTBUG-151308 (1 px spinbox edit field) when running against Qt 6.12.0; no-op on Qt 6.12.1+.
+void installSpinBoxGeometryFix();
+
 // Installs one Fluent tooltip filter on the widget. Set text here or update it later with setToolTip().
 void fluentToolTip(QWidget *widget, const QString &text = QString());
 

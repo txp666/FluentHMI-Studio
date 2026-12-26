@@ -2432,6 +2432,121 @@ class TestProject : public QObject
         QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
         QVERIFY(collectProjectIssues(project).isEmpty());
     }
+
+    void realtimeChartXAxisModeMetadataAndUidp15Gating()
+    {
+        QCOMPARE(QString::fromLatin1(Project::FormatVersion), QStringLiteral("1.5"));
+
+        const WidgetMeta *meta = WidgetRegistry::instance().find(QStringLiteral("RealtimeChart"));
+        QVERIFY(meta);
+        const PropDef *axisProp = meta->prop(QStringLiteral("xAxisMode"));
+        QVERIFY(axisProp);
+        QVERIFY(axisProp->type == PropType::Enum);
+        QCOMPARE(axisProp->defaultValue, QJsonValue(QStringLiteral("采样序号")));
+        QCOMPARE(axisProp->options,
+                 QStringList({QStringLiteral("采样序号"), QStringLiteral("相对时间"), QStringLiteral("真实时间")}));
+
+        const auto makeChart = [](const QJsonObject &props) {
+            return QJsonObject{{"id", "chart"}, {"type", "RealtimeChart"}, {"properties", props}};
+        };
+
+        // Omitted, empty, or default "采样序号" keeps saved formatVersion at "1.0" (never bumps to "1.5").
+        const QList<QJsonObject> defaultProps{
+            QJsonObject{{"title", QStringLiteral("实时曲线")}, {"displayPoints", 200}},
+            QJsonObject{{"xAxisMode", QStringLiteral("")}},
+            QJsonObject{{"xAxisMode", QStringLiteral("采样序号")}},
+        };
+        for (const auto &props : defaultProps) {
+            Project project;
+            project.widgets = QJsonArray{makeChart(props)};
+            const QJsonObject doc = project.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.0"));
+            QCOMPARE(Project::formatVersion(project.widgets), QStringLiteral("1.0"));
+
+            Project loaded, draft;
+            QString error;
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+            QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), doc);
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QCOMPARE(draft.toJson(), doc);
+        }
+
+        // Timed modes ("相对时间" and "真实时间") gate on UIDP "1.5" (not "1.6"), top-level and nested.
+        for (const QString &mode : {QStringLiteral("相对时间"), QStringLiteral("真实时间")}) {
+            const QJsonObject chart = makeChart(QJsonObject{{"xAxisMode", mode}});
+            const QJsonObject nested{
+                {"id", "group"},
+                {"type", "GroupBox"},
+                {"children", QJsonArray{chart}},
+            };
+            for (const QJsonObject &rootWidget : {chart, nested}) {
+                Project project;
+                project.widgets = QJsonArray{rootWidget};
+                const QJsonObject doc = project.toJson();
+                QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+                QCOMPARE(Project::formatVersion(project.widgets), QStringLiteral("1.5"));
+
+                Project validated, loaded, draft;
+                QString error;
+                QVERIFY2(Project::validate(doc, &error, false, &validated), qPrintable(error));
+                QCOMPARE(validated.toJson(), doc);
+                QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+                QCOMPARE(loaded.toJson(), doc);
+                QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+                QCOMPARE(draft.toJson(), doc);
+
+                const QJsonObject loadedChart =
+                    loaded.widgets.first().toObject().value("type").toString() == QLatin1String("GroupBox")
+                        ? loaded.widgets.first().toObject().value("children").toArray().first().toObject()
+                        : loaded.widgets.first().toObject();
+                QCOMPARE(loadedChart.value("properties").toObject().value("xAxisMode").toString(), mode);
+
+                for (const char *older : {"1.4", "1.0"}) {
+                    QJsonObject downgraded = doc;
+                    downgraded.insert("version", QLatin1String(older));
+
+                    error.clear();
+                    QVERIFY(!Project::fromJson(downgraded, &loaded, &error));
+                    QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
+
+                    error.clear();
+                    QVERIFY(!Project::validate(downgraded, &error));
+                    QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
+
+                    error.clear();
+                    QVERIFY(!Project::fromJsonForEditing(downgraded, &draft, &error));
+                    QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
+                }
+            }
+        }
+
+        // Non-string xAxisMode is rejected structurally when loading for editing.
+        for (const auto &bad : QJsonArray{123, true, QJsonValue::Null, QJsonArray{}, QJsonObject{}}) {
+            Project project;
+            project.widgets = QJsonArray{makeChart(QJsonObject{{"xAxisMode", bad}})};
+            Project draft;
+            QString error;
+            QVERIFY(!Project::fromJsonForEditing(project.toJson(), &draft, &error));
+            QVERIFY2(error.contains(QStringLiteral("xAxisMode")), qPrintable(error));
+        }
+
+        // Unknown non-empty string xAxisMode is treated as a v1.5 value (rejected on 1.4, round-trips on 1.5).
+        {
+            Project project;
+            project.widgets = QJsonArray{makeChart(QJsonObject{{"xAxisMode", QStringLiteral("绝对时间")}})};
+            QJsonObject doc = project.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+            Project loaded;
+            QString error;
+            QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), doc);
+            doc.insert("version", "1.4");
+            error.clear();
+            QVERIFY(!Project::fromJson(doc, &loaded, &error));
+            QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
+        }
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProject)

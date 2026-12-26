@@ -70,11 +70,19 @@ struct PyJsonValue
 };
 bool parsePyJson(const QString &text, PyJsonValue *out, QString *error);
 
+struct TimedSample
+{
+    qint64 timestampMs = 0;
+    double value = 0.0;
+};
+
 // Every sample of one curve for the whole run: all of them in a temporary file (float64), the newest
 // `capacity` in memory for the plot.
 class ChartHistory
 {
   public:
+    using TimedSample = fhmi::TimedSample;
+
     explicit ChartHistory(int capacity = 10000);
     ~ChartHistory();
     ChartHistory(const ChartHistory &) = delete;
@@ -82,9 +90,12 @@ class ChartHistory
 
     // False for a sample that is not finite, or (with *error) when the file cannot be written.
     bool append(double value, QString *error = nullptr);
+    bool append(double value, qint64 timestampMs, QString *error = nullptr);
     qint64 count() const { return m_count; }
     // The newest `n` samples, at most `capacity`.
     QList<double> tail(int n) const;
+    QList<TimedSample> timedTail(int n) const;
+    std::optional<qint64> firstTimestampMs() const { return m_firstTimestampMs; }
     std::optional<double> last() const;
     // Every sample from the first. Reading sets *failed if the file cannot be read; nothing may be appended
     // while the samples are being read.
@@ -94,6 +105,8 @@ class ChartHistory
   private:
     int m_capacity;
     std::deque<double> m_cache;
+    std::deque<qint64> m_timeCache;
+    std::optional<qint64> m_firstTimestampMs;
     qint64 m_count = 0;
     std::unique_ptr<QTemporaryFile> m_file;
     mutable bool m_readSinceWrite = false;

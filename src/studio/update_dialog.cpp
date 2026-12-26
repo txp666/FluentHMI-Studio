@@ -1,6 +1,7 @@
 #include "studio/update_dialog.h"
 
 #include "core/i18n.h"
+#include "runtime/ui_helpers.h"
 #include "studio/update_installer.h"
 #include "studio/update_service.h"
 
@@ -49,7 +50,8 @@ UpdateDialog::UpdateDialog(const ReleaseInfo &release, UpdateService *service, U
 
     if (offerSkip) {
         m_skip = new FluentQt::PushButton(tr("跳过此版本"), buttonGroup());
-        buttonLayout()->insertWidget(1, m_skip);
+        initExtraDialogButton(m_skip);
+        buttonLayout()->insertWidget(1, m_skip, 1, Qt::AlignVCenter);
         connect(m_skip, &QPushButton::clicked, this, [this]() {
             emit skipRequested();
             reject();

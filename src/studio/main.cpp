@@ -1,4 +1,5 @@
 #include "runtime/appearance.h"
+#include "runtime/ui_helpers.h"
 #include "studio/export_service.h"
 #include "studio/main_window.h"
 #include "studio/update_controller.h"
@@ -21,6 +22,7 @@ int main(int argc, char *argv[])
     Q_INIT_RESOURCE(app);
     Q_INIT_RESOURCE(fluentqtwidgets);
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    fhmi::installSpinBoxGeometryFix();
     QCoreApplication::setOrganizationName(QStringLiteral("FluentHMI"));
     QCoreApplication::setApplicationName(QStringLiteral("FluentHMI Studio"));
     QCoreApplication::setApplicationVersion(QStringLiteral(FHMI_VERSION));
