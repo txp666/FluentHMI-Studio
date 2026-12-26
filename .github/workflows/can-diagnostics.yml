@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  QT_VERSION: "6.12.0"
+  QT_VERSION: "6.12.1"
   AQT_SOURCE: "git+https://github.com/miurahr/aqtinstall.git"
 
 jobs:

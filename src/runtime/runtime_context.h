@@ -22,6 +22,7 @@ class AppDialog;
 class AutomationEngine;
 class CanSignalSet;
 class CommDiagnostics;
+class DataRecorder;
 class HmiWidget;
 class ModbusPoller;
 class PeriodicSender;
@@ -53,6 +54,7 @@ class RuntimeContext : public QObject
     ModbusPoller *modbusPoller() const { return m_poller; }
     CommDiagnostics *commDiagnostics() const { return m_diagnostics; }
     PointSimulator *pointSimulator() const { return m_simulator; }
+    DataRecorder *dataRecorder() const { return m_recorder; }
 
     void registerWidget(const QString &id, HmiWidget *widget);
     HmiWidget *registeredWidget(const QString &id) const;
@@ -192,6 +194,7 @@ class RuntimeContext : public QObject
     ModbusPoller *m_poller = nullptr;
     CommDiagnostics *m_diagnostics = nullptr;
     PointSimulator *m_simulator = nullptr;
+    DataRecorder *m_recorder = nullptr;
     qint64 m_lastIsolationToastMs = -10000;
     QTimer *m_writeDrainTimer = nullptr;
     QList<SendTarget> m_pendingLinks;

@@ -483,14 +483,14 @@ void AiAssistantPanel::sendPrompt(const QString &rawText)
 
     m_requestProject = m_projectProvider ? m_projectProvider() : Project{};
     QList<AiChatMessage> payload;
-    payload.append({QStringLiteral("system"), AiService::buildSystemPrompt(m_requestProject, m_selectedIds), {}});
+    payload.append(AiChatMessage{QStringLiteral("system"), AiService::buildSystemPrompt(m_requestProject, m_selectedIds), {}});
     // Keep up to the last 8 turns of history so context stays focused and token-efficient
     const qsizetype startIdx = std::max<qsizetype>(0, m_history.size() - 8);
     for (qsizetype i = startIdx; i < m_history.size(); ++i) {
         payload.append(m_history.at(i));
     }
-    payload.append({QStringLiteral("user"), text, attachments});
-    m_history.append({QStringLiteral("user"), text, attachments});
+    payload.append(AiChatMessage{QStringLiteral("user"), text, attachments});
+    m_history.append(AiChatMessage{QStringLiteral("user"), text, attachments});
 
     m_service->sendChat(AiConfig::load(), payload);
 }
@@ -501,7 +501,7 @@ void AiAssistantPanel::finalizeAssistantBubble(const QString &fullText)
         return;
     }
     const QString response = fullText.isEmpty() ? m_streamingText : fullText;
-    m_history.append({QStringLiteral("assistant"), response, {}});
+    m_history.append(AiChatMessage{QStringLiteral("assistant"), response, {}});
     const AiPatchProposal proposal = AiService::extractPatch(response, m_requestProject);
 
     const QString shownText = proposal.cleanText.isEmpty()

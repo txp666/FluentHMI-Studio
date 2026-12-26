@@ -15,6 +15,8 @@
 #include "designer/property_editor.h"
 #include "designer/widget_palette.h"
 #include "runtime/app_dialog.h"
+#include "runtime/data_recorder.h"
+#include "runtime/history_store.h"
 #include "runtime/point_simulator.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
@@ -30,8 +32,9 @@
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
-#include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
+#include <FluentQtWidgets/Widgets/Menu.h>
+#include <FluentQtWidgets/Widgets/RealtimePlotWidget.h>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -52,6 +55,7 @@
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QDoubleSpinBox>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
@@ -63,6 +67,7 @@
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTableWidget>
+#include <QtWidgets/QToolButton>
 #include <QtWidgets/QTreeWidget>
 
 #include <cstdio>
@@ -1109,10 +1114,10 @@ class TestStudio : public QObject
         QTest::addColumn<bool>("fromMenu");
         QTest::newRow("migrate") << QStringLiteral("appDialogAccept") << false;
         QTest::newRow("defer") << QStringLiteral("applyCardOnly") << false;
-        QTest::newRow("cancel") << QStringLiteral("appDialogCancel") << false;
+        QTest::newRow("cancel") << QStringLiteral("cancelButton") << false;
         QTest::newRow("menu-migrate") << QStringLiteral("appDialogAccept") << true;
         QTest::newRow("menu-defer") << QStringLiteral("applyCardOnly") << true;
-        QTest::newRow("menu-cancel") << QStringLiteral("appDialogCancel") << true;
+        QTest::newRow("menu-cancel") << QStringLiteral("cancelButton") << true;
     }
 
     void cardMigrationPreset()
@@ -1170,7 +1175,7 @@ class TestStudio : public QObject
             button->click();
         });
         if (fromMenu) {
-            const auto expectedText = preset()->itemText(action == u"appDialogCancel" ? 0 : 1);
+            const auto expectedText = preset()->itemText(action == u"cancelButton" ? 0 : 1);
             QPointer<FluentQt::ComboBoxMenu> menu = preset()->dropMenu();
             // RoundMenu hides before triggering the action and closes after the action returns.
             menu->hide();
@@ -1187,7 +1192,7 @@ class TestStudio : public QObject
         QVERIFY(reviewed);
         QCoreApplication::processEvents();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        if (action == u"appDialogCancel") {
+        if (action == u"cancelButton") {
             QCOMPARE(editor->widget(), oldForm.data());
             QCOMPARE(designer.snapshot().toJson(), original);
             QCOMPARE(selectedValue(preset()), "0");
@@ -2587,6 +2592,328 @@ class TestStudio : public QObject
         runBtn->click();
         QVERIFY(!preview.isRunning());
         QCoreApplication::processEvents();
+    }
+
+    void previewPageDataRecorderButtonLifecycleAndWindowReuse()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto findRunButton = [](PreviewPage &page) -> QPushButton * {
+            for (auto *btn : page.findChildren<QPushButton *>()) {
+                if (btn->text() == PreviewPage::tr("运行预览") || btn->text() == PreviewPage::tr("停止预览"))
+                    return btn;
+            }
+            return nullptr;
+        };
+        auto findRecorderWindows = []() -> QList<QWidget *> {
+            QList<QWidget *> out;
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == QLatin1String("dataRecorderWindow"))
+                    out.append(w);
+            }
+            return out;
+        };
+
+        // 1. Project without data points: openDataRecorder stays hidden both stopped and running.
+        Project emptyProject;
+        emptyProject.appName = QStringLiteral("NoPointsRecorderTest");
+        emptyProject.filePath = dir.filePath(QStringLiteral("no_points.uidp"));
+
+        PreviewPage preview;
+        preview.resize(1100, 760);
+        preview.setProject(emptyProject);
+        preview.show();
+
+        auto *runBtn = findRunButton(preview);
+        auto *recorderBtn = preview.findChild<QPushButton *>(QStringLiteral("openDataRecorder"));
+        QVERIFY(runBtn && recorderBtn);
+        QVERIFY(!preview.isRunning());
+        QVERIFY(!recorderBtn->isVisible());
+
+        runBtn->click();
+        QVERIFY(preview.isRunning());
+        QVERIFY(!recorderBtn->isVisible());
+
+        runBtn->click();
+        QVERIFY(!preview.isRunning());
+        QVERIFY(!recorderBtn->isVisible());
+
+        // 2. Project with points: hidden while stopped, visible once running; clicking reuses single window.
+        Project projectWithPoints;
+        projectWithPoints.appName = QStringLiteral("PointsRecorderTest");
+        projectWithPoints.filePath = dir.filePath(QStringLiteral("with_points.uidp"));
+        projectWithPoints.logic.insert(
+            QStringLiteral("points"),
+            QJsonArray{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("temp")},
+                            {QStringLiteral("initialValue"), 20.0},
+                            {QStringLiteral("unit"), QStringLiteral("°C")}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("pressure")},
+                            {QStringLiteral("initialValue"), 100.0},
+                            {QStringLiteral("unit"), QStringLiteral("kPa")}},
+            });
+
+        preview.setProject(projectWithPoints);
+        QVERIFY(!recorderBtn->isVisible());
+
+        runBtn->click();
+        QVERIFY(preview.isRunning());
+        QVERIFY(recorderBtn->isVisible());
+        QCOMPARE(recorderBtn->text(), PreviewPage::tr("数据记录"));
+
+        recorderBtn->click();
+        QList<QWidget *> wins = findRecorderWindows();
+        QCOMPARE(wins.size(), 1);
+        QPointer<QWidget> firstWin = wins.first();
+        QVERIFY(firstWin && firstWin->isVisible());
+        QVERIFY(!firstWin->isModal());
+
+        // Clicking a second time reuses/raises the existing non-modal window without spawning duplicates.
+        recorderBtn->click();
+        wins = findRecorderWindows();
+        QCOMPARE(wins.size(), 1);
+        QCOMPARE(wins.first(), firstWin.data());
+
+        // Mode switching toggles mode-specific controls cleanly.
+        auto *modeCombo = firstWin->findChild<FluentQt::ComboBox *>(QStringLiteral("recorderModeCombo"));
+        auto *intervalSpin = firstWin->findChild<QSpinBox *>(QStringLiteral("recorderIntervalSpin"));
+        auto *deadbandSpin = firstWin->findChild<QDoubleSpinBox *>(QStringLiteral("recorderDeadbandSpin"));
+        auto *conditionEdit = firstWin->findChild<QLineEdit *>(QStringLiteral("recorderConditionEdit"));
+        QVERIFY(modeCombo && intervalSpin && deadbandSpin && conditionEdit);
+
+        const int periodicIdx = modeCombo->findData(int(DataRecorder::Mode::Periodic));
+        const int onChangeIdx = modeCombo->findData(int(DataRecorder::Mode::OnChange));
+        const int conditionIdx = modeCombo->findData(int(DataRecorder::Mode::Condition));
+        QVERIFY(periodicIdx >= 0 && onChangeIdx >= 0 && conditionIdx >= 0);
+
+        modeCombo->setCurrentIndex(periodicIdx);
+        QVERIFY(intervalSpin->isVisible());
+        QVERIFY(!deadbandSpin->isVisible());
+        QVERIFY(!conditionEdit->isVisible());
+
+        modeCombo->setCurrentIndex(onChangeIdx);
+        QVERIFY(!intervalSpin->isVisible());
+        QVERIFY(deadbandSpin->isVisible());
+        QVERIFY(!conditionEdit->isVisible());
+
+        modeCombo->setCurrentIndex(conditionIdx);
+        QVERIFY(intervalSpin->isVisible());
+        QVERIFY(!deadbandSpin->isVisible());
+        QVERIFY(conditionEdit->isVisible());
+
+        modeCombo->setCurrentIndex(periodicIdx);
+
+        firstWin->close();
+        QTRY_VERIFY(firstWin.isNull());
+
+        runBtn->click();
+        QVERIFY(!preview.isRunning());
+        QVERIFY(!recorderBtn->isVisible());
+        QCoreApplication::processEvents();
+    }
+
+    void previewPageDataRecorderRecordPlaybackAndStopTeardown()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString recDir = dir.filePath(QStringLiteral("recordings"));
+
+        Project project;
+        project.appName = QStringLiteral("RecorderPlaybackTest");
+        project.filePath = dir.filePath(QStringLiteral("recorder_playback.uidp"));
+        project.logic.insert(
+            QStringLiteral("points"),
+            QJsonArray{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("temp")},
+                            {QStringLiteral("initialValue"), 20.0},
+                            {QStringLiteral("unit"), QStringLiteral("°C")}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("pressure")},
+                            {QStringLiteral("initialValue"), 100.0},
+                            {QStringLiteral("unit"), QStringLiteral("kPa")}},
+            });
+
+        QPointer<QWidget> recorderWin;
+        qint64 clockMs = 1700000000000LL;
+        {
+            PreviewPage preview;
+            preview.resize(1100, 760);
+            preview.setProject(project);
+            preview.show();
+
+            QPushButton *runBtn = nullptr;
+            for (auto *btn : preview.findChildren<QPushButton *>()) {
+                if (btn->text() == PreviewPage::tr("运行预览")) {
+                    runBtn = btn;
+                    break;
+                }
+            }
+            auto *recorderBtn = preview.findChild<QPushButton *>(QStringLiteral("openDataRecorder"));
+            QVERIFY(runBtn && recorderBtn);
+
+            runBtn->click();
+            QVERIFY(preview.isRunning());
+            QVERIFY(recorderBtn->isVisible());
+
+            auto *surface = preview.findChild<RuntimeSurface *>();
+            QVERIFY(surface && surface->context() && surface->context()->dataRecorder() &&
+                    surface->context()->projectData());
+            auto *recorder = surface->context()->dataRecorder();
+            auto *projectData = surface->context()->projectData();
+
+            recorder->setClock([&clockMs]() { return clockMs; });
+
+            recorderBtn->click();
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == QLatin1String("dataRecorderWindow")) {
+                    recorderWin = w;
+                    break;
+                }
+            }
+            QVERIFY(recorderWin && recorderWin->isVisible());
+
+            // Configure temp output directory and long interval in Tab 0, then start recording.
+            auto *intervalSpin = recorderWin->findChild<QSpinBox *>(QStringLiteral("recorderIntervalSpin"));
+            auto *dirEdit = recorderWin->findChild<QLineEdit *>(QStringLiteral("recorderDirEdit"));
+            auto *sqliteCheck = recorderWin->findChild<QCheckBox *>(QStringLiteral("recorderSqliteCheck"));
+            auto *csvCheck = recorderWin->findChild<QCheckBox *>(QStringLiteral("recorderCsvCheck"));
+            auto *toggleBtn = recorderWin->findChild<QPushButton *>(QStringLiteral("recorderToggleButton"));
+            QVERIFY(intervalSpin && dirEdit && sqliteCheck && csvCheck && toggleBtn);
+
+            intervalSpin->setValue(60000);
+            dirEdit->setText(recDir);
+            sqliteCheck->setChecked(true);
+            csvCheck->setChecked(true);
+            toggleBtn->click();
+
+            QVERIFY(recorder->isRecording());
+            QCOMPARE(recorderBtn->text(), PreviewPage::tr("记录中"));
+            QVERIFY(!dirEdit->isEnabled());
+
+            // Record 3 deterministic samples via recordNow() + flush().
+            QVERIFY(projectData->setParameter(QStringLiteral("temp"), QStringLiteral("20")));
+            QVERIFY(projectData->setParameter(QStringLiteral("pressure"), QStringLiteral("100")));
+            recorder->recordNow();
+
+            clockMs += 1000;
+            QVERIFY(projectData->setParameter(QStringLiteral("temp"), QStringLiteral("30")));
+            QVERIFY(projectData->setParameter(QStringLiteral("pressure"), QStringLiteral("110")));
+            recorder->recordNow();
+
+            clockMs += 1000;
+            QVERIFY(projectData->setParameter(QStringLiteral("temp"), QStringLiteral("40")));
+            QVERIFY(projectData->setParameter(QStringLiteral("pressure"), QStringLiteral("120")));
+            recorder->recordNow();
+
+            recorder->flush();
+            const DataRecorder::Status midStatus = recorder->status();
+            QCOMPARE(midStatus.recordedRows, quint64(3));
+            QCOMPARE(midStatus.recordedSamples, quint64(6));
+
+            // Stop recording via toggle button and confirm button text restores.
+            toggleBtn->click();
+            QVERIFY(!recorder->isRecording());
+            QCOMPARE(recorderBtn->text(), PreviewPage::tr("数据记录"));
+            QVERIFY(dirEdit->isEnabled());
+
+            const QString sqlitePath = recorder->effectiveSqlitePath();
+            QVERIFY2(QFileInfo::exists(sqlitePath), qPrintable(sqlitePath));
+            QVERIFY2(QFileInfo::exists(midStatus.currentCsvPath), qPrintable(midStatus.currentCsvPath));
+
+            // Switch to Tab 1 (historyPlaybackTab), refresh sessions, select session, and run query.
+            auto *tabNav = recorderWin->findChild<FluentQt::SegmentedWidget *>(QStringLiteral("recorderTabNav"));
+            auto *tabStack = recorderWin->findChild<QStackedWidget *>(QStringLiteral("recorderTabStack"));
+            auto *historyTab = recorderWin->findChild<QWidget *>(QStringLiteral("historyPlaybackTab"));
+            auto *dbPathEdit = recorderWin->findChild<QLineEdit *>(QStringLiteral("historyDbPathEdit"));
+            auto *refreshBtn = recorderWin->findChild<QPushButton *>(QStringLiteral("historyRefreshBtn"));
+            auto *sessionCombo = recorderWin->findChild<FluentQt::ComboBox *>(QStringLiteral("historySessionCombo"));
+            auto *pointsList = recorderWin->findChild<QListWidget *>(QStringLiteral("historyPointsList"));
+            auto *queryBtn = recorderWin->findChild<QPushButton *>(QStringLiteral("historyQueryBtn"));
+            auto *exportBtn = recorderWin->findChild<QPushButton *>(QStringLiteral("historyExportCsvBtn"));
+            auto *fitBtn = recorderWin->findChild<QToolButton *>(QStringLiteral("historyFitViewBtn"));
+            auto *trendPlot = recorderWin->findChild<FluentQt::RealtimePlotWidget *>(QStringLiteral("historyTrendPlot"));
+            auto *bottomTabs = recorderWin->findChild<FluentQt::SegmentedWidget *>(QStringLiteral("historyBottomTabs"));
+            auto *bottomStack = recorderWin->findChild<QStackedWidget *>(QStringLiteral("historyBottomStack"));
+            auto *statsTable = recorderWin->findChild<QTableWidget *>(QStringLiteral("historyStatsTable"));
+            auto *rowsTable = recorderWin->findChild<QTableWidget *>(QStringLiteral("historyRowsTable"));
+            QVERIFY(tabNav && tabStack && historyTab && dbPathEdit && refreshBtn && sessionCombo && pointsList &&
+                    queryBtn && exportBtn && fitBtn && trendPlot && bottomTabs && bottomStack && statsTable &&
+                    rowsTable);
+
+            tabNav->setCurrentItem(QStringLiteral("history"));
+            QCOMPARE(tabStack->currentIndex(), 1);
+            QCOMPARE(tabStack->currentWidget(), historyTab);
+
+            dbPathEdit->setText(sqlitePath);
+            refreshBtn->click();
+
+            QCOMPARE(sessionCombo->count(), 1);
+            const qint64 sessionId = sessionCombo->currentData().toLongLong();
+            QVERIFY(sessionId > 0);
+            QCOMPARE(pointsList->count(), 2);
+            QCOMPARE(pointsList->item(0)->checkState(), Qt::Checked);
+            QCOMPARE(pointsList->item(1)->checkState(), Qt::Checked);
+
+            queryBtn->click();
+
+            // Trend plot populated with both numeric series (3 samples each).
+            QCOMPARE(trendPlot->seriesCount(), 2);
+            QCOMPARE(trendPlot->sampleCount(), 3);
+            fitBtn->click();
+
+            // Statistics table populated with exact min/max/avg/count for pressure and temp.
+            QCOMPARE(statsTable->rowCount(), 2);
+            QCOMPARE(statsTable->item(0, 0)->text(), QStringLiteral("pressure"));
+            QCOMPARE(statsTable->item(0, 1)->text(), QStringLiteral("100"));
+            QCOMPARE(statsTable->item(0, 2)->text(), QStringLiteral("120"));
+            QCOMPARE(statsTable->item(0, 3)->text(), QStringLiteral("110"));
+            QCOMPARE(statsTable->item(0, 4)->text(), QStringLiteral("3"));
+            QCOMPARE(statsTable->item(1, 0)->text(), QStringLiteral("temp"));
+            QCOMPARE(statsTable->item(1, 1)->text(), QStringLiteral("20"));
+            QCOMPARE(statsTable->item(1, 2)->text(), QStringLiteral("40"));
+            QCOMPARE(statsTable->item(1, 3)->text(), QStringLiteral("30"));
+            QCOMPARE(statsTable->item(1, 4)->text(), QStringLiteral("3"));
+
+            // Raw rows table populated (3 timestamps * 2 points = 6 rows).
+            bottomTabs->setCurrentItem(QStringLiteral("rows"));
+            QCOMPARE(bottomStack->currentIndex(), 1);
+            QCOMPARE(rowsTable->rowCount(), 6);
+            QVERIFY(exportBtn->isEnabled());
+
+            // Verify non-blocking CSV export backend for the queried session and points.
+            const QString exportedCsv = dir.filePath(QStringLiteral("exported_history.csv"));
+            QString exportError;
+            QVERIFY2(HistoryStore::exportQueryToCsv(
+                         sqlitePath, sessionId, {QStringLiteral("pressure"), QStringLiteral("temp")}, 0, 0, exportedCsv,
+                         &exportError),
+                     qPrintable(exportError));
+            QFile csvFile(exportedCsv);
+            QVERIFY(csvFile.open(QIODevice::ReadOnly));
+            const QByteArray csvBytes = csvFile.readAll();
+            QVERIFY(csvBytes.startsWith("\xef\xbb\xbf"));
+            const QStringList csvLines =
+                QString::fromUtf8(csvBytes.mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+            QCOMPARE(csvLines.size(), 7); // 1 header + 6 sample rows
+
+            // Start recording again, then stop preview while recording & window are open:
+            // must stop recording cleanly and close/destroy dataRecorderWindow without UAF.
+            tabNav->setCurrentItem(QStringLiteral("record"));
+            QCOMPARE(tabStack->currentIndex(), 0);
+            clockMs += 2000;
+            toggleBtn->click();
+            QVERIFY(recorder->isRecording());
+            QCOMPARE(recorderBtn->text(), PreviewPage::tr("记录中"));
+
+            runBtn->click();
+            QVERIFY(!preview.isRunning());
+            QVERIFY(!recorder->isRecording());
+            QVERIFY(!recorderBtn->isVisible());
+            QCOMPARE(recorderBtn->text(), PreviewPage::tr("数据记录"));
+            QTRY_VERIFY(recorderWin.isNull());
+        }
+        // PreviewPage has been destroyed; drain events to catch any late UAF/dangling signals.
+        QCoreApplication::processEvents();
+        QVERIFY(recorderWin.isNull());
     }
 };
 

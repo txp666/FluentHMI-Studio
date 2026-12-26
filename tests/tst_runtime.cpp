@@ -34,8 +34,10 @@
 #include "runtime/appearance.h"
 #include "runtime/can_recorder.h"
 #include "runtime/comm_diagnostics.h"
+#include "runtime/data_recorder.h"
 #include "runtime/date_time_input.h"
 #include "runtime/field_help.h"
+#include "runtime/history_store.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
@@ -81,6 +83,7 @@
 #include <FluentQtWidgets/Widgets/SwitchButton.h>
 #include <FluentQtWidgets/Widgets/TabView.h>
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDirIterator>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QJsonArray>
@@ -105,6 +108,7 @@
 #include <QtGui/QWheelEvent>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
+#include <QtSql/QSqlDatabase>
 #include <QtTest/QAbstractItemModelTester>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
@@ -136,6 +140,7 @@
 #include <QtWidgets/QTreeWidget>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <tuple>
 #include <utility>
@@ -5889,7 +5894,7 @@ class TestRuntime : public QObject
     {
         const auto definitions = CanSignalSet::build({}, QStringLiteral("123 Kp : 0|16@1+\n123 Ki : 16|16@1+"));
         QVERIFY(definitions);
-        const QList<CanPreviewSource> sources{{QStringLiteral("can"), definitions, {}}};
+        const QList<CanPreviewSource> sources{CanPreviewSource{QStringLiteral("can"), definitions, {}}};
         const CommandInputSamples inputs{
             {QStringLiteral("first"), {{QStringLiteral("258"), QStringLiteral("Kp")}}},
             {QStringLiteral("second"), {{QStringLiteral("3"), {}}}}};
@@ -11034,7 +11039,7 @@ class TestRuntime : public QObject
         QPointer batch = editor.findChild<AppDialog *>(QStringLiteral("tcpBatchEndpointDialog"));
         QVERIFY(batch);
         QVERIFY(dynamic_cast<FluentQt::PrimaryPushButton *>(batch->yesButton()));
-        QVERIFY(qobject_cast<FluentQt::PushButton *>(batch->cancelButton()));
+        QCOMPARE(batch->cancelButton()->objectName(), QStringLiteral("cancelButton"));
         QVERIFY(QTest::qWaitFor([&] { return batch->yesButton()->geometry().height() > 0; }));
         QCOMPARE(batch->yesButton()->geometry().top(), batch->cancelButton()->geometry().top());
         QCOMPARE(batch->yesButton()->height(), batch->cancelButton()->height());
@@ -12585,6 +12590,1079 @@ class TestRuntime : public QObject
         QCOMPARE(frameTable->item(1, 1)->text(), QStringLiteral("5"));
         QCOMPARE(frameTable->item(2, 1)->text(), QStringLiteral("20"));
         QCOMPARE(frameTable->item(3, 1)->text(), QStringLiteral("50"));
+    }
+
+    void historyStoreWalQueriesDownsamplingCsvAndConnectionCleanup()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("history_test.sqlite"));
+
+        // 1. Session 1: WAL mode open, multi-point numeric + text/non-numeric + quality + RFC 4180 chars.
+        HistoryStore store;
+        QString err;
+        const qint64 s1Start = 1700000000000LL;
+        QVERIFY2(store.openSession(dbPath, QStringLiteral("TestProj"), QStringLiteral("周期记录"), s1Start,
+                                   QStringLiteral("session-1"), &err),
+                 qPrintable(err));
+        QVERIFY(store.isOpen());
+        const qint64 s1Id = store.activeSessionId();
+        QVERIFY(s1Id > 0);
+        QCOMPARE(store.activeDbPath(), dbPath);
+
+        const qint64 t1 = s1Start + 1000;
+        const qint64 t2 = s1Start + 2000;
+        const qint64 t3 = s1Start + 3000;
+        const qint64 t4 = s1Start + 4000;
+
+        QList<HistorySample> s1Batch;
+        s1Batch.append({t1, QStringLiteral("temp"), 20.5, QString(), int(DataQuality::Current)});
+        s1Batch.append({t1, QStringLiteral("pressure"), 101.3, QStringLiteral("101.3"), int(DataQuality::Current)});
+        s1Batch.append({t1, QStringLiteral("status"), std::nullopt, QStringLiteral("OK,ready"),
+                        int(DataQuality::Current)});
+        s1Batch.append({t2, QStringLiteral("temp"), 21.0, QString(), int(DataQuality::Old)});
+        s1Batch.append({t2, QStringLiteral("status"), std::nullopt, QStringLiteral("say \"hi\""),
+                        int(DataQuality::Current)});
+        s1Batch.append({t3, QStringLiteral("pressure"), 102.7, QStringLiteral("102.7"), int(DataQuality::Current)});
+        s1Batch.append({t3, QStringLiteral("status"), std::nullopt, QStringLiteral("line1\nline2"),
+                        int(DataQuality::Invalid)});
+        s1Batch.append({t4, QStringLiteral("temp"), 22.25, QString(), int(DataQuality::Current)});
+
+        store.enqueueSamples(s1Batch);
+        store.flush();
+        QCOMPARE(store.writtenSamples(), quint64(s1Batch.size()));
+
+        const qint64 s1End = s1Start + 5000;
+        store.closeSession(s1End);
+        QVERIFY(!store.isOpen());
+        QCOMPARE(store.activeSessionId(), qint64(0));
+        QVERIFY(QFileInfo::exists(dbPath));
+
+        // 2. Session 2: >1000 samples with a sharp positive spike and sharp negative trough for min/max buckets.
+        const qint64 s2Start = 1700001000000LL;
+        QVERIFY2(store.openSession(dbPath, QStringLiteral("TestProj"), QStringLiteral("变化触发"), s2Start,
+                                   QStringLiteral("dense-spike"), &err),
+                 qPrintable(err));
+        const qint64 s2Id = store.activeSessionId();
+        QVERIFY(s2Id > s1Id);
+
+        constexpr int kDenseCount = 1200;
+        constexpr int kSpikeIdx = 357;
+        constexpr int kTroughIdx = 742;
+        constexpr double kSpikeVal = 9999.5;
+        constexpr double kTroughVal = -8888.25;
+        const qint64 spikeTs = s2Start + qint64(kSpikeIdx) * 100;
+        const qint64 troughTs = s2Start + qint64(kTroughIdx) * 100;
+
+        QList<HistorySample> densePartA;
+        QList<HistorySample> densePartB;
+        densePartA.reserve(600);
+        densePartB.reserve(600);
+        for (int i = 0; i < kDenseCount; ++i) {
+            double val = 10.0 + std::sin(double(i) * 0.05) * 5.0;
+            if (i == kSpikeIdx) {
+                val = kSpikeVal;
+            } else if (i == kTroughIdx) {
+                val = kTroughVal;
+            }
+            HistorySample sample{s2Start + qint64(i) * 100, QStringLiteral("signal"), val, QString(),
+                                 int(DataQuality::Current)};
+            if (i < 600) {
+                densePartA.append(std::move(sample));
+            } else {
+                densePartB.append(std::move(sample));
+            }
+        }
+        store.enqueueSamples(std::move(densePartA));
+        store.enqueueSamples(std::move(densePartB));
+        store.flush();
+        QCOMPARE(store.writtenSamples(), quint64(kDenseCount));
+        const qint64 s2End = s2Start + qint64(kDenseCount) * 100;
+        store.closeSession(s2End);
+        QVERIFY(!store.isOpen());
+
+        // 3. Verify listSessions, listSessionPoints, sessionTimeBounds.
+        const QList<HistorySession> sessions = HistoryStore::listSessions(dbPath, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(sessions.size(), 2);
+        QCOMPARE(sessions.at(0).id, s2Id);
+        QCOMPARE(sessions.at(0).projectName, QStringLiteral("TestProj"));
+        QCOMPARE(sessions.at(0).startedAtMs, s2Start);
+        QCOMPARE(sessions.at(0).endedAtMs, s2End);
+        QCOMPARE(sessions.at(0).mode, QStringLiteral("变化触发"));
+        QCOMPARE(sessions.at(0).note, QStringLiteral("dense-spike"));
+        QCOMPARE(sessions.at(0).sampleCount, qint64(kDenseCount));
+
+        QCOMPARE(sessions.at(1).id, s1Id);
+        QCOMPARE(sessions.at(1).startedAtMs, s1Start);
+        QCOMPARE(sessions.at(1).endedAtMs, s1End);
+        QCOMPARE(sessions.at(1).mode, QStringLiteral("周期记录"));
+        QCOMPARE(sessions.at(1).note, QStringLiteral("session-1"));
+        QCOMPARE(sessions.at(1).sampleCount, qint64(s1Batch.size()));
+
+        const QStringList s1Points = HistoryStore::listSessionPoints(dbPath, s1Id, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s1Points, (QStringList{QStringLiteral("pressure"), QStringLiteral("status"), QStringLiteral("temp")}));
+
+        const QStringList s2Points = HistoryStore::listSessionPoints(dbPath, s2Id, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s2Points, (QStringList{QStringLiteral("signal")}));
+
+        const auto s1Bounds = HistoryStore::sessionTimeBounds(dbPath, s1Id, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s1Bounds.first, t1);
+        QCOMPARE(s1Bounds.second, t4);
+
+        const auto s2Bounds = HistoryStore::sessionTimeBounds(dbPath, s2Id, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s2Bounds.first, s2Start);
+        QCOMPARE(s2Bounds.second, s2Start + qint64(kDenseCount - 1) * 100);
+
+        // 4. Verify querySeries exact path (numeric + non-numeric + time window).
+        const QList<HistoryPointSeries> s1Series = HistoryStore::querySeries(
+            dbPath, s1Id, {QStringLiteral("temp"), QStringLiteral("status")}, 0, 0, 1000, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s1Series.size(), 2);
+        {
+            const auto &temp = s1Series.at(0);
+            QCOMPARE(temp.pointName, QStringLiteral("temp"));
+            QVERIFY(temp.hasNumeric);
+            QCOMPARE(temp.totalSamples, qint64(3));
+            QCOMPARE(temp.points.size(), 3);
+            QCOMPARE(temp.points.at(0).first, t1);
+            QVERIFY(qFuzzyCompare(temp.points.at(0).second, 20.5));
+            QCOMPARE(temp.points.at(1).first, t2);
+            QVERIFY(qFuzzyCompare(temp.points.at(1).second, 21.0));
+            QCOMPARE(temp.points.at(2).first, t4);
+            QVERIFY(qFuzzyCompare(temp.points.at(2).second, 22.25));
+            QVERIFY(qFuzzyCompare(temp.minValue, 20.5));
+            QVERIFY(qFuzzyCompare(temp.maxValue, 22.25));
+            QVERIFY(std::abs(temp.avgValue - (20.5 + 21.0 + 22.25) / 3.0) < 1e-9);
+        }
+        {
+            const auto &status = s1Series.at(1);
+            QCOMPARE(status.pointName, QStringLiteral("status"));
+            QVERIFY(!status.hasNumeric);
+            QCOMPARE(status.totalSamples, qint64(3));
+            QVERIFY(status.points.isEmpty());
+        }
+
+        const QList<HistoryPointSeries> s1Window =
+            HistoryStore::querySeries(dbPath, s1Id, {QStringLiteral("temp")}, t2, t3, 1000, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s1Window.size(), 1);
+        QCOMPARE(s1Window.first().totalSamples, qint64(1));
+        QCOMPARE(s1Window.first().points.size(), 1);
+        QCOMPARE(s1Window.first().points.first().first, t2);
+        QVERIFY(qFuzzyCompare(s1Window.first().points.first().second, 21.0));
+
+        // 5. Verify querySeries downsampled min/max bucket path preserves both positive spike and negative trough!
+        const QList<HistoryPointSeries> s2Down =
+            HistoryStore::querySeries(dbPath, s2Id, {QStringLiteral("signal")}, 0, 0, 100, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s2Down.size(), 1);
+        {
+            const auto &sig = s2Down.first();
+            QVERIFY(sig.hasNumeric);
+            QCOMPARE(sig.totalSamples, qint64(kDenseCount));
+            QVERIFY(sig.points.size() > 0 && sig.points.size() <= 200);
+            QVERIFY(qFuzzyCompare(sig.maxValue, kSpikeVal));
+            QVERIFY(qFuzzyCompare(sig.minValue, kTroughVal));
+
+            bool foundSpike = false;
+            bool foundTrough = false;
+            qint64 prevTs = std::numeric_limits<qint64>::min();
+            for (const auto &pt : sig.points) {
+                QVERIFY(pt.first >= prevTs);
+                prevTs = pt.first;
+                if (pt.first == spikeTs && qFuzzyCompare(pt.second, kSpikeVal)) {
+                    foundSpike = true;
+                }
+                if (pt.first == troughTs && qFuzzyCompare(pt.second, kTroughVal)) {
+                    foundTrough = true;
+                }
+            }
+            QVERIFY2(foundSpike, "Downsampled series must preserve sharp positive spike");
+            QVERIFY2(foundTrough, "Downsampled series must preserve sharp negative trough");
+        }
+
+        // Exact path with maxBuckets = 0 returns all 1200 points.
+        const QList<HistoryPointSeries> s2Exact =
+            HistoryStore::querySeries(dbPath, s2Id, {QStringLiteral("signal")}, 0, 0, 0, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(s2Exact.size(), 1);
+        QCOMPARE(s2Exact.first().points.size(), qsizetype(kDenseCount));
+
+        // 6. Verify queryTableRows (ordering, multi-point grouping at same ts, limit/offset pagination, point filter).
+        const QList<HistoryTableRow> allRows = HistoryStore::queryTableRows(dbPath, s1Id, {}, 0, 0, 2000, 0, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(allRows.size(), s1Batch.size());
+        // First 3 rows share t1 in insertion order.
+        QCOMPARE(allRows.at(0).timestampMs, t1);
+        QCOMPARE(allRows.at(0).pointName, QStringLiteral("temp"));
+        QCOMPARE(allRows.at(0).displayValue, QStringLiteral("20.5"));
+        QCOMPARE(allRows.at(1).timestampMs, t1);
+        QCOMPARE(allRows.at(1).pointName, QStringLiteral("pressure"));
+        QCOMPARE(allRows.at(1).displayValue, QStringLiteral("101.3"));
+        QCOMPARE(allRows.at(2).timestampMs, t1);
+        QCOMPARE(allRows.at(2).pointName, QStringLiteral("status"));
+        QCOMPARE(allRows.at(2).displayValue, QStringLiteral("OK,ready"));
+        QCOMPARE(allRows.at(3).quality, int(DataQuality::Old));
+        QCOMPARE(allRows.at(6).quality, int(DataQuality::Invalid));
+        QCOMPARE(allRows.at(7).timestampMs, t4);
+
+        const QList<HistoryTableRow> page1 = HistoryStore::queryTableRows(dbPath, s1Id, {}, 0, 0, 3, 0, &err);
+        const QList<HistoryTableRow> page2 = HistoryStore::queryTableRows(dbPath, s1Id, {}, 0, 0, 3, 3, &err);
+        const QList<HistoryTableRow> page3 = HistoryStore::queryTableRows(dbPath, s1Id, {}, 0, 0, 3, 6, &err);
+        QCOMPARE(page1.size(), 3);
+        QCOMPARE(page2.size(), 3);
+        QCOMPARE(page3.size(), 2);
+        QList<HistoryTableRow> combined;
+        combined.append(page1);
+        combined.append(page2);
+        combined.append(page3);
+        QCOMPARE(combined.size(), allRows.size());
+        for (qsizetype i = 0; i < allRows.size(); ++i) {
+            QCOMPARE(combined.at(i).timestampMs, allRows.at(i).timestampMs);
+            QCOMPARE(combined.at(i).pointName, allRows.at(i).pointName);
+            QCOMPARE(combined.at(i).displayValue, allRows.at(i).displayValue);
+            QCOMPARE(combined.at(i).quality, allRows.at(i).quality);
+        }
+
+        const QList<HistoryTableRow> filteredRows = HistoryStore::queryTableRows(
+            dbPath, s1Id, {QStringLiteral("temp"), QStringLiteral("status")}, 0, 0, 100, 0, &err);
+        QCOMPARE(filteredRows.size(), 6);
+        for (const auto &row : filteredRows) {
+            QVERIFY(row.pointName == QLatin1String("temp") || row.pointName == QLatin1String("status"));
+        }
+
+        // 7. Verify exportQueryToCsv rejects invalid sessionId and writes UTF-8 BOM, proper header, and RFC 4180 escaping.
+        const QString invalidCsvPath = dir.filePath(QStringLiteral("invalid_session.csv"));
+        QVERIFY(!HistoryStore::exportQueryToCsv(dbPath, 0, {}, 0, 0, invalidCsvPath, &err));
+        QVERIFY(!err.isEmpty());
+        QVERIFY(!QFileInfo::exists(invalidCsvPath));
+
+        const QString csvPath = dir.filePath(QStringLiteral("exported.csv"));
+        QVERIFY2(HistoryStore::exportQueryToCsv(dbPath, s1Id, {}, 0, 0, csvPath, &err), qPrintable(err));
+        QFile csvFile(csvPath);
+        QVERIFY(csvFile.open(QIODevice::ReadOnly));
+        const QByteArray rawCsv = csvFile.readAll();
+        QVERIFY(rawCsv.startsWith(QByteArray("\xEF\xBB\xBF", 3)));
+        const QString csvText = QString::fromUtf8(rawCsv.mid(3));
+        QVERIFY(csvText.startsWith(QStringLiteral("时间,数据点,数值,质量\r\n")));
+        QVERIFY2(csvText.contains(QStringLiteral(",status,\"OK,ready\",")), qPrintable(csvText));
+        QVERIFY2(csvText.contains(QStringLiteral(",status,\"say \"\"hi\"\"\",")), qPrintable(csvText));
+        QVERIFY2(csvText.contains(QStringLiteral(",status,\"line1\nline2\",")), qPrintable(csvText));
+        QVERIFY(csvText.contains(dataQualityText(DataQuality::Old)));
+        QVERIFY(csvText.contains(dataQualityText(DataQuality::Invalid)));
+
+        // 8. Repeated open/query/close leaves zero lingering QSqlDatabase connections.
+        for (int round = 0; round < 3; ++round) {
+            QVERIFY2(store.openSession(dbPath, QStringLiteral("CleanupProj"), QStringLiteral("周期记录"),
+                                       s2End + qint64(round + 1) * 1000, {}, &err),
+                     qPrintable(err));
+            store.enqueueSamples(
+                {{s2End + qint64(round + 1) * 1000 + 10, QStringLiteral("temp"), double(round), {}, 1}});
+            store.flush();
+            const qint64 sid = store.activeSessionId();
+            store.closeSession(s2End + qint64(round + 1) * 1000 + 50);
+            QVERIFY(!HistoryStore::listSessions(dbPath, &err).isEmpty());
+            QVERIFY(!HistoryStore::queryTableRows(dbPath, sid, {}, 0, 0, 10, 0, &err).isEmpty());
+        }
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void dataRecorderModesRotationPausedWidgetsSettingsAndPlayer()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir rootDir;
+        QVERIFY(rootDir.isValid());
+
+        // Helper: verify UTF-8 BOM + header and count non-empty data rows in a CSV volume.
+        const auto inspectCsvVolume = [](const QString &path, const QStringList &expectedHeaderFields,
+                                         QStringList *outLines = nullptr) -> int {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                return -1;
+            }
+            const QByteArray raw = file.readAll();
+            if (!raw.startsWith(QByteArray("\xEF\xBB\xBF", 3))) {
+                return -2;
+            }
+            const QString text = QString::fromUtf8(raw.mid(3));
+            const QStringList lines = text.split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+            if (lines.isEmpty()) {
+                return -3;
+            }
+            const QString expectedHeader = expectedHeaderFields.join(QLatin1Char(','));
+            if (lines.first() != expectedHeader) {
+                return -4;
+            }
+            if (outLines) {
+                *outLines = lines;
+            }
+            return int(lines.size() - 1);
+        };
+
+        const QJsonObject logic{
+            {"points", QJsonArray{
+                           QJsonObject{{"name", "temp"},
+                                       {"binding", QJsonObject{{"key", "temp"}, {"sourceCardId", "sensor"}}}},
+                           parameter(QStringLiteral("state"), QStringLiteral("IDLE")),
+                       }}};
+        const QStringList expectedCsvHeader{QStringLiteral("时间"), QStringLiteral("temp"), QStringLiteral("state")};
+
+        ProjectData data;
+        data.configure(logic);
+        DataRecorder recorder(&data);
+        qint64 clockMs = 1710000000000LL;
+        recorder.setClock([&] { return clockMs; });
+        recorder.configureProject(logic, QStringLiteral("RecTest"), {});
+
+        const auto pushTemp = [&](double val, DataQuality quality = DataQuality::Current) {
+            data.setSample(QStringLiteral("temp"), val, DataSource{QStringLiteral("sensor"), 1, {}}, quality);
+            data.evaluate();
+        };
+
+        // 1. Periodic mode with deterministic setClock + recordNow + flush (SQLite + CSV).
+        {
+            const QString outDir = rootDir.filePath(QStringLiteral("periodic"));
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::Periodic;
+            cfg.intervalMs = 60000; // Keep wall-clock timer far away; drive deterministically via recordNow().
+            cfg.enableSqlite = true;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("periodic");
+            recorder.setConfig(cfg);
+
+            pushTemp(20.0);
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+            QVERIFY(recorder.isRecording());
+            const qint64 sessionId = recorder.status().sessionId;
+            QVERIFY(sessionId > 0);
+
+            clockMs += 1000;
+            recorder.recordNow();
+            pushTemp(25.5);
+            clockMs += 1000;
+            recorder.recordNow();
+            QVERIFY(data.setParameter(QStringLiteral("state"), QStringLiteral("RUN")));
+            pushTemp(30.25);
+            clockMs += 1000;
+            recorder.recordNow();
+            recorder.flush();
+
+            const DataRecorder::Status st = recorder.status();
+            QCOMPARE(st.recordedRows, quint64(3));
+            QCOMPARE(st.recordedSamples, quint64(6));
+            QCOMPARE(st.csvVolumeIndex, 1);
+            QVERIFY(QFileInfo::exists(st.currentSqlitePath));
+            QVERIFY(QFileInfo::exists(st.currentCsvPath));
+
+            // Verify SQLite is already queryable after flush() while session is open in WAL mode.
+            const auto rows = HistoryStore::queryTableRows(st.currentSqlitePath, sessionId, {}, 0, 0, 100, 0, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(rows.size(), 6);
+            QCOMPARE(rows.at(0).pointName, QStringLiteral("temp"));
+            QCOMPARE(rows.at(0).displayValue, QStringLiteral("20.0"));
+            QCOMPARE(rows.at(5).pointName, QStringLiteral("state"));
+            QCOMPARE(rows.at(5).displayValue, QStringLiteral("RUN"));
+
+            QStringList csvLines;
+            QCOMPARE(inspectCsvVolume(st.currentCsvPath, expectedCsvHeader, &csvLines), 3);
+            QVERIFY(csvLines.at(1).endsWith(QStringLiteral(",20.0,IDLE")));
+            QVERIFY(csvLines.at(2).endsWith(QStringLiteral(",25.5,IDLE")));
+            QVERIFY(csvLines.at(3).endsWith(QStringLiteral(",30.25,RUN")));
+
+            clockMs += 500;
+            recorder.stop();
+            QVERIFY(!recorder.isRecording());
+            const auto sessions = HistoryStore::listSessions(st.currentSqlitePath, &err);
+            QCOMPARE(sessions.size(), 1);
+            QCOMPARE(sessions.first().endedAtMs, clockMs);
+        }
+
+        // 2. OnChange mode: deadband suppresses noise, records exceeding deadband, quality & text transitions.
+        {
+            const QString outDir = rootDir.filePath(QStringLiteral("onchange"));
+            QVERIFY(data.setParameter(QStringLiteral("state"), QStringLiteral("IDLE")));
+            pushTemp(10.0, DataQuality::Current);
+
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::OnChange;
+            cfg.changeDeadband = 0.5;
+            cfg.enableSqlite = true;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("onchange");
+            recorder.setConfig(cfg);
+
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+            const qint64 sessionId = recorder.status().sessionId;
+
+            clockMs += 100;
+            pushTemp(10.0, DataQuality::Current); // First sample after start -> captured (row 1).
+            QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+            clockMs += 100;
+            pushTemp(10.3, DataQuality::Current); // |0.3| <= 0.5 -> suppressed.
+            QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+            clockMs += 100;
+            pushTemp(10.5, DataQuality::Current); // |0.5| <= 0.5 (strictly greater required) -> suppressed.
+            QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+            clockMs += 100;
+            pushTemp(10.51, DataQuality::Current); // |0.51| > 0.5 -> captured (row 2).
+            QCOMPARE(recorder.status().recordedRows, quint64(2));
+
+            clockMs += 100;
+            pushTemp(10.51, DataQuality::Old); // Quality transition -> captured (row 3).
+            QCOMPARE(recorder.status().recordedRows, quint64(3));
+
+            clockMs += 100;
+            pushTemp(10.51, DataQuality::Old); // Same value & quality -> suppressed.
+            QCOMPARE(recorder.status().recordedRows, quint64(3));
+
+            clockMs += 100;
+            pushTemp(10.51, DataQuality::Current); // Quality recovery -> captured (row 4).
+            QCOMPARE(recorder.status().recordedRows, quint64(4));
+
+            clockMs += 100;
+            QVERIFY(data.setParameter(QStringLiteral("state"), QStringLiteral("IDLE"))); // Unchanged text -> suppressed.
+            QCOMPARE(recorder.status().recordedRows, quint64(4));
+
+            clockMs += 100;
+            QVERIFY(data.setParameter(QStringLiteral("state"), QStringLiteral("FAULT"))); // Text change -> captured (row 5).
+            QCOMPARE(recorder.status().recordedRows, quint64(5));
+
+            recorder.flush();
+            const DataRecorder::Status st = recorder.status();
+            QCOMPARE(inspectCsvVolume(st.currentCsvPath, expectedCsvHeader), 5);
+            const auto rows = HistoryStore::queryTableRows(st.currentSqlitePath, sessionId, {}, 0, 0, 100, 0, &err);
+            QCOMPARE(rows.size(), 10);
+            recorder.stop();
+        }
+
+        // 3. Condition mode: no capture while false, immediate on rising edge, periodic while true, stops on false.
+        {
+            const QString outDir = rootDir.filePath(QStringLiteral("condition"));
+            pushTemp(30.0);
+
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::Condition;
+            cfg.intervalMs = 60000;
+            cfg.triggerCondition = QStringLiteral("T[\"temp\"] > 50");
+            cfg.enableSqlite = true;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("cond");
+
+            // Syntax error in triggerCondition must be rejected at start().
+            DataRecorder::Config badCondCfg = cfg;
+            badCondCfg.triggerCondition = QStringLiteral("T[\"temp\" > 50");
+            recorder.setConfig(badCondCfg);
+            QString badErr;
+            QVERIFY(!recorder.start(&badErr));
+            QVERIFY(!badErr.isEmpty());
+
+            recorder.setConfig(cfg);
+
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+            const qint64 sessionId = recorder.status().sessionId;
+
+            clockMs += 1000;
+            recorder.recordNow(); // Condition false -> no capture.
+            QCOMPARE(recorder.status().recordedRows, quint64(0));
+
+            clockMs += 1000;
+            pushTemp(45.0); // Still false -> no capture.
+            QCOMPARE(recorder.status().recordedRows, quint64(0));
+
+            clockMs += 1000;
+            pushTemp(55.0); // Rising edge (false -> true) -> immediate capture (row 1).
+            QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+            clockMs += 1000;
+            pushTemp(60.0); // Already true -> no extra edge capture (still row 1).
+            QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+            clockMs += 1000;
+            recorder.recordNow(); // Periodic capture while true (row 2).
+            clockMs += 1000;
+            recorder.recordNow(); // Periodic capture while true (row 3).
+            QCOMPARE(recorder.status().recordedRows, quint64(3));
+
+            clockMs += 1000;
+            pushTemp(40.0); // Falling edge (true -> false) -> no capture.
+            QCOMPARE(recorder.status().recordedRows, quint64(3));
+
+            clockMs += 1000;
+            recorder.recordNow(); // Condition false -> stopped capturing.
+            QCOMPARE(recorder.status().recordedRows, quint64(3));
+
+            clockMs += 1000;
+            pushTemp(52.0); // Second rising edge -> immediate capture (row 4).
+            QCOMPARE(recorder.status().recordedRows, quint64(4));
+
+            recorder.flush();
+            const DataRecorder::Status st = recorder.status();
+            QCOMPARE(inspectCsvVolume(st.currentCsvPath, expectedCsvHeader), 4);
+            const auto rows = HistoryStore::queryTableRows(st.currentSqlitePath, sessionId, {}, 0, 0, 100, 0, &err);
+            QCOMPARE(rows.size(), 8);
+            recorder.stop();
+        }
+
+        // 4. CSV auto-rotation for ALL THREE policies: ByRows, BySizeMb, ByDurationMinutes.
+        // 4a. ByRows: maxRowsPerFile = 100 -> 105 rows creates 2 volumes (_part001.csv, _part002.csv).
+        {
+            const QString outDir = rootDir.filePath(QStringLiteral("rot_rows"));
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::Periodic;
+            cfg.intervalMs = 60000;
+            cfg.enableSqlite = false;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("rows");
+            cfg.rotation = DataRecorder::RotationPolicy::ByRows;
+            cfg.maxRowsPerFile = 100;
+            recorder.setConfig(cfg);
+
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+            for (int i = 0; i < 105; ++i) {
+                clockMs += 100;
+                recorder.recordNow();
+            }
+            recorder.flush();
+            QCOMPARE(recorder.status().recordedRows, quint64(105));
+            QCOMPARE(recorder.status().csvVolumeIndex, 2);
+            recorder.stop();
+
+            const QStringList files = QDir(outDir).entryList({QStringLiteral("rows_*_part*.csv")}, QDir::Files, QDir::Name);
+            QCOMPARE(files.size(), 2);
+            QVERIFY(files.at(0).endsWith(QStringLiteral("_part001.csv")));
+            QVERIFY(files.at(1).endsWith(QStringLiteral("_part002.csv")));
+            QCOMPARE(inspectCsvVolume(QDir(outDir).filePath(files.at(0)), expectedCsvHeader), 100);
+            QCOMPARE(inspectCsvVolume(QDir(outDir).filePath(files.at(1)), expectedCsvHeader), 5);
+        }
+
+        // 4b. BySizeMb using setMaxCsvBytesForTest(...) -> rotates cleanly into 2+ volumes.
+        {
+            const QString outDir = rootDir.filePath(QStringLiteral("rot_size"));
+            const auto resetLimit = qScopeGuard([&] { recorder.setMaxCsvBytesForTest(0); });
+            recorder.setMaxCsvBytesForTest(120);
+
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::Periodic;
+            cfg.intervalMs = 60000;
+            cfg.enableSqlite = false;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("size");
+            cfg.rotation = DataRecorder::RotationPolicy::BySizeMb;
+            cfg.maxSizeMb = 1;
+            recorder.setConfig(cfg);
+
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+            for (int i = 0; i < 12; ++i) {
+                clockMs += 100;
+                recorder.recordNow();
+            }
+            recorder.flush();
+            QVERIFY(recorder.status().csvVolumeIndex >= 2);
+            recorder.stop();
+
+            const QStringList files = QDir(outDir).entryList({QStringLiteral("size_*_part*.csv")}, QDir::Files, QDir::Name);
+            QCOMPARE(int(files.size()), recorder.status().csvVolumeIndex);
+            QVERIFY(files.size() >= 2);
+            int totalRows = 0;
+            for (const QString &f : files) {
+                const int count = inspectCsvVolume(QDir(outDir).filePath(f), expectedCsvHeader);
+                QVERIFY(count >= 1);
+                totalRows += count;
+            }
+            QCOMPARE(totalRows, 12);
+        }
+
+        // 4c. ByDurationMinutes using injected setClock advancing past maxDurationMinutes * 60000.
+        {
+            const QString outDir = rootDir.filePath(QStringLiteral("rot_dur"));
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::Periodic;
+            cfg.intervalMs = 60000;
+            cfg.enableSqlite = false;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("dur");
+            cfg.rotation = DataRecorder::RotationPolicy::ByDurationMinutes;
+            cfg.maxDurationMinutes = 1;
+            recorder.setConfig(cfg);
+
+            const qint64 t0 = 1710005000000LL;
+            clockMs = t0;
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+
+            recorder.recordNow(); // t0 -> vol 1
+            clockMs = t0 + 30000;
+            recorder.recordNow(); // +30s -> vol 1
+            clockMs = t0 + 59999;
+            recorder.recordNow(); // +59.999s -> vol 1
+            QCOMPARE(recorder.status().csvVolumeIndex, 1);
+
+            clockMs = t0 + 60000;
+            recorder.recordNow(); // +60s -> rotates to vol 2
+            QCOMPARE(recorder.status().csvVolumeIndex, 2);
+            clockMs = t0 + 90000;
+            recorder.recordNow(); // +90s -> vol 2
+            QCOMPARE(recorder.status().csvVolumeIndex, 2);
+
+            clockMs = t0 + 120000;
+            recorder.recordNow(); // +120s -> rotates to vol 3
+            QCOMPARE(recorder.status().csvVolumeIndex, 3);
+
+            recorder.flush();
+            recorder.stop();
+
+            const QStringList files = QDir(outDir).entryList({QStringLiteral("dur_*_part*.csv")}, QDir::Files, QDir::Name);
+            QCOMPARE(files.size(), 3);
+            QCOMPARE(inspectCsvVolume(QDir(outDir).filePath(files.at(0)), expectedCsvHeader), 3);
+            QCOMPARE(inspectCsvVolume(QDir(outDir).filePath(files.at(1)), expectedCsvHeader), 2);
+            QCOMPARE(inspectCsvVolume(QDir(outDir).filePath(files.at(2)), expectedCsvHeader), 1);
+        }
+
+        // 5. Recording continues seamlessly when DataTableWidget and RealtimeChartWidget on the same surface are paused.
+        {
+            Project proj;
+            proj.appName = QStringLiteral("PauseIsolationProj");
+            proj.logic = QJsonObject{
+                {"points", QJsonArray{QJsonObject{
+                               {"name", "temp"},
+                               {"binding", QJsonObject{{"key", "temp"}, {"sourceCardId", "sensor"}}}}}}};
+            QJsonArray dtCols;
+            dtCols.append(QJsonObject{{"field", "temp"}, {"label", "Temp"}});
+            proj.widgets = {
+                QJsonObject{{"id", "sensor"}, {"type", "SerialConfigCard"}},
+                QJsonObject{{"id", "dt"},
+                            {"type", "DataTable"},
+                            {"properties", QJsonObject{{"recordMode", "逐行记录"},
+                                                       {"recordSource", "points"},
+                                                       {"recordIntervalMs", 0},
+                                                       {"recordColumns", dtCols}}}},
+                QJsonObject{{"id", "chart"},
+                            {"type", "RealtimeChart"},
+                            {"properties", QJsonObject{{"curveCount", 1},
+                                                       {"_curve_0_name", "Temp"},
+                                                       {"_curve_0_parseMode", ParseMode::DataPoint},
+                                                       {"_curve_0_key", "temp"}}}}};
+
+            RuntimeSurface surface;
+            surface.build(proj);
+            FakeLink link;
+            surface.context()->hub()->addLink(&link, QStringLiteral("sensor"));
+
+            auto *surfRec = surface.context()->dataRecorder();
+            QVERIFY(surfRec);
+            qint64 surfClock = 1710010000000LL;
+            surfRec->setClock([&] { return surfClock; });
+            const QString outDir = rootDir.filePath(QStringLiteral("paused_widgets"));
+            DataRecorder::Config cfg;
+            cfg.recordAllPoints = true;
+            cfg.mode = DataRecorder::Mode::OnChange;
+            cfg.enableSqlite = true;
+            cfg.enableCsv = true;
+            cfg.outputDir = outDir;
+            cfg.filePrefix = QStringLiteral("paused");
+            surfRec->setConfig(cfg);
+            QString err;
+            QVERIFY2(surfRec->start(&err), qPrintable(err));
+            const qint64 sessionId = surfRec->status().sessionId;
+
+            auto *dtWidget = dynamic_cast<DataTableWidget *>(surface.context()->registeredWidget(QStringLiteral("dt")));
+            auto *chartWidget =
+                dynamic_cast<RealtimeChartWidget *>(surface.context()->registeredWidget(QStringLiteral("chart")));
+            QVERIFY(dtWidget && chartWidget);
+            auto *dtTable = dtWidget->findChild<QTableWidget *>();
+            auto *dtPause = dtWidget->findChild<QToolButton *>(QStringLiteral("tablePause"));
+            auto *chartPause = chartWidget->findChild<QToolButton *>(QStringLiteral("chartPause"));
+            QVERIFY(dtTable && dtPause && chartPause);
+
+            // Sample 1 while active.
+            surfClock += 100;
+            link.inject("temp=20\n");
+
+            // Pause BOTH DataTableWidget (flushes pending row 1 synchronously) and RealtimeChartWidget.
+            dtPause->setChecked(true);
+            chartPause->setChecked(true);
+            QCOMPARE(dtTable->rowCount(), 1);
+
+            // Inject 3 more samples while both widgets are paused.
+            surfClock += 100;
+            link.inject("temp=30\n");
+            surfClock += 100;
+            link.inject("temp=40\n");
+            surfClock += 100;
+            link.inject("temp=50\n");
+            QCoreApplication::processEvents();
+
+            // Widgets remained paused at 1 sample each.
+            QCOMPARE(dtTable->rowCount(), 1);
+            const QString chartExportPath = rootDir.filePath(QStringLiteral("paused_chart.csv"));
+            chartWidget->saveHistory(chartExportPath);
+            QFile chartExport(chartExportPath);
+            QVERIFY(chartExport.open(QIODevice::ReadOnly));
+            const QStringList chartExportLines =
+                QString::fromUtf8(chartExport.readAll()).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+            QCOMPARE(chartExportLines.size(), 2); // Header + 1 sample before pause.
+
+            // DataRecorder captured ALL 4 samples in both SQLite and CSV!
+            surfRec->flush();
+            const DataRecorder::Status st = surfRec->status();
+            QCOMPARE(st.recordedRows, quint64(4));
+            const auto rows = HistoryStore::queryTableRows(st.currentSqlitePath, sessionId, {}, 0, 0, 100, 0, &err);
+            QCOMPARE(rows.size(), 4);
+            QCOMPARE(rows.at(0).displayValue, QStringLiteral("20"));
+            QCOMPARE(rows.at(1).displayValue, QStringLiteral("30"));
+            QCOMPARE(rows.at(2).displayValue, QStringLiteral("40"));
+            QCOMPARE(rows.at(3).displayValue, QStringLiteral("50"));
+            QCOMPARE(inspectCsvVolume(st.currentCsvPath, {QStringLiteral("时间"), QStringLiteral("temp")}), 4);
+
+            surfRec->stop();
+            surface.clear();
+        }
+
+        // 6. QSettings persistence when storageKey is non-empty vs non-collision when storageKey is empty.
+        {
+            const QString storageKey = QStringLiteral("v12_tst_runtime_recorder_unique_key");
+            const QString settingsKey =
+                QStringLiteral("dataRecorder/") +
+                QString::fromLatin1(QCryptographicHash::hash(storageKey.toUtf8(), QCryptographicHash::Sha256).toHex());
+            const auto cleanSettings = qScopeGuard([&] { QSettings().remove(settingsKey); });
+            QSettings().remove(settingsKey);
+
+            DataRecorder recA(&data);
+            recA.configureProject(logic, QStringLiteral("KeyedProj"), storageKey);
+            DataRecorder::Config custom;
+            custom.recordAllPoints = false;
+            custom.selectedPoints = {QStringLiteral("temp")};
+            custom.mode = DataRecorder::Mode::Condition;
+            custom.intervalMs = 2500;
+            custom.changeDeadband = 1.25;
+            custom.triggerCondition = QStringLiteral("T[\"temp\"] > 10");
+            custom.enableSqlite = true;
+            custom.enableCsv = false;
+            custom.filePrefix = QStringLiteral("persisted_rec");
+            custom.rotation = DataRecorder::RotationPolicy::ByDurationMinutes;
+            custom.maxDurationMinutes = 15;
+            recA.setConfig(custom);
+            recA.saveToSettings();
+
+            DataRecorder recB(&data);
+            recB.configureProject(logic, QStringLiteral("KeyedProj"), storageKey);
+            const DataRecorder::Config restored = recB.config();
+            QCOMPARE(restored.recordAllPoints, false);
+            QCOMPARE(restored.selectedPoints, (QStringList{QStringLiteral("temp")}));
+            QCOMPARE(restored.mode, DataRecorder::Mode::Condition);
+            QCOMPARE(restored.intervalMs, 2500);
+            QVERIFY(qFuzzyCompare(restored.changeDeadband, 1.25));
+            QCOMPARE(restored.triggerCondition, QStringLiteral("T[\"temp\"] > 10"));
+            QCOMPARE(restored.enableSqlite, true);
+            QCOMPARE(restored.enableCsv, false);
+            QCOMPARE(restored.filePrefix, QStringLiteral("persisted_rec"));
+            QCOMPARE(restored.rotation, DataRecorder::RotationPolicy::ByDurationMinutes);
+            QCOMPARE(restored.maxDurationMinutes, 15);
+
+            // Untitled project (empty storageKey) neither loads keyed settings nor collides with other untitled projects.
+            DataRecorder recUntitled1(&data);
+            recUntitled1.configureProject(logic, QStringLiteral("Untitled1"), {});
+            QCOMPARE(recUntitled1.config().mode, DataRecorder::Mode::Periodic);
+            QCOMPARE(recUntitled1.config().filePrefix, QStringLiteral("record"));
+
+            DataRecorder::Config untitledCfg = recUntitled1.config();
+            untitledCfg.filePrefix = QStringLiteral("untitled_should_not_persist");
+            untitledCfg.mode = DataRecorder::Mode::OnChange;
+            recUntitled1.setConfig(untitledCfg);
+            recUntitled1.saveToSettings();
+
+            DataRecorder recUntitled2(&data);
+            recUntitled2.configureProject(logic, QStringLiteral("Untitled2"), {});
+            QCOMPARE(recUntitled2.config().mode, DataRecorder::Mode::Periodic);
+            QCOMPARE(recUntitled2.config().filePrefix, QStringLiteral("record"));
+
+            // Original keyed settings remain intact.
+            DataRecorder recVerify(&data);
+            recVerify.configureProject(logic, QStringLiteral("KeyedProj"), storageKey);
+            QCOMPARE(recVerify.config().filePrefix, QStringLiteral("persisted_rec"));
+        }
+
+        // 7. PlayerWindow with project points exposes playerDataRecorderButton and opens/reuses DataRecorderWindow.
+        {
+            const auto findRecorderWindows = []() {
+                QList<QWidget *> found;
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (w && w->objectName() == QLatin1String("dataRecorderWindow")) {
+                        found.append(w);
+                    }
+                }
+                return found;
+            };
+
+            Project playerProj;
+            playerProj.appName = QStringLiteral("PlayerRecApp");
+            playerProj.logic = logic;
+            PlayerWindow player(playerProj, nullptr, true);
+            player.show();
+            QCoreApplication::processEvents();
+
+            auto *recBtn = player.findChild<QPushButton *>(QStringLiteral("playerDataRecorderButton"));
+            QVERIFY(recBtn);
+            QCOMPARE(recBtn->text(), QStringLiteral("数据记录"));
+
+            recBtn->click();
+            QCoreApplication::processEvents();
+            const QList<QWidget *> afterFirst = findRecorderWindows();
+            QCOMPARE(afterFirst.size(), 1);
+            QPointer<QWidget> winPtr = afterFirst.first();
+            QVERIFY(winPtr && winPtr->isVisible());
+
+            // Second click reuses the same DataRecorderWindow instead of creating a duplicate.
+            recBtn->click();
+            QCoreApplication::processEvents();
+            const QList<QWidget *> afterSecond = findRecorderWindows();
+            QCOMPARE(afterSecond.size(), 1);
+            QCOMPARE(afterSecond.first(), winPtr.data());
+
+            // Starting/stopping recorder updates playerDataRecorderButton label.
+            auto *playerRec = player.surface()->context()->dataRecorder();
+            QVERIFY(playerRec);
+            playerRec->setClock([&] { return clockMs; });
+            DataRecorder::Config pCfg;
+            pCfg.outputDir = rootDir.filePath(QStringLiteral("player_rec"));
+            pCfg.intervalMs = 60000;
+            playerRec->setConfig(pCfg);
+            QString err;
+            QVERIFY2(playerRec->start(&err), qPrintable(err));
+            QCOMPARE(recBtn->text(), QStringLiteral("记录中"));
+            playerRec->stop();
+            QCOMPARE(recBtn->text(), QStringLiteral("数据记录"));
+
+            // Closing host PlayerWindow cleanly closes DataRecorderWindow.
+            player.close();
+            QCoreApplication::processEvents();
+            QTRY_VERIFY(!winPtr || !winPtr->isVisible());
+            if (winPtr) {
+                winPtr->close();
+                QCoreApplication::processEvents();
+            }
+
+            // PlayerWindow without project points does not expose playerDataRecorderButton.
+            Project emptyProj;
+            emptyProj.appName = QStringLiteral("NoPointsApp");
+            PlayerWindow emptyPlayer(emptyProj, nullptr, false);
+            QVERIFY(emptyPlayer.findChild<QPushButton *>(QStringLiteral("playerDataRecorderButton")) == nullptr);
+        }
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void realtimeChartTrueTimeAxisFormattingCursorAndPersistence()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString projPath = dir.filePath(QStringLiteral("chart_time_axis_test.uidp"));
+        {
+            QFile f(projPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("{}");
+        }
+
+        Project project;
+        project.filePath = projPath;
+        RuntimeContext context;
+        context.configureData(project);
+        context.setActive(true);
+
+        const QJsonObject chartProps{{"title", "TimeAxisTest"},
+                                     {"displayPoints", 100},
+                                     {"curveCount", 2},
+                                     {"_curve_0_name", "ChA"},
+                                     {"_curve_1_name", "ChB"}};
+
+        std::unique_ptr<HmiWidget> widget(createHmiWidget(QStringLiteral("RealtimeChart"), chartProps));
+        auto *chart = dynamic_cast<RealtimeChartWidget *>(widget.get());
+        QVERIFY(chart);
+        context.registerWidget(QStringLiteral("chartTimeAxis1"), widget.get());
+        const QString prefGroup = context.widgetPreferencesGroup(*widget);
+        QVERIFY(!prefGroup.isEmpty());
+        const auto cleanPrefs = qScopeGuard([&] { QSettings().remove(prefGroup); });
+        QSettings().remove(prefGroup);
+
+        widget->resize(520, 340);
+        widget->attach(&context);
+        widget->show();
+        QCoreApplication::processEvents();
+
+        auto *plot = widget->findChild<FluentQt::RealtimePlotWidget *>();
+        QLabel *modeLabel = nullptr;
+        for (auto *label : widget->findChildren<QLabel *>()) {
+            if (label->text() == QStringLiteral("实时")) {
+                modeLabel = label;
+                break;
+            }
+        }
+        auto *axisCombo = widget->findChild<FluentQt::ComboBox *>(QStringLiteral("chartXAxisMode"));
+        QVERIFY(plot && modeLabel && axisCombo);
+
+        const auto flushChartRefresh = [&]() {
+            if (auto *timer = chart->findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (timer->isActive()) {
+                    QMetaObject::invokeMethod(timer, "timeout");
+                }
+            }
+        };
+
+        const auto clickAndClearCursor = [&](QString *outCursorText) {
+            const QPoint center = plot->rect().center();
+            QTest::mouseClick(plot, Qt::LeftButton, Qt::NoModifier, center);
+            QCoreApplication::processEvents();
+            if (outCursorText) {
+                *outCursorText = modeLabel->text();
+            }
+            QTest::mouseDClick(plot, Qt::LeftButton, Qt::NoModifier, center);
+            QCoreApplication::processEvents();
+            QCOMPARE(modeLabel->text(), QStringLiteral("实时"));
+        };
+
+        // 1. Default mode & empty-curve rendering / cursor safety across all three modes.
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("采样序号"));
+        QCOMPARE(chart->formatXAxisTick(0.0), QStringLiteral("0"));
+        QCOMPARE(chart->formatXAxisTick(5.0), QStringLiteral("5"));
+        QCOMPARE(chart->formatXAxisTick(1.25), QStringLiteral("1.25"));
+        QVERIFY(!widget->grab().isNull());
+        QString cursorText;
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QStringLiteral("游标")));
+
+        chart->setXAxisMode(QStringLiteral("相对时间"));
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("相对时间"));
+        QVERIFY(!widget->grab().isNull());
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QStringLiteral("s")));
+
+        chart->setXAxisMode(QStringLiteral("真实时间"));
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("真实时间"));
+        QVERIFY(!widget->grab().isNull());
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QLatin1Char(':')));
+
+        // Unknown mode normalizes back to "采样序号".
+        chart->setXAxisMode(QStringLiteral("invalid_mode"));
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("采样序号"));
+
+        // 2. Single-point curve rendering & cursor safety.
+        const qint64 t0 = 1735200000000LL;
+        chart->appendSampleAt(0, 25.0, t0);
+        chart->setXAxisMode(QStringLiteral("相对时间"));
+        QVERIFY(!widget->grab().isNull());
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QStringLiteral("s")));
+
+        chart->setXAxisMode(QStringLiteral("真实时间"));
+        QVERIFY(!widget->grab().isNull());
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QLatin1Char(':')) && cursorText.contains(QLatin1Char('.')));
+
+        // 3. Multi-point sub-second / short-span formatting (< 5s span -> HH:mm:ss.zzz and 0.1s relative ticks).
+        chart->appendSampleAt(0, 30.0, t0 + 1200);
+        chart->appendSampleAt(0, 35.0, t0 + 2500);
+        chart->appendSampleAt(1, 12.5, t0 + 500);
+        chart->appendSampleAt(1, 18.0, t0 + 2000);
+        flushChartRefresh();
+
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("真实时间"));
+        QCOMPARE(chart->formatXAxisTick(0.25),
+                 QDateTime::fromMSecsSinceEpoch(t0 + 250).toLocalTime().toString(QStringLiteral("HH:mm:ss.zzz")));
+        QCOMPARE(chart->formatXAxisTick(2.5),
+                 QDateTime::fromMSecsSinceEpoch(t0 + 2500).toLocalTime().toString(QStringLiteral("HH:mm:ss.zzz")));
+
+        chart->setXAxisMode(QStringLiteral("相对时间"));
+        QCOMPARE(chart->formatXAxisTick(0.4), QStringLiteral("0.4s"));
+        QCOMPARE(chart->formatXAxisTick(1.8), QStringLiteral("1.8s"));
+        QCOMPARE(chart->formatXAxisTick(-0.6), QStringLiteral("-0.6s"));
+        QCOMPARE(chart->formatXAxisTick(125.0), QStringLiteral("02:05"));
+        QCOMPARE(chart->formatXAxisTick(3661.0), QStringLiteral("01:01:01"));
+        QCOMPARE(chart->formatXAxisTick(-3661.0), QStringLiteral("-01:01:01"));
+
+        // 4. Longer span (>= 10s -> integer seconds for relative < 60s and HH:mm:ss for wall-clock).
+        chart->appendSampleAt(0, 42.0, t0 + 15000);
+        chart->appendSampleAt(1, 22.0, t0 + 15000);
+        flushChartRefresh();
+
+        QVERIFY(plot->xMinimum() <= 0.01);
+        QVERIFY(plot->xMaximum() >= 14.99);
+        QCOMPARE(chart->formatXAxisTick(0.0), QStringLiteral("0s"));
+        QCOMPARE(chart->formatXAxisTick(12.0), QStringLiteral("12s"));
+        QCOMPARE(chart->formatXAxisTick(90.0), QStringLiteral("01:30"));
+        QCOMPARE(chart->formatXAxisTick(7325.0), QStringLiteral("02:02:05"));
+        QVERIFY(!widget->grab().isNull());
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QStringLiteral("s")));
+
+        chart->setXAxisMode(QStringLiteral("真实时间"));
+        QCOMPARE(chart->formatXAxisTick(0.0),
+                 QDateTime::fromMSecsSinceEpoch(t0).toLocalTime().toString(QStringLiteral("HH:mm:ss")));
+        QCOMPARE(chart->formatXAxisTick(15.0),
+                 QDateTime::fromMSecsSinceEpoch(t0 + 15000).toLocalTime().toString(QStringLiteral("HH:mm:ss")));
+        QVERIFY(!widget->grab().isNull());
+        clickAndClearCursor(&cursorText);
+        QVERIFY(cursorText.contains(QLatin1Char(':')) && cursorText.contains(QLatin1Char('.')));
+
+        // 5. View option persistence (rememberViewOption) across detach and new widget attach.
+        const int realIdx = axisCombo->findData(QStringLiteral("真实时间"));
+        const int relIdx = axisCombo->findData(QStringLiteral("相对时间"));
+        QVERIFY(realIdx >= 0 && relIdx >= 0);
+        // Trigger user-facing ComboBox change so rememberViewOption saves "xAxisMode".
+        axisCombo->setCurrentIndex(relIdx);
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("相对时间"));
+        axisCombo->setCurrentIndex(realIdx);
+        QCOMPARE(chart->xAxisMode(), QStringLiteral("真实时间"));
+
+        widget->detach();
+
+        std::unique_ptr<HmiWidget> reopenedWidget(createHmiWidget(QStringLiteral("RealtimeChart"), chartProps));
+        auto *reopenedChart = dynamic_cast<RealtimeChartWidget *>(reopenedWidget.get());
+        QVERIFY(reopenedChart);
+        context.registerWidget(QStringLiteral("chartTimeAxis1"), reopenedWidget.get());
+        reopenedWidget->attach(&context);
+        auto *reopenedCombo = reopenedWidget->findChild<FluentQt::ComboBox *>(QStringLiteral("chartXAxisMode"));
+        QVERIFY(reopenedCombo);
+        QCOMPARE(reopenedChart->xAxisMode(), QStringLiteral("真实时间"));
+        QCOMPARE(reopenedCombo->currentData().toString(), QStringLiteral("真实时间"));
+
+        reopenedCombo->setCurrentIndex(reopenedCombo->findData(QStringLiteral("相对时间")));
+        reopenedWidget->detach();
+
+        std::unique_ptr<HmiWidget> reopenedWidget2(createHmiWidget(QStringLiteral("RealtimeChart"), chartProps));
+        auto *reopenedChart2 = dynamic_cast<RealtimeChartWidget *>(reopenedWidget2.get());
+        QVERIFY(reopenedChart2);
+        context.registerWidget(QStringLiteral("chartTimeAxis1"), reopenedWidget2.get());
+        reopenedWidget2->attach(&context);
+        QCOMPARE(reopenedChart2->xAxisMode(), QStringLiteral("相对时间"));
+        reopenedWidget2->detach();
     }
 };
 

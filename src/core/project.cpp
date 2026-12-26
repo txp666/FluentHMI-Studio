@@ -593,6 +593,11 @@ bool usesV15Features(const QJsonArray &widgets, const QJsonObject &logic)
             (props.contains(QStringLiteral("animate")) && !props.value(QStringLiteral("animate")).toBool(true)) ||
             props.value(QStringLiteral("blinkActive")).toBool(false))
             return false;
+        if (type == u"RealtimeChart") {
+            const auto xAxisMode = props.value(QStringLiteral("xAxisMode")).toString();
+            if (!xAxisMode.isEmpty() && xAxisMode != QStringLiteral("采样序号")) // i18n: value
+                return false;
+        }
         const int curves = isTimingChart(type) ? MaxTimingChannels : type == u"RealtimeChart" ? MaxRealtimeCurves : 0;
         for (int i = 0; i < curves; ++i) {
             if (usesPollParameters(chartCurveBinding(props, i)))

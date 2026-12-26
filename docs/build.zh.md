@@ -133,7 +133,7 @@ sudo usermod -aG dialout "$USER"
 
 ## 从源码构建
 
-需要 CMake 3.21 或更高版本、C++17 编译器和 Qt 6.12 的 Core、Gui、Widgets、Svg、Network、SerialPort。运行测试还需要 Qt Test。CMake 自动查找默认的 Qt 安装目录。其他路径加 `-DCMAKE_PREFIX_PATH=/path/to/qt`。Linux 另装 `libgl1-mesa-dev`、`libxcb-cursor0` 和 `libxkbcommon-x11-0`。
+需要 CMake 3.21 或更高版本、C++17 编译器和 Qt 6.12 的 Core、Gui、Widgets、Svg、Network、SerialPort、Sql。运行测试还需要 Qt Test。CMake 自动查找默认的 Qt 安装目录。其他路径加 `-DCMAKE_PREFIX_PATH=/path/to/qt`。Linux 另装 `libgl1-mesa-dev`、`libxcb-cursor0` 和 `libxkbcommon-x11-0`。
 
 ```bash
 git clone --recursive https://github.com/txp666/FluentHMI-Studio.git

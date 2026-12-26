@@ -1,6 +1,8 @@
 #include "studio/preview_page.h"
 
 #include "runtime/comm_diagnostics_view.h"
+#include "runtime/data_recorder.h"
+#include "runtime/data_recorder_view.h"
 #include "runtime/point_simulator.h"
 #include "runtime/project_data_view.h"
 #include "runtime/periodic_task_view.h"
@@ -56,6 +58,9 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     m_dataMonitor = new FluentQt::PushButton(tr("工程数据监视"), this);
     m_dataMonitor->setObjectName(QStringLiteral("openProjectDataMonitor"));
     m_dataMonitor->hide();
+    m_recorderBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::History), tr("数据记录"), this);
+    m_recorderBtn->setObjectName(QStringLiteral("openDataRecorder"));
+    m_recorderBtn->hide();
     m_commDiag = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh), tr("通信诊断"), this);
     m_commDiag->setObjectName(QStringLiteral("openCommDiagnostics"));
     m_simulatorBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::DeveloperTools), tr("数据模拟"), this);
@@ -64,6 +69,7 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     bar->addWidget(m_run);
     bar->addWidget(m_export);
     bar->addWidget(m_dataMonitor);
+    bar->addWidget(m_recorderBtn);
     bar->addWidget(m_commDiag);
     bar->addWidget(m_simulatorBtn);
     bar->addSpacing(12);
@@ -75,7 +81,7 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     scroll->setAlignment(Qt::AlignCenter);
     scroll->setFrameShape(QFrame::NoFrame);
     m_surface = new RuntimeSurface;
-    bar->insertWidget(5, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
+    bar->insertWidget(6, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
     scroll->setWidget(m_surface);
     scroll->enableTransparentBackground();
 
@@ -108,6 +114,9 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     connect(m_dataMonitor, &QPushButton::clicked, this, [this] {
         openProjectDataMonitor(m_project.logic, m_surface->context()->projectData(), window());
     });
+    connect(m_recorderBtn, &QPushButton::clicked, this, [this] {
+        openDataRecorderDialog(m_project.logic, m_surface->context()->dataRecorder(), window());
+    });
     connect(m_commDiag, &QPushButton::clicked, this, [this] {
         openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), window());
     });
@@ -124,6 +133,7 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
         m_surface->context()->pointSimulator()->stopAll();
     });
     connect(m_surface->context()->pointSimulator(), &PointSimulator::stateChanged, this, &PreviewPage::updateSimulatorUi);
+    connect(m_surface->context()->dataRecorder(), &DataRecorder::stateChanged, this, &PreviewPage::updateRecorderUi);
     connect(m_surface, &RuntimeSurface::notificationRequested, this, &PreviewPage::showNotification);
     connect(m_surface->context(), &RuntimeContext::receivePointRequested, this, &PreviewPage::receivePointRequested);
     auto *hub = m_surface->context()->hub();
@@ -155,6 +165,8 @@ PreviewPage::~PreviewPage()
                 hub->disconnect(this);
             if (auto *sim = ctx->pointSimulator())
                 sim->disconnect(this);
+            if (auto *rec = ctx->dataRecorder())
+                rec->disconnect(this);
         }
     }
 }
@@ -185,8 +197,10 @@ void PreviewPage::start()
     m_status->setText(tr("运行中 · 用链路卡片连接设备"));
     const bool hasPoints = !m_project.logic.value(QStringLiteral("points")).toArray().isEmpty();
     m_dataMonitor->setVisible(hasPoints);
+    m_recorderBtn->setVisible(hasPoints);
     m_simulatorBtn->setVisible(hasPoints);
     updateSimulatorUi();
+    updateRecorderUi();
 }
 
 void PreviewPage::stop()
@@ -197,8 +211,10 @@ void PreviewPage::stop()
     m_run->setIcon(FluentQt::icon(FluentQt::FluentIcon::Play));
     m_status->setText(tr("已停止"));
     m_dataMonitor->hide();
+    m_recorderBtn->hide();
     m_simulatorBtn->hide();
     updateSimulatorUi();
+    updateRecorderUi();
 }
 
 void PreviewPage::updateSimulatorUi()
@@ -222,6 +238,13 @@ void PreviewPage::updateSimulatorUi()
         ? QStringLiteral("QFrame#simulationIsolationBanner { background-color: #433519; border: 1px solid #F7B500; border-radius: 6px; }")
         : QStringLiteral("QFrame#simulationIsolationBanner { background-color: #442726; border: 1px solid #FF6B6B; border-radius: 6px; }");
     FluentQt::FluentStyleSheet::setCustomStyleSheet(m_simBanner, lightStyle, darkStyle);
+}
+
+void PreviewPage::updateRecorderUi()
+{
+    auto *rec = m_surface ? m_surface->context()->dataRecorder() : nullptr;
+    const bool recording = m_running && rec && rec->isRecording();
+    m_recorderBtn->setText(recording ? tr("记录中") : tr("数据记录"));
 }
 
 void PreviewPage::showNotification(const QString &title, const QString &content, const QString &type, int durationMs)

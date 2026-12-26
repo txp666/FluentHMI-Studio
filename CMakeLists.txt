@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.11.0
+    VERSION 0.12.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -37,7 +37,7 @@ endif()
 # Finds a Qt from the Qt installer or aqtinstall in ~/Qt or C:/Qt when CMAKE_PREFIX_PATH names none.
 include("${FLUENTQTWIDGETS_ROOT}/cmake/FqwLocateQt.cmake")
 fqw_locate_qt(6.12)
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Svg Network SerialPort)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Svg Network SerialPort Sql)
 include(cmake/Snap7.cmake)
 
 set(CMAKE_DISABLE_FIND_PACKAGE_Qt6Multimedia ON CACHE BOOL "" FORCE)
@@ -240,6 +240,12 @@ add_library(fhmi_runtime STATIC
     src/runtime/comm_diagnostics_view.h
     src/runtime/point_simulator.cpp
     src/runtime/point_simulator.h
+    src/runtime/history_store.cpp
+    src/runtime/history_store.h
+    src/runtime/data_recorder.cpp
+    src/runtime/data_recorder.h
+    src/runtime/data_recorder_view.cpp
+    src/runtime/data_recorder_view.h
     src/runtime/can_recorder.cpp
     src/runtime/can_recorder.h
     src/runtime/project_data.cpp
@@ -283,7 +289,7 @@ add_library(fhmi_runtime STATIC
     src/runtime/widgets/link_cards.cpp
     src/runtime/widgets/link_cards.h
 )
-target_link_libraries(fhmi_runtime PUBLIC fhmi_comm Qt6::Widgets Qt6::Svg FluentQtWidgets::Widgets)
+target_link_libraries(fhmi_runtime PUBLIC fhmi_comm Qt6::Widgets Qt6::Svg Qt6::Sql FluentQtWidgets::Widgets)
 
 # ---------------------------------------------------------------------------
 # fhmi_designer: canvas, palette and property editor.
@@ -476,7 +482,7 @@ endforeach()
 if(WIN32 AND TARGET Qt6::windeployqt)
     add_custom_command(TARGET FluentHMIStudio POST_BUILD
         COMMAND Qt6::windeployqt --verbose 0 --no-translations --no-system-d3d-compiler --no-opengl-sw
-                --no-compiler-runtime --include-plugins qoffscreen "$<TARGET_FILE:FluentHMIStudio>"
+                --no-compiler-runtime --include-plugins qoffscreen,qsqlite "$<TARGET_FILE:FluentHMIStudio>"
         VERBATIM)
 endif()
 

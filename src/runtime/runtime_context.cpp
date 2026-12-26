@@ -14,6 +14,7 @@
 #include "runtime/app_dialog.h"
 #include "runtime/automation_engine.h"
 #include "runtime/comm_diagnostics.h"
+#include "runtime/data_recorder.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
@@ -179,6 +180,9 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         if (m_simulator->shouldIsolateHardwareWrites() && m_periodic->count() > 0)
             m_periodic->stopAll();
     });
+    m_recorder = new DataRecorder(m_data, this);
+    connect(m_recorder, &DataRecorder::errorOccurred, this,
+            [this](const QString &error) { notify(tr("数据记录"), error, NotifyType::Error); });
     m_s7Timer = new QTimer(this);
     m_s7Timer->setInterval(100);
     connect(m_s7Timer,&QTimer::timeout,this,[this] {
@@ -585,6 +589,7 @@ void RuntimeContext::configureData(const Project &project)
     const QString explicitLogicId = project.logic.value(QStringLiteral("id")).toString().trimmed();
     const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : path;
     m_simulator->configureProject(project.logic, simKey);
+    m_recorder->configureProject(project.logic, project.appName, simKey);
     m_automation->configure(project);
     m_alarmSound->setProperty("enabled", project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
@@ -612,6 +617,8 @@ void RuntimeContext::clear()
     m_periodic->stopAll();
     m_simulator->setRunning(false);
     m_simulator->configureProject({});
+    m_recorder->stop();
+    m_recorder->configureProject({}, {});
     m_diagnostics->reset();
     m_data->configure({});
     m_alarmSound->stop();
@@ -721,6 +728,7 @@ void RuntimeContext::setActive(bool active)
     if (!active) {
         clearReplyWaits();
         m_periodic->stopAll();
+        m_recorder->stop();
         if (m_sendConfirmation) {
             m_sendConfirmation->hide();
             m_sendConfirmation->deleteLater();

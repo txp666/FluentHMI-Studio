@@ -165,7 +165,8 @@ class MigrationDialog : public AppDialog
         if (m_cardSpec) {
             auto *later = new FluentQt::PushButton(tr("仅改卡片，稍后处理"), buttonGroup());
             later->setObjectName("applyCardOnly");
-            buttonLayout()->insertWidget(1, later, 1);
+            initExtraDialogButton(later);
+            buttonLayout()->insertWidget(1, later, 1, Qt::AlignVCenter);
             connect(later, &QPushButton::clicked, this, [this, commit] {
                 const auto problem = commit({});
                 if (problem.isEmpty())

@@ -284,6 +284,24 @@ def macos_linked_outside(bundle, forbidden_prefix):
     return offenders
 
 
+def prune_sqldrivers(folder, keep_prefix, frameworks_dir=None):
+    """Keep only Qt's built-in SQLite driver so external ODBC/PostgreSQL/Mimer libraries never enter a package."""
+    if not folder.is_dir():
+        sys.exit(f"missing sqldrivers directory: {folder}")
+    kept = []
+    for plugin in list(folder.iterdir()):
+        if plugin.name.lower().startswith(keep_prefix):
+            kept.append(plugin.name)
+        else:
+            plugin.unlink()
+    if not kept:
+        sys.exit(f"no {keep_prefix} SQL driver in {folder}")
+    if frameworks_dir and frameworks_dir.is_dir():
+        for orphan in list(frameworks_dir.iterdir()):
+            if orphan.name.lower().startswith(("libiodbc", "libpq", "libmimerapi")):
+                orphan.unlink()
+
+
 def package_macos(build_dir, output_dir, version, config):
     qt_bin = qt_bin_dir(build_dir)
     deploy = qt_bin / "macdeployqt"
@@ -295,6 +313,7 @@ def package_macos(build_dir, output_dir, version, config):
     runtime = stage / "FluentHMIRuntime.app"
     shutil.copytree(find_built(build_dir, "FluentHMIRuntime.app", config), runtime, symlinks=True)
     run([deploy, runtime, "-always-overwrite", "-verbose=1"])
+    prune_sqldrivers(runtime / "Contents" / "PlugIns" / "sqldrivers", "libqsqlite", runtime / "Contents" / "Frameworks")
     fix_macos_load_paths(runtime)
     # Ad hoc, so Apple Silicon runs it; a Developer ID signature is a separate, later step.
     run(["codesign", "--force", "--deep", "--sign", "-", runtime])
@@ -302,6 +321,7 @@ def package_macos(build_dir, output_dir, version, config):
     studio = stage / "FluentHMI Studio.app"
     shutil.copytree(find_built(build_dir, "FluentHMIStudio.app", config), studio, symlinks=True)
     run([deploy, studio, "-always-overwrite", "-verbose=1"])
+    prune_sqldrivers(studio / "Contents" / "PlugIns" / "sqldrivers", "libqsqlite", studio / "Contents" / "Frameworks")
     fix_macos_load_paths(studio)
     # Helpers is where nested applications belong; signing and notarization look there.
     (studio / "Contents" / "Helpers").mkdir()
@@ -383,6 +403,11 @@ def package_windows(build_dir, output_dir, version, config):
                                                 if line.strip()]
     shutil.copy2(find_built(build_dir, "FluentHMIStudio.exe", config), stage)
     run([deploy, *deploy_args, stage / "FluentHMIStudio.exe"])
+    prune_sqldrivers(stage / "sqldrivers", "qsqlite")
+    runtime_files = [f for f in runtime_files
+                     if not f.lower().startswith("sqldrivers/") or Path(f).name.lower().startswith("qsqlite")]
+    if not any(f.lower().startswith("sqldrivers/qsqlite") for f in runtime_files):
+        sys.exit("windeployqt did not list qsqlite driver for FluentHMIRuntime")
     for dll in vc_runtime_dlls():
         print(f"bundling {dll.name}")
         shutil.copy2(dll, stage)
@@ -425,7 +450,7 @@ APP_ID = "io.github.txp666.FluentHMIStudio"  # the macOS bundle id; Studio gives
 # to (-plugin, QT_QPA_GENERIC_PLUGINS), and eglfs and linuxfb read evdev and libinput themselves.
 LINUX_PLUGIN_DIRS = ("platforms", "wayland-shell-integration", "wayland-graphics-integration-client",
                      "wayland-decoration-client", "xcbglintegrations", "egldeviceintegrations", "platformthemes",
-                     "platforminputcontexts", "imageformats", "iconengines", "tls", "networkinformation")
+                     "platforminputcontexts", "imageformats", "iconengines", "sqldrivers", "tls", "networkinformation")
 # A desktop runs xcb (or wayland), a board without one eglfs or linuxfb. An exported application gets no offscreen or
 # minimal: without its window plugin it must not start on one of them unnoticed.
 LINUX_PLATFORMS = ("libqxcb.so", "libqwayland", "libqeglfs.so", "libqlinuxfb.so")
@@ -487,11 +512,15 @@ def copy_linux_plugins(qt_plugins, target):
         for source in sorted((qt_plugins / folder).glob("*.so")):
             if folder == "platforms" and not source.name.startswith(LINUX_PLATFORMS):
                 continue
+            if folder == "sqldrivers" and source.name != "libqsqlite.so":
+                continue
             (target / folder).mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target / folder / source.name)
             copied.append((source, f"plugins/{folder}/{source.name}"))
     if not any(rel.startswith("plugins/platforms/libqxcb") for _, rel in copied):
         sys.exit(f"no xcb platform plugin in {qt_plugins}")
+    if not any(rel == "plugins/sqldrivers/libqsqlite.so" for _, rel in copied):
+        sys.exit(f"no libqsqlite.so SQL driver in {qt_plugins}")
     return copied
 
 

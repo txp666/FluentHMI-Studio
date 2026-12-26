@@ -1,6 +1,8 @@
 #include "player/player_window.h"
 
 #include "runtime/comm_diagnostics_view.h"
+#include "runtime/data_recorder.h"
+#include "runtime/data_recorder_view.h"
 #include "runtime/periodic_task_view.h"
 #include "runtime/project_data_view.h"
 #include "runtime/runtime_context.h"
@@ -139,6 +141,20 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                 openProjectDataMonitor(logic, m_surface->context()->projectData(), this);
             });
             toolsLayout->addWidget(monitor);
+
+            auto *recorderBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::History),
+                                                                    tr("数据记录"), tools);
+            recorderBtn->setObjectName(QStringLiteral("playerDataRecorderButton"));
+            recorderBtn->setFixedHeight(26);
+            auto *recorder = m_surface->context()->dataRecorder();
+            connect(recorderBtn, &QPushButton::clicked, this, [this, logic, recorder]() {
+                openDataRecorderDialog(logic, recorder, this);
+            });
+            connect(recorder, &DataRecorder::stateChanged, recorderBtn, [recorder, recorderBtn]() {
+                recorderBtn->setText(recorder->isRecording() ? PlayerWindow::tr("记录中")
+                                                             : PlayerWindow::tr("数据记录"));
+            });
+            toolsLayout->addWidget(recorderBtn);
         }
         auto *commDiag = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh),
                                                              tr("通信诊断"), tools);

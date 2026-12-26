@@ -2,6 +2,7 @@
 
 #include "runtime/field_help.h"
 #include "runtime/runtime_context.h"
+#include "runtime/ui_helpers.h"
 #include "studio/designer_page.h"
 #include "studio/project_data_page.h"
 #include "studio/export_service.h"
@@ -140,10 +141,10 @@ class RecoveryDialog : public FluentQt::MessageBoxBase
         yesButton()->setText(tr("恢复工程"));
         yesButton()->setObjectName(QStringLiteral("recoveryAcceptButton"));
         cancelButton()->setText(tr("稍后"));
-        cancelButton()->setObjectName(QStringLiteral("recoveryLaterButton"));
 
-        auto *discard = new FluentQt::PushButton(tr("放弃恢复"), this);
+        auto *discard = new FluentQt::PushButton(tr("放弃恢复"), buttonGroup());
         discard->setObjectName(QStringLiteral("recoveryDiscardButton"));
+        initExtraDialogButton(discard);
         buttonLayout()->insertWidget(1, discard, 1, Qt::AlignVCenter);
         connect(discard, &QPushButton::clicked, this, [this] {
             m_discarded = true;

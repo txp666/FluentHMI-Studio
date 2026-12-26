@@ -1324,8 +1324,9 @@ bool DesignerPage::maybeSave()
                              window());
     box.yesButton()->setText(tr("保存"));
     box.cancelButton()->setText(tr("取消"));
-    auto *discard = new FluentQt::PushButton(&box);
+    auto *discard = new FluentQt::PushButton(box.buttonGroup());
     discard->setText(tr("不保存"));
+    initExtraDialogButton(discard);
     // Stretch 1, like the box's own buttons, so the three share the row evenly.
     box.buttonLayout()->insertWidget(1, discard, 1, Qt::AlignVCenter);
     bool discarded = false;

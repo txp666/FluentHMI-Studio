@@ -188,6 +188,13 @@ QString reading(double value)
     return QString::fromLatin1(text, end - text);
 }
 
+QString normalizeXAxisMode(const QString &mode)
+{
+    if (mode == QStringLiteral("相对时间") || mode == QStringLiteral("真实时间")) // i18n: value
+        return mode;
+    return QStringLiteral("采样序号"); // i18n: value
+}
+
 } // namespace
 
 // The chart's plot: RealtimePlotWidget with what the Python chart's plot has besides, drawn over it: a
@@ -222,6 +229,8 @@ class ChartPlot : public ChartViewport
     void showWindows(const QList<QList<double>> &live, const QList<QList<double>> &references,
                      const QList<QColor> &referenceColors)
     {
+        m_timedMode = false;
+        m_liveTimed.clear();
         m_live = live;
         m_references = references;
         m_referenceColors = referenceColors;
@@ -230,6 +239,30 @@ class ChartPlot : public ChartViewport
         }
         fitView();
     }
+
+    // Each series' window of timestamped samples (x in seconds since base timestamp).
+    void showTimedWindows(const QList<QList<QPointF>> &liveTimed, const QList<QList<double>> &references,
+                          const QList<QColor> &referenceColors)
+    {
+        m_timedMode = true;
+        m_live.clear();
+        m_liveTimed = liveTimed;
+        m_references = references;
+        m_referenceColors = referenceColors;
+        {
+            const QSignalBlocker blocker(this);
+            clear();
+            for (int i = 0; i < seriesCount() && i < liveTimed.size(); ++i) {
+                for (const QPointF &pt : liveTimed.at(i)) {
+                    appendPoint(i, pt.x(), pt.y());
+                }
+            }
+        }
+        fitView();
+    }
+
+    bool isAutoView() const { return m_autoView; }
+    void resetAutoView() { m_autoView = true; }
 
     bool isReferenceVisible(int index) const { return !m_referenceHidden.value(index); }
 
@@ -254,10 +287,12 @@ class ChartPlot : public ChartViewport
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setClipRect(plot.adjusted(1, 1, -1, -1));
-        for (int i = 0; i < m_references.size(); ++i) {
-            if (!m_referenceHidden.value(i)) {
-                painter.setPen(QPen(m_referenceColors.value(i), 2, Qt::DashLine));
-                painter.drawPolyline(polyline(m_references.at(i), plot));
+        if (!m_timedMode) {
+            for (int i = 0; i < m_references.size(); ++i) {
+                if (!m_referenceHidden.value(i)) {
+                    painter.setPen(QPen(m_referenceColors.value(i), 2, Qt::DashLine));
+                    painter.drawPolyline(polyline(m_references.at(i), plot));
+                }
             }
         }
         drawCursor(painter, plot, QColor(255, 0, 0, 180));
@@ -316,25 +351,49 @@ class ChartPlot : public ChartViewport
             update();
             return;
         }
-        qsizetype count = 0;
         double low = std::numeric_limits<double>::max();
         double high = std::numeric_limits<double>::lowest();
-        const auto take = [&](const QList<double> &values) {
-            count = std::max(count, values.size());
-            for (const double value : values) {
-                low = std::min(low, value);
-                high = std::max(high, value);
+        qreal xMin = 0;
+        qreal xMax = 1;
+        if (m_timedMode) {
+            double minX = std::numeric_limits<double>::max();
+            double maxX = std::numeric_limits<double>::lowest();
+            for (int i = 0; i < m_liveTimed.size(); ++i) {
+                if (!isSeriesVisible(i)) {
+                    continue;
+                }
+                for (const QPointF &pt : m_liveTimed.at(i)) {
+                    minX = std::min(minX, double(pt.x()));
+                    maxX = std::max(maxX, double(pt.x()));
+                    low = std::min(low, double(pt.y()));
+                    high = std::max(high, double(pt.y()));
+                }
             }
-        };
-        for (int i = 0; i < m_live.size(); ++i) {
-            if (isSeriesVisible(i)) {
-                take(m_live.at(i));
+            if (minX <= maxX) {
+                xMin = minX;
+                xMax = std::max(minX + 1.0, maxX);
             }
-        }
-        for (int i = 0; i < m_references.size(); ++i) {
-            if (!m_referenceHidden.value(i)) {
-                take(m_references.at(i));
+        } else {
+            qsizetype count = 0;
+            const auto take = [&](const QList<double> &values) {
+                count = std::max(count, values.size());
+                for (const double value : values) {
+                    low = std::min(low, value);
+                    high = std::max(high, value);
+                }
+            };
+            for (int i = 0; i < m_live.size(); ++i) {
+                if (isSeriesVisible(i)) {
+                    take(m_live.at(i));
+                }
             }
+            for (int i = 0; i < m_references.size(); ++i) {
+                if (!m_referenceHidden.value(i)) {
+                    take(m_references.at(i));
+                }
+            }
+            xMin = 0;
+            xMax = qreal(std::max<qsizetype>(1, count - 1));
         }
         qreal yLow = -1, yHigh = 1; // the plot's range while it has no data
         if (low <= high) {
@@ -349,7 +408,7 @@ class ChartPlot : public ChartViewport
             }
         }
         m_fitting = true;
-        setXRange(0, qreal(std::max<qsizetype>(1, count - 1)));
+        setXRange(xMin, xMax);
         setYRange(yLow, yHigh);
         m_fitting = false;
         m_fitted[0] = xMinimum();
@@ -359,7 +418,9 @@ class ChartPlot : public ChartViewport
         update();
     }
 
+    bool m_timedMode = false;
     QList<QList<double>> m_live;
+    QList<QList<QPointF>> m_liveTimed;
     QList<QList<double>> m_references;
     QList<QColor> m_referenceColors;
     QList<bool> m_referenceHidden; // dashed curves hidden from the header
@@ -553,7 +614,9 @@ class ChartHeader : public QWidget
     QList<qreal> m_widths; // the widest each entry's text has been
 };
 
-RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent) : HmiWidget(meta, parent)
+RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent)
+    : HmiWidget(meta, parent), m_xAxisMode(QStringLiteral("采样序号")), // i18n: value
+      m_emptyEpochMs(QDateTime::currentMSecsSinceEpoch())
 {
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -576,6 +639,18 @@ RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent
     m_displayEdit->setAccessibleName(tr("显示点数"));
     m_displayEdit->setFixedWidth(80);
     toolbar->addWidget(m_displayEdit);
+    m_xAxisCombo = new FluentQt::ComboBox(this);
+    m_xAxisCombo->setObjectName(QStringLiteral("chartXAxisMode"));
+    m_xAxisCombo->setAccessibleName(tr("时间轴模式"));
+    m_xAxisCombo->setFixedHeight(26);
+    m_xAxisCombo->setMinimumWidth(88);
+    m_xAxisCombo->setMaximumWidth(104);
+    m_xAxisCombo->addItem(tr("采样序号"), {}, QStringLiteral("采样序号")); // i18n: value
+    m_xAxisCombo->addItem(tr("相对时间"), {}, QStringLiteral("相对时间")); // i18n: value
+    m_xAxisCombo->addItem(tr("真实时间"), {}, QStringLiteral("真实时间")); // i18n: value
+    m_xAxisCombo->setCurrentIndex(0);
+    fluentToolTip(m_xAxisCombo, tr("时间轴模式"));
+    toolbar->addWidget(m_xAxisCombo);
     // 实时, the cursor's sample, or what went wrong saving, loading or recording.
     m_mode = new FluentQt::CaptionLabel(tr("实时"), this);
     m_mode->setTextColor(QColor(QStringLiteral("#0078d4")), QColor(QStringLiteral("#4aa3df")));
@@ -621,10 +696,17 @@ RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent
         for (const auto &history : m_histories) {
             history->clear();
         }
+        m_emptyEpochMs = QDateTime::currentMSecsSinceEpoch();
         m_cursorMode = false;
         m_plot->hideCursor();
+        m_plot->resetAutoView();
         m_mode->setText(m_paused ? tr("已暂停") : tr("实时"));
         refresh();
+    });
+    connect(m_xAxisCombo, &FluentQt::ComboBox::currentIndexChanged, this, [this](int index) {
+        if (index < 0)
+            return;
+        setXAxisMode(m_xAxisCombo->itemData(index).toString());
     });
     connect(m_displayEdit, &QLineEdit::editingFinished, this, [this]() {
         bool ok = false;
@@ -689,8 +771,148 @@ void RealtimeChartWidget::apply()
 {
     m_header->setTitle(text("title"));
     setDisplayPoints(integer("displayPoints"));
+    const QString mode = normalizeXAxisMode(text("xAxisMode"));
+    m_xAxisMode = mode;
+    {
+        const QSignalBlocker blocker(m_xAxisCombo);
+        const int idx = m_xAxisCombo->findData(mode);
+        if (idx >= 0) {
+            m_xAxisCombo->setCurrentIndex(idx);
+        }
+    }
+    updatePlotFormatters();
     m_curves = curvesFromProperties(properties());
     rebuildCurves();
+}
+
+QString RealtimeChartWidget::xAxisMode() const { return m_xAxisMode; }
+
+void RealtimeChartWidget::setXAxisMode(const QString &mode)
+{
+    const QString normalized = normalizeXAxisMode(mode);
+    {
+        const QSignalBlocker blocker(m_xAxisCombo);
+        const int idx = m_xAxisCombo->findData(normalized);
+        if (idx >= 0 && m_xAxisCombo->currentIndex() != idx) {
+            m_xAxisCombo->setCurrentIndex(idx);
+        }
+    }
+    if (m_xAxisMode == normalized) {
+        return;
+    }
+    m_xAxisMode = normalized;
+    m_cursorMode = false;
+    m_plot->hideCursor();
+    m_plot->resetAutoView();
+    m_mode->setText(m_paused ? tr("已暂停") : tr("实时"));
+    updatePlotFormatters();
+    refresh();
+}
+
+bool RealtimeChartWidget::isTimedAxis() const
+{
+    return m_xAxisMode == QStringLiteral("相对时间") || m_xAxisMode == QStringLiteral("真实时间"); // i18n: value
+}
+
+qint64 RealtimeChartWidget::earliestTimestampMs() const
+{
+    std::optional<qint64> earliest;
+    for (const auto &history : m_histories) {
+        if (const auto ts = history->firstTimestampMs()) {
+            if (!earliest || *ts < *earliest) {
+                earliest = *ts;
+            }
+        }
+    }
+    return earliest.value_or(m_emptyEpochMs);
+}
+
+double RealtimeChartWidget::currentXSpan() const
+{
+    if (m_refreshTimer && m_refreshTimer->isActive() && m_plot->isAutoView() && isTimedAxis()) {
+        const qint64 baseMs = earliestTimestampMs();
+        double minX = std::numeric_limits<double>::max();
+        double maxX = std::numeric_limits<double>::lowest();
+        for (size_t i = 0; i < m_histories.size(); ++i) {
+            if (!m_plot->isSeriesVisible(int(i))) {
+                continue;
+            }
+            const auto samples = m_histories[i]->timedTail(m_displayPoints);
+            for (const auto &s : samples) {
+                const double x = double(s.timestampMs - baseMs) / 1000.0;
+                minX = std::min(minX, x);
+                maxX = std::max(maxX, x);
+            }
+        }
+        if (minX <= maxX) {
+            return std::max(1.0, maxX - minX);
+        }
+    }
+    return std::max(0.0, double(m_plot->xMaximum() - m_plot->xMinimum()));
+}
+
+QString RealtimeChartWidget::formatXAxisTick(double x) const
+{
+    if (m_xAxisMode == QStringLiteral("相对时间")) { // i18n: value
+        const bool negative = x < 0.0;
+        const double ax = std::abs(x);
+        const QString prefix = negative ? QStringLiteral("-") : QString();
+        if (ax < 60.0) {
+            const double span = currentXSpan();
+            return prefix + QString::number(ax, 'f', span < 10.0 ? 1 : 0) + QStringLiteral("s");
+        }
+        const qint64 totalSec = qRound64(ax);
+        if (totalSec < 3600) {
+            const qint64 mins = totalSec / 60;
+            const qint64 secs = totalSec % 60;
+            return prefix +
+                   QStringLiteral("%1:%2").arg(mins, 2, 10, QLatin1Char('0')).arg(secs, 2, 10, QLatin1Char('0'));
+        }
+        const qint64 hours = totalSec / 3600;
+        const qint64 mins = (totalSec % 3600) / 60;
+        const qint64 secs = totalSec % 60;
+        return prefix + QStringLiteral("%1:%2:%3")
+                            .arg(hours, 2, 10, QLatin1Char('0'))
+                            .arg(mins, 2, 10, QLatin1Char('0'))
+                            .arg(secs, 2, 10, QLatin1Char('0'));
+    }
+    if (m_xAxisMode == QStringLiteral("真实时间")) { // i18n: value
+        const qint64 baseMs = earliestTimestampMs();
+        const double span = currentXSpan();
+        return QDateTime::fromMSecsSinceEpoch(baseMs + qRound64(x * 1000.0))
+            .toLocalTime()
+            .toString(span < 5.0 ? QStringLiteral("HH:mm:ss.zzz") : QStringLiteral("HH:mm:ss"));
+    }
+    if (std::abs(x - std::round(x)) < 1e-6) {
+        return QString::number(qRound64(x));
+    }
+    return QString::number(x, 'g', 6);
+}
+
+QString RealtimeChartWidget::formatCursorX(double x) const
+{
+    if (m_xAxisMode == QStringLiteral("相对时间")) { // i18n: value
+        return x < 0.0 ? QStringLiteral("%1 s").arg(QString::number(x, 'f', 2))
+                       : tr("+%1 s").arg(QString::number(x, 'f', 2));
+    }
+    if (m_xAxisMode == QStringLiteral("真实时间")) { // i18n: value
+        const qint64 baseMs = earliestTimestampMs();
+        return QDateTime::fromMSecsSinceEpoch(baseMs + qRound64(x * 1000.0))
+            .toLocalTime()
+            .toString(QStringLiteral("HH:mm:ss.zzz"));
+    }
+    return QString::number(qint64(std::nearbyint(x)));
+}
+
+void RealtimeChartWidget::updatePlotFormatters()
+{
+    if (!isTimedAxis()) {
+        m_plot->setXAxisValueFormatter({});
+        m_plot->setCrosshairXValueFormatter({});
+        return;
+    }
+    m_plot->setXAxisValueFormatter([this](qreal x) { return formatXAxisTick(double(x)); });
+    m_plot->setCrosshairXValueFormatter([this](qreal x) { return formatCursorX(double(x)); });
 }
 
 void RealtimeChartWidget::setDisplayPoints(int points)
@@ -734,11 +956,16 @@ void RealtimeChartWidget::applyTheme()
 
 void RealtimeChartWidget::appendSample(int curve, double value)
 {
+    appendSampleAt(curve, value, QDateTime::currentMSecsSinceEpoch());
+}
+
+void RealtimeChartWidget::appendSampleAt(int curve, double value, qint64 timestampMs)
+{
     if (m_paused || curve < 0 || curve >= int(m_histories.size())) {
         return;
     }
     QString error;
-    if (!m_histories[size_t(curve)]->append(value, &error)) {
+    if (!m_histories[size_t(curve)]->append(value, timestampMs, &error)) {
         if (!error.isEmpty()) {
             m_mode->setText(tr("记录失败: %1").arg(error));
         }
@@ -761,10 +988,6 @@ qint64 RealtimeChartWidget::windowStart() const
 void RealtimeChartWidget::refresh()
 {
     m_refreshTimer->stop();
-    QList<QList<double>> live;
-    for (const auto &history : m_histories) {
-        live.append(history->tail(m_displayPoints));
-    }
     // A loaded run lines up sample for sample with the live window.
     const qint64 start = windowStart();
     QList<QList<double>> references;
@@ -773,7 +996,28 @@ void RealtimeChartWidget::refresh()
         references.append(m_references.at(i).values.mid(start, m_displayPoints));
         colors.append(chartSeriesColor(int(m_curves.size()) + i));
     }
-    m_plot->showWindows(live, references, colors);
+    if (isTimedAxis()) {
+        const qint64 baseMs = earliestTimestampMs();
+        QList<QList<QPointF>> liveTimed;
+        liveTimed.reserve(qsizetype(m_histories.size()));
+        for (const auto &history : m_histories) {
+            const auto timed = history->timedTail(m_displayPoints);
+            QList<QPointF> pts;
+            pts.reserve(timed.size());
+            for (const auto &s : timed) {
+                pts.append(QPointF(double(s.timestampMs - baseMs) / 1000.0, s.value));
+            }
+            liveTimed.append(std::move(pts));
+        }
+        m_plot->showTimedWindows(liveTimed, references, colors);
+    } else {
+        QList<QList<double>> live;
+        live.reserve(qsizetype(m_histories.size()));
+        for (const auto &history : m_histories) {
+            live.append(history->tail(m_displayPoints));
+        }
+        m_plot->showWindows(live, references, colors);
+    }
     if (m_cursorMode) {
         showCursorValues();
     } else {
@@ -817,6 +1061,35 @@ void RealtimeChartWidget::updateCurve(int index, const DataPointSample &sample)
 
 void RealtimeChartWidget::showCursorValues()
 {
+    if (isTimedAxis()) {
+        const qint64 baseMs = earliestTimestampMs();
+        m_mode->setText(formatCursorX(m_cursorX));
+        const double targetMs = double(baseMs) + m_cursorX * 1000.0;
+        QStringList values;
+        qint64 refIndex = -1;
+        for (size_t i = 0; i < m_curves.size(); ++i) {
+            const QList<ChartHistory::TimedSample> shown = m_histories[i]->timedTail(m_displayPoints);
+            if (shown.isEmpty()) {
+                values.append(QStringLiteral("--"));
+                continue;
+            }
+            qsizetype best = 0;
+            double bestDist = std::abs(double(shown.at(0).timestampMs) - targetMs);
+            for (qsizetype j = 1; j < shown.size(); ++j) {
+                const double dist = std::abs(double(shown.at(j).timestampMs) - targetMs);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = j;
+                }
+            }
+            if (refIndex < 0) {
+                refIndex = best;
+            }
+            values.append(reading(shown.at(best).value));
+        }
+        showValues(values, refIndex >= 0 ? windowStart() + refIndex : -1);
+        return;
+    }
     // Python's round(): halves go to the even neighbour.
     const qint64 index = qint64(std::nearbyint(m_cursorX));
     m_mode->setText(tr("游标: x=%1").arg(index));
@@ -834,13 +1107,15 @@ void RealtimeChartWidget::showValues(const QStringList &live, qint64 referenceSa
     for (int i = 0; i < live.size(); ++i) {
         entries.append({m_curves[size_t(i)].name, live.at(i), chartSeriesColor(i), false, m_plot->isSeriesVisible(i)});
     }
-    for (int i = 0; i < m_references.size(); ++i) {
-        const QList<double> &values = m_references.at(i).values;
-        const QString value = referenceSample >= 0 && referenceSample < values.size()
-                                  ? reading(values.at(referenceSample))
-                                  : QStringLiteral("--");
-        entries.append({m_references.at(i).name, value, chartSeriesColor(int(m_curves.size()) + i), true,
-                        m_plot->isReferenceVisible(i)});
+    if (!isTimedAxis()) {
+        for (int i = 0; i < m_references.size(); ++i) {
+            const QList<double> &values = m_references.at(i).values;
+            const QString value = referenceSample >= 0 && referenceSample < values.size()
+                                      ? reading(values.at(referenceSample))
+                                      : QStringLiteral("--");
+            entries.append({m_references.at(i).name, value, chartSeriesColor(int(m_curves.size()) + i), true,
+                            m_plot->isReferenceVisible(i)});
+        }
     }
     m_header->setEntries(entries);
 }
@@ -921,6 +1196,7 @@ void RealtimeChartWidget::clearReference()
 void RealtimeChartWidget::onAttached()
 {
     setDisplayPoints(viewPreference(QStringLiteral("displayPoints"), m_displayPoints).toInt());
+    rememberViewOption(m_xAxisCombo, QStringLiteral("xAxisMode"));
     for (int i = 0; i < m_plot->seriesCount(); ++i) {
         const bool shown = viewPreference(QStringLiteral("visibleCurve%1").arg(i), true).toBool();
         m_plot->setSeriesVisible(i, shown);

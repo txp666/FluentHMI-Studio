@@ -133,7 +133,7 @@ Install the driver or library for your adapter. Virtual CAN is built into Studio
 
 ## Build from source
 
-Use CMake 3.21 or later, a C++17 compiler, and Qt 6.12 with Core, Gui, Widgets, Svg, Network, SerialPort, and Test when running tests. Studio finds Qt under the default installer paths. Pass `-DCMAKE_PREFIX_PATH=/path/to/qt` for a different location. On Linux install `libgl1-mesa-dev`, `libxcb-cursor0` and `libxkbcommon-x11-0`.
+Use CMake 3.21 or later, a C++17 compiler, and Qt 6.12 with Core, Gui, Widgets, Svg, Network, SerialPort, Sql, and Test when running tests. Studio finds Qt under the default installer paths. Pass `-DCMAKE_PREFIX_PATH=/path/to/qt` for a different location. On Linux install `libgl1-mesa-dev`, `libxcb-cursor0` and `libxkbcommon-x11-0`.
 
 ```bash
 git clone --recursive https://github.com/txp666/FluentHMI-Studio.git

@@ -214,6 +214,7 @@ void addSaveAction(AppDialog *dialog, ReceivePreview *preview, SaveReceivedField
         return;
     auto *save = new FluentQt::PushButton(tr("将所选字段保存为数据点"), dialog->buttonGroup());
     save->setObjectName(QStringLiteral("saveReceivedField"));
+    initExtraDialogButton(save);
     dialog->buttonLayout()->insertWidget(0, save, 0, Qt::AlignVCenter);
     const auto update = [preview, save] { save->setEnabled(preview->selectedField().has_value()); };
     update();
@@ -847,6 +848,7 @@ void addPacketSaveAction(AppDialog *dialog, QTableWidget *table, SaveReceivedBin
         return;
     auto *save = new FluentQt::PushButton(tr("将所选字段保存为数据点"), dialog->buttonGroup());
     save->setObjectName(QStringLiteral("saveReceivedField"));
+    initExtraDialogButton(save);
     dialog->buttonLayout()->insertWidget(0, save, 0, Qt::AlignVCenter);
     const auto update = [save, table] {
         const auto *item = table->item(table->currentRow(), 0);
