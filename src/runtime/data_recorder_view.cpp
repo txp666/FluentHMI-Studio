@@ -21,6 +21,7 @@
 #include <FluentQtWidgets/Widgets/InfoBar.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
+#include <FluentQtWidgets/Widgets/ScrollArea.h>
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
@@ -37,6 +38,7 @@
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QClipboard>
@@ -55,7 +57,6 @@
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
-#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QVBoxLayout>
@@ -63,6 +64,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <type_traits>
 
 namespace fhmi {
@@ -85,6 +87,34 @@ QHash<DataRecorder *, QPointer<QWidget>> &openDialogs()
 {
     static QHash<DataRecorder *, QPointer<QWidget>> dialogs;
     return dialogs;
+}
+
+QList<QPointer<QThread>> &activeExportThreads()
+{
+    static QList<QPointer<QThread>> threads;
+    return threads;
+}
+
+void trackExportThread(QThread *thread)
+{
+    if (!thread)
+        return;
+    static bool hookInstalled = false;
+    if (!hookInstalled && QCoreApplication::instance()) {
+        hookInstalled = true;
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, []() {
+            auto threads = activeExportThreads();
+            activeExportThreads().clear();
+            for (const QPointer<QThread> &t : std::as_const(threads)) {
+                if (t && t->isRunning())
+                    t->wait();
+            }
+        });
+    }
+    activeExportThreads().append(thread);
+    QObject::connect(thread, &QObject::destroyed, [thread]() {
+        activeExportThreads().removeAll(thread);
+    });
 }
 
 class HostCloseWatcher : public QObject
@@ -681,12 +711,10 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
         auto *settingsTitle = new FluentQt::StrongBodyLabel(tr("记录配置"), settingsCard);
         settingsOuter->addWidget(settingsTitle);
 
-        auto *formScroll = new QScrollArea(settingsCard);
+        auto *formScroll = new FluentQt::ScrollArea(settingsCard);
         formScroll->setFrameShape(QFrame::NoFrame);
         formScroll->setWidgetResizable(true);
-        formScroll->viewport()->setAutoFillBackground(false);
         auto *formHost = new QWidget(formScroll);
-        formHost->setAutoFillBackground(false);
 
         auto *form = new QFormLayout(formHost);
         form->setContentsMargins(0, 0, 6, 0);
@@ -763,6 +791,7 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
         form->addRow(tr("分卷阈值"), m_rotationValueSpin);
 
         formScroll->setWidget(formHost);
+        formScroll->enableTransparentBackground();
         settingsOuter->addWidget(formScroll, 1);
 
         // Right: point selection card.
@@ -1406,8 +1435,9 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
         QString startDir = m_dirEdit->text().trimmed();
         if (startDir.isEmpty() && m_recorder)
             startDir = m_recorder->effectiveOutputDir();
+        QPointer<DataRecorderWindow> self(this);
         const QString chosen = QFileDialog::getExistingDirectory(this, tr("选择数据记录输出目录"), startDir);
-        if (chosen.isEmpty())
+        if (!self || chosen.isEmpty())
             return;
         m_dirEdit->setText(chosen);
         pushConfigIfIdle();
@@ -1528,9 +1558,10 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
         else if (m_recorder)
             startDir = m_recorder->effectiveOutputDir();
 
+        QPointer<DataRecorderWindow> self(this);
         const QString chosen = QFileDialog::getOpenFileName(
             this, tr("选择 SQLite 历史数据库"), startDir, tr("SQLite 数据库 (*.db *.sqlite *.sqlite3);;所有文件 (*)"));
-        if (chosen.isEmpty())
+        if (!self || chosen.isEmpty())
             return;
         m_historyDbCustom = (chosen != m_lastSyncedDbPath);
         m_historyDbPathEdit->setText(chosen);
@@ -1805,6 +1836,11 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
 
     void exportHistoryCsv()
     {
+        if (m_exportInFlight) {
+            FluentQt::InfoBar::info(tr("正在导出"), tr("历史 CSV 正在后台导出，请稍候"), Qt::Horizontal, true, 2000,
+                                    FluentQt::InfoBarPosition::TopRight, this);
+            return;
+        }
         const QString dbPath = m_historyDbPathEdit->text().trimmed();
         const qint64 sessionId = currentSessionId();
         if (dbPath.isEmpty() || sessionId < 0) {
@@ -1828,14 +1864,43 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
                                       .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
         const QString outDir = QFileInfo(dbPath).absolutePath();
         const QString defaultPath = outDir.isEmpty() ? suggested : QDir(outDir).filePath(suggested);
+        QPointer<DataRecorderWindow> self(this);
         const QString csvPath =
             QFileDialog::getSaveFileName(this, tr("导出历史数据 CSV"), defaultPath, tr("CSV 文件 (*.csv)"));
-        if (csvPath.isEmpty())
+        if (!self || csvPath.isEmpty())
             return;
 
-        const auto [fromMs, toMs] = resolveQueryTimeRange(dbPath, sessionId);
-        QString error;
-        if (HistoryStore::exportQueryToCsv(dbPath, sessionId, pointNames, fromMs, toMs, csvPath, &error)) {
+        const auto range = resolveQueryTimeRange(dbPath, sessionId);
+        const qint64 fromMs = range.first;
+        const qint64 toMs = range.second;
+        m_exportInFlight = true;
+        if (m_historyExportCsvBtn)
+            m_historyExportCsvBtn->setEnabled(false);
+
+        struct ExportResult
+        {
+            bool ok = false;
+            QString error;
+        };
+        auto result = std::make_shared<ExportResult>();
+        QThread *worker = QThread::create([result, dbPath, sessionId, pointNames, fromMs, toMs, csvPath]() {
+            result->ok =
+                HistoryStore::exportQueryToCsv(dbPath, sessionId, pointNames, fromMs, toMs, csvPath, &result->error);
+        });
+        trackExportThread(worker);
+        connect(worker, &QThread::finished, this, [this, csvPath, result]() {
+            onHistoryCsvExportFinished(result->ok, csvPath, result->error);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+    }
+
+    void onHistoryCsvExportFinished(bool ok, const QString &csvPath, const QString &error)
+    {
+        m_exportInFlight = false;
+        if (m_historyExportCsvBtn)
+            m_historyExportCsvBtn->setEnabled(true);
+        if (ok) {
             FluentQt::InfoBar::success(tr("导出历史数据 CSV"), tr("已保存到 %1").arg(csvPath), Qt::Horizontal, true,
                                        3500, FluentQt::InfoBarPosition::TopRight, this);
         } else {
@@ -1851,6 +1916,7 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
     bool m_historyLoadedOnce = false;
     bool m_historyDirty = false;
     bool m_historyDbCustom = false;
+    bool m_exportInFlight = false;
     QString m_lastSyncedDbPath;
     QString m_lastLoadedDbPath;
     int m_cachedMaxRows = 50000;

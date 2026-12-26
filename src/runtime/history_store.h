@@ -55,6 +55,41 @@ struct HistoryTableRow
     int quality = 0;
 };
 
+enum class FaultEventKind
+{
+    Alarm = 0,
+    PacketRx = 1,
+    PacketTx = 2,
+    Operation = 3,
+    Trigger = 4,
+};
+
+struct FaultRecordSummary
+{
+    qint64 id = 0;
+    qint64 sessionId = 0;
+    QString projectName;
+    qint64 triggerAtMs = 0;
+    qint64 startAtMs = 0;
+    qint64 endAtMs = 0;
+    QString triggerSource;
+    QString triggerSummary;
+    int pointCount = 0;
+    qint64 sampleCount = 0;
+    qint64 eventCount = 0;
+};
+
+struct FaultEventRow
+{
+    qint64 id = 0;
+    qint64 faultId = 0;
+    qint64 timestampMs = 0;
+    FaultEventKind kind = FaultEventKind::Alarm;
+    QString source;
+    QString summary;
+    QString detail;
+};
+
 class HistoryStore : public QObject
 {
     Q_OBJECT
@@ -85,6 +120,18 @@ class HistoryStore : public QObject
                                                  int limit = 2000, int offset = 0, QString *error = nullptr);
     static bool exportQueryToCsv(const QString &dbPath, qint64 sessionId, const QStringList &pointNames,
                                  qint64 fromMs, qint64 toMs, const QString &csvPath, QString *error = nullptr);
+
+    // Fault recorder persistence APIs (each opens & closes a unique SQLite connection cleanly).
+    static qint64 saveFaultCapture(const QString &dbPath, const FaultRecordSummary &meta,
+                                   const QList<HistorySample> &samples, const QList<FaultEventRow> &events,
+                                   QString *error = nullptr);
+    static QList<FaultRecordSummary> listFaultRecords(const QString &dbPath, QString *error = nullptr);
+    static std::optional<FaultRecordSummary> getFaultRecord(const QString &dbPath, qint64 faultId,
+                                                            QString *error = nullptr);
+    static QList<FaultEventRow> queryFaultEvents(const QString &dbPath, qint64 faultId, QString *error = nullptr);
+    static bool deleteFaultRecord(const QString &dbPath, qint64 faultId, QString *error = nullptr);
+    static bool exportFaultToCsv(const QString &dbPath, qint64 faultId, const QString &waveformCsvPath,
+                                 const QString &eventsCsvPath, QString *error = nullptr);
 
   signals:
     void storageError(const QString &message);

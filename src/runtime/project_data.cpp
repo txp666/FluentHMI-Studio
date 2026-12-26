@@ -475,13 +475,18 @@ bool ProjectData::setParameter(const QString &name, const QString &text, bool in
     }
     // Qt can compare an integer and a double as equal even when the double lost a digit.
     point->lastParameterValue = value;
-    if (point->simulated)
+    if (point->simulated) {
+        emit parameterWritten(name, value);
         return true;
+    }
     if (point->sample.quality == DataQuality::Current &&
-        (!exactInteger || point->sample.value.metaType() == value.metaType()) && point->sample.value == value)
+        (!exactInteger || point->sample.value.metaType() == value.metaType()) && point->sample.value == value) {
+        emit parameterWritten(name, value);
         return true;
+    }
     publish(name, *point, {value, {}, QDateTime::currentDateTimeUtc(), DataQuality::Current, {}});
     evaluate();
+    emit parameterWritten(name, value);
     return true;
 }
 

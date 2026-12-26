@@ -15,10 +15,12 @@
 #include "runtime/automation_engine.h"
 #include "runtime/comm_diagnostics.h"
 #include "runtime/data_recorder.h"
+#include "runtime/fault_recorder.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
 #include "runtime/point_simulator.h"
+#include "runtime/recipe_manager.h"
 #include "runtime/ui_helpers.h"
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
@@ -183,6 +185,28 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_recorder = new DataRecorder(m_data, this);
     connect(m_recorder, &DataRecorder::errorOccurred, this,
             [this](const QString &error) { notify(tr("数据记录"), error, NotifyType::Error); });
+    m_faultRecorder = new FaultRecorder(m_data, m_hub, this);
+    connect(m_faultRecorder, &FaultRecorder::errorOccurred, this,
+            [this](const QString &error) { notify(tr("故障录波"), error, NotifyType::Error); });
+    connect(this, &RuntimeContext::operationPerformed, this,
+            [this](const QString &actor, const QString &target, const QString &summary) {
+                if (m_faultRecorder)
+                    m_faultRecorder->recordOperation(actor, summary, target);
+            });
+    connect(m_data, &ProjectData::parameterWritten, this, [this](const QString &name, const QVariant &value) {
+        const QString actor = m_currentParameterActor.isEmpty() ? tr("用户操作") : m_currentParameterActor;
+        const QString text = value.typeId() == QMetaType::Bool
+                                 ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+                                 : dataPointCommandText(value);
+        emit operationPerformed(actor, name, tr("设置参数 %1 = %2").arg(name, text));
+    });
+    m_recipeManager = new RecipeManager(m_data, this);
+    m_recipeManager->setWriteHandler([this](const QString &pointName, const QVariant &value, QString *error) {
+        return writeDataPoint(pointName, value, error, tr("参数配方"));
+    });
+    m_recipeManager->setIsolationCheck([this]() {
+        return m_simulator && m_simulator->shouldIsolateHardwareWrites();
+    });
     m_s7Timer = new QTimer(this);
     m_s7Timer->setInterval(100);
     connect(m_s7Timer,&QTimer::timeout,this,[this] {
@@ -590,6 +614,8 @@ void RuntimeContext::configureData(const Project &project)
     const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : path;
     m_simulator->configureProject(project.logic, simKey);
     m_recorder->configureProject(project.logic, project.appName, simKey);
+    m_faultRecorder->configureProject(project.logic, project.appName, simKey);
+    m_recipeManager->configureProject(project.logic, project.appName, simKey, project.filePath);
     m_automation->configure(project);
     m_alarmSound->setProperty("enabled", project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
@@ -619,6 +645,10 @@ void RuntimeContext::clear()
     m_simulator->configureProject({});
     m_recorder->stop();
     m_recorder->configureProject({}, {});
+    m_faultRecorder->stop();
+    m_faultRecorder->configureProject({}, {});
+    m_recipeManager->cancelApply();
+    m_recipeManager->configureProject({}, {});
     m_diagnostics->reset();
     m_data->configure({});
     m_alarmSound->stop();
@@ -729,6 +759,8 @@ void RuntimeContext::setActive(bool active)
         clearReplyWaits();
         m_periodic->stopAll();
         m_recorder->stop();
+        m_faultRecorder->stop();
+        m_recipeManager->cancelApply();
         if (m_sendConfirmation) {
             m_sendConfirmation->hide();
             m_sendConfirmation->deleteLater();
@@ -751,6 +783,8 @@ void RuntimeContext::setActive(bool active)
     m_simulator->setRunning(active);
     if(active)m_s7Timer->start();else {m_s7Timer->stop();m_s7->setNeeds({});}
     if (active) {
+        if (m_faultRecorder && m_faultRecorder->config().autoArmOnStart)
+            m_faultRecorder->setArmed(true);
         m_hub->deliverSlaveStart(); // the bound controls start from the slaves' tables
         m_automation->start();
     }
@@ -1283,8 +1317,8 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
         return;
     if (command.kind == EncodedCommand::Kind::S7) {
         const auto &point = command.s7.point;
-        const QVariant decoded = S7::decodeValue(command.s7.bytes.constData(), command.s7.bytes.size(), point.type,
-                                                 point.type.isBool() ? point.address.bit : 0);
+        // S7::encodeValue writes BOOL command payloads in bit 0 (S7WLBit), regardless of destination bit offset.
+        const QVariant decoded = S7::decodeValue(command.s7.bytes.constData(), command.s7.bytes.size(), point.type, 0);
         if (!decoded.isValid())
             return;
         for (const BindingEntry &binding : m_bindings) {
@@ -1304,6 +1338,22 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
     if (command.kind != EncodedCommand::Kind::Modbus)
         return;
     const auto &req = command.modbus;
+    const auto resolveFallbackSlave = [this](const QString &connectionId) -> int {
+        if (!connectionId.isEmpty() && !connectionId.startsWith(QLatin1Char('*'))) {
+            for (Link *link : m_hub->connectedLinks({connectionId, {}})) {
+                if (link && link->parsesModbus())
+                    return m_poller->settings(link).fallbackSlave;
+            }
+            for (const QJsonValue &entry : m_connectionCards) {
+                const QJsonObject card = entry.toObject();
+                if (card.value(QStringLiteral("id")).toString() == connectionId) {
+                    const QJsonObject props = card.value(QStringLiteral("properties")).toObject();
+                    return std::clamp(props.value(QStringLiteral("modbusSlave")).toInt(1), 1, 247);
+                }
+            }
+        }
+        return 1;
+    };
     for (const BindingEntry &binding : m_bindings) {
         if (binding.projectPoint.isEmpty() || binding.parseMode != ParseMode::Modbus)
             continue;
@@ -1313,7 +1363,13 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
         if (!command.route.endpoint.isEmpty() && !binding.sourceEndpoint.isEmpty() &&
             binding.sourceEndpoint != command.route.endpoint)
             continue;
-        if (binding.mbSlaveFilter >= 0 && binding.mbSlaveFilter != req.slave)
+        const int expectedSlave =
+            binding.mbSlaveFilter >= 0
+                ? binding.mbSlaveFilter
+                : resolveFallbackSlave(!binding.sourceCardId.isEmpty() && !binding.sourceCardId.startsWith(QLatin1Char('*'))
+                                           ? binding.sourceCardId
+                                           : command.route.connectionId);
+        if (expectedSlave != req.slave)
             continue;
         const QString area = ModbusArea::prefix(binding.mbArea);
         QVariant raw;
@@ -1354,21 +1410,115 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
     }
 }
 
-bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTargets &targets,
-                                  QList<QByteArray> *sent)
+bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &value, QString *error,
+                                    const QString &actor)
 {
-    if (interceptWriteIfIsolated(command, targets))
+    const auto setErr = [error](const QString &msg) {
+        if (error)
+            *error = msg;
         return false;
+    };
+    const QJsonObject point = findDataPoint(m_projectLogic, pointName);
+    if (point.isEmpty())
+        return setErr(tr("数据点 %1 不存在").arg(pointName));
+
+    const QString actorLabel = actor.trimmed().isEmpty() ? tr("运行时写入") : actor.trimmed();
+    if (isProjectParameter(point)) {
+        const QString text = value.typeId() == QMetaType::Bool
+                                 ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+                                 : dataPointCommandText(value);
+        const QScopedValueRollback<QString> actorGuard(m_currentParameterActor, actorLabel);
+        if (!m_data->setParameter(pointName, text))
+            return setErr(tr("工程参数 %1 写入失败").arg(pointName));
+        return true;
+    }
+
+    const QJsonObject props = automationWriteProperties(point);
+    if (props.isEmpty())
+        return setErr(tr("数据点 %1 不支持直接写入").arg(pointName));
+
+    const bool s7 = props.contains(S7WritePoint);
+    QString resolveErr;
+    auto resolved = pointWriteProperties(props, s7 ? u"LineEdit" : u"PushButton", &resolveErr);
+    if (!resolved)
+        return setErr(resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr);
+
+    std::optional<QString> argument = dataPointCommandText(value);
+    CommandResult result;
+    if (s7) {
+        result = CommandEncoder::s7FromProperties(*resolved, argument);
+    } else {
+        const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
+        if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
+            const auto truth = bindingBoolean(value);
+            if (!truth)
+                return setErr(tr("数据点 %1 需要布尔值 (0/1/true/false)").arg(pointName));
+            if (bit) {
+                resolved->insert(QStringLiteral("mbBitAction"),
+                                 *truth ? QStringLiteral("置位") : QStringLiteral("复位")); // i18n: value
+                argument.reset();
+            } else {
+                argument = QString::number(*truth ? 1 : 0);
+            }
+        }
+        result = CommandEncoder::modbusFromProperties(*resolved, argument);
+    }
+
+    if (!result.command)
+        return setErr(result.error.isEmpty() ? tr("无法编码数据点 %1 的写入命令").arg(pointName) : result.error);
+
+    auto command = *result.command;
+    QString routeErr;
+    const auto target = resolveCommandRoute(command, &routeErr);
+    if (!target)
+        return setErr(routeErr.isEmpty() ? tr("数据点 %1 无可用发送连接").arg(pointName) : routeErr);
+
+    command.route = *target;
+    const auto targets = commandTargets(command);
+    if (m_stoppingAutomation) {
+        for (const auto &link : targets.links)
+            if (!m_pendingLinks.contains(link))
+                m_pendingLinks.append(link);
+        if (targets.s7Session)
+            m_pendingS7Sessions.insert(target->connectionId, targets.s7Session);
+    }
+    QString sendErr;
+    const bool accepted = sendResolved(command, targets, nullptr, &sendErr);
+    if (m_stoppingAutomation && hasPendingWrites() && !m_writeDrainTimer->isActive())
+        m_writeDrainTimer->start();
+    if (!accepted)
+        return setErr(sendErr.isEmpty() ? tr("数据点 %1 写入未送达").arg(pointName) : sendErr);
+
+    emit operationPerformed(actorLabel, pointName,
+                            tr("写入数据点 %1 = %2").arg(pointName, dataPointCommandText(value)));
+    return true;
+}
+
+bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTargets &targets,
+                                  QList<QByteArray> *sent, QString *errorOut)
+{
+    if (interceptWriteIfIsolated(command, targets)) {
+        if (errorOut)
+            *errorOut = tr("模拟写入隔离已拦截对真实设备的发送");
+        return false;
+    }
     QString error;
     if (command.kind == EncodedCommand::Kind::S7) {
         auto write = command.s7;
         write.targetId = command.route.connectionId;
         if (!m_s7->write(write, &error)) {
-            notify(tr("S7 写入"), error, NotifyType::Warning);
+            if (errorOut)
+                *errorOut = error;
+            else
+                notify(tr("S7 写入"), error, NotifyType::Warning);
             return false;
         }
         if (sent)
             sent->append(write.bytes);
+        if (!errorOut) {
+            const QStringList labels = commandTargetLabels(command, targets);
+            emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
+        }
         return true;
     }
     int accepted = 0;
@@ -1380,15 +1530,25 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
     if (accepted == 0) {
         const auto message = !error.isEmpty() ? error : m_hub->isConnected() ? tr("没有链路接收该命令")
                                                                          : tr("未连接，命令未发送");
-        notify(tr("提示"), message, error.isEmpty() ? NotifyType::Warning : NotifyType::Error);
+        if (errorOut)
+            *errorOut = message;
+        else
+            notify(tr("提示"), message, error.isEmpty() ? NotifyType::Warning : NotifyType::Error);
         return false;
     }
     if (accepted != targets.size()) {
         auto message = tr("仅 %1/%2 个发送目标已提交").arg(accepted).arg(targets.size());
         if (!error.isEmpty())
             message += u'\n' + error;
-        notify(tr("提示"), message, NotifyType::Warning);
+        if (errorOut)
+            *errorOut = message;
+        else
+            notify(tr("提示"), message, NotifyType::Warning);
         return false;
+    }
+    if (!errorOut) {
+        const QStringList labels = commandTargetLabels(command, targets);
+        emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
     }
     return true;
 }

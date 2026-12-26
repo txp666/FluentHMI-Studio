@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace fhmi {
@@ -219,6 +220,9 @@ DataRecorder::DataRecorder(ProjectData *data, QObject *parent)
 {
     m_timer.setInterval(m_config.intervalMs);
     connect(&m_timer, &QTimer::timeout, this, &DataRecorder::onTimerTick);
+    m_csvFlushTimer.setSingleShot(true);
+    m_csvFlushTimer.setInterval(int(kCsvFlushMsInterval));
+    connect(&m_csvFlushTimer, &QTimer::timeout, this, &DataRecorder::flushPendingCsv);
     connect(m_store, &HistoryStore::storageError, this, &DataRecorder::reportError);
     if (m_data) {
         connect(m_data, &ProjectData::valuesChanged, this, &DataRecorder::onValuesChanged);
@@ -424,6 +428,7 @@ void DataRecorder::recordNow()
 
 void DataRecorder::flush()
 {
+    m_csvFlushTimer.stop();
     if (m_csvFile.isOpen()) {
         if (!m_csvFile.flush()) {
             reportError(tr("刷新 CSV 记录失败：%1").arg(m_csvFile.errorString()));
@@ -582,7 +587,54 @@ void DataRecorder::onValuesChanged()
                 break;
             }
             if (numVal.has_value()) {
-                if (std::abs(*numVal - *prev.numValue) > m_activeConfig.changeDeadband) {
+                const auto isExactInt = [](const QVariant &v) {
+                    const int tid = v.typeId();
+                    return tid == QMetaType::LongLong || tid == QMetaType::ULongLong || tid == QMetaType::Int ||
+                           tid == QMetaType::UInt || tid == QMetaType::Short || tid == QMetaType::UShort ||
+                           tid == QMetaType::Char || tid == QMetaType::SChar || tid == QMetaType::UChar;
+                };
+                if (isExactInt(sample.value) && isExactInt(prev.rawValue)) {
+                    const auto isUnsigned = [](const QVariant &v) {
+                        const int tid = v.typeId();
+                        return tid == QMetaType::ULongLong || tid == QMetaType::UInt ||
+                               tid == QMetaType::UShort || tid == QMetaType::UChar;
+                    };
+                    const bool curU = isUnsigned(sample.value);
+                    const bool prevU = isUnsigned(prev.rawValue);
+                    quint64 absDiff = 0;
+                    bool overflowDiff = false;
+                    if (curU && prevU) {
+                        const quint64 a = sample.value.toULongLong();
+                        const quint64 b = prev.rawValue.toULongLong();
+                        absDiff = a >= b ? (a - b) : (b - a);
+                    } else if (!curU && !prevU) {
+                        const qint64 a = sample.value.toLongLong();
+                        const qint64 b = prev.rawValue.toLongLong();
+                        absDiff = a >= b ? (quint64(a) - quint64(b)) : (quint64(b) - quint64(a));
+                    } else {
+                        const quint64 u = curU ? sample.value.toULongLong() : prev.rawValue.toULongLong();
+                        const qint64 s = curU ? prev.rawValue.toLongLong() : sample.value.toLongLong();
+                        if (s < 0) {
+                            const quint64 negMag = quint64(0) - quint64(s);
+                            if (u > std::numeric_limits<quint64>::max() - negMag)
+                                overflowDiff = true;
+                            else
+                                absDiff = u + negMag;
+                        } else {
+                            const quint64 su = quint64(s);
+                            absDiff = u >= su ? (u - su) : (su - u);
+                        }
+                    }
+                    const double db = m_activeConfig.changeDeadband;
+                    const bool exceeds = overflowDiff || (db <= 0.0 ? absDiff > 0
+                                                                    : (double(absDiff) > db ||
+                                                                       (absDiff >= (quint64(1) << 53) &&
+                                                                        db < double(quint64(1) << 53))));
+                    if (exceeds) {
+                        changed = true;
+                        break;
+                    }
+                } else if (std::abs(*numVal - *prev.numValue) > m_activeConfig.changeDeadband) {
                     changed = true;
                     break;
                 }
@@ -631,6 +683,7 @@ void DataRecorder::captureRow(qint64 timestampMs)
         const QString textVal = hasValue ? displayString(sample.value) : QString();
 
         LastPointState state;
+        state.rawValue = sample.value;
         state.numValue = numVal;
         state.textValue = textVal;
         state.quality = sample.quality;
@@ -735,6 +788,7 @@ bool DataRecorder::openNextCsvVolume(qint64 timestampMs, QString *error)
 
 void DataRecorder::closeCsvVolume()
 {
+    m_csvFlushTimer.stop();
     if (m_csvFile.isOpen()) {
         m_csvFile.flush();
         m_csvFile.close();
@@ -798,6 +852,7 @@ bool DataRecorder::writeCsvRow(qint64 timestampMs, const QStringList &values, QS
     ++m_csvRowsSinceFlush;
 
     if (m_csvRowsSinceFlush >= kCsvFlushRowInterval || (timestampMs - m_lastCsvFlushMs) >= kCsvFlushMsInterval) {
+        m_csvFlushTimer.stop();
         if (!m_csvFile.flush()) {
             if (error) {
                 *error = tr("刷新 CSV 记录失败：%1").arg(m_csvFile.errorString());
@@ -806,8 +861,32 @@ bool DataRecorder::writeCsvRow(qint64 timestampMs, const QStringList &values, QS
         }
         m_csvRowsSinceFlush = 0;
         m_lastCsvFlushMs = timestampMs;
+    } else if (!m_csvFlushTimer.isActive()) {
+        m_csvFlushTimer.start();
     }
     return true;
+}
+
+void DataRecorder::flushPendingCsv()
+{
+    if (!m_status.recording || !m_csvFile.isOpen() || m_csvRowsSinceFlush <= 0) {
+        return;
+    }
+    if (!m_csvFile.flush()) {
+        const QString err = tr("刷新 CSV 记录失败：%1").arg(m_csvFile.errorString());
+        m_csvFailed = true;
+        closeCsvVolume();
+        if (!m_activeConfig.enableSqlite || !m_store || !m_store->isOpen()) {
+            m_timer.stop();
+            m_status.recording = false;
+            m_lastRecorded.clear();
+            m_lastConditionActive = false;
+        }
+        reportError(err);
+        return;
+    }
+    m_csvRowsSinceFlush = 0;
+    m_lastCsvFlushMs = nowEpochMs();
 }
 
 void DataRecorder::reportError(const QString &message)

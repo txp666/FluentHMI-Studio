@@ -227,9 +227,13 @@ void PointSimulator::setRunning(bool running)
         m_runtime.clear();
         if (m_data) {
             const qint64 now = nowMs();
-            for (auto it = m_channels.constBegin(); it != m_channels.constEnd(); ++it) {
-                if (isChannelActive(it.value())) {
-                    applyChannel(it.key(), now, true);
+            const QStringList names = m_channels.keys();
+            for (const QString &name : names) {
+                if (!m_running)
+                    break;
+                const auto it = m_channels.constFind(name);
+                if (it != m_channels.constEnd() && isChannelActive(it.value())) {
+                    applyChannel(name, now, true);
                 }
             }
         }
@@ -442,14 +446,18 @@ bool PointSimulator::handleIsolatedPointWrite(const QString &pointName, const QV
     }
 
     it->manualValue = value;
+    const DataQuality faultQuality = it->faultQuality;
+    const QString faultDetail = it->faultDetail;
     m_runtime.remove(pointName);
     if (m_data && !m_spikes.contains(pointName)) {
-        m_data->setSimulatedPoint(pointName, value, it->faultQuality, it->faultDetail);
-        ChannelRuntime &rt = m_runtime[pointName];
-        rt.lastPushedValue = value;
-        rt.lastPushedQuality = it->faultQuality;
-        rt.lastPushedDetail = it->faultDetail;
-        rt.hasPushed = true;
+        {
+            ChannelRuntime &rt = m_runtime[pointName];
+            rt.lastPushedValue = value;
+            rt.lastPushedQuality = faultQuality;
+            rt.lastPushedDetail = faultDetail;
+            rt.hasPushed = true;
+        }
+        m_data->setSimulatedPoint(pointName, value, faultQuality, faultDetail);
     }
     saveToSettings();
     emit stateChanged();
@@ -499,9 +507,14 @@ void PointSimulator::stepSimulation()
     }
 
     if (m_running) {
-        for (auto it = m_channels.constBegin(); it != m_channels.constEnd(); ++it) {
-            const QString &name = it.key();
-            const ChannelConfig &cfg = it.value();
+        const QStringList names = m_channels.keys();
+        for (const QString &name : names) {
+            if (!m_running)
+                break;
+            const auto it = m_channels.constFind(name);
+            if (it == m_channels.constEnd())
+                continue;
+            const ChannelConfig cfg = it.value();
             if (!isChannelActive(cfg) || m_spikes.contains(name)) {
                 continue;
             }
@@ -674,18 +687,22 @@ void PointSimulator::applyChannel(const QString &pointName, qint64 tMs, bool for
     }
     const ChannelConfig cfg = channel(pointName);
     const QVariant value = evaluateChannel(pointName, cfg, tMs);
-    ChannelRuntime &rt = m_runtime[pointName];
-    const bool needsPush = forcePush || !rt.hasPushed || !sameVariantExact(rt.lastPushedValue, value) ||
-                           rt.lastPushedQuality != cfg.faultQuality || rt.lastPushedDetail != cfg.faultDetail ||
-                           !m_data->isPointSimulated(pointName);
-    if (!needsPush) {
-        return;
+    {
+        ChannelRuntime &rt = m_runtime[pointName];
+        const bool needsPush = forcePush || !rt.hasPushed || !sameVariantExact(rt.lastPushedValue, value) ||
+                               rt.lastPushedQuality != cfg.faultQuality || rt.lastPushedDetail != cfg.faultDetail ||
+                               !m_data->isPointSimulated(pointName);
+        if (!needsPush) {
+            return;
+        }
+        // Update cache before synchronous publication: setSimulatedPoint() emits valuesChanged(),
+        // which may synchronously trigger automation rules and isolated loopback writes that rehash m_runtime.
+        rt.lastPushedValue = value;
+        rt.lastPushedQuality = cfg.faultQuality;
+        rt.lastPushedDetail = cfg.faultDetail;
+        rt.hasPushed = true;
     }
     m_data->setSimulatedPoint(pointName, value, cfg.faultQuality, cfg.faultDetail);
-    rt.lastPushedValue = value;
-    rt.lastPushedQuality = cfg.faultQuality;
-    rt.lastPushedDetail = cfg.faultDetail;
-    rt.hasPushed = true;
 }
 
 void PointSimulator::updateTimerState()

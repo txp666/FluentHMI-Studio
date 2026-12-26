@@ -8,6 +8,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSet>
 #include <QtCore/QThread>
 #include <QtCore/QTimeZone>
 #include <QtCore/QTimer>
@@ -25,6 +26,7 @@ namespace {
 
 constexpr int kFlushIntervalMs = 250;
 constexpr qsizetype kBatchThreshold = 500;
+constexpr qsizetype kMaxPendingSamples = 100000;
 
 QString uniqueConnectionName()
 {
@@ -74,6 +76,30 @@ bool ensureSchema(QSqlDatabase &db, QString *error)
                        "ON samples(session_id, point_name, ts_ms)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_samples_session_ts "
                        "ON samples(session_id, ts_ms)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS fault_records ("
+                       "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "session_id INTEGER NOT NULL, "
+                       "project_name TEXT, "
+                       "trigger_at_ms INTEGER NOT NULL, "
+                       "start_at_ms INTEGER NOT NULL, "
+                       "end_at_ms INTEGER NOT NULL, "
+                       "trigger_source TEXT, "
+                       "trigger_summary TEXT, "
+                       "point_count INTEGER NOT NULL DEFAULT 0, "
+                       "sample_count INTEGER NOT NULL DEFAULT 0, "
+                       "event_count INTEGER NOT NULL DEFAULT 0)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_fault_records_trigger "
+                       "ON fault_records(trigger_at_ms DESC)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS fault_events ("
+                       "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "fault_id INTEGER NOT NULL, "
+                       "ts_ms INTEGER NOT NULL, "
+                       "kind INTEGER NOT NULL, "
+                       "source TEXT, "
+                       "summary TEXT, "
+                       "detail TEXT)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_fault_events_fault_ts "
+                       "ON fault_events(fault_id, ts_ms)"),
     };
     for (const QString &stmt : statements) {
         if (!execSimple(db, stmt, error)) {
@@ -113,6 +139,56 @@ bool hasHistoryTables(QSqlDatabase &db, QString *error)
         return false;
     }
     return q.next() && q.value(0).toInt() == 2;
+}
+
+bool hasFaultTables(QSqlDatabase &db, QString *error)
+{
+    QSqlQuery q(db);
+    if (!q.exec(QStringLiteral(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('fault_records', 'fault_events')"))) {
+        if (error) {
+            *error = formatSqlError(q.lastError());
+        }
+        return false;
+    }
+    return q.next() && q.value(0).toInt() == 2;
+}
+
+FaultEventKind faultEventKindFromInt(int value)
+{
+    if (value >= int(FaultEventKind::Alarm) && value <= int(FaultEventKind::Trigger)) {
+        return static_cast<FaultEventKind>(value);
+    }
+    return FaultEventKind::Alarm;
+}
+
+QString faultEventKindCsvLabel(FaultEventKind kind)
+{
+    switch (kind) {
+    case FaultEventKind::Alarm: return QCoreApplication::translate("fhmi", "报警");
+    case FaultEventKind::PacketRx: return QCoreApplication::translate("fhmi", "接收报文");
+    case FaultEventKind::PacketTx: return QCoreApplication::translate("fhmi", "发送报文");
+    case FaultEventKind::Operation: return QCoreApplication::translate("fhmi", "操作记录");
+    case FaultEventKind::Trigger: return QCoreApplication::translate("fhmi", "故障触发");
+    }
+    return QCoreApplication::translate("fhmi", "报警");
+}
+
+FaultRecordSummary readFaultRecordSummaryRow(const QSqlQuery &q)
+{
+    FaultRecordSummary rec;
+    rec.id = q.value(0).toLongLong();
+    rec.sessionId = q.value(1).toLongLong();
+    rec.projectName = q.value(2).toString();
+    rec.triggerAtMs = q.value(3).toLongLong();
+    rec.startAtMs = q.value(4).toLongLong();
+    rec.endAtMs = q.value(5).toLongLong();
+    rec.triggerSource = q.value(6).toString();
+    rec.triggerSummary = q.value(7).toString();
+    rec.pointCount = q.value(8).toInt();
+    rec.sampleCount = q.value(9).toLongLong();
+    rec.eventCount = q.value(10).toLongLong();
+    return rec;
 }
 
 QString formatDisplayValue(const QVariant &numVariant, const QString &textValue)
@@ -293,6 +369,15 @@ class HistoryStoreWorker : public QObject
                 m_pending.append(std::move(sample));
             }
         }
+        if (m_pending.size() > kMaxPendingSamples) {
+            m_pending.erase(m_pending.begin(), m_pending.begin() + (m_pending.size() - kMaxPendingSamples));
+        }
+        if (m_inBackoff) {
+            if (m_flushTimer && !m_flushTimer->isActive()) {
+                m_flushTimer->start(backoffIntervalMs());
+            }
+            return;
+        }
         if (m_pending.size() >= kBatchThreshold) {
             flushNow();
         } else if (m_flushTimer && !m_flushTimer->isActive()) {
@@ -312,9 +397,39 @@ class HistoryStoreWorker : public QObject
         QList<HistorySample> batch;
         batch.swap(m_pending);
 
+        const auto handleFailure = [&](const QString &message) {
+            if (!batch.isEmpty()) {
+                if (m_pending.isEmpty()) {
+                    m_pending = std::move(batch);
+                } else {
+                    QList<HistorySample> combined;
+                    combined.reserve(batch.size() + m_pending.size());
+                    for (HistorySample &s : batch) {
+                        combined.append(std::move(s));
+                    }
+                    for (HistorySample &s : m_pending) {
+                        combined.append(std::move(s));
+                    }
+                    m_pending = std::move(combined);
+                }
+                if (m_pending.size() > kMaxPendingSamples) {
+                    m_pending.erase(m_pending.begin(), m_pending.begin() + (m_pending.size() - kMaxPendingSamples));
+                }
+            }
+            ++m_consecutiveFailures;
+            m_inBackoff = true;
+            if (m_open && m_flushTimer && !m_flushTimer->isActive()) {
+                m_flushTimer->start(backoffIntervalMs());
+            }
+            if (message != m_lastReportedError) {
+                m_lastReportedError = message;
+                emit storageError(message);
+            }
+        };
+
         QString err;
         if (!execSimple(m_db, QStringLiteral("BEGIN IMMEDIATE"), &err)) {
-            emit storageError(tr("历史数据事务启动失败：%1").arg(err));
+            handleFailure(tr("历史数据事务启动失败：%1").arg(err));
             return;
         }
 
@@ -350,16 +465,19 @@ class HistoryStoreWorker : public QObject
 
         if (!ok) {
             execSimple(m_db, QStringLiteral("ROLLBACK"));
-            emit storageError(tr("写入历史采样数据失败：%1").arg(err));
+            handleFailure(tr("写入历史采样数据失败：%1").arg(err));
             return;
         }
 
         if (!execSimple(m_db, QStringLiteral("COMMIT"), &err)) {
             execSimple(m_db, QStringLiteral("ROLLBACK"));
-            emit storageError(tr("提交历史采样事务失败：%1").arg(err));
+            handleFailure(tr("提交历史采样事务失败：%1").arg(err));
             return;
         }
 
+        m_consecutiveFailures = 0;
+        m_inBackoff = false;
+        m_lastReportedError.clear();
         const quint64 total = m_writtenSamples->fetch_add(quint64(batch.size())) + quint64(batch.size());
         emit batchCommitted(total);
     }
@@ -371,6 +489,12 @@ class HistoryStoreWorker : public QObject
     void batchCommitted(quint64 totalWritten);
 
   private:
+    int backoffIntervalMs() const
+    {
+        const int shift = std::clamp(m_consecutiveFailures - 1, 0, 6);
+        return std::min(10000, kFlushIntervalMs * (1 << shift));
+    }
+
     void closeInternal(qint64 endedAtMs, bool updateEndTime)
     {
         if (m_flushTimer) {
@@ -378,6 +502,9 @@ class HistoryStoreWorker : public QObject
         }
         if (m_open) {
             flushNow();
+            if (m_flushTimer) {
+                m_flushTimer->stop();
+            }
             if (updateEndTime && m_sessionId > 0) {
                 QSqlQuery updateEnd(m_db);
                 updateEnd.prepare(QStringLiteral("UPDATE sessions SET ended_at_ms = ? WHERE id = ?"));
@@ -389,6 +516,9 @@ class HistoryStoreWorker : public QObject
             }
             m_open = false;
         }
+        m_inBackoff = false;
+        m_consecutiveFailures = 0;
+        m_lastReportedError.clear();
         m_pending.clear();
         m_sessionId = 0;
         cleanupConnection();
@@ -410,6 +540,9 @@ class HistoryStoreWorker : public QObject
 
     std::shared_ptr<std::atomic<quint64>> m_writtenSamples;
     QTimer *m_flushTimer = nullptr;
+    int m_consecutiveFailures = 0;
+    bool m_inBackoff = false;
+    QString m_lastReportedError;
     QSqlDatabase m_db;
     QString m_connName;
     QList<HistorySample> m_pending;
@@ -998,6 +1131,528 @@ bool HistoryStore::exportQueryToCsv(const QString &dbPath, qint64 sessionId, con
     }
     QSqlDatabase::removeDatabase(connName);
     return ok;
+}
+
+qint64 HistoryStore::saveFaultCapture(const QString &dbPath, const FaultRecordSummary &meta,
+                                      const QList<HistorySample> &samples, const QList<FaultEventRow> &events,
+                                      QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (dbPath.trimmed().isEmpty()) {
+        if (error) {
+            *error = tr("历史数据库路径不能为空");
+        }
+        return 0;
+    }
+
+    const QString parentDir = QFileInfo(dbPath).absolutePath();
+    if (!parentDir.isEmpty() && !QDir().mkpath(parentDir)) {
+        if (error) {
+            *error = tr("无法创建历史数据库目录：%1").arg(parentDir);
+        }
+        return 0;
+    }
+
+    qint64 faultId = 0;
+    const QString connName = uniqueConnectionName();
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+        db.setDatabaseName(dbPath);
+        if (!db.open()) {
+            if (error) {
+                *error = tr("无法打开历史数据库：%1").arg(formatSqlError(db.lastError()));
+            }
+        } else if (!ensureSchema(db, error)) {
+            if (error && error->isEmpty()) {
+                *error = tr("初始化历史数据库表结构失败");
+            }
+        } else if (!execSimple(db, QStringLiteral("BEGIN IMMEDIATE"), error)) {
+            if (error && error->isEmpty()) {
+                *error = tr("历史数据事务启动失败");
+            }
+        } else {
+            bool ok = true;
+            qint64 sessionId = 0;
+
+            const qint64 startedAtMs = meta.startAtMs > 0 ? meta.startAtMs : meta.triggerAtMs;
+            const qint64 endedAtMs = meta.endAtMs >= startedAtMs ? meta.endAtMs : meta.triggerAtMs;
+
+            // 1. Insert backing session row.
+            {
+                QSqlQuery insertSession(db);
+                insertSession.prepare(
+                    QStringLiteral("INSERT INTO sessions(project_name, started_at_ms, ended_at_ms, mode, note) "
+                                   "VALUES(?, ?, ?, ?, ?)"));
+                insertSession.addBindValue(meta.projectName);
+                insertSession.addBindValue(startedAtMs);
+                insertSession.addBindValue(endedAtMs);
+                insertSession.addBindValue(QStringLiteral("故障录波")); // i18n: value
+                insertSession.addBindValue(meta.triggerSummary);
+                if (!insertSession.exec()) {
+                    if (error) {
+                        *error = formatSqlError(insertSession.lastError());
+                    }
+                    ok = false;
+                } else {
+                    sessionId = insertSession.lastInsertId().toLongLong();
+                }
+            }
+
+            // 2. Insert all point samples tied to session_id.
+            QSet<QString> uniquePoints;
+            if (ok && !samples.isEmpty()) {
+                QSqlQuery insertSample(db);
+                if (!insertSample.prepare(QStringLiteral(
+                        "INSERT INTO samples(session_id, ts_ms, point_name, num_value, text_value, quality) "
+                        "VALUES(?, ?, ?, ?, ?, ?)"))) {
+                    if (error) {
+                        *error = formatSqlError(insertSample.lastError());
+                    }
+                    ok = false;
+                } else {
+                    const QVariant nullDouble = QVariant(QMetaType::fromType<double>());
+                    for (const HistorySample &sample : samples) {
+                        uniquePoints.insert(sample.pointName);
+                        insertSample.bindValue(0, sessionId);
+                        insertSample.bindValue(1, sample.timestampMs);
+                        insertSample.bindValue(2, sample.pointName);
+                        if (sample.numValue.has_value() && std::isfinite(*sample.numValue)) {
+                            insertSample.bindValue(3, *sample.numValue);
+                        } else {
+                            insertSample.bindValue(3, nullDouble);
+                        }
+                        insertSample.bindValue(4, sample.textValue);
+                        insertSample.bindValue(5, sample.quality);
+                        if (!insertSample.exec()) {
+                            if (error) {
+                                *error = formatSqlError(insertSample.lastError());
+                            }
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 3. Insert fault_records metadata row.
+            qint64 insertedFaultId = 0;
+            if (ok) {
+                const int pointCount = meta.pointCount > 0 ? meta.pointCount : int(uniquePoints.size());
+                const qint64 sampleCount = qint64(samples.size());
+                const qint64 eventCount = qint64(events.size());
+
+                QSqlQuery insertFault(db);
+                insertFault.prepare(QStringLiteral(
+                    "INSERT INTO fault_records(session_id, project_name, trigger_at_ms, start_at_ms, end_at_ms, "
+                    "trigger_source, trigger_summary, point_count, sample_count, event_count) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+                insertFault.addBindValue(sessionId);
+                insertFault.addBindValue(meta.projectName);
+                insertFault.addBindValue(meta.triggerAtMs);
+                insertFault.addBindValue(startedAtMs);
+                insertFault.addBindValue(endedAtMs);
+                insertFault.addBindValue(meta.triggerSource);
+                insertFault.addBindValue(meta.triggerSummary);
+                insertFault.addBindValue(pointCount);
+                insertFault.addBindValue(sampleCount);
+                insertFault.addBindValue(eventCount);
+                if (!insertFault.exec()) {
+                    if (error) {
+                        *error = formatSqlError(insertFault.lastError());
+                    }
+                    ok = false;
+                } else {
+                    insertedFaultId = insertFault.lastInsertId().toLongLong();
+                }
+            }
+
+            // 4. Insert all fault_events rows.
+            if (ok && !events.isEmpty()) {
+                QSqlQuery insertEvent(db);
+                if (!insertEvent.prepare(QStringLiteral(
+                        "INSERT INTO fault_events(fault_id, ts_ms, kind, source, summary, detail) "
+                        "VALUES(?, ?, ?, ?, ?, ?)"))) {
+                    if (error) {
+                        *error = formatSqlError(insertEvent.lastError());
+                    }
+                    ok = false;
+                } else {
+                    for (const FaultEventRow &ev : events) {
+                        insertEvent.bindValue(0, insertedFaultId);
+                        insertEvent.bindValue(1, ev.timestampMs);
+                        insertEvent.bindValue(2, static_cast<int>(ev.kind));
+                        insertEvent.bindValue(3, ev.source);
+                        insertEvent.bindValue(4, ev.summary);
+                        insertEvent.bindValue(5, ev.detail);
+                        if (!insertEvent.exec()) {
+                            if (error) {
+                                *error = formatSqlError(insertEvent.lastError());
+                            }
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (ok) {
+                if (execSimple(db, QStringLiteral("COMMIT"), error)) {
+                    faultId = insertedFaultId;
+                } else {
+                    execSimple(db, QStringLiteral("ROLLBACK"));
+                }
+            } else {
+                execSimple(db, QStringLiteral("ROLLBACK"));
+            }
+        }
+        if (db.isOpen()) {
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return faultId;
+}
+
+QList<FaultRecordSummary> HistoryStore::listFaultRecords(const QString &dbPath, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (dbPath.trimmed().isEmpty() || !QFileInfo::exists(dbPath)) {
+        return {};
+    }
+
+    QList<FaultRecordSummary> result;
+    const QString connName = uniqueConnectionName();
+    {
+        QSqlDatabase db;
+        if (openReadDatabase(connName, dbPath, db, error) && hasFaultTables(db, error)) {
+            QSqlQuery q(db);
+            const QString sql = QStringLiteral(
+                "SELECT id, session_id, project_name, trigger_at_ms, start_at_ms, end_at_ms, "
+                "trigger_source, trigger_summary, point_count, sample_count, event_count "
+                "FROM fault_records "
+                "ORDER BY trigger_at_ms DESC, id DESC");
+            if (q.exec(sql)) {
+                while (q.next()) {
+                    result.append(readFaultRecordSummaryRow(q));
+                }
+            } else if (error) {
+                *error = formatSqlError(q.lastError());
+            }
+        }
+        if (db.isOpen()) {
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return result;
+}
+
+std::optional<FaultRecordSummary> HistoryStore::getFaultRecord(const QString &dbPath, qint64 faultId, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (dbPath.trimmed().isEmpty() || faultId <= 0 || !QFileInfo::exists(dbPath)) {
+        return std::nullopt;
+    }
+
+    std::optional<FaultRecordSummary> result;
+    const QString connName = uniqueConnectionName();
+    {
+        QSqlDatabase db;
+        if (openReadDatabase(connName, dbPath, db, error) && hasFaultTables(db, error)) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral(
+                "SELECT id, session_id, project_name, trigger_at_ms, start_at_ms, end_at_ms, "
+                "trigger_source, trigger_summary, point_count, sample_count, event_count "
+                "FROM fault_records WHERE id = ?"));
+            q.addBindValue(faultId);
+            if (q.exec()) {
+                if (q.next()) {
+                    result = readFaultRecordSummaryRow(q);
+                }
+            } else if (error) {
+                *error = formatSqlError(q.lastError());
+            }
+        }
+        if (db.isOpen()) {
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return result;
+}
+
+QList<FaultEventRow> HistoryStore::queryFaultEvents(const QString &dbPath, qint64 faultId, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (dbPath.trimmed().isEmpty() || faultId <= 0 || !QFileInfo::exists(dbPath)) {
+        return {};
+    }
+
+    QList<FaultEventRow> result;
+    const QString connName = uniqueConnectionName();
+    {
+        QSqlDatabase db;
+        if (openReadDatabase(connName, dbPath, db, error) && hasFaultTables(db, error)) {
+            QSqlQuery q(db);
+            q.setForwardOnly(true);
+            q.prepare(QStringLiteral(
+                "SELECT id, fault_id, ts_ms, kind, source, summary, detail "
+                "FROM fault_events WHERE fault_id = ? "
+                "ORDER BY ts_ms ASC, id ASC"));
+            q.addBindValue(faultId);
+            if (q.exec()) {
+                while (q.next()) {
+                    FaultEventRow row;
+                    row.id = q.value(0).toLongLong();
+                    row.faultId = q.value(1).toLongLong();
+                    row.timestampMs = q.value(2).toLongLong();
+                    row.kind = faultEventKindFromInt(q.value(3).toInt());
+                    row.source = q.value(4).toString();
+                    row.summary = q.value(5).toString();
+                    row.detail = q.value(6).toString();
+                    result.append(std::move(row));
+                }
+            } else if (error) {
+                *error = formatSqlError(q.lastError());
+            }
+        }
+        if (db.isOpen()) {
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return result;
+}
+
+bool HistoryStore::deleteFaultRecord(const QString &dbPath, qint64 faultId, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (dbPath.trimmed().isEmpty() || faultId <= 0 || !QFileInfo::exists(dbPath)) {
+        if (error) {
+            *error = tr("无效的故障录波记录或数据库文件不存在");
+        }
+        return false;
+    }
+
+    bool ok = false;
+    const QString connName = uniqueConnectionName();
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+        db.setDatabaseName(dbPath);
+        if (!db.open()) {
+            if (error) {
+                *error = tr("无法打开历史数据库：%1").arg(formatSqlError(db.lastError()));
+            }
+        } else if (!execSimple(db, QStringLiteral("PRAGMA busy_timeout=5000;"), error)) {
+            // error already set
+        } else if (!hasFaultTables(db, error)) {
+            if (error && error->isEmpty()) {
+                *error = tr("历史数据库缺少故障录波表");
+            }
+        } else if (!execSimple(db, QStringLiteral("BEGIN IMMEDIATE"), error)) {
+            // error already set
+        } else {
+            bool txOk = true;
+            qint64 sessionId = 0;
+            bool found = false;
+            {
+                QSqlQuery findQ(db);
+                findQ.prepare(QStringLiteral("SELECT session_id FROM fault_records WHERE id = ?"));
+                findQ.addBindValue(faultId);
+                if (!findQ.exec()) {
+                    if (error) {
+                        *error = formatSqlError(findQ.lastError());
+                    }
+                    txOk = false;
+                } else if (findQ.next()) {
+                    sessionId = findQ.value(0).toLongLong();
+                    found = true;
+                }
+            }
+
+            if (txOk && !found) {
+                if (error) {
+                    *error = tr("未找到指定的故障录波记录");
+                }
+                txOk = false;
+            }
+
+            if (txOk) {
+                QSqlQuery delEvents(db);
+                delEvents.prepare(QStringLiteral("DELETE FROM fault_events WHERE fault_id = ?"));
+                delEvents.addBindValue(faultId);
+                if (!delEvents.exec()) {
+                    if (error) {
+                        *error = formatSqlError(delEvents.lastError());
+                    }
+                    txOk = false;
+                }
+            }
+
+            if (txOk && sessionId > 0) {
+                QSqlQuery delSamples(db);
+                delSamples.prepare(QStringLiteral("DELETE FROM samples WHERE session_id = ?"));
+                delSamples.addBindValue(sessionId);
+                if (!delSamples.exec()) {
+                    if (error) {
+                        *error = formatSqlError(delSamples.lastError());
+                    }
+                    txOk = false;
+                }
+            }
+
+            if (txOk && sessionId > 0) {
+                QSqlQuery delSession(db);
+                delSession.prepare(QStringLiteral("DELETE FROM sessions WHERE id = ?"));
+                delSession.addBindValue(sessionId);
+                if (!delSession.exec()) {
+                    if (error) {
+                        *error = formatSqlError(delSession.lastError());
+                    }
+                    txOk = false;
+                }
+            }
+
+            if (txOk) {
+                QSqlQuery delFault(db);
+                delFault.prepare(QStringLiteral("DELETE FROM fault_records WHERE id = ?"));
+                delFault.addBindValue(faultId);
+                if (!delFault.exec()) {
+                    if (error) {
+                        *error = formatSqlError(delFault.lastError());
+                    }
+                    txOk = false;
+                }
+            }
+
+            if (txOk) {
+                if (execSimple(db, QStringLiteral("COMMIT"), error)) {
+                    ok = true;
+                } else {
+                    execSimple(db, QStringLiteral("ROLLBACK"));
+                }
+            } else {
+                execSimple(db, QStringLiteral("ROLLBACK"));
+            }
+        }
+        if (db.isOpen()) {
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return ok;
+}
+
+bool HistoryStore::exportFaultToCsv(const QString &dbPath, qint64 faultId, const QString &waveformCsvPath,
+                                    const QString &eventsCsvPath, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (faultId <= 0) {
+        if (error) {
+            *error = tr("无效的故障录波记录");
+        }
+        return false;
+    }
+    if (waveformCsvPath.trimmed().isEmpty() || eventsCsvPath.trimmed().isEmpty()) {
+        if (error) {
+            *error = tr("导出 CSV 路径不能为空");
+        }
+        return false;
+    }
+
+    QString recErr;
+    const std::optional<FaultRecordSummary> rec = getFaultRecord(dbPath, faultId, &recErr);
+    if (!rec.has_value()) {
+        if (error) {
+            *error = recErr.isEmpty() ? tr("未找到指定的故障录波记录") : recErr;
+        }
+        return false;
+    }
+
+    if (!exportQueryToCsv(dbPath, rec->sessionId, {}, 0, 0, waveformCsvPath, error)) {
+        return false;
+    }
+
+    QString evErr;
+    const QList<FaultEventRow> events = queryFaultEvents(dbPath, faultId, &evErr);
+    if (!evErr.isEmpty()) {
+        if (error) {
+            *error = evErr;
+        }
+        return false;
+    }
+
+    const QString parentDir = QFileInfo(eventsCsvPath).absolutePath();
+    if (!parentDir.isEmpty() && !QDir().mkpath(parentDir)) {
+        if (error) {
+            *error = tr("无法创建导出目录：%1").arg(parentDir);
+        }
+        return false;
+    }
+
+    QSaveFile file(eventsCsvPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error) {
+            *error = tr("无法打开导出文件：%1").arg(file.errorString());
+        }
+        return false;
+    }
+
+    const QByteArray bom = QByteArray::fromHex("efbbbf");
+    const QStringList header = {
+        QStringLiteral("RelativeMs"),
+        QStringLiteral("Timestamp"),
+        QStringLiteral("Kind"),
+        QStringLiteral("Source"),
+        QStringLiteral("Summary"),
+        QStringLiteral("Detail"),
+    };
+    const QByteArray headerBytes = bom + encodeCsvRow(header);
+    bool writeOk = file.write(headerBytes) == headerBytes.size();
+    for (const FaultEventRow &ev : events) {
+        if (!writeOk) {
+            break;
+        }
+        const QStringList fields = {
+            QString::number(ev.timestampMs - rec->triggerAtMs),
+            formatTimestampCsv(ev.timestampMs),
+            faultEventKindCsvLabel(ev.kind),
+            ev.source,
+            ev.summary,
+            ev.detail,
+        };
+        const QByteArray line = encodeCsvRow(fields);
+        if (file.write(line) != line.size()) {
+            writeOk = false;
+        }
+    }
+
+    if (!writeOk) {
+        if (error) {
+            *error = tr("写入导出文件失败：%1").arg(file.errorString());
+        }
+        file.cancelWriting();
+        return false;
+    }
+    if (!file.commit()) {
+        if (error) {
+            *error = tr("提交导出文件失败：%1").arg(file.errorString());
+        }
+        return false;
+    }
+    return true;
 }
 
 } // namespace fhmi

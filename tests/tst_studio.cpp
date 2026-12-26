@@ -16,8 +16,12 @@
 #include "designer/widget_palette.h"
 #include "runtime/app_dialog.h"
 #include "runtime/data_recorder.h"
+#include "runtime/fault_recorder.h"
+#include "runtime/fault_recorder_view.h"
 #include "runtime/history_store.h"
 #include "runtime/point_simulator.h"
+#include "runtime/recipe_manager.h"
+#include "runtime/recipe_manager_view.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
@@ -31,6 +35,7 @@
 #include "studio/update_controller.h"
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
+#include <FluentQtWidgets/Theme.h>
 #include <FluentQtWidgets/Views/ItemViews.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/Menu.h>
@@ -64,6 +69,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollBar>
+#include <QtWidgets/QSlider>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTableWidget>
@@ -2914,6 +2920,541 @@ class TestStudio : public QObject
         // PreviewPage has been destroyed; drain events to catch any late UAF/dangling signals.
         QCoreApplication::processEvents();
         QVERIFY(recorderWin.isNull());
+    }
+
+    void previewAndPlayerFaultRecorderAndRecipeButtons()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto findRunButton = [](PreviewPage &page) -> QPushButton * {
+            for (auto *btn : page.findChildren<QPushButton *>()) {
+                if (btn->text() == PreviewPage::tr("运行预览") || btn->text() == PreviewPage::tr("停止预览"))
+                    return btn;
+            }
+            return nullptr;
+        };
+        auto findTopWindows = [](const QString &objectName) -> QList<QWidget *> {
+            QList<QWidget *> out;
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == objectName)
+                    out.append(w);
+            }
+            return out;
+        };
+
+        Project project;
+        project.appName = QStringLiteral("FaultRecipePreviewButtonsTest");
+        project.filePath = dir.filePath(QStringLiteral("fault_recipe_buttons.uidp"));
+        QJsonArray widgets;
+        widgets.append(QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("plc")},
+            {QStringLiteral("type"), QStringLiteral("TcpConfigCard")},
+            {QStringLiteral("properties"),
+             QJsonObject{{QStringLiteral("defaultParser"), QStringLiteral("modbus_tcp")}}},
+        });
+        project.widgets = widgets;
+
+        QJsonArray points;
+        points.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("setpoint")},
+            {QStringLiteral("group"), QStringLiteral("工艺")},
+            {QStringLiteral("unit"), QStringLiteral("°C")},
+            {QStringLiteral("initialValue"), 50.0},
+        });
+        points.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("target_speed")},
+            {QStringLiteral("group"), QStringLiteral("电机")},
+            {QStringLiteral("unit"), QStringLiteral("rpm")},
+            {QStringLiteral("binding"),
+             QJsonObject{{QStringLiteral("parseMode"), ParseMode::Modbus},
+                         {QStringLiteral("sourceCardId"), QStringLiteral("plc")},
+                         {QStringLiteral("mbArea"), ModbusArea::HoldingRegisters},
+                         {QStringLiteral("mbRegIndex"), 10},
+                         {QStringLiteral("mbDataType"), QStringLiteral("uint16")},
+                         {QStringLiteral("mbScale"), 1.0}}},
+        });
+        QJsonArray alarms;
+        alarms.append(QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("OverSpeed")},
+            {QStringLiteral("condition"), QStringLiteral("T[\"target_speed\"] > 1000")},
+            {QStringLiteral("level"), 2},
+            {QStringLiteral("text"), QStringLiteral("超速报警")},
+        });
+        project.logic.insert(QStringLiteral("points"), points);
+        project.logic.insert(QStringLiteral("alarms"), alarms);
+
+        QPointer<QWidget> faultWin;
+        QPointer<QWidget> recipeWin;
+        const auto cleanupWindows = qScopeGuard([&]() {
+            if (faultWin)
+                faultWin->close();
+            if (recipeWin)
+                recipeWin->close();
+            QCoreApplication::processEvents();
+        });
+
+        {
+            PreviewPage preview;
+            preview.resize(1100, 760);
+            preview.setProject(project);
+            preview.show();
+
+            auto *runBtn = findRunButton(preview);
+            auto *faultBtn = preview.findChild<QPushButton *>(QStringLiteral("openFaultRecorder"));
+            auto *recipeBtn = preview.findChild<QPushButton *>(QStringLiteral("openRecipeManager"));
+            QVERIFY(runBtn && faultBtn && recipeBtn);
+            QVERIFY(!preview.isRunning());
+            QVERIFY(!faultBtn->isVisible());
+            QVERIFY(!recipeBtn->isVisible());
+
+            runBtn->click();
+            QVERIFY(preview.isRunning());
+            QVERIFY(faultBtn->isVisible());
+            QVERIFY(recipeBtn->isVisible());
+            QCOMPARE(faultBtn->text(), PreviewPage::tr("故障录波"));
+            QCOMPARE(recipeBtn->text(), PreviewPage::tr("参数配方"));
+
+            auto *surface = preview.findChild<RuntimeSurface *>();
+            QVERIFY(surface && surface->context());
+            auto *faultRecorder = surface->context()->faultRecorder();
+            auto *recipeManager = surface->context()->recipeManager();
+            QVERIFY(faultRecorder && recipeManager);
+
+            FaultRecorder::Config fcfg = faultRecorder->config();
+            fcfg.outputDir = dir.filePath(QStringLiteral("fault_out"));
+            fcfg.sampleIntervalMs = 5000;
+            faultRecorder->setConfig(fcfg);
+            recipeManager->setStorageFilePathForTest(dir.filePath(QStringLiteral("recipes.json")));
+
+            QString err;
+            QVERIFY2(faultRecorder->setArmed(true, &err), qPrintable(err));
+            QVERIFY(faultRecorder->isArmed());
+            QCOMPARE(faultBtn->text(), PreviewPage::tr("故障录波 (监测中)"));
+
+            QVERIFY(faultRecorder->setArmed(false));
+            QVERIFY(!faultRecorder->isArmed());
+            QCOMPARE(faultBtn->text(), PreviewPage::tr("故障录波"));
+
+            // Re-arm and open both singleton Fluent tool windows; clicking twice must reuse existing windows.
+            QVERIFY2(faultRecorder->setArmed(true, &err), qPrintable(err));
+            QCOMPARE(faultBtn->text(), PreviewPage::tr("故障录波 (监测中)"));
+
+            faultBtn->click();
+            QList<QWidget *> faultWins = findTopWindows(QStringLiteral("faultRecorderWindow"));
+            QCOMPARE(faultWins.size(), 1);
+            faultWin = faultWins.first();
+            QVERIFY(faultWin && faultWin->isVisible() && !faultWin->isModal());
+
+            faultBtn->click();
+            faultWins = findTopWindows(QStringLiteral("faultRecorderWindow"));
+            QCOMPARE(faultWins.size(), 1);
+            QCOMPARE(faultWins.first(), faultWin.data());
+
+            recipeBtn->click();
+            QList<QWidget *> recipeWins = findTopWindows(QStringLiteral("recipeManagerWindow"));
+            QCOMPARE(recipeWins.size(), 1);
+            recipeWin = recipeWins.first();
+            QVERIFY(recipeWin && recipeWin->isVisible() && !recipeWin->isModal());
+
+            recipeBtn->click();
+            recipeWins = findTopWindows(QStringLiteral("recipeManagerWindow"));
+            QCOMPARE(recipeWins.size(), 1);
+            QCOMPARE(recipeWins.first(), recipeWin.data());
+
+            // Stopping preview disarms recorder, restores label, hides buttons, and closes both tool windows.
+            runBtn->click();
+            QVERIFY(!preview.isRunning());
+            QVERIFY(!faultRecorder->isArmed());
+            QCOMPARE(faultBtn->text(), PreviewPage::tr("故障录波"));
+            QVERIFY(!faultBtn->isVisible());
+            QVERIFY(!recipeBtn->isVisible());
+            QTRY_VERIFY(faultWin.isNull());
+            QTRY_VERIFY(recipeWin.isNull());
+        }
+        QCoreApplication::processEvents();
+        QVERIFY(faultWin.isNull());
+        QVERIFY(recipeWin.isNull());
+    }
+
+    void faultRecorderViewWorkflowAndTwoWaySync()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const FluentQt::Theme originalTheme = FluentQt::ThemeManager::instance()->theme();
+        const auto restoreTheme = qScopeGuard([originalTheme]() {
+            FluentQt::ThemeManager::instance()->setTheme(originalTheme);
+            QCoreApplication::processEvents();
+        });
+
+        QJsonObject logic;
+        QJsonArray points;
+        points.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("voltage")},
+            {QStringLiteral("group"), QStringLiteral("电源")},
+            {QStringLiteral("unit"), QStringLiteral("V")},
+            {QStringLiteral("initialValue"), 24.0},
+        });
+        points.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("current")},
+            {QStringLiteral("group"), QStringLiteral("电源")},
+            {QStringLiteral("unit"), QStringLiteral("A")},
+            {QStringLiteral("initialValue"), 5.0},
+        });
+        QJsonArray alarms;
+        alarms.append(QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("OverVolt")},
+            {QStringLiteral("condition"), QStringLiteral("T[\"voltage\"] > 60")},
+            {QStringLiteral("level"), 2},
+            {QStringLiteral("text"), QStringLiteral("母线过压")},
+        });
+        logic.insert(QStringLiteral("points"), points);
+        logic.insert(QStringLiteral("alarms"), alarms);
+
+        ProjectData data;
+        data.configure(logic);
+        CommHub hub;
+        FaultRecorder recorder(&data, &hub);
+        recorder.configureProject(logic, QStringLiteral("FaultViewWorkflowTest"));
+
+        qint64 nowMs = 1700001000000LL;
+        recorder.setClock([&nowMs]() { return nowMs; });
+
+        FaultRecorder::Config cfg;
+        cfg.outputDir = dir.filePath(QStringLiteral("fault_records"));
+        cfg.preTriggerSec = 10;
+        cfg.postTriggerSec = 4;
+        cfg.sampleIntervalMs = 5000;
+        cfg.recordAllPoints = true;
+        cfg.capturePackets = true;
+        cfg.captureAlarms = true;
+        cfg.captureOperations = true;
+        cfg.triggerOnAlarm = false; // Manual trigger drives capture while alarm is captured as Alarm event.
+        recorder.setConfig(cfg);
+
+        openFaultRecorderDialog(logic, &recorder, nullptr, 0);
+        QPointer<QWidget> win;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QLatin1String("faultRecorderWindow")) {
+                win = w;
+                break;
+            }
+        }
+        QVERIFY(win && win->isVisible());
+        const auto closeWin = qScopeGuard([&]() {
+            if (win)
+                win->close();
+            recorder.stop();
+            QCoreApplication::processEvents();
+        });
+
+        auto *tabNav = win->findChild<FluentQt::SegmentedWidget *>(QStringLiteral("faultTabNav"));
+        auto *tabStack = win->findChild<QStackedWidget *>(QStringLiteral("faultTabStack"));
+        auto *armBtn = win->findChild<QPushButton *>(QStringLiteral("faultArmButton"));
+        auto *manualBtn = win->findChild<QPushButton *>(QStringLiteral("faultManualTriggerButton"));
+        auto *jumpPlaybackBtn = win->findChild<QPushButton *>(QStringLiteral("faultJumpPlaybackButton"));
+        QVERIFY(tabNav && tabStack && armBtn && manualBtn && jumpPlaybackBtn);
+        QCOMPARE(tabStack->currentIndex(), 0);
+
+        // Arm via UI.
+        armBtn->click();
+        QVERIFY(recorder.isArmed());
+        QVERIFY(!recorder.isCapturingPost());
+
+        // Push pre-trigger samples + RX packet (-2.0s) + operation event (-1.0s).
+        nowMs += 1000; // t = -2.0s
+        QVERIFY(data.setParameter(QStringLiteral("voltage"), QStringLiteral("24.5")));
+        QVERIFY(data.setParameter(QStringLiteral("current"), QStringLiteral("5.2")));
+        recorder.sampleNow();
+        emit hub.rawReceived(QByteArray::fromHex("0103020064B9AF"), DataSource{QStringLiteral("plc"), 0, {}});
+
+        nowMs += 1000; // t = -1.0s
+        QVERIFY(data.setParameter(QStringLiteral("voltage"), QStringLiteral("26.0")));
+        QVERIFY(data.setParameter(QStringLiteral("current"), QStringLiteral("6.0")));
+        recorder.sampleNow();
+        recorder.recordOperation(QStringLiteral("操作员"), QStringLiteral("启动加热"), QStringLiteral("heater=1"));
+
+        nowMs += 1000; // t = 0.0s (trigger timestamp)
+        const qint64 triggerMs = nowMs;
+        QVERIFY(data.setParameter(QStringLiteral("voltage"), QStringLiteral("28.0")));
+        QVERIFY(data.setParameter(QStringLiteral("current"), QStringLiteral("6.8")));
+        recorder.sampleNow();
+
+        // Trigger manual capture via UI.
+        manualBtn->click();
+        QVERIFY(recorder.isCapturingPost());
+
+        // Post-trigger: raise OverVolt alarm at +1.0s, then advance to +4.0s and stepCapture() to persist.
+        nowMs = triggerMs + 1000;
+        QVERIFY(data.setParameter(QStringLiteral("voltage"), QStringLiteral("65.0")));
+        QVERIFY(data.setParameter(QStringLiteral("current"), QStringLiteral("12.5")));
+        recorder.sampleNow();
+
+        nowMs = triggerMs + 4000;
+        recorder.sampleNow();
+        recorder.stepCapture();
+        QCoreApplication::processEvents();
+
+        QVERIFY(!recorder.isCapturingPost());
+        QCOMPARE(recorder.status().capturedFaultCount, quint64(1));
+
+        // Switch to Tab 1 via jump button.
+        jumpPlaybackBtn->click();
+        QCOMPARE(tabStack->currentIndex(), 1);
+
+        auto *recordsTable = win->findChild<QTableWidget *>(QStringLiteral("faultRecordsTable"));
+        auto *eventsTable = win->findChild<QTableWidget *>(QStringLiteral("faultEventsTable"));
+        auto *slider = win->findChild<QSlider *>(QStringLiteral("faultTimelineSlider"));
+        auto *playheadLabel = win->findChild<QLabel *>(QStringLiteral("faultPlayheadLabel"));
+        auto *jumpZeroBtn = win->findChild<QPushButton *>(QStringLiteral("faultJumpZeroButton"));
+        auto *eventFilter = win->findChild<FluentQt::ComboBox *>(QStringLiteral("faultEventFilter"));
+        auto *waveformPlot = win->findChild<FluentQt::RealtimePlotWidget *>(QStringLiteral("faultWaveformPlot"));
+        QVERIFY(recordsTable && eventsTable && slider && playheadLabel && jumpZeroBtn && eventFilter && waveformPlot);
+
+        QCOMPARE(recordsTable->rowCount(), 1);
+        QCOMPARE(eventsTable->rowCount(), 4); // PacketRx (-2s), Operation (-1s), Trigger (0s), Alarm (+1s)
+        QVERIFY(waveformPlot->seriesCount() >= 2);
+
+        // Initial playhead is at 0.00s.
+        QVERIFY2(playheadLabel->text().startsWith(QStringLiteral("0.00s")), qPrintable(playheadLabel->text()));
+        const int zeroSliderVal = slider->value();
+
+        // Two-way sync (Events -> Slider & Playhead): select row 0 (PacketRx at -2.000s).
+        eventsTable->setCurrentCell(0, 0);
+        QCoreApplication::processEvents();
+        QVERIFY2(playheadLabel->text().startsWith(QStringLiteral("-2.00s")), qPrintable(playheadLabel->text()));
+        QVERIFY(slider->value() < zeroSliderVal);
+
+        // Select row 1 (Operation at -1.000s) via click/selection.
+        eventsTable->setCurrentCell(1, 0);
+        QCoreApplication::processEvents();
+        QVERIFY2(playheadLabel->text().startsWith(QStringLiteral("-1.00s")), qPrintable(playheadLabel->text()));
+        QVERIFY(slider->value() < zeroSliderVal);
+
+        // Jump back to 0.0s via faultJumpZeroButton.
+        jumpZeroBtn->click();
+        QCoreApplication::processEvents();
+        QVERIFY2(playheadLabel->text().startsWith(QStringLiteral("0.00s")), qPrintable(playheadLabel->text()));
+        QCOMPARE(slider->value(), zeroSliderVal);
+        QCOMPARE(eventsTable->currentRow(), 2); // Trigger event at 0.000s
+
+        // Two-way sync (Slider -> Events & Playhead): drag slider to end (+4.00s), nearest event is Alarm (row 3).
+        slider->setValue(slider->maximum());
+        QCoreApplication::processEvents();
+        QVERIFY2(playheadLabel->text().startsWith(QStringLiteral("+4.00s")), qPrintable(playheadLabel->text()));
+        QCOMPARE(eventsTable->currentRow(), 3);
+
+        // Jump back to 0.0s again.
+        jumpZeroBtn->click();
+        QCoreApplication::processEvents();
+        QVERIFY2(playheadLabel->text().startsWith(QStringLiteral("0.00s")), qPrintable(playheadLabel->text()));
+
+        // Verify faultEventFilter changes visible rows cleanly.
+        const auto visibleRows = [](const QTableWidget *table) {
+            int count = 0;
+            for (int r = 0; r < table->rowCount(); ++r) {
+                if (!table->isRowHidden(r))
+                    ++count;
+            }
+            return count;
+        };
+        QCOMPARE(visibleRows(eventsTable), 4);
+
+        const int triggerIdx = eventFilter->findData(int(FaultEventKind::Trigger));
+        const int alarmIdx = eventFilter->findData(int(FaultEventKind::Alarm));
+        const int packetRxIdx = eventFilter->findData(int(FaultEventKind::PacketRx));
+        const int opIdx = eventFilter->findData(int(FaultEventKind::Operation));
+        const int allIdx = eventFilter->findData(-1);
+        QVERIFY(triggerIdx >= 0 && alarmIdx >= 0 && packetRxIdx >= 0 && opIdx >= 0 && allIdx >= 0);
+
+        eventFilter->setCurrentIndex(alarmIdx);
+        QCOMPARE(visibleRows(eventsTable), 1);
+        eventFilter->setCurrentIndex(triggerIdx);
+        QCOMPARE(visibleRows(eventsTable), 1);
+        eventFilter->setCurrentIndex(packetRxIdx);
+        QCOMPARE(visibleRows(eventsTable), 1);
+        eventFilter->setCurrentIndex(opIdx);
+        QCOMPARE(visibleRows(eventsTable), 1);
+        eventFilter->setCurrentIndex(allIdx);
+        QCOMPARE(visibleRows(eventsTable), 4);
+
+        // Toggle FluentQt::ThemeManager Dark / Light without crash.
+        FluentQt::ThemeManager::instance()->setTheme(FluentQt::Theme::Dark);
+        QCoreApplication::processEvents();
+        FluentQt::ThemeManager::instance()->setTheme(FluentQt::Theme::Light);
+        QCoreApplication::processEvents();
+
+        win->close();
+        QTRY_VERIFY(win.isNull());
+        recorder.stop();
+        QCoreApplication::processEvents();
+    }
+
+    void recipeManagerViewDiffEditAndApplyWorkflow()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const FluentQt::Theme originalTheme = FluentQt::ThemeManager::instance()->theme();
+        const auto restoreTheme = qScopeGuard([originalTheme]() {
+            FluentQt::ThemeManager::instance()->setTheme(originalTheme);
+            QCoreApplication::processEvents();
+        });
+
+        QJsonObject logic;
+        QJsonArray points;
+        points.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("ParamGain")},
+            {QStringLiteral("group"), QStringLiteral("控制")},
+            {QStringLiteral("decimals"), 1},
+            {QStringLiteral("initialValue"), 10.0},
+        });
+        points.append(QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("DriveSpeed")},
+            {QStringLiteral("group"), QStringLiteral("驱动")},
+            {QStringLiteral("unit"), QStringLiteral("rpm")},
+            {QStringLiteral("decimals"), 0},
+            {QStringLiteral("binding"),
+             QJsonObject{{QStringLiteral("parseMode"), ParseMode::Modbus},
+                         {QStringLiteral("sourceCardId"), QStringLiteral("plc")},
+                         {QStringLiteral("mbArea"), ModbusArea::HoldingRegisters},
+                         {QStringLiteral("mbRegIndex"), 20},
+                         {QStringLiteral("mbDataType"), QStringLiteral("uint16")},
+                         {QStringLiteral("mbScale"), 1.0}}},
+        });
+        logic.insert(QStringLiteral("points"), points);
+
+        ProjectData data;
+        data.configure(logic);
+        QVERIFY(data.setParameter(QStringLiteral("ParamGain"), QStringLiteral("10.0")));
+        data.setSample(QStringLiteral("DriveSpeed"), 1500.0, DataSource{QStringLiteral("plc"), 0, {}},
+                       DataQuality::Current);
+        data.evaluate();
+
+        RecipeManager manager(&data);
+        manager.setStorageFilePathForTest(dir.filePath(QStringLiteral("recipes.json")));
+        qint64 clockMs = 1700002000000LL;
+        manager.setClock([&clockMs]() { return clockMs; });
+        manager.setWriteHandler([&data](const QString &pointName, const QVariant &value, QString *error) {
+            if (pointName == QLatin1String("ParamGain")) {
+                if (!data.setParameter(pointName, value.toString())) {
+                    if (error)
+                        *error = QStringLiteral("param write failed");
+                    return false;
+                }
+                return true;
+            }
+            data.setSample(pointName, value, DataSource{QStringLiteral("plc"), 0, {}}, DataQuality::Current);
+            data.evaluate();
+            return true;
+        });
+        manager.configureProject(logic, QStringLiteral("RecipeViewWorkflowTest"));
+        QCOMPARE(manager.writablePoints().size(), 2);
+
+        openRecipeManagerDialog(logic, &manager, nullptr);
+        QPointer<QWidget> win;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QLatin1String("recipeManagerWindow")) {
+                win = w;
+                break;
+            }
+        }
+        QVERIFY(win && win->isVisible());
+        const auto closeWin = qScopeGuard([&]() {
+            if (win)
+                win->close();
+            manager.cancelApply();
+            QCoreApplication::processEvents();
+        });
+
+        auto *recipeList = win->findChild<QListWidget *>(QStringLiteral("recipeList"));
+        auto *diffTable = win->findChild<QTableWidget *>(QStringLiteral("recipeDiffTable"));
+        auto *selectDiffBtn = win->findChild<QPushButton *>(QStringLiteral("recipeSelectDiffButton"));
+        auto *onlyDiffCheck = win->findChild<QCheckBox *>(QStringLiteral("recipeOnlyDiffCheck"));
+        auto *applyBtn = win->findChild<QPushButton *>(QStringLiteral("recipeApplyButton"));
+        auto *stepIntervalSpin = win->findChild<QSpinBox *>(QStringLiteral("recipeStepIntervalSpin"));
+        QVERIFY(recipeList && diffTable && selectDiffBtn && onlyDiffCheck && applyBtn && stepIntervalSpin);
+
+        // Create recipe from current values and select it in the refreshed list.
+        const QString recipeId = manager.createRecipeFromCurrent(QStringLiteral("标准工艺"), QStringLiteral("初始值"));
+        QVERIFY(!recipeId.isEmpty());
+        QCoreApplication::processEvents();
+        QCOMPARE(recipeList->count(), 1);
+        recipeList->setCurrentRow(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(diffTable->rowCount(), 2);
+
+        int paramRow = -1;
+        int driveRow = -1;
+        for (int r = 0; r < diffTable->rowCount(); ++r) {
+            const QString ptName = diffTable->item(r, 1)->data(Qt::UserRole).toString();
+            if (ptName == QLatin1String("ParamGain"))
+                paramRow = r;
+            else if (ptName == QLatin1String("DriveSpeed"))
+                driveRow = r;
+        }
+        QVERIFY(paramRow >= 0 && driveRow >= 0);
+
+        const QString equalLabel = RecipeManager::diffStatusLabel(RecipeManager::DiffStatus::Equal);
+        const QString diffLabel = RecipeManager::diffStatusLabel(RecipeManager::DiffStatus::Different);
+        QCOMPARE(diffTable->item(paramRow, 6)->text(), equalLabel);
+        QCOMPARE(diffTable->item(driveRow, 6)->text(), equalLabel);
+
+        // Edit target value cell (column 5) for DriveSpeed -> DriveSpeed becomes "有差异", ParamGain stays "一致".
+        diffTable->item(driveRow, 5)->setText(QStringLiteral("1800"));
+        QCoreApplication::processEvents();
+        QVERIFY2(diffTable->item(driveRow, 6)->text().contains(diffLabel),
+                 qPrintable(diffTable->item(driveRow, 6)->text()));
+        QCOMPARE(diffTable->item(paramRow, 6)->text(), equalLabel);
+
+        // Click "仅勾选差异项" -> only DriveSpeed is checked.
+        selectDiffBtn->click();
+        QCOMPARE(diffTable->item(driveRow, 0)->checkState(), Qt::Checked);
+        QCOMPARE(diffTable->item(paramRow, 0)->checkState(), Qt::Unchecked);
+
+        // Toggle "仅显示差异项" -> equal row (ParamGain) is hidden, different row (DriveSpeed) stays visible.
+        onlyDiffCheck->setChecked(true);
+        QVERIFY(diffTable->isRowHidden(paramRow));
+        QVERIFY(!diffTable->isRowHidden(driveRow));
+
+        onlyDiffCheck->setChecked(false);
+        QVERIFY(!diffTable->isRowHidden(paramRow));
+        QVERIFY(!diffTable->isRowHidden(driveRow));
+
+        // Click "写入所选参数" and verify readback verification & live ProjectData update.
+        stepIntervalSpin->setValue(0);
+        applyBtn->click();
+        if (manager.isApplying())
+            manager.stepExecution();
+        QCoreApplication::processEvents();
+
+        QVERIFY(!manager.isApplying());
+        const auto summary = manager.executionSummary();
+        QCOMPARE(summary.totalCount, 1);
+        QCOMPARE(summary.verifiedCount, 1);
+        QCOMPARE(summary.failedCount, 0);
+        QCOMPARE(summary.items.size(), 1);
+        QCOMPARE(summary.items.first().state, RecipeManager::ItemExecState::Verified);
+        QVERIFY2(summary.items.first().message.contains(QStringLiteral("回读校验通过")),
+                 qPrintable(summary.items.first().message));
+
+        const QString driveStatusText = diffTable->item(driveRow, 6)->text();
+        QVERIFY2(driveStatusText.contains(QStringLiteral("已校验通过")), qPrintable(driveStatusText));
+        QCOMPARE(diffTable->item(driveRow, 4)->text(), QStringLiteral("1800"));
+
+        QCOMPARE(data.sample(QStringLiteral("DriveSpeed")).value.toDouble(), 1800.0);
+        QCOMPARE(data.sample(QStringLiteral("ParamGain")).value.toDouble(), 10.0);
+
+        // Toggle FluentQt::ThemeManager Dark / Light cleanly and close window.
+        FluentQt::ThemeManager::instance()->setTheme(FluentQt::Theme::Dark);
+        QCoreApplication::processEvents();
+        FluentQt::ThemeManager::instance()->setTheme(FluentQt::Theme::Light);
+        QCoreApplication::processEvents();
+
+        win->close();
+        QTRY_VERIFY(win.isNull());
+        QCoreApplication::processEvents();
     }
 };
 

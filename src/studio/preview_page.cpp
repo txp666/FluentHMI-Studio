@@ -3,9 +3,13 @@
 #include "runtime/comm_diagnostics_view.h"
 #include "runtime/data_recorder.h"
 #include "runtime/data_recorder_view.h"
+#include "runtime/fault_recorder.h"
+#include "runtime/fault_recorder_view.h"
 #include "runtime/point_simulator.h"
 #include "runtime/project_data_view.h"
 #include "runtime/periodic_task_view.h"
+#include "runtime/recipe_manager.h"
+#include "runtime/recipe_manager_view.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
 #include "studio/point_simulator_view.h"
@@ -61,6 +65,12 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     m_recorderBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::History), tr("数据记录"), this);
     m_recorderBtn->setObjectName(QStringLiteral("openDataRecorder"));
     m_recorderBtn->hide();
+    m_faultRecorderBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Ringer), tr("故障录波"), this);
+    m_faultRecorderBtn->setObjectName(QStringLiteral("openFaultRecorder"));
+    m_faultRecorderBtn->hide();
+    m_recipeBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Document), tr("参数配方"), this);
+    m_recipeBtn->setObjectName(QStringLiteral("openRecipeManager"));
+    m_recipeBtn->hide();
     m_commDiag = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh), tr("通信诊断"), this);
     m_commDiag->setObjectName(QStringLiteral("openCommDiagnostics"));
     m_simulatorBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::DeveloperTools), tr("数据模拟"), this);
@@ -70,6 +80,8 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     bar->addWidget(m_export);
     bar->addWidget(m_dataMonitor);
     bar->addWidget(m_recorderBtn);
+    bar->addWidget(m_faultRecorderBtn);
+    bar->addWidget(m_recipeBtn);
     bar->addWidget(m_commDiag);
     bar->addWidget(m_simulatorBtn);
     bar->addSpacing(12);
@@ -81,7 +93,7 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     scroll->setAlignment(Qt::AlignCenter);
     scroll->setFrameShape(QFrame::NoFrame);
     m_surface = new RuntimeSurface;
-    bar->insertWidget(6, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
+    bar->insertWidget(8, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
     scroll->setWidget(m_surface);
     scroll->enableTransparentBackground();
 
@@ -117,6 +129,12 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     connect(m_recorderBtn, &QPushButton::clicked, this, [this] {
         openDataRecorderDialog(m_project.logic, m_surface->context()->dataRecorder(), window());
     });
+    connect(m_faultRecorderBtn, &QPushButton::clicked, this, [this] {
+        openFaultRecorderDialog(m_project.logic, m_surface->context()->faultRecorder(), window());
+    });
+    connect(m_recipeBtn, &QPushButton::clicked, this, [this] {
+        openRecipeManagerDialog(m_project.logic, m_surface->context()->recipeManager(), window());
+    });
     connect(m_commDiag, &QPushButton::clicked, this, [this] {
         openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), window());
     });
@@ -134,6 +152,8 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     });
     connect(m_surface->context()->pointSimulator(), &PointSimulator::stateChanged, this, &PreviewPage::updateSimulatorUi);
     connect(m_surface->context()->dataRecorder(), &DataRecorder::stateChanged, this, &PreviewPage::updateRecorderUi);
+    connect(m_surface->context()->faultRecorder(), &FaultRecorder::stateChanged, this, &PreviewPage::updateFaultRecorderUi);
+    connect(m_surface->context()->recipeManager(), &RecipeManager::executionStateChanged, this, &PreviewPage::updateRecipeUi);
     connect(m_surface, &RuntimeSurface::notificationRequested, this, &PreviewPage::showNotification);
     connect(m_surface->context(), &RuntimeContext::receivePointRequested, this, &PreviewPage::receivePointRequested);
     auto *hub = m_surface->context()->hub();
@@ -167,6 +187,10 @@ PreviewPage::~PreviewPage()
                 sim->disconnect(this);
             if (auto *rec = ctx->dataRecorder())
                 rec->disconnect(this);
+            if (auto *fault = ctx->faultRecorder())
+                fault->disconnect(this);
+            if (auto *recipe = ctx->recipeManager())
+                recipe->disconnect(this);
         }
     }
 }
@@ -198,9 +222,13 @@ void PreviewPage::start()
     const bool hasPoints = !m_project.logic.value(QStringLiteral("points")).toArray().isEmpty();
     m_dataMonitor->setVisible(hasPoints);
     m_recorderBtn->setVisible(hasPoints);
+    m_faultRecorderBtn->setVisible(hasPoints);
+    m_recipeBtn->setVisible(hasPoints);
     m_simulatorBtn->setVisible(hasPoints);
     updateSimulatorUi();
     updateRecorderUi();
+    updateFaultRecorderUi();
+    updateRecipeUi();
 }
 
 void PreviewPage::stop()
@@ -212,9 +240,13 @@ void PreviewPage::stop()
     m_status->setText(tr("已停止"));
     m_dataMonitor->hide();
     m_recorderBtn->hide();
+    m_faultRecorderBtn->hide();
+    m_recipeBtn->hide();
     m_simulatorBtn->hide();
     updateSimulatorUi();
     updateRecorderUi();
+    updateFaultRecorderUi();
+    updateRecipeUi();
 }
 
 void PreviewPage::updateSimulatorUi()
@@ -245,6 +277,24 @@ void PreviewPage::updateRecorderUi()
     auto *rec = m_surface ? m_surface->context()->dataRecorder() : nullptr;
     const bool recording = m_running && rec && rec->isRecording();
     m_recorderBtn->setText(recording ? tr("记录中") : tr("数据记录"));
+}
+
+void PreviewPage::updateFaultRecorderUi()
+{
+    auto *fault = m_surface ? m_surface->context()->faultRecorder() : nullptr;
+    if (m_running && fault && fault->isCapturingPost())
+        m_faultRecorderBtn->setText(tr("故障录波 (采集中)"));
+    else if (m_running && fault && fault->isArmed())
+        m_faultRecorderBtn->setText(tr("故障录波 (监测中)"));
+    else
+        m_faultRecorderBtn->setText(tr("故障录波"));
+}
+
+void PreviewPage::updateRecipeUi()
+{
+    auto *recipe = m_surface ? m_surface->context()->recipeManager() : nullptr;
+    const bool applying = m_running && recipe && recipe->isApplying();
+    m_recipeBtn->setText(applying ? tr("参数配方 (写入中)") : tr("参数配方"));
 }
 
 void PreviewPage::showNotification(const QString &title, const QString &content, const QString &type, int durationMs)

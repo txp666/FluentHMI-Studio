@@ -42,6 +42,8 @@ class PreviewPage : public QWidget
     void stop();
     void updateSimulatorUi();
     void updateRecorderUi();
+    void updateFaultRecorderUi();
+    void updateRecipeUi();
     void showNotification(const QString &title, const QString &content, const QString &type, int durationMs);
 
     Project m_project;
@@ -51,6 +53,8 @@ class PreviewPage : public QWidget
     FluentQt::PushButton *m_export = nullptr;
     FluentQt::PushButton *m_dataMonitor = nullptr;
     FluentQt::PushButton *m_recorderBtn = nullptr;
+    FluentQt::PushButton *m_faultRecorderBtn = nullptr;
+    FluentQt::PushButton *m_recipeBtn = nullptr;
     FluentQt::PushButton *m_commDiag = nullptr;
     FluentQt::PushButton *m_simulatorBtn = nullptr;
     FluentQt::CaptionLabel *m_status = nullptr;

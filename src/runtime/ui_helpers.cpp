@@ -15,12 +15,10 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEvent>
-#include <QtCore/QLibraryInfo>
 #include <QtCore/QLocale>
 #include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QTimer>
-#include <QtCore/QVersionNumber>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QImageReader>
 #include <QtGui/QIntValidator>
@@ -31,7 +29,6 @@
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QAbstractScrollArea>
-#include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QGraphicsProxyWidget>
 #include <QtWidgets/QGraphicsScene>
@@ -41,7 +38,6 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QStyle>
-#include <QtWidgets/QStyleOptionFrame>
 #include <QtWidgets/QTableView>
 
 #include <algorithm>
@@ -185,66 +181,7 @@ class TableWheelFilter : public QObject
     double m_remainder = 0.0;
 };
 
-class Qt6120SpinBoxFieldFilter final : public QObject
-{
-  public:
-    explicit Qt6120SpinBoxFieldFilter(QObject *parent) : QObject(parent) {}
-
-    bool eventFilter(QObject *watched, QEvent *event) override
-    {
-        if (m_applying)
-            return false;
-        const auto type = event->type();
-        if (type != QEvent::Resize && type != QEvent::Move && type != QEvent::Show && type != QEvent::Polish &&
-            type != QEvent::StyleChange) {
-            return false;
-        }
-        QAbstractSpinBox *spin = nullptr;
-        QLineEdit *edit = nullptr;
-        if (auto *lineEdit = qobject_cast<QLineEdit *>(watched)) {
-            if (type != QEvent::Move && type != QEvent::Resize)
-                return false;
-            spin = qobject_cast<QAbstractSpinBox *>(lineEdit->parentWidget());
-            edit = lineEdit;
-        } else if (auto *spinBox = qobject_cast<QAbstractSpinBox *>(watched)) {
-            if (type == QEvent::Move)
-                return false;
-            spin = spinBox;
-        }
-        if (!spin || spin->buttonSymbols() != QAbstractSpinBox::NoButtons)
-            return false;
-        if (!edit)
-            edit = spin->findChild<QLineEdit *>(QString(), Qt::FindDirectChildrenOnly);
-        if (!edit)
-            return false;
-        QStyleOptionFrame option;
-        option.initFrom(spin);
-        const QRect contents = spin->style()->subElementRect(QStyle::SE_LineEditContents, &option, spin);
-        const QRect field = QStyle::visualRect(option.direction, option.rect, contents);
-        if (field.isValid() && edit->geometry() != field) {
-            const QScopedValueRollback<bool> guard(m_applying, true);
-            edit->setGeometry(field);
-        }
-        return false;
-    }
-
-  private:
-    bool m_applying = false;
-};
-
 } // namespace
-
-void installSpinBoxGeometryFix()
-{
-    if (!qApp || QLibraryInfo::version() != QVersionNumber(6, 12, 0))
-        return;
-    if (qApp->property("_fhmiQt6120SpinBoxFix").toBool())
-        return;
-    qApp->setProperty("_fhmiQt6120SpinBoxFix", true);
-    qApp->installEventFilter(new Qt6120SpinBoxFieldFilter(qApp));
-}
-
-Q_COREAPP_STARTUP_FUNCTION(installSpinBoxGeometryFix)
 
 void keepSquareBeside(QAbstractButton *button, QWidget *field)
 {
