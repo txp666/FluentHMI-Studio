@@ -1,6 +1,7 @@
 #pragma once
 
 #include "comm/comm_hub.h"
+#include "comm/opcua/opcua_client.h"
 #include "comm/s7/s7_client.h"
 #include "runtime/modbus_poller.h"
 
@@ -84,7 +85,8 @@ class CommDiagnostics : public QObject
         int sampleCount = 0;
     };
 
-    explicit CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s7, QObject *parent = nullptr);
+    explicit CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s7, QObject *parent = nullptr,
+                             OpcUaClient *opcua = nullptr);
 
     void setConfiguredCards(const QJsonArray &connectionCards, const QString &projectParser);
     void reset();
@@ -108,6 +110,7 @@ class CommDiagnostics : public QObject
     {
         BlockMetrics metrics;
         double rttSumMs = 0.0;
+        quint64 rttSamples = 0;
         qint64 lastSampleAtMs = -1;
         quint64 actualPeriodSamples = 0;
     };
@@ -117,7 +120,9 @@ class CommDiagnostics : public QObject
         ConnectionMetrics metrics;
         bool fromHubLink = false;
         bool isS7 = false;
+        bool isOpcUa = false;
         double rttSumMs = 0.0;
+        quint64 rttSamples = 0;
         qint64 lastRxAtMs = -1;
         quint64 bucketRxFrames = 0;
         quint64 bucketTxFrames = 0;
@@ -139,6 +144,7 @@ class CommDiagnostics : public QObject
     QPointer<CommHub> m_hub;
     QPointer<ModbusPoller> m_poller;
     QPointer<S7Client> m_s7;
+    QPointer<OpcUaClient> m_opcua;
     QTimer *m_rateTimer = nullptr;
     QTimer *m_jitterTimer = nullptr;
     QElapsedTimer m_steady;

@@ -67,6 +67,7 @@ QList<Use> routeUses(const Project &project)
         const auto target = readRoute(props, true);
         if (meta && meta->prop("commandMode") && widgetSendsCommands(type, props) &&
             props.value(ModbusWritePoint).toString().isEmpty() && props.value(S7WritePoint).toString().isEmpty() &&
+            props.value(OpcUaWritePoint).toString().isEmpty() &&
             CommandEncoder::hasConfiguredSendRoute(props, type))
             uses.append({RouteUseKind::Command, id, -1, target, CommandEncoder::sendRouteFilter(props, type),
                          RoutePurpose::Send});

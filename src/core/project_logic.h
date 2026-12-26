@@ -68,6 +68,7 @@ bool isLegacyPointInput(const QString &id);
 QString widgetInputId(const QString &id);
 QString widgetIdForInput(const QString &id);
 inline const QString S7WritePoint = QStringLiteral("s7WritePoint");
+inline const QString OpcUaWritePoint = QStringLiteral("opcuaWritePoint");
 inline const QString ModbusWritePoint = QStringLiteral("mbWritePoint");
 QString writePointKey(QStringView mode);
 std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, const QJsonObject &point,

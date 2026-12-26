@@ -1,0 +1,292 @@
+{
+  "version": "1.5",
+  "appName": "OPC UA PLC Demo",
+  "canvas": {
+    "width": 1080,
+    "height": 840,
+    "gridSize": 10
+  },
+  "serial": {
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "opcuaPlc",
+      "type": "OpcUaConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 20,
+        "w": 450,
+        "h": 250
+      },
+      "properties": {
+        "title": "OPC UA PLC",
+        "endpointUrl": "opc.tcp://127.0.0.1:4840",
+        "securityPolicy": "None",
+        "securityMode": "None",
+        "authMode": "Anonymous",
+        "username": "",
+        "trustAnyServerCertificate": false,
+        "publishingIntervalMs": 250,
+        "samplingIntervalMs": 250,
+        "timeoutMs": 3000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "tempGauge",
+      "type": "GaugeMeter",
+      "geometry": {
+        "x": 500,
+        "y": 20,
+        "w": 240,
+        "h": 230
+      },
+      "properties": {
+        "title": "Winding Temperature",
+        "minimum": 0,
+        "maximum": 120,
+        "unit": "°C"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "WindingTemp"
+      }
+    },
+    {
+      "id": "speedDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 770,
+        "y": 20,
+        "w": 280,
+        "h": 100
+      },
+      "properties": {
+        "title": "Motor Speed",
+        "decimals": "0",
+        "unit": "RPM"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "MotorSpeed"
+      }
+    },
+    {
+      "id": "runLed",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 770,
+        "y": 160,
+        "w": 240,
+        "h": 44
+      },
+      "properties": {
+        "label": "Running"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "RunState"
+      }
+    },
+    {
+      "id": "runSwitch",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 20,
+        "y": 295,
+        "w": 250,
+        "h": 42
+      },
+      "properties": {
+        "label": "Enable Drive",
+        "commandMode": "OPC UA",
+        "commandTargetId": "opcuaPlc",
+        "opcuaCommand": {
+          "nodeId": "ns=2;s=Motor.Run",
+          "dataType": "Boolean",
+          "value": "true",
+          "onValue": "true",
+          "offValue": "false"
+        },
+        "opcuaWritePoint": "RunState"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "RunState"
+      }
+    },
+    {
+      "id": "speedSlider",
+      "type": "Slider",
+      "geometry": {
+        "x": 290,
+        "y": 295,
+        "w": 360,
+        "h": 42
+      },
+      "properties": {
+        "minimum": 0,
+        "maximum": 3000,
+        "showRange": true,
+        "sendOnChange": true,
+        "commandMode": "OPC UA",
+        "commandTargetId": "opcuaPlc",
+        "opcuaCommand": {
+          "nodeId": "ns=2;s=Motor.Speed",
+          "dataType": "Int32",
+          "value": "1500",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "opcuaWritePoint": "MotorSpeed"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "MotorSpeed"
+      }
+    },
+    {
+      "id": "speedSpin",
+      "type": "SpinBox",
+      "geometry": {
+        "x": 670,
+        "y": 295,
+        "w": 190,
+        "h": 42
+      },
+      "properties": {
+        "minimum": 0,
+        "maximum": 3000,
+        "sendOnChange": true,
+        "commandMode": "OPC UA",
+        "commandTargetId": "opcuaPlc",
+        "opcuaCommand": {
+          "nodeId": "ns=2;s=Motor.Speed",
+          "dataType": "Int32",
+          "value": "1500",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "opcuaWritePoint": "MotorSpeed"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "MotorSpeed"
+      }
+    },
+    {
+      "id": "resetBtn",
+      "type": "PushButton",
+      "geometry": {
+        "x": 880,
+        "y": 295,
+        "w": 170,
+        "h": 42
+      },
+      "properties": {
+        "text": "Set 1500 RPM",
+        "commandMode": "OPC UA",
+        "commandTargetId": "opcuaPlc",
+        "opcuaCommand": {
+          "nodeId": "ns=2;s=Motor.Speed",
+          "dataType": "Int32",
+          "value": "1500",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "opcuaWritePoint": "MotorSpeed"
+      }
+    },
+    {
+      "id": "trendChart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 20,
+        "y": 360,
+        "w": 1030,
+        "h": 450
+      },
+      "properties": {
+        "title": "OPC UA Telemetry Trend",
+        "xAxisMode": "真实时间",
+        "displayPoints": 200,
+        "curveCount": 2,
+        "_curve_0_name": "WindingTemp (°C)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "WindingTemp",
+        "_curve_1_name": "MotorSpeed (RPM)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "MotorSpeed"
+      }
+    }
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "Motor"
+    ],
+    "points": [
+      {
+        "name": "WindingTemp",
+        "group": "Motor",
+        "unit": "°C",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcuaPlc",
+          "opcua": {
+            "nodeId": "ns=2;s=Motor.Temperature",
+            "dataType": "Double",
+            "samplingMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "MotorSpeed",
+        "group": "Motor",
+        "unit": "RPM",
+        "decimals": 0,
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcuaPlc",
+          "opcua": {
+            "nodeId": "ns=2;s=Motor.Speed",
+            "dataType": "Int32",
+            "samplingMs": 250
+          }
+        }
+      },
+      {
+        "name": "RunState",
+        "group": "Motor",
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcuaPlc",
+          "opcua": {
+            "nodeId": "ns=2;s=Motor.Run",
+            "dataType": "Boolean",
+            "samplingMs": 250
+          }
+        }
+      }
+    ],
+    "alarms": [
+      {
+        "id": "OverTemp",
+        "text": "Motor winding over-temperature (> 85 °C)",
+        "condition": "T[\"WindingTemp\"] > 85",
+        "clearCondition": "T[\"WindingTemp\"] <= 80",
+        "raiseDelayMs": 2000,
+        "clearDelayMs": 3000,
+        "level": 3,
+        "ackRequired": true
+      }
+    ]
+  }
+}

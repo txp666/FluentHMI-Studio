@@ -245,6 +245,7 @@ QJsonObject chartCurveBinding(const QJsonObject &props, int curve)
         {QStringLiteral("sourceCardId"), field("sourceCardId", QString())},
         {QStringLiteral("sourceEndpoint"), field("sourceEndpoint", QString())},
         {QStringLiteral("s7"), field("s7", QJsonObject())},
+        {QStringLiteral("opcua"), field("opcua", QJsonObject())},
         {QStringLiteral("expression"), field("expression", QString())},
         {QStringLiteral("key"), field("key", QString())},
         {QStringLiteral("jsonPath"), field("jsonPath", QString())},
@@ -430,6 +431,7 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
         (mode == ParseMode::JsonPath && !jsonPath.isEmpty()) || mode == ParseMode::HexBytes ||
         mode == ParseMode::Modbus ||
         (mode == ParseMode::S7 && S7::point(binding.value(QStringLiteral("s7")).toObject()).has_value()) ||
+        (mode == ParseMode::OpcUa && OpcUa::point(binding.value(QStringLiteral("opcua")).toObject()).has_value()) ||
         can.has_value();
     const QString endpoint = binding.value(QStringLiteral("sourceEndpoint")).toString();
     if (!configured || (!endpoint.isEmpty() && !allowsRouteEndpoint(bindingRouteTransport(mode)))) {
@@ -442,6 +444,7 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
         mode == ParseMode::DataPoint ? QString() : binding.value(QStringLiteral("sourceCardId")).toString();
     entry.sourceEndpoint = mode == ParseMode::DataPoint ? QString() : endpoint;
     if (mode == ParseMode::S7) entry.s7 = S7::point(binding.value(QStringLiteral("s7")).toObject());
+    if (mode == ParseMode::OpcUa) entry.opcua = OpcUa::point(binding.value(QStringLiteral("opcua")).toObject());
     entry.widgetId = widget.value(QStringLiteral("id")).toString();
     entry.typeName = type;
     entry.propName = meta && !meta->bindProperty().isEmpty() ? meta->bindProperty() : QStringLiteral("text");
@@ -858,6 +861,8 @@ int BindingEntry::intrinsicBitWidth() const
     }
     if (parseMode == ParseMode::S7)
         return (s7 && s7->type.isInteger()) ? s7->type.byteCount * 8 : 0;
+    if (parseMode == ParseMode::OpcUa)
+        return opcua ? OpcUa::integerBitWidth(opcua->dataType) : 0;
     if (parseMode == ParseMode::CanSignal) {
         return (canSignal.valueType == CanSignalDef::ValueType::Integer && canSignal.factor == 1.0 &&
                 canSignal.offset == 0.0 && canSignal.length > 1)

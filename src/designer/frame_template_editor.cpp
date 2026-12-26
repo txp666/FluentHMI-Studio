@@ -4,12 +4,14 @@
 #include "core/frame_templates.h"
 #include "core/hex_utils.h"
 #include "core/i18n.h"
+#include "core/opcua.h"
 #include "core/project.h"
 #include "core/project_logic.h"
 #include "core/protocol_parser.h"
 #include "designer/canvas_item.h"
 #include "designer/command_inputs_editor.h"
 #include "designer/connection_source_edit.h"
+#include "designer/opcua_browser_dialog.h"
 #include "designer/project_frame_templates.h"
 #include "designer/transmit_frame_editor.h"
 #include "runtime/frame_bytes_view.h"
@@ -29,6 +31,7 @@
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
@@ -72,6 +75,8 @@ QString dialogTitle(InputListMode mode)
         return tr("Modbus 写入列表");
     if (mode == InputListMode::S7Value)
         return tr("S7 写入配置");
+    if (mode == InputListMode::OpcUaValue)
+        return tr("OPC UA 写入配置");
     if (mode == InputListMode::ModbusValue)
         return tr("Modbus 操作配置");
     return tr("发送配置");
@@ -342,6 +347,18 @@ class FrameTemplateEditor : public AppDialog
             connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
                 setS7Setting(QStringLiteral("value"), text);
             });
+        } else if (m_mode == InputListMode::OpcUaValue) {
+            auto settings = item.propertyValue(QStringLiteral("opcuaCommand")).toObject();
+            auto *label = new FluentQt::BodyLabel(fhmi::tr("写入值"), m_staticSettings);
+            auto *edit = new FluentQt::LineEdit(m_staticSettings);
+            edit->setObjectName(QStringLiteral("opcuaWriteValue"));
+            edit->setText(settings.value(QStringLiteral("value")).toVariant().toString());
+            label->setBuddy(edit);
+            fixedValue->addWidget(label);
+            fixedValue->addWidget(edit, 1);
+            connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setOpcUaSetting(QStringLiteral("value"), text);
+            });
         } else if (hasTemplate) {
             addSetting(fixedValue, item, QStringLiteral("command"));
         } else {
@@ -490,6 +507,13 @@ class FrameTemplateEditor : public AppDialog
                     error = fhmi::tr("S7 输入区 I 只读，请选择 DB、M 或 Q 写入");
                 else if (point)
                     error = S7::writeValueProblem(props, point->type, u"PushButton");
+            }
+            if (error.isEmpty() && m_mode == InputListMode::OpcUaValue) {
+                const auto point = OpcUa::point(props.value(QStringLiteral("opcuaCommand")).toObject(), &error);
+                if (point && !point->isWritable())
+                    error = fhmi::tr("OPC UA 只读节点不支持写入");
+                else if (point)
+                    error = OpcUa::writeValueProblem(props, point->dataType, u"PushButton");
             }
             if (error.isEmpty() && !m_sequenceEnabled && !usesMappedFields() && m_expression && !m_hasInputs &&
                 !props.value(QStringLiteral("command")).toString().trimmed().isEmpty()) {
@@ -692,9 +716,21 @@ class FrameTemplateEditor : public AppDialog
         refreshPreview();
     }
 
+    void setOpcUaSetting(const QString &key, const QString &value)
+    {
+        constexpr auto settings = QLatin1String("opcuaCommand");
+        auto current = m_editedSettings.value(settings).toObject();
+        if (!m_editedSettings.contains(settings))
+            current = m_properties.value(settings).toObject();
+        current.insert(key, value);
+        m_editedSettings.insert(settings, current);
+        refreshPreview();
+    }
+
     void buildAddressSettings(QVBoxLayout *layout, const CanvasItem &item)
     {
         const bool isS7 = m_mode == InputListMode::S7Value;
+        const bool isOpcUa = m_mode == InputListMode::OpcUaValue;
         const auto key = writePointKey(m_properties.value(QStringLiteral("commandMode")).toString());
         auto *point = new PointChoiceBox(this);
         point->setObjectName(QStringLiteral("writeDevicePoint"));
@@ -736,6 +772,57 @@ class FrameTemplateEditor : public AppDialog
             });
             connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, type] {
                 setS7Setting(QStringLiteral("dataType"), selectedValue(type));
+            });
+        } else if (isOpcUa) {
+            const auto settings = m_properties.value(QStringLiteral("opcuaCommand")).toObject();
+            auto *nodeRow = new QWidget(m_manualAddress);
+            auto *nodeBox = new QHBoxLayout(nodeRow);
+            nodeBox->setContentsMargins(0, 0, 0, 0);
+            nodeBox->setSpacing(4);
+            auto *nodeIdEdit = new FluentQt::LineEdit(nodeRow);
+            nodeIdEdit->setObjectName(QStringLiteral("opcuaWriteNodeId"));
+            nodeIdEdit->setText(settings.value(QStringLiteral("nodeId")).toString());
+            nodeIdEdit->setPlaceholderText(QStringLiteral("ns=2;s=Motor.Speed"));
+            nodeBox->addWidget(nodeIdEdit, 1);
+            auto *browseBtn =
+                new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::Search), nodeRow);
+            browseBtn->setObjectName(QStringLiteral("opcuaWriteBrowseButton"));
+            keepSquareBeside(browseBtn, nodeIdEdit);
+            fluentToolTip(browseBtn, fhmi::tr("在线浏览 OPC UA 节点"));
+            nodeBox->addWidget(browseBtn);
+            form->addRow(fhmi::tr("OPC UA 节点 ID"), nodeRow);
+
+            auto *type = new FluentQt::ComboBox(m_manualAddress);
+            type->setObjectName(QStringLiteral("opcuaWriteDataType"));
+            addValueItems(type, OpcUa::dataTypes());
+            selectValue(type, settings.value(QStringLiteral("dataType")).toString(QStringLiteral("Auto")));
+            form->addRow(fhmi::tr("OPC UA 数据类型"), type);
+
+            connect(nodeIdEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setOpcUaSetting(QStringLiteral("nodeId"), text);
+            });
+            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, type] {
+                setOpcUaSetting(QStringLiteral("dataType"), selectedValue(type));
+            });
+            connect(browseBtn, &QToolButton::clicked, this, [this, target, nodeIdEdit, type]() {
+                const QString preferred = selectedValue(target);
+                auto *dialog = new OpcUaBrowserDialog(m_project, OpcUaBrowserDialog::Mode::PickSingleNode, window(),
+                                                      preferred);
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                QPointer<FrameTemplateEditor> self(this);
+                QPointer<OpcUaBrowserDialog> guard(dialog);
+                QPointer<ConnectionSourceEdit> targetGuard(target);
+                QPointer<QLineEdit> nodeGuard(nodeIdEdit);
+                QPointer<FluentQt::ComboBox> typeGuard(type);
+                if (dialog->exec() != QDialog::Accepted || !self || !guard || !nodeGuard || !typeGuard)
+                    return;
+                const auto picked = guard->pickedNode();
+                if (!picked || !picked->point.isWritable())
+                    return;
+                if (targetGuard && !picked->sourceCardId.isEmpty())
+                    selectValue(targetGuard, picked->sourceCardId);
+                nodeGuard->setText(picked->point.nodeId.canonical);
+                selectValue(typeGuard, picked->point.dataType);
             });
         } else {
             auto *endpoint = new FluentQt::LineEdit(m_manualAddress);

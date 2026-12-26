@@ -5,6 +5,7 @@
 #include "designer/point_details.h"
 #include "designer/dbc_point_import_dialog.h"
 #include "designer/modbus_point_import_dialog.h"
+#include "designer/opcua_browser_dialog.h"
 #include "designer/route_migration_dialog.h"
 #include "designer/point_table_model.h"
 #include "designer/reference_impact_dialog.h"
@@ -22,6 +23,7 @@
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QMimeData>
+#include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QDragEnterEvent>
@@ -351,6 +353,41 @@ QWidget *DataPointsPage::buildTable()
         if (!names.isEmpty())
             selectNames(names, true);
     });
+    auto *importOpcUa = button(bar, tr("从 OPC UA 浏览导入…"), "importOpcUaPoints");
+    connect(importOpcUa, &QPushButton::clicked, this, [this, preferredRoute] {
+        const QString preferredCard = preferredRoute().connectionId;
+        auto *dialog = new OpcUaBrowserDialog(m_view, OpcUaBrowserDialog::Mode::BatchImportPoints, window(), preferredCard);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        QPointer<DataPointsPage> self(this);
+        QPointer<OpcUaBrowserDialog> guard(dialog);
+        if (dialog->exec() != QDialog::Accepted || !self || !guard)
+            return;
+        const QList<QJsonObject> imported = guard->selectedPointObjects();
+        const QString group = guard->selectedGroup();
+        if (imported.isEmpty())
+            return;
+        QStringList created;
+        m_edits.change([&](Project &p) {
+            if (!group.isEmpty())
+                addDataPointGroup(p, group);
+            auto points = p.logic.value("points").toArray();
+            auto used = dataPointNames(p.logic);
+            for (QJsonObject pt : imported) {
+                QString name = pt.value("name").toString().trimmed();
+                if (name.isEmpty())
+                    name = QStringLiteral("OpcUaPoint");
+                if (used.contains(name))
+                    name = nextPointName(name, used);
+                pt.insert("name", name);
+                points.append(pt);
+                used.append(name);
+                created.append(name);
+            }
+            p.logic.insert("points", points);
+        });
+        if (!created.isEmpty())
+            selectNames(created, true);
+    });
     auto *exportMap = button(bar, tr("导出 Modbus 点表…"), "exportModbusPoints");
     connect(exportMap, &QPushButton::clicked, this, [this, preferredRoute] {
         exportModbusPoints(m_view, preferredRoute(), window());
@@ -620,8 +657,10 @@ void DataPointsPage::addPoint(const QString &missing, const QString &slot)
         const auto kind = m_node.value(0);
         QJsonObject binding;
         if (!missing.isEmpty()) {
-            if (slot == S7WritePoint || slot == ModbusWritePoint) {
-                binding.insert("parseMode", slot == S7WritePoint ? ParseMode::S7 : ParseMode::Modbus);
+            if (slot == S7WritePoint || slot == OpcUaWritePoint || slot == ModbusWritePoint) {
+                binding.insert("parseMode", slot == S7WritePoint
+                                                ? ParseMode::S7
+                                                : slot == OpcUaWritePoint ? ParseMode::OpcUa : ParseMode::Modbus);
                 point.insert("binding", binding);
             } else {
                 point.insert("initialValue", 0);
@@ -642,6 +681,8 @@ void DataPointsPage::addPoint(const QString &missing, const QString &slot)
                         binding.insert("parseMode", ParseMode::CanField);
                     if (w.value("type").toString() == u"S7ConfigCard")
                         binding.insert("parseMode", ParseMode::S7);
+                    if (w.value("type").toString() == u"OpcUaConfigCard")
+                        binding.insert("parseMode", ParseMode::OpcUa);
                     return false;
                 });
             }

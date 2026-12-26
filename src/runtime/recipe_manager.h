@@ -172,6 +172,8 @@ class RecipeManager : public QObject
     QString generateRecipeId() const;
     QString uniqueRecipeName(const QString &baseName) const;
     bool isTextParameter(const QString &pointName) const;
+    bool effectiveIsBoolean(const WritablePointInfo &info) const;
+    bool effectiveIsText(const WritablePointInfo &info) const;
 
     QString formatValueForPoint(const WritablePointInfo &info, const QVariant &value) const;
     QString serializeValueForTarget(const WritablePointInfo &info, const QVariant &value) const;

@@ -119,8 +119,8 @@ QString formatDecimal(double value, int decimals = 1)
 
 } // namespace
 
-CommDiagnostics::CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s7, QObject *parent)
-    : QObject(parent), m_hub(hub), m_poller(poller), m_s7(s7), m_rateTimer(new QTimer(this)),
+CommDiagnostics::CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s7, QObject *parent, OpcUaClient *opcua)
+    : QObject(parent), m_hub(hub), m_poller(poller), m_s7(s7), m_opcua(opcua), m_rateTimer(new QTimer(this)),
       m_jitterTimer(new QTimer(this))
 {
     m_steady.start();
@@ -354,6 +354,42 @@ CommDiagnostics::CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s
         });
     }
 
+    if (m_opcua) {
+        connect(m_opcua, &OpcUaClient::statusChanged, this, [this](const QString &id, bool connected, const QString &) {
+            auto &entry = ensureEntry(id);
+            entry.isOpcUa = true;
+            if (entry.metrics.protocol.isEmpty())
+                entry.metrics.protocol = QStringLiteral("OPC UA");
+            entry.metrics.connected = connected;
+            if (connected && !m_paused) {
+                entry.metrics.consecutiveFailures = 0;
+                entry.metrics.lastError.clear();
+            }
+            entry.metrics.health = classifyHealth(entry.metrics);
+            if (!m_paused)
+                emit updated();
+        });
+
+        connect(m_opcua, &OpcUaClient::errorOccurred, this, [this](const QString &id, const QString &message) {
+            if (m_paused || message.isEmpty())
+                return;
+            auto &entry = ensureEntry(id);
+            entry.isOpcUa = true;
+            if (entry.metrics.protocol.isEmpty())
+                entry.metrics.protocol = QStringLiteral("OPC UA");
+            entry.metrics.lastError = message;
+            entry.metrics.health = classifyHealth(entry.metrics);
+            emit updated();
+        });
+
+        connect(m_opcua, &OpcUaClient::readSampled, this, [this](const OpcUaClient::ReadTelemetry &sample) {
+            auto &entry = ensureEntry(sample.connectionId);
+            entry.isOpcUa = true;
+            recordPolledSample(sample.connectionId, QStringLiteral("OPC UA"), QString(), sample.nodeId,
+                               sample.configuredPeriodMs, sample.rttMs, sample.ok, sample.error);
+        });
+    }
+
     syncLiveConnections();
 }
 
@@ -457,6 +493,13 @@ void CommDiagnostics::setConfiguredCards(const QJsonArray &connectionCards, cons
             const int rack = props.value(QStringLiteral("rack")).toInt(0);
             const int slot = props.value(QStringLiteral("slot")).toInt(1);
             entry.metrics.endpoint = QStringLiteral("%1 (R%2/S%3)").arg(networkEndpoint(host, port)).arg(rack).arg(slot);
+        } else if (type == QLatin1String("OpcUaConfigCard")) {
+            entry.isOpcUa = true;
+            entry.metrics.protocol = QStringLiteral("OPC UA");
+            entry.metrics.configuredPeriodMs =
+                std::max(0, props.value(QStringLiteral("publishingIntervalMs")).toInt(250));
+            entry.metrics.endpoint =
+                props.value(QStringLiteral("endpointUrl")).toString(QStringLiteral("opc.tcp://127.0.0.1:4840"));
         } else {
             entry.metrics.protocol = type;
         }
@@ -496,6 +539,9 @@ void CommDiagnostics::syncLiveConnections()
         if (entry.isS7 && m_s7) {
             if (m_s7->connected(it.key()))
                 entry.metrics.connected = true;
+        } else if (entry.isOpcUa && m_opcua) {
+            if (m_opcua->connected(it.key()))
+                entry.metrics.connected = true;
         } else if (entry.fromHubLink && !connectedHubIds.contains(it.key())) {
             entry.metrics.connected = false;
             entry.metrics.rxFramesPerSec = 0.0;
@@ -515,7 +561,8 @@ void CommDiagnostics::recordPolledSample(const QString &connectionId, const QStr
         return;
 
     auto &entry = ensureEntry(connectionId);
-    entry.metrics.isPolled = true;
+    if (!entry.isOpcUa || configuredPeriodMs > 0)
+        entry.metrics.isPolled = true;
     if (ok)
         entry.metrics.connected = true;
     if (entry.metrics.protocol.isEmpty())
@@ -524,7 +571,8 @@ void CommDiagnostics::recordPolledSample(const QString &connectionId, const QStr
         entry.metrics.endpoint = endpoint;
 
     const qint64 now = nowMs();
-    const qint64 rtt = std::max<qint64>(0, rttMs);
+    const bool hasRtt = rttMs >= 0;
+    const qint64 rtt = hasRtt ? rttMs : 0;
 
     auto blockIt = entry.blocks.find(blockKey);
     if (blockIt == entry.blocks.end()) {
@@ -537,19 +585,24 @@ void CommDiagnostics::recordPolledSample(const QString &connectionId, const QStr
     auto &blk = blockIt.value();
     if (configuredPeriodMs > 0)
         blk.metrics.configuredPeriodMs = configuredPeriodMs;
-    if (blk.lastSampleAtMs >= 0) {
-        const double dt = double(std::max<qint64>(0, now - blk.lastSampleAtMs));
-        if (blk.actualPeriodSamples == 0)
-            blk.metrics.actualPeriodMs = dt;
-        else
-            blk.metrics.actualPeriodMs = kPeriodEmaAlpha * dt + (1.0 - kPeriodEmaAlpha) * blk.metrics.actualPeriodMs;
-        ++blk.actualPeriodSamples;
+    if (!entry.isOpcUa || configuredPeriodMs > 0) {
+        if (blk.lastSampleAtMs >= 0) {
+            const double dt = double(std::max<qint64>(0, now - blk.lastSampleAtMs));
+            if (blk.actualPeriodSamples == 0)
+                blk.metrics.actualPeriodMs = dt;
+            else
+                blk.metrics.actualPeriodMs = kPeriodEmaAlpha * dt + (1.0 - kPeriodEmaAlpha) * blk.metrics.actualPeriodMs;
+            ++blk.actualPeriodSamples;
+        }
+        blk.lastSampleAtMs = now;
     }
-    blk.lastSampleAtMs = now;
     ++blk.metrics.requests;
-    blk.rttSumMs += double(rtt);
-    blk.metrics.avgRttMs = blk.rttSumMs / double(blk.metrics.requests);
-    blk.metrics.maxRttMs = std::max(blk.metrics.maxRttMs, rtt);
+    if (hasRtt) {
+        blk.rttSumMs += double(rtt);
+        ++blk.rttSamples;
+        blk.metrics.avgRttMs = blk.rttSumMs / double(blk.rttSamples);
+        blk.metrics.maxRttMs = std::max(blk.metrics.maxRttMs, rtt);
+    }
     if (ok) {
         blk.metrics.consecutiveFailures = 0;
     } else {
@@ -560,9 +613,12 @@ void CommDiagnostics::recordPolledSample(const QString &connectionId, const QStr
     }
 
     ++entry.metrics.totalRequests;
-    entry.rttSumMs += double(rtt);
-    entry.metrics.avgRttMs = entry.rttSumMs / double(entry.metrics.totalRequests);
-    entry.metrics.maxRttMs = std::max(entry.metrics.maxRttMs, rtt);
+    if (hasRtt) {
+        entry.rttSumMs += double(rtt);
+        ++entry.rttSamples;
+        entry.metrics.avgRttMs = entry.rttSumMs / double(entry.rttSamples);
+        entry.metrics.maxRttMs = std::max(entry.metrics.maxRttMs, rtt);
+    }
     if (ok) {
         entry.metrics.consecutiveFailures = 0;
     } else {
@@ -638,6 +694,7 @@ void CommDiagnostics::reset()
         entry.metrics.lastError.clear();
         entry.metrics.blocks.clear();
         entry.rttSumMs = 0.0;
+        entry.rttSamples = 0;
         entry.lastRxAtMs = -1;
         entry.bucketRxFrames = 0;
         entry.bucketTxFrames = 0;

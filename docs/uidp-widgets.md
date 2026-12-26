@@ -14,7 +14,7 @@
 
 适用于 `PushButton`、`LineEdit`、`ComboBox`、`ToggleSwitch`、`Slider`、`SpinBox`。
 
-- `commandMode`（发送模式，选项）默认 `"文本"`，可选 `"文本"` `"HEX"` `"JSON"` `"Modbus"` `"CAN"` `"S7"`
+- `commandMode`（发送模式，选项）默认 `"文本"`，可选 `"文本"` `"HEX"` `"JSON"` `"Modbus"` `"CAN"` `"S7"` `"OPC UA"`
 - `commandTemplate`（发送模板，文本）默认 `"{value}"`
 - `commandJsonNewline`（换行符，选项）默认 `"无"`，可选 `"无"` `"\\r\\n"` `"\\n"` `"\\r"`
 - `frameHeader`（帧头(HEX)，文本）默认 `""`
@@ -28,6 +28,7 @@
 - `commandTargetId`（发送连接，文本）默认 `""`
 - `commandEndpoint`（发送子通道，文本）默认 `""`
 - `s7Command`（S7 写入，对象）默认 `{"address":"DB1.DBD4","dataType":"REAL","offValue":"0","onValue":"1","value":"1"}`
+- `opcuaCommand`（OPC UA 写入，对象）默认 `{"dataType":"Auto","nodeId":"ns=2;s=Demo.Setpoint","offValue":"false","onValue":"true","value":"1"}`
 - `confirmBeforeSend`（下发前确认，true/false）默认 `false`
 - `showSendConfirmationDetails`（确认时显示详情，true/false）默认 `false`
 - `waitForReply`（等待设备回复，true/false）默认 `false`
@@ -338,10 +339,11 @@
 - `curveCount`（曲线数量，整数）默认 `1`，范围 1–8
 - `currentCurve`（当前编辑曲线，整数）默认 `0`，范围 0–7
 - `curveName`（曲线名称，文本）默认 `"曲线1"`
-- `curveParseMode`（解析模式，选项）默认 `"键值匹配"`，可选 `"未绑定"` `"工程数据点"` `"键值匹配"` `"JSON路径"` `"HEX字节提取"` `"Modbus"` `"CAN 信号名称"` `"CAN信号"` `"S7"`
+- `curveParseMode`（解析模式，选项）默认 `"键值匹配"`，可选 `"未绑定"` `"工程数据点"` `"键值匹配"` `"JSON路径"` `"HEX字节提取"` `"Modbus"` `"CAN 信号名称"` `"CAN信号"` `"S7"` `"OPC UA"`
 - `curveSourceCardId`（来源连接，文本）默认 `""`
 - `curveSourceEndpoint`（来源子通道，文本）默认 `""`
 - `curveS7`（S7 采集，对象）默认 `{"address":"DB1.DBD4","dataType":"REAL","period":0}`
+- `curveOpcUa`（OPC UA 采集，对象）默认 `{"dataType":"Auto","nodeId":"ns=2;s=Demo.Value","samplingMs":0}`
 - `curveKey`（匹配键，文本）默认 `""`
 - `curveJsonPath`（JSON路径，文本）默认 `""`
 - `curveByteOffset`（字节偏移，整数）默认 `0`，范围 0–9999
@@ -395,6 +397,24 @@
 - `maxRows`（最大行数，整数）默认 `500`，范围 10–50000
 
 ### 通信控件
+
+#### `OpcUaConfigCard` OPC UA 连接卡片
+
+默认尺寸 440×250，最小 380×50
+
+- `title`（标题，文本）默认 `"OPC UA"`
+- `endpointUrl`（端点地址，文本）默认 `"opc.tcp://127.0.0.1:4840"`
+- `securityPolicy`（安全策略，选项）默认 `"None"`，可选 `"None"` `"Basic256Sha256"`
+- `securityMode`（安全模式，选项）默认 `"None"`，可选 `"None"` `"Sign"` `"SignAndEncrypt"`
+- `authMode`（认证方式，选项）默认 `"Anonymous"`，可选 `"Anonymous"` `"Username"`
+- `username`（用户名，文本）默认 `""`
+- `trustAnyServerCertificate`（信任服务端证书，true/false）默认 `false`
+- `publishingIntervalMs`（订阅发布周期(ms)，整数）默认 `250`，范围 20–60000
+- `samplingIntervalMs`（默认采样周期(ms)，整数）默认 `250`，范围 0–60000
+- `timeoutMs`（响应超时(ms)，整数）默认 `3000`，范围 100–60000
+- `autoConnect`（自动连接，true/false）默认 `false`
+- `autoReconnect`（自动重连，true/false）默认 `true`
+- `reconnectIntervalMs`（重连间隔(ms)，整数）默认 `2000`，范围 200–60000
 
 #### `S7ConfigCard` S7 连接卡片
 

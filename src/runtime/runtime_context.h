@@ -1,6 +1,7 @@
 #pragma once
 
 #include "comm/comm_hub.h"
+#include "comm/opcua/opcua_client.h"
 #include "comm/s7/s7_client.h"
 #include "core/binding.h"
 #include "core/command_encoder.h"
@@ -49,8 +50,10 @@ class RuntimeContext : public QObject
 
     CommHub *hub() const { return m_hub; }
     S7Client *s7Client() const { return m_s7; }
+    OpcUaClient *opcuaClient() const { return m_opcua; }
     PeriodicSender *periodicSender() const { return m_periodic; }
     void setS7CurveNeeds(const QObject *chart, const QList<S7::Need> &needs);
+    void setOpcUaCurveNeeds(const QObject *chart, const QList<OpcUa::Need> &needs);
     // Reads the Modbus bindings and curves while the context is active; every running project has one, set
     // up by its link cards.
     ModbusPoller *modbusPoller() const { return m_poller; }
@@ -121,6 +124,7 @@ class RuntimeContext : public QObject
   signals:
     void activeChanged(bool active);
     void s7Sample(const fhmi::S7::Sample &sample);
+    void opcuaSample(const fhmi::OpcUa::Sample &sample);
     void modbusReadUnavailable(const fhmi::Link &link, const QString &endpoint, const fhmi::ModbusBlock &block,
                                int fallbackSlave);
     void bitProfilesChanged();
@@ -135,8 +139,9 @@ class RuntimeContext : public QObject
         QList<SendTarget> links;
         QList<QPointer<ModbusSlave>> slaves;
         quint64 s7Session = 0;
+        quint64 opcuaSession = 0;
 
-        qsizetype size() const { return links.size() + slaves.size() + (s7Session ? 1 : 0); }
+        qsizetype size() const { return links.size() + slaves.size() + (s7Session ? 1 : 0) + (opcuaSession ? 1 : 0); }
         bool operator==(const CommandTargets &other) const;
     };
     CommandTargets commandTargets(const EncodedCommand &command) const;
@@ -200,6 +205,9 @@ class RuntimeContext : public QObject
     S7Client *m_s7 = nullptr;
     QTimer *m_s7Timer = nullptr;
     QHash<const QObject *, QList<S7::Need>> m_s7Curves;
+    OpcUaClient *m_opcua = nullptr;
+    QTimer *m_opcuaTimer = nullptr;
+    QHash<const QObject *, QList<OpcUa::Need>> m_opcuaCurves;
     ModbusPoller *m_poller = nullptr;
     CommDiagnostics *m_diagnostics = nullptr;
     PointSimulator *m_simulator = nullptr;
@@ -211,6 +219,7 @@ class RuntimeContext : public QObject
     QTimer *m_writeDrainTimer = nullptr;
     QList<SendTarget> m_pendingLinks;
     QHash<QString, quint64> m_pendingS7Sessions;
+    QHash<QString, quint64> m_pendingOpcUaSessions;
     QPointer<AppDialog> m_sendConfirmation;
     ReplyWaits m_replyWaits;
     QHash<QString, QPointer<HmiWidget>> m_widgets;

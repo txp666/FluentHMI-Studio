@@ -275,7 +275,7 @@ class Inspector
                         const auto props = automationWriteProperties(point);
                         QString problem;
                         if (props.isEmpty())
-                            problem = tr("请选择可写的 Modbus 或 S7 设备数据点");
+                            problem = tr("请选择可写的 Modbus、S7 或 OPC UA 设备数据点");
                         else
                             resolvePointWritePoint(props, point, project.widgets, parser, &problem, u"PushButton",
                                                    ModbusParserChoice::OnConnect);
@@ -344,12 +344,15 @@ class Inspector
         }
         const DataRoute route{binding.value("sourceCardId").toString(), binding.value("sourceEndpoint").toString()};
         const auto entry = BindingEntry::fromWidget({{"type", "NumericDisplay"}, {"binding", binding}});
-        if (entry || !route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7)
+        if (entry || !route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7 ||
+            mode == ParseMode::OpcUa)
             checkRoute("widget.bindingRoute", slot, bindingRouteTransport(mode), route, RoutePurpose::Binding);
-        if (!entry && (mode == ParseMode::S7 || mode == ParseMode::CanSignal)) {
+        if (!entry && (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == ParseMode::CanSignal)) {
             QString problem;
             if (mode == ParseMode::S7)
                 S7::point(binding.value("s7").toObject(), &problem);
+            else if (mode == ParseMode::OpcUa)
+                OpcUa::point(binding.value("opcua").toObject(), &problem);
             else
                 problem = canSignalProblem(binding);
             issue("binding.invalid", slot, {}, problem);
@@ -424,14 +427,16 @@ class Inspector
                               tr("%1 · 单体 C%2").arg(key).arg(i + 1));
             }
         }
-        for (const auto &field : {S7WritePoint, ModbusWritePoint}) {
+        for (const auto &field : {S7WritePoint, OpcUaWritePoint, ModbusWritePoint}) {
             const auto target = props.value(field).toString();
             if (target.isEmpty())
                 continue;
             reference(field, target, tr("%1 · 写入地址").arg(key));
             if (activeDiagnose() && points.contains(target)) {
                 auto command = props;
-                command.insert("commandMode", field == S7WritePoint ? ParseMode::S7 : ParseMode::Modbus);
+                command.insert("commandMode", field == S7WritePoint
+                                                  ? ParseMode::S7
+                                                  : field == OpcUaWritePoint ? ParseMode::OpcUa : ParseMode::Modbus);
                 QString problem;
                 resolvePointWritePoint(command, points.value(target), project.widgets, parser, &problem, type,
                                        ModbusParserChoice::OnConnect);
@@ -467,6 +472,10 @@ class Inspector
             QString problem;
             S7::config(props, &problem);
             issue("widget.s7Config", "properties", {}, problem);
+        } else if (type == u"OpcUaConfigCard") {
+            QString problem;
+            OpcUa::config(props, &problem);
+            issue("widget.opcuaConfig", "properties", {}, problem);
         }
         const DataRoute source{props.value("sourceCardId").toString(), props.value("sourceEndpoint").toString()};
         if (!source.connectionId.isEmpty() || !source.endpoint.isEmpty())
@@ -483,6 +492,13 @@ class Inspector
                     problem = point->address.area == S7::MemoryArea::Input ? tr("S7 输入区 I 只读，请选择 DB、M 或 Q 写入")
                                                                            : S7::writeValueProblem(props, point->type, type);
                 issue("widget.s7Command", "s7Command", {}, problem);
+            } else if (mode == ParseMode::OpcUa && props.value(OpcUaWritePoint).toString().isEmpty()) {
+                QString problem;
+                const auto point = OpcUa::point(props.value("opcuaCommand").toObject(), &problem);
+                if (point)
+                    problem = !point->isWritable() ? tr("OPC UA 只读节点不支持写入")
+                                                   : OpcUa::writeValueProblem(props, point->dataType, type);
+                issue("widget.opcuaCommand", "opcuaCommand", {}, problem);
             }
         }
     }

@@ -1,0 +1,19 @@
+diff --git a/src/ua_util.c b/src/ua_util.c
+index 0000000..1111111 100644
+--- a/src/ua_util.c
++++ b/src/ua_util.c
+@@ -489,8 +489,12 @@
+ /* Random Number Generator */
+ /***************************/
+ 
+-/* TODO is this safe for multithreading? */
+-static pcg32_random_t UA_rng = PCG32_INITIALIZER;
++/* Thread-local PCG32 state so concurrent client/browse threads do not race on UA_rng. */
++#if defined(_MSC_VER)
++static __declspec(thread) pcg32_random_t UA_rng = PCG32_INITIALIZER;
++#else
++static __thread pcg32_random_t UA_rng = PCG32_INITIALIZER;
++#endif
+ 
+ void
+ UA_random_seed(u64 seed) {

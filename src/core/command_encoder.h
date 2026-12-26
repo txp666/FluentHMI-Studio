@@ -1,6 +1,7 @@
 #pragma once
 #include "core/can_frame.h"
 #include "core/hex_utils.h"
+#include "core/opcua.h"
 #include "core/s7.h"
 #include "core/data_source.h"
 
@@ -84,6 +85,7 @@ struct EncodedCommand
     enum class Kind
     {
         S7,
+        OpcUa,
         Bytes,
         Modbus,
         Can, // goes to CAN links only, as Bytes and Modbus go to the others
@@ -91,6 +93,7 @@ struct EncodedCommand
     };
     Kind kind = Kind::Bytes;
     fhmi::S7::Command s7;
+    fhmi::OpcUa::Command opcua;
     QByteArray bytes;
     QString textEncoding;
     QString framingNotice;
@@ -127,7 +130,7 @@ inline QStringList options() { return {Click, Momentary, Press}; }
 
 namespace CommandEncoder {
 
-enum class Mode { Text, Json, Hex, Can, Modbus, S7, Unknown };
+enum class Mode { Text, Json, Hex, Can, Modbus, S7, OpcUa, Unknown };
 Mode commandMode(QStringView value);
 // For an active sender, include interactive values as well as stored commands and explicit destinations.
 bool hasConfiguredSendRoute(const QJsonObject &properties, QStringView widgetType);
@@ -230,6 +233,7 @@ QByteArray asciiFrame(const ModbusRequest &request);
 int nextTransaction();
 
 CommandResult s7FromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
+CommandResult opcuaFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 
 // A Modbus request from widget properties (mbSlave, mbFunc, mbAddress, mbValue, mbDataType,
 // mbRegOrder). `value` overrides mbValue. With FC 06 and an mbBit of 0–15 it writes that bit of the register:
@@ -237,7 +241,7 @@ CommandResult s7FromProperties(const QJsonObject &props, const std::optional<QSt
 CommandResult modbusFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 CommandResult modbusSwitchFromProperties(const QJsonObject &props, bool checked);
 
-enum class InputListMode { None, Text, Json, Hex, Can, Registers, ModbusValue, S7Value };
+enum class InputListMode { None, Text, Json, Hex, Can, Registers, ModbusValue, S7Value, OpcUaValue };
 
 inline const QString SendValueExpression = QStringLiteral("sendValueExpression");
 inline const QString ValueExpression = QStringLiteral("valueExpression");

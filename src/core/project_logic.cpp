@@ -127,7 +127,7 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
             props.insert(QStringLiteral("parameterName"), current);
         if (type == QLatin1String("PushButton"))
             CommandEncoder::mapInputIds(props, [&](const QString &id) { return renamesInput(id) ? pointInputId(current) : id; });
-        for (const auto &key : {S7WritePoint, ModbusWritePoint})
+        for (const auto &key : {S7WritePoint, OpcUaWritePoint, ModbusWritePoint})
             if (props.value(key).toString() == previous)
                 props.insert(key, current);
         if (type == QLatin1String("DcPowerSupply")) {
@@ -382,6 +382,8 @@ QString writePointKey(QStringView mode)
 {
     if (mode == QLatin1String("S7"))
         return S7WritePoint;
+    if (mode == ParseMode::OpcUa)
+        return OpcUaWritePoint;
     if (mode == QLatin1String("Modbus"))
         return ModbusWritePoint;
     return {};
@@ -409,6 +411,8 @@ QJsonObject automationWriteProperties(const QJsonObject &point)
     const auto name = point.value(QStringLiteral("name"));
     if (binding->s7 && binding->s7->address.area != S7::MemoryArea::Input)
         return {{QStringLiteral("commandMode"), ParseMode::S7}, {S7WritePoint, name}};
+    if (binding->opcua && binding->opcua->isWritable())
+        return {{QStringLiteral("commandMode"), ParseMode::OpcUa}, {OpcUaWritePoint, name}};
     if (binding->parseMode != ParseMode::Modbus || binding->mbAccess == u"R")
         return {};
     const auto function = modbusPointWriteFunction(*binding);
@@ -456,6 +460,16 @@ std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, cons
         command.insert(QStringLiteral("address"), binding->s7->address.canonical);
         command.insert(QStringLiteral("dataType"), binding->s7->type.name);
         output.insert(QStringLiteral("s7Command"), command);
+        return output;
+    }
+    if (mode == ParseMode::OpcUa) {
+        if (!binding->opcua || !binding->opcua->isWritable())
+            return fail(tr("该数据点为只读"));
+        auto command = output.value(QStringLiteral("opcuaCommand")).toObject();
+        command.insert(QStringLiteral("nodeId"), binding->opcua->nodeId.canonical);
+        command.insert(QStringLiteral("dataType"), binding->opcua->dataType);
+        command.insert(QStringLiteral("access"), binding->opcua->access);
+        output.insert(QStringLiteral("opcuaCommand"), command);
         return output;
     }
 
@@ -635,6 +649,10 @@ QString dataPointSourceText(const QJsonObject &binding)
         parts.append(QStringLiteral("S7"));
         parts.append(entry->s7->address.canonical);
         parts.append(entry->s7->type.name);
+    } else if (entry->opcua) {
+        parts.append(QStringLiteral("OPC UA"));
+        parts.append(entry->opcua->nodeId.canonical);
+        parts.append(entry->opcua->dataType);
     } else if (entry->parseMode == ParseMode::HexBytes) {
         parts.append(tr("字节 %1").arg(entry->byteOffset));
         parts.append(entry->dataType);
@@ -703,7 +721,7 @@ static QString ruleProblem(const QJsonObject &rule, const QHash<QString, QJsonOb
         else if (kind == AutomationActionKind::SetParameter && !isProjectParameter(point))
             problem = tr("请选择已有的工程参数");
         else if (kind == AutomationActionKind::WritePoint && automationWriteProperties(point).isEmpty())
-            problem = tr("请选择可写的 Modbus 或 S7 设备数据点");
+            problem = tr("请选择可写的 Modbus、S7 或 OPC UA 设备数据点");
         else if (kind == AutomationActionKind::TriggerButton && target.trimmed().isEmpty())
             problem = tr("请选择要触发的按钮");
         else if (kind != AutomationActionKind::TriggerButton) {

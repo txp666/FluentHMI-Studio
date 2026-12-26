@@ -2,7 +2,7 @@
 # applied to a build copy; the upstream checkout remains byte-for-byte intact.
 set(SNAP7_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snap7" CACHE PATH "Official Snap7 sources")
 if(NOT EXISTS "${SNAP7_ROOT}/src/lib/snap7_libmain.cpp")
-    message(FATAL_ERROR "Initialize Snap7: git submodule update --init --recursive")
+    message(FATAL_ERROR "Initialize Snap7: git submodule update --init")
 endif()
 find_package(Threads REQUIRED)
 find_package(Git REQUIRED)

@@ -25,7 +25,7 @@ jobs:
       - name: Check out sources and submodules
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: true
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4

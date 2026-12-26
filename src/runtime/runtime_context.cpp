@@ -91,6 +91,7 @@ QString commandSummary(const EncodedCommand &command, const QString &mode)
             .arg(Can::idText(command.frame.id, command.frame.extended)).arg(command.frame.data.size());
     case EncodedCommand::Kind::Modbus:
     case EncodedCommand::Kind::S7:
+    case EncodedCommand::Kind::OpcUa:
         return CommandEncoder::describe(command, mode).simplified();
     }
     return {};
@@ -176,7 +177,8 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             m_writeDrainTimer->stop();
     });
     m_s7 = new S7Client(this);
-    m_diagnostics = new CommDiagnostics(m_hub, m_poller, m_s7, this);
+    m_opcua = new OpcUaClient(this);
+    m_diagnostics = new CommDiagnostics(m_hub, m_poller, m_s7, this, m_opcua);
     m_simulator = new PointSimulator(m_data, this);
     connect(m_simulator, &PointSimulator::stateChanged, this, [this] {
         if (m_simulator->shouldIsolateHardwareWrites() && m_periodic->count() > 0)
@@ -266,6 +268,68 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             notify(tr("S7 写入"), error, NotifyType::Error);
         }
     });
+    m_opcuaTimer = new QTimer(this);
+    m_opcuaTimer->setInterval(100);
+    connect(m_opcuaTimer, &QTimer::timeout, this, [this] {
+        QList<OpcUa::Need> needs;
+        for (const auto &binding : m_bindings) {
+            const auto widget = m_widgets.value(binding.widgetId);
+            if (binding.opcua && (!binding.projectPoint.isEmpty() || (widget && widget->isVisible())))
+                needs.append(OpcUa::Need{binding.sourceCardId, *binding.opcua});
+        }
+        for (const auto &curves : m_opcuaCurves)
+            needs.append(curves);
+        m_opcua->setNeeds(needs);
+    });
+    connect(m_opcua, &OpcUaClient::sampleReceived, this, [this](const OpcUa::Sample &sample) {
+        if (!m_active)
+            return;
+        for (const auto &binding : m_bindings) {
+            if (!binding.opcua || binding.sourceCardId != sample.sourceCardId ||
+                binding.opcua->nodeId.canonical != sample.nodeId)
+                continue;
+            if (!binding.projectPoint.isEmpty()) {
+                const DataSource source{sample.sourceCardId, 0, {}};
+                if (sample.quality == QLatin1String("good")) {
+                    const auto value = binding.evaluateStrict(sample.value);
+                    m_data->setSample(binding.projectPoint, value, source,
+                                      value.isValid() ? DataQuality::Current : DataQuality::ConversionFailed,
+                                      sample.timestamp, value.isValid() ? QString() : binding.expression);
+                } else {
+                    m_data->setSample(binding.projectPoint, {}, source, DataQuality::Old, sample.timestamp);
+                }
+            } else if (auto widget = m_widgets.value(binding.widgetId)) {
+                widget->setProperty("opcuaQuality", sample.quality);
+                widget->setProperty("opcuaTimestamp", sample.timestamp);
+                if (sample.quality != QLatin1String("good")) {
+                    if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
+                        widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
+                    widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
+                } else {
+                    widget->setToolTip(QString());
+                    push(binding, sample.value);
+                }
+            }
+        }
+        m_data->evaluate();
+        emit opcuaSample(sample);
+    });
+    connect(m_opcua, &OpcUaClient::statusChanged, this, [this](const QString &id, bool, const QString &message) {
+        emit m_hub->linkInfo(message, DataSource{id, 0, {}});
+    });
+    connect(m_opcua, &OpcUaClient::errorOccurred, this, [this](const QString &id, const QString &message) {
+        emit m_hub->linkError(message, DataSource{id, 0, {}});
+    });
+    connect(m_opcua, &OpcUaClient::writeFinished, this, [this](const QString &id, bool success, const QString &error) {
+        DataSource source;
+        source.connectionId = id;
+        if (success)
+            emit m_hub->linkInfo(tr("OPC UA 写入已收到设备应答"), source);
+        else {
+            emit m_hub->linkError(error, source);
+            notify(tr("OPC UA 写入"), error, NotifyType::Error);
+        }
+    });
     m_steady.start();
     connect(m_hub, &CommHub::unitReceived, this, &RuntimeContext::onUnit);
     connect(m_hub, &CommHub::canFrameDecoded, this, &RuntimeContext::onCanFrame);
@@ -328,7 +392,8 @@ std::optional<CommandEncoder::InputValue> RuntimeContext::inputValue(const QStri
 
 bool RuntimeContext::CommandTargets::operator==(const CommandTargets &other) const
 {
-    return links == other.links && slaves == other.slaves && s7Session == other.s7Session;
+    return links == other.links && slaves == other.slaves && s7Session == other.s7Session &&
+           opcuaSession == other.opcuaSession;
 }
 
 void RuntimeContext::addBinding(BindingEntry binding)
@@ -639,6 +704,7 @@ void RuntimeContext::clear()
     m_writeDrainTimer->stop();
     m_pendingLinks.clear();
     m_pendingS7Sessions.clear();
+    m_pendingOpcUaSessions.clear();
     clearReplyWaits();
     m_periodic->stopAll();
     m_simulator->setRunning(false);
@@ -666,6 +732,8 @@ void RuntimeContext::clear()
     m_curveNeeds.clear();
     m_s7Curves.clear();
     m_s7->clear();
+    m_opcuaCurves.clear();
+    m_opcua->clear();
     m_poller->reset();
 }
 
@@ -744,6 +812,14 @@ void RuntimeContext::setS7CurveNeeds(const QObject *chart, const QList<S7::Need>
     if(needs.isEmpty())m_s7Curves.remove(chart);else m_s7Curves.insert(chart,needs);
 }
 
+void RuntimeContext::setOpcUaCurveNeeds(const QObject *chart, const QList<OpcUa::Need> &needs)
+{
+    if (needs.isEmpty())
+        m_opcuaCurves.remove(chart);
+    else
+        m_opcuaCurves.insert(chart, needs);
+}
+
 void RuntimeContext::setActive(bool active)
 {
     if (!active) {
@@ -782,6 +858,12 @@ void RuntimeContext::setActive(bool active)
     m_poller->setActive(active);
     m_simulator->setRunning(active);
     if(active)m_s7Timer->start();else {m_s7Timer->stop();m_s7->setNeeds({});}
+    if (active) {
+        m_opcuaTimer->start();
+    } else {
+        m_opcuaTimer->stop();
+        m_opcua->setNeeds({});
+    }
     if (active) {
         if (m_faultRecorder && m_faultRecorder->config().autoArmOnStart)
             m_faultRecorder->setArmed(true);
@@ -856,6 +938,8 @@ RuntimeContext::CommandTargets RuntimeContext::commandTargets(const EncodedComma
         targets.links.removeIf([](const SendTarget &target) { return !target.link->parsesModbus(); });
     if (command.kind == EncodedCommand::Kind::S7)
         targets.s7Session = m_s7->sendSession(command.route.connectionId);
+    if (command.kind == EncodedCommand::Kind::OpcUa)
+        targets.opcuaSession = m_opcua->sendSession(command.route.connectionId);
     if (command.kind == EncodedCommand::Kind::Modbus) {
         for (auto *slave : m_hub->modbusSlaves(command.route))
             if (slave->acceptsCommand(command.modbus))
@@ -874,7 +958,7 @@ QStringList RuntimeContext::commandTargetLabels(const EncodedCommand &command, c
         const auto label = tr("本地 Modbus 从站 %1").arg(command.modbus.slave);
         names.append(id.isEmpty() ? label : id + QStringLiteral(" · ") + label);
     }
-    if (targets.s7Session)
+    if (targets.s7Session || targets.opcuaSession)
         names.append(command.route.connectionId);
     return names;
 }
@@ -1254,6 +1338,8 @@ bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *se
                 m_pendingLinks.append(link);
         if (targets.s7Session)
             m_pendingS7Sessions.insert(target->connectionId, targets.s7Session);
+        if (targets.opcuaSession)
+            m_pendingOpcUaSessions.insert(target->connectionId, targets.opcuaSession);
     }
     const bool accepted = sendResolved(command, targets, sent);
     if (trackPendingWrite && hasPendingWrites() && !m_writeDrainTimer->isActive())
@@ -1270,7 +1356,8 @@ bool RuntimeContext::hasPendingWrites()
                !(target.link->parsesModbus() && target.link->modbusMaster(target.endpoint)->hasUnsentWrite());
     });
     m_pendingS7Sessions.removeIf([this](auto entry) { return !m_s7->hasPendingWrites(entry.key(), entry.value()); });
-    return !m_pendingLinks.isEmpty() || !m_pendingS7Sessions.isEmpty();
+    m_pendingOpcUaSessions.removeIf([this](auto entry) { return !m_opcua->hasPendingWrites(entry.key(), entry.value()); });
+    return !m_pendingLinks.isEmpty() || !m_pendingS7Sessions.isEmpty() || !m_pendingOpcUaSessions.isEmpty();
 }
 
 void RuntimeContext::flushPendingWrites()
@@ -1328,6 +1415,25 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
                 binding.sourceCardId != command.route.connectionId)
                 continue;
             if (binding.s7->address.canonical == point.address.canonical && binding.s7->type.name == point.type.name) {
+                const QVariant value = binding.evaluateStrict(decoded);
+                if (value.isValid())
+                    m_simulator->handleIsolatedPointWrite(binding.projectPoint, value);
+            }
+        }
+        return;
+    }
+    if (command.kind == EncodedCommand::Kind::OpcUa) {
+        const auto &point = command.opcua.point;
+        const QVariant &decoded = command.opcua.value;
+        if (!decoded.isValid())
+            return;
+        for (const BindingEntry &binding : m_bindings) {
+            if (binding.projectPoint.isEmpty() || !binding.opcua)
+                continue;
+            if (!command.route.connectionId.isEmpty() && !binding.sourceCardId.isEmpty() &&
+                binding.sourceCardId != command.route.connectionId)
+                continue;
+            if (binding.opcua->nodeId.canonical == point.nodeId.canonical) {
                 const QVariant value = binding.evaluateStrict(decoded);
                 if (value.isValid())
                     m_simulator->handleIsolatedPointWrite(binding.projectPoint, value);
@@ -1438,8 +1544,9 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
         return setErr(tr("数据点 %1 不支持直接写入").arg(pointName));
 
     const bool s7 = props.contains(S7WritePoint);
+    const bool opcua = props.contains(OpcUaWritePoint);
     QString resolveErr;
-    auto resolved = pointWriteProperties(props, s7 ? u"LineEdit" : u"PushButton", &resolveErr);
+    auto resolved = pointWriteProperties(props, (s7 || opcua) ? u"LineEdit" : u"PushButton", &resolveErr);
     if (!resolved)
         return setErr(resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr);
 
@@ -1447,6 +1554,10 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
     CommandResult result;
     if (s7) {
         result = CommandEncoder::s7FromProperties(*resolved, argument);
+    } else if (opcua) {
+        if (value.typeId() == QMetaType::Bool)
+            argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        result = CommandEncoder::opcuaFromProperties(*resolved, argument);
     } else {
         const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
         if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
@@ -1481,6 +1592,8 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
                 m_pendingLinks.append(link);
         if (targets.s7Session)
             m_pendingS7Sessions.insert(target->connectionId, targets.s7Session);
+        if (targets.opcuaSession)
+            m_pendingOpcUaSessions.insert(target->connectionId, targets.opcuaSession);
     }
     QString sendErr;
     const bool accepted = sendResolved(command, targets, nullptr, &sendErr);
@@ -1515,6 +1628,22 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
         }
         if (sent)
             sent->append(write.bytes);
+        if (!errorOut) {
+            const QStringList labels = commandTargetLabels(command, targets);
+            emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
+        }
+        return true;
+    }
+    if (command.kind == EncodedCommand::Kind::OpcUa) {
+        auto write = command.opcua;
+        write.targetId = command.route.connectionId;
+        if (!m_opcua->write(write, &error)) {
+            if (errorOut)
+                *errorOut = error;
+            else
+                notify(tr("OPC UA 写入"), error, NotifyType::Warning);
+            return false;
+        }
         if (!errorOut) {
             const QStringList labels = commandTargetLabels(command, targets);
             emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
@@ -1781,7 +1910,8 @@ void RuntimeContext::push(const BindingEntry &binding, const QVariant &raw, cons
     }
     if (!m_widgets.value(binding.widgetId))
         return;
-    if (binding.parseMode == ParseMode::DataPoint || binding.parseMode == ParseMode::S7) {
+    if (binding.parseMode == ParseMode::DataPoint || binding.parseMode == ParseMode::S7 ||
+        binding.parseMode == ParseMode::OpcUa) {
         if (present)
             applyWidgetSample(binding, {raw, source, {}, DataQuality::Current, {}});
         return;
