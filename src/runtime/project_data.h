@@ -33,6 +33,7 @@ class RoutedSample
 {
   public:
     void update(DataPointSample sample);
+    bool refreshFreshness(const DataSource &source, const QDateTime &now);
     bool close(quint64 stream);
     bool markOld(quint64 stream);
     bool expire(const QDateTime &now, int ageMs);
@@ -63,6 +64,7 @@ class ProjectData : public QObject
     void configure(const QJsonObject &logic, const QString &historyFile = {});
     void setSample(const QString &name, const QVariant &value, const DataSource &source, DataQuality quality,
                    const QDateTime &timestamp = {}, const QString &detail = {});
+    void refreshSampleFreshness(const QString &name, const DataSource &source, const QDateTime &now = {});
     void setProblem(const QString &name, DataQuality quality, const QString &detail = {});
     bool setParameter(const QString &name, const QString &text, bool invalidateOnError = false,
                       const LineInputRules *inputRules = nullptr);

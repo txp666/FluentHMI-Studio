@@ -536,9 +536,36 @@ void OpcUaBrowserDialog::loadProjectCards(const QString &preferredCardId)
     applySelectedCard();
 }
 
+void OpcUaBrowserDialog::resetBrowseState()
+{
+    ++m_browseGen;
+    m_itemsByToken.clear();
+    m_nodeById.clear();
+    m_childrenByParentId.clear();
+    m_currentVars.clear();
+    m_checkedVars.clear();
+    m_checkedOrder.clear();
+    m_editedNames.clear();
+
+    if (m_tree) {
+        const QSignalBlocker treeBlock(m_tree);
+        m_tree->clear();
+    }
+    if (m_table) {
+        const QSignalBlocker tableBlock(m_table);
+        m_table->setRowCount(0);
+    }
+    updateActionState();
+}
+
 void OpcUaBrowserDialog::applySelectedCard()
 {
     const QString cardId = selectedCardId();
+    if (m_hasAppliedCard && cardId != m_lastAppliedCardKey)
+        resetBrowseState();
+    m_hasAppliedCard = true;
+    m_lastAppliedCardKey = cardId;
+
     const CardEntry *selected = nullptr;
     for (const CardEntry &card : m_cards) {
         if (card.id == cardId) {
@@ -639,20 +666,7 @@ void OpcUaBrowserDialog::connectAndBrowse()
         return;
     }
 
-    ++m_browseGen;
-    m_itemsByToken.clear();
-    m_nodeById.clear();
-    m_childrenByParentId.clear();
-    m_currentVars.clear();
-    m_checkedVars.clear();
-    m_checkedOrder.clear();
-    m_editedNames.clear();
-
-    {
-        const QSignalBlocker tableBlock(m_table);
-        m_table->setRowCount(0);
-    }
-    updateActionState();
+    resetBrowseState();
 
     QTreeWidgetItem *root = nullptr;
     {

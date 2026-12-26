@@ -793,6 +793,14 @@ class TestOpcUa : public QObject
                          QJsonObject{{QStringLiteral("title"), QStringLiteral("Line PLC")},
                                      {QStringLiteral("endpointUrl"), server.endpointUrl()},
                                      {QStringLiteral("autoConnect"), false},
+                                     {QStringLiteral("autoReconnect"), false}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("uaCard2")},
+                        {QStringLiteral("type"), QStringLiteral("OpcUaConfigCard")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 460}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 440}, {QStringLiteral("h"), 250}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("title"), QStringLiteral("Aux PLC")},
+                                     {QStringLiteral("endpointUrl"), QStringLiteral("opc.tcp://127.0.0.1:48499")},
+                                     {QStringLiteral("autoConnect"), false},
                                      {QStringLiteral("autoReconnect"), false}}}}};
 
         // 1. Test OpcUaConfigCardWidget live connect & disconnect UI.
@@ -818,9 +826,11 @@ class TestOpcUa : public QObject
         auto *tree = dlg.findChild<QTreeWidget *>(QStringLiteral("opcuaAddressTree"));
         auto *table = dlg.findChild<QTableWidget *>(QStringLiteral("opcuaVariableTable"));
         auto *selectAllBtn = dlg.findChild<QPushButton *>(QStringLiteral("opcuaSelectAllButton"));
+        auto *cardCombo = dlg.findChild<FluentQt::ComboBox *>(QStringLiteral("opcuaBrowseCardCombo"));
         QVERIFY(tree);
         QVERIFY(table);
         QVERIFY(selectAllBtn);
+        QVERIFY(cardCombo);
 
         QTreeWidgetItem *motorItem = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(([&]() {
@@ -857,6 +867,220 @@ class TestOpcUa : public QObject
             }
         }
         QVERIFY(sawTempReadOnly);
+
+        // 3. Switching to another card must clear cached tree, variable table, and prior selections.
+        const int secondIdx = cardCombo->findData(QStringLiteral("uaCard2"));
+        QVERIFY(secondIdx >= 0);
+        cardCombo->setCurrentIndex(secondIdx);
+        QCOMPARE(tree->topLevelItemCount(), 0);
+        QCOMPARE(table->rowCount(), 0);
+        QVERIFY(dlg.selectedPointObjects().isEmpty());
+    }
+
+    void codexReviewRegressions()
+    {
+        // 1. Nested OpcUaConfigCard password must be stripped recursively on Project::toJson().
+        {
+            Project project;
+            project.appName = QStringLiteral("NestedSecretTest");
+            project.widgets = QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("grp1")},
+                {QStringLiteral("type"), QStringLiteral("Group")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                                                         {QStringLiteral("w"), 500}, {QStringLiteral("h"), 300}}},
+                {QStringLiteral("children"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("id"), QStringLiteral("nestedUa")},
+                     {QStringLiteral("type"), QStringLiteral("OpcUaConfigCard")},
+                     {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 10},
+                                                              {QStringLiteral("w"), 440}, {QStringLiteral("h"), 250}}},
+                     {QStringLiteral("properties"),
+                      QJsonObject{{QStringLiteral("endpointUrl"), QStringLiteral("opc.tcp://127.0.0.1:4840")},
+                                  {QStringLiteral("authMode"), QStringLiteral("Username")},
+                                  {QStringLiteral("username"), QStringLiteral("operator")},
+                                  {QStringLiteral("password"), QStringLiteral("top-secret-nested")}}}}}}}};
+
+            const QJsonObject saved = project.toJson();
+            const QJsonArray children =
+                saved.value(QStringLiteral("widgets")).toArray().at(0).toObject().value(QStringLiteral("children")).toArray();
+            QCOMPARE(children.size(), 1);
+            const QJsonObject props = children.at(0).toObject().value(QStringLiteral("properties")).toObject();
+            QCOMPARE(props.value(QStringLiteral("username")).toString(), QStringLiteral("operator"));
+            QVERIFY(!props.contains(QStringLiteral("password")));
+        }
+
+        // 2. CommandEncoder::buttonFromProperties preserves whitespace for String nodes while trimming Int16 inputs.
+        {
+            const QJsonObject strProps{
+                {QStringLiteral("commandMode"), ParseMode::OpcUa},
+                {QStringLiteral("commandTargetId"), QStringLiteral("ua1")},
+                {QStringLiteral("opcuaInputId"), QStringLiteral("in1")},
+                {QStringLiteral("opcuaCommand"), QJsonObject{{QStringLiteral("nodeId"), QStringLiteral("ns=2;s=Motor.Mode")},
+                                                             {QStringLiteral("dataType"), QStringLiteral("String")}}}};
+            const auto strRes = CommandEncoder::buttonFromProperties(
+                strProps, [](const QString &) -> std::optional<CommandEncoder::InputValue> {
+                    return CommandEncoder::InputValue{QStringLiteral(" batch-01 "), QStringLiteral("Batch")};
+                });
+            QVERIFY2(strRes.command.has_value(), qPrintable(strRes.error));
+            QCOMPARE(strRes.command->opcua.value.toString(), QStringLiteral(" batch-01 "));
+
+            const QJsonObject intProps{
+                {QStringLiteral("commandMode"), ParseMode::OpcUa},
+                {QStringLiteral("commandTargetId"), QStringLiteral("ua1")},
+                {QStringLiteral("opcuaInputId"), QStringLiteral("in1")},
+                {QStringLiteral("opcuaCommand"), QJsonObject{{QStringLiteral("nodeId"), QStringLiteral("ns=2;s=Motor.Speed")},
+                                                             {QStringLiteral("dataType"), QStringLiteral("Int16")}}}};
+            const auto intRes = CommandEncoder::buttonFromProperties(
+                intProps, [](const QString &) -> std::optional<CommandEncoder::InputValue> {
+                    return CommandEncoder::InputValue{QStringLiteral(" 1500 "), QStringLiteral("Speed")};
+                });
+            QVERIFY2(intRes.command.has_value(), qPrintable(intRes.error));
+            QCOMPARE(intRes.command->opcua.value.toInt(), 1500);
+        }
+
+        // 3. Constant subscribed node with 1-hour-old sourceTimestamp + staleAfterMs=250 stays Current past 650ms
+        //    without spamming valuesChanged, and expires on disconnect.
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            LocalOpcUaServer server(LocalOpcUaServer::Options{});
+            QString srvErr;
+            QVERIFY2(server.start(&srvErr), qPrintable(srvErr));
+            const int ns = int(server.nsIndex());
+
+            server.execOnServerThread([ns](UA_Server *srv) {
+                UA_DataValue dv;
+                UA_DataValue_init(&dv);
+                UA_String val = UA_STRING(const_cast<char *>("ConstantBatch"));
+                UA_Variant_setScalarCopy(&dv.value, &val, &UA_TYPES[UA_TYPES_STRING]);
+                dv.hasValue = UA_TRUE;
+                dv.status = UA_STATUSCODE_GOOD;
+                dv.hasStatus = UA_TRUE;
+                dv.sourceTimestamp = UA_DateTime_now() - static_cast<UA_DateTime>(3600LL * UA_DATETIME_SEC);
+                dv.hasSourceTimestamp = UA_TRUE;
+                UA_Server_writeDataValue(srv, UA_NODEID_STRING(UA_UInt16(ns), const_cast<char *>("Motor.Mode")), dv);
+                UA_DataValue_clear(&dv);
+            });
+            QVERIFY(server.waitServerIdle());
+
+            Project project;
+            project.appName = QStringLiteral("OpcUaFreshnessTest");
+            project.widgets = QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("ua1")},
+                {QStringLiteral("type"), QStringLiteral("OpcUaConfigCard")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                                                         {QStringLiteral("w"), 440}, {QStringLiteral("h"), 250}}},
+                {QStringLiteral("properties"), QJsonObject{{QStringLiteral("endpointUrl"), server.endpointUrl()},
+                                                           {QStringLiteral("publishingIntervalMs"), 50},
+                                                           {QStringLiteral("samplingIntervalMs"), 50},
+                                                           {QStringLiteral("autoConnect"), true},
+                                                           {QStringLiteral("autoReconnect"), false}}}}};
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("name"), QStringLiteral("Mode")},
+                     {QStringLiteral("staleAfterMs"), 250},
+                     {QStringLiteral("binding"),
+                      QJsonObject{{QStringLiteral("parseMode"), ParseMode::OpcUa},
+                                  {QStringLiteral("sourceCardId"), QStringLiteral("ua1")},
+                                  {QStringLiteral("opcua"),
+                                   QJsonObject{{QStringLiteral("nodeId"), QStringLiteral("ns=%1;s=Motor.Mode").arg(ns)},
+                                               {QStringLiteral("dataType"), QStringLiteral("String")},
+                                               {QStringLiteral("samplingMs"), 50}}}}}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project);
+            auto *ctx = surface.context();
+            ctx->opcuaClient()->setPkiDirForTest(tempDir.filePath(QStringLiteral("pki")));
+            ctx->setActive(true);
+
+            QTRY_COMPARE_WITH_TIMEOUT(ctx->projectData()->sample(QStringLiteral("Mode")).quality, DataQuality::Current,
+                                      6000);
+            QCOMPARE(ctx->projectData()->sample(QStringLiteral("Mode")).value.toString(),
+                     QStringLiteral("ConstantBatch"));
+
+            QSignalSpy valuesSpy(ctx->projectData(), &ProjectData::valuesChanged);
+            QTest::qWait(650);
+            QCOMPARE(ctx->projectData()->sample(QStringLiteral("Mode")).quality, DataQuality::Current);
+            QCOMPARE(valuesSpy.count(), 0);
+
+            ctx->opcuaClient()->close(QStringLiteral("ua1"));
+            QTRY_COMPARE_WITH_TIMEOUT(ctx->projectData()->sample(QStringLiteral("Mode")).quality, DataQuality::Old,
+                                      4000);
+            ctx->setActive(false);
+            ctx->clear();
+        }
+
+        // 4. Dynamic setNeeds sampling interval update (250 -> 40 -> 250) modifies existing MonitoredItem cleanly.
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            LocalOpcUaServer server(LocalOpcUaServer::Options{});
+            QString srvErr;
+            QVERIFY2(server.start(&srvErr), qPrintable(srvErr));
+            const int ns = int(server.nsIndex());
+
+            OpcUaClient client;
+            client.setPkiDirForTest(tempDir.filePath(QStringLiteral("pki")));
+            QSignalSpy sampleSpy(&client, &OpcUaClient::sampleReceived);
+            QSignalSpy logSpy(&client, &OpcUaClient::logMessage);
+
+            client.configure(QStringLiteral("mod1"),
+                             QJsonObject{{QStringLiteral("endpointUrl"), server.endpointUrl()},
+                                         {QStringLiteral("publishingIntervalMs"), 25},
+                                         {QStringLiteral("samplingIntervalMs"), 250},
+                                         {QStringLiteral("autoConnect"), false},
+                                         {QStringLiteral("autoReconnect"), false}});
+
+            OpcUa::Point pt;
+            QVERIFY(OpcUa::parseNodeId(QStringLiteral("ns=%1;s=Motor.Speed").arg(ns), &pt.nodeId));
+            pt.dataType = QStringLiteral("Int16");
+            pt.samplingMs = 250;
+            client.setNeeds({OpcUa::Need{QStringLiteral("mod1"), pt}});
+            client.open(QStringLiteral("mod1"));
+
+            QTRY_VERIFY_WITH_TIMEOUT(client.connected(QStringLiteral("mod1")), 6000);
+            QTRY_VERIFY_WITH_TIMEOUT(!sampleSpy.isEmpty() &&
+                                         sampleSpy.last().first().value<OpcUa::Sample>().value.toInt() == 1200,
+                                     4000);
+
+            // Tighten sampling interval to 40ms via setNeeds and confirm server update arrives cleanly without errors.
+            pt.samplingMs = 40;
+            client.setNeeds({OpcUa::Need{QStringLiteral("mod1"), pt}});
+            QTest::qWait(80);
+            sampleSpy.clear();
+            server.execOnServerThread([ns](UA_Server *srv) {
+                UA_Int16 nextSpeed = 1337;
+                UA_Variant val;
+                UA_Variant_setScalar(&val, &nextSpeed, &UA_TYPES[UA_TYPES_INT16]);
+                UA_Server_writeValue(srv, UA_NODEID_STRING(UA_UInt16(ns), const_cast<char *>("Motor.Speed")), val);
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(!sampleSpy.isEmpty() &&
+                                         sampleSpy.last().first().value<OpcUa::Sample>().value.toInt() == 1337,
+                                     3000);
+
+            // Relax sampling interval back to 250ms and confirm another update arrives with zero modify failures.
+            pt.samplingMs = 250;
+            client.setNeeds({OpcUa::Need{QStringLiteral("mod1"), pt}});
+            QTest::qWait(80);
+            sampleSpy.clear();
+            server.execOnServerThread([ns](UA_Server *srv) {
+                UA_Int16 nextSpeed = 1444;
+                UA_Variant val;
+                UA_Variant_setScalar(&val, &nextSpeed, &UA_TYPES[UA_TYPES_INT16]);
+                UA_Server_writeValue(srv, UA_NODEID_STRING(UA_UInt16(ns), const_cast<char *>("Motor.Speed")), val);
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(!sampleSpy.isEmpty() &&
+                                         sampleSpy.last().first().value<OpcUa::Sample>().value.toInt() == 1444,
+                                     4000);
+
+            for (const QList<QVariant> &entry : logSpy) {
+                QVERIFY2(!entry.first().toString().contains(QStringLiteral("采样周期失败")),
+                         qPrintable(entry.first().toString()));
+            }
+            client.close(QStringLiteral("mod1"));
+            client.clear();
+        }
     }
 };
 

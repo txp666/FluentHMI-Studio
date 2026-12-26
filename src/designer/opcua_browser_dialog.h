@@ -80,6 +80,7 @@ class OpcUaBrowserDialog : public AppDialog
     void buildUi();
     void loadProjectCards(const QString &preferredCardId);
     void applySelectedCard();
+    void resetBrowseState();
     void updateAuthFieldsVisibility();
     QString selectedCardId() const;
     OpcUa::Config currentConfig() const;
@@ -98,6 +99,8 @@ class OpcUaBrowserDialog : public AppDialog
     Mode m_mode = Mode::BatchImportPoints;
     QString m_pkiDir;
     QList<CardEntry> m_cards;
+    bool m_hasAppliedCard = false;
+    QString m_lastAppliedCardKey;
 
     quint64 m_browseGen = 0;
     quint64 m_nextItemToken = 0;

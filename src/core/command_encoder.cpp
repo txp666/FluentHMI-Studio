@@ -2187,7 +2187,10 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
             if (!input)
                 return missingInput(0, inputs.first());
         }
-        const auto value = input ? std::optional(input->value.trimmed()) : std::nullopt;
+        const auto value = input
+                               ? std::optional(listMode == InputListMode::OpcUaValue ? input->value
+                                                                                     : input->value.trimmed())
+                               : std::nullopt;
         QJsonObject command = props;
         if (listMode == InputListMode::ModbusValue && !command.contains(QStringLiteral("mbFunc")))
             command.insert(QStringLiteral("mbFunc"), functionOptions({0x03}).first());

@@ -377,6 +377,7 @@
  "OPC UA 权限": "OPC UA access",
  "OPC UA 浮点写入值无效": "Invalid OPC UA floating-point write value",
  "OPC UA 监控节点 %1 失败：%2": "Failed to monitor OPC UA node %1: %2",
+ "OPC UA 更新节点 %1 采样周期失败：%2": "Failed to update sampling interval for OPC UA node %1: %2",
  "OPC UA 端点地址必须是文本": "OPC UA endpoint URL must be text",
  "OPC UA 端点地址无效，请使用 opc.tcp://host:port 格式": "Invalid OPC UA endpoint URL; use opc.tcp://host:port",
  "OPC UA 节点 ID": "OPC UA NodeId",

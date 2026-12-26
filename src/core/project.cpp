@@ -1463,14 +1463,26 @@ QJsonArray stripTransientOpcUaSecrets(QJsonArray widgets)
 {
     for (qsizetype i = 0; i < widgets.size(); ++i) {
         QJsonObject widget = widgets.at(i).toObject();
+        bool changed = false;
         if (widget.value(QStringLiteral("type")).toString() == QLatin1String("OpcUaConfigCard")) {
             QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
             if (props.contains(QStringLiteral("password"))) {
                 props.remove(QStringLiteral("password"));
                 widget.insert(QStringLiteral("properties"), props);
-                widgets[i] = widget;
+                changed = true;
             }
         }
+        const auto childrenVal = widget.value(QStringLiteral("children"));
+        if (childrenVal.isArray()) {
+            const QJsonArray children = childrenVal.toArray();
+            const QJsonArray stripped = stripTransientOpcUaSecrets(children);
+            if (stripped != children) {
+                widget.insert(QStringLiteral("children"), stripped);
+                changed = true;
+            }
+        }
+        if (changed)
+            widgets[i] = widget;
     }
     return widgets;
 }

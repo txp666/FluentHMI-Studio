@@ -8,6 +8,7 @@
 #include <QtCore/QMetaType>
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include <functional>
 #include <memory>
@@ -57,6 +58,7 @@ class OpcUaClient : public QObject
 
   signals:
     void sampleReceived(const fhmi::OpcUa::Sample &sample);
+    void subscriptionLiveness(const QString &id, const QStringList &nodeIds);
     void statusChanged(const QString &id, bool connected, const QString &status);
     void errorOccurred(const QString &id, const QString &message);
     void logMessage(const QString &message);

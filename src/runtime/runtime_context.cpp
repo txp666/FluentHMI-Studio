@@ -314,6 +314,20 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         m_data->evaluate();
         emit opcuaSample(sample);
     });
+    connect(m_opcua, &OpcUaClient::subscriptionLiveness, this,
+            [this](const QString &id, const QStringList &nodeIds) {
+                if (!m_active || nodeIds.isEmpty())
+                    return;
+                const QSet<QString> alive(nodeIds.cbegin(), nodeIds.cend());
+                const DataSource source{id, 0, {}};
+                const QDateTime now = QDateTime::currentDateTimeUtc();
+                for (const auto &binding : m_bindings) {
+                    if (!binding.opcua || binding.sourceCardId != id || binding.projectPoint.isEmpty())
+                        continue;
+                    if (alive.contains(binding.opcua->nodeId.canonical))
+                        m_data->refreshSampleFreshness(binding.projectPoint, source, now);
+                }
+            });
     connect(m_opcua, &OpcUaClient::statusChanged, this, [this](const QString &id, bool, const QString &message) {
         emit m_hub->linkInfo(message, DataSource{id, 0, {}});
     });

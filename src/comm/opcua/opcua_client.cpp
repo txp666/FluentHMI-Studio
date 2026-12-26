@@ -694,6 +694,7 @@ class OpcUaWorker final : public QObject
         session.attempted = false;
         session.retryAt = 0;
         session.nextPollAt = 0;
+        session.lastLivenessEmitAt = 0;
         setSessionPoints(session, points);
         scheduleNow();
     }
@@ -779,6 +780,7 @@ class OpcUaWorker final : public QObject
     void state(const QString &id, quint64 life, quint64 epoch, bool connected, const QString &message,
                bool error = false);
     void sample(const QString &id, quint64 life, const fhmi::OpcUa::Sample &sample);
+    void liveness(const QString &id, quint64 life, quint64 epoch, const QStringList &nodeIds);
     void written(const QString &id, quint64 life, quint64 epoch, bool success, const QString &error);
     void readProblem(const QString &id, quint64 life, const QString &message);
     void readTelemetry(const QString &id, quint64 life, const QString &nodeId, int configuredPeriodMs, qint64 rttMs,
@@ -795,6 +797,7 @@ class OpcUaWorker final : public QObject
         OpcUa::Point point;
         UA_UInt32 monId = 0;
         int effectiveSamplingMs = 0;
+        bool lastStatusGood = false;
         bool tombstoned = false;
     };
 
@@ -826,6 +829,7 @@ class OpcUaWorker final : public QObject
         quint64 epoch = 0;
         qint64 retryAt = 0;
         qint64 nextPollAt = 0;
+        qint64 lastLivenessEmitAt = 0;
         bool active = false;
         bool connected = false;
         bool attempted = false;
@@ -881,6 +885,7 @@ class OpcUaWorker final : public QObject
         session.subscriptionId = 0;
         session.pollingFallback = false;
         session.connected = false;
+        session.lastLivenessEmitAt = 0;
     }
 
     void publishSample(WorkerSession &session, const OpcUa::Point &point, const QVariant &value,
@@ -899,11 +904,11 @@ class OpcUaWorker final : public QObject
                                   session.epoch});
     }
 
-    void handleDataValue(WorkerSession &session, const OpcUa::Point &point, const UA_DataValue *dv, qint64 rttMs,
+    bool handleDataValue(WorkerSession &session, const OpcUa::Point &point, const UA_DataValue *dv, qint64 rttMs,
                          int effectivePeriodMs)
     {
         if (session.cancelled() || session.destroyingClient)
-            return;
+            return false;
 
         const UA_StatusCode st =
             !dv ? UA_STATUSCODE_BADNODATA : (dv->hasStatus ? dv->status : UA_STATUSCODE_GOOD);
@@ -918,18 +923,29 @@ class OpcUaWorker final : public QObject
             session.cachedDataTypes.insert(point.nodeId.canonical, decoded.dataType);
         }
 
-        QDateTime ts;
-        if (dv && dv->hasSourceTimestamp && dv->sourceTimestamp != 0)
-            ts = uaDateTimeToUtc(dv->sourceTimestamp);
-        if (!ts.isValid() && dv && dv->hasServerTimestamp && dv->serverTimestamp != 0)
-            ts = uaDateTimeToUtc(dv->serverTimestamp);
-        if (!ts.isValid())
-            ts = QDateTime::currentDateTimeUtc();
+        // Use local UTC receipt time so constant PLC tags with old sourceTimestamp or clock skew do not
+        // prematurely trigger client-side staleAfterMs expiration.
+        const QDateTime ts = QDateTime::currentDateTimeUtc();
 
         publishSample(session, point, good ? decoded.value : QVariant(), decoded.dataType,
                       good ? QStringLiteral("good") : QStringLiteral("bad"), static_cast<quint32>(st), ts);
         emit readTelemetry(session.id, session.life, point.nodeId.canonical, effectivePeriodMs, rttMs, good,
                            good ? QString() : statusText(st));
+        return good;
+    }
+
+    static void onSubscriptionDeleted(UA_Client * /*client*/, UA_UInt32 subId, void *subContext)
+    {
+        auto *session = static_cast<WorkerSession *>(subContext);
+        if (!session || session->destroyingClient)
+            return;
+        if (session->subscriptionId == subId) {
+            session->subscriptionId = 0;
+            for (auto &kv : session->monitored) {
+                if (kv.second)
+                    kv.second->lastStatusGood = false;
+            }
+        }
     }
 
     static void onDataChange(UA_Client * /*client*/, UA_UInt32 /*subId*/, void * /*subContext*/,
@@ -941,7 +957,8 @@ class OpcUaWorker final : public QObject
             return;
         }
         // Pass rttMs = -1 for push subscription notifications so CommDiagnostics does not dilute RPC RTT averages.
-        entry->session->worker->handleDataValue(*entry->session, entry->point, value, -1, 0);
+        entry->lastStatusGood =
+            entry->session->worker->handleDataValue(*entry->session, entry->point, value, -1, 0);
     }
 
     void lost(WorkerSession &session, const QString &reason)
@@ -1049,8 +1066,8 @@ class OpcUaWorker final : public QObject
         subReq.requestedMaxKeepAliveCount = 10;
         subReq.requestedLifetimeCount = 100;
 
-        UA_CreateSubscriptionResponse subResp =
-            UA_Client_Subscriptions_create(session.client, subReq, &session, nullptr, nullptr);
+        UA_CreateSubscriptionResponse subResp = UA_Client_Subscriptions_create(
+            session.client, subReq, &session, nullptr, &OpcUaWorker::onSubscriptionDeleted);
         const UA_StatusCode subRc = subResp.responseHeader.serviceResult;
         const UA_UInt32 subId = subResp.subscriptionId;
         UA_CreateSubscriptionResponse_clear(&subResp);
@@ -1126,14 +1143,59 @@ class OpcUaWorker final : public QObject
             }
         }
 
-        // 2. Create monitored items for newly added desiredPoints.
+        // 2. Create or modify monitored items for desiredPoints.
         for (auto it = session.desiredPoints.constBegin(); it != session.desiredPoints.constEnd(); ++it) {
             const QString &key = it.key();
-            if (session.monitored.find(key) != session.monitored.end())
-                continue;
-
             const OpcUa::Point &pt = it.value();
             const int samplingMs = pt.samplingMs > 0 ? pt.samplingMs : session.config.samplingIntervalMs;
+
+            if (const auto existingIt = session.monitored.find(key); existingIt != session.monitored.end()) {
+                MonitoredEntry &existing = *existingIt->second;
+                existing.point = pt;
+                if (existing.monId != 0 && existing.effectiveSamplingMs != samplingMs) {
+                    UA_ModifyMonitoredItemsRequest modReq;
+                    UA_ModifyMonitoredItemsRequest_init(&modReq);
+                    modReq.subscriptionId = session.subscriptionId;
+                    modReq.timestampsToReturn = UA_TIMESTAMPSTORETURN_BOTH;
+                    modReq.itemsToModify = UA_MonitoredItemModifyRequest_new();
+                    if (modReq.itemsToModify) {
+                        modReq.itemsToModifySize = 1;
+                        modReq.itemsToModify[0].monitoredItemId = existing.monId;
+                        modReq.itemsToModify[0].requestedParameters.samplingInterval =
+                            static_cast<UA_Double>(samplingMs);
+                        modReq.itemsToModify[0].requestedParameters.queueSize = 1;
+                        modReq.itemsToModify[0].requestedParameters.discardOldest = UA_TRUE;
+
+                        UA_ModifyMonitoredItemsResponse modResp =
+                            UA_Client_MonitoredItems_modify(session.client, modReq);
+                        UA_ModifyMonitoredItemsRequest_clear(&modReq);
+
+                        const UA_StatusCode serviceRc = modResp.responseHeader.serviceResult;
+                        const UA_StatusCode itemRc = (modResp.resultsSize > 0 && modResp.results)
+                                                         ? modResp.results[0].statusCode
+                                                         : serviceRc;
+                        UA_ModifyMonitoredItemsResponse_clear(&modResp);
+
+                        if (session.cancelled())
+                            return;
+                        if (serviceRc == UA_STATUSCODE_GOOD && UA_StatusCode_isGood(itemRc)) {
+                            existing.effectiveSamplingMs = samplingMs;
+                        } else {
+                            const UA_StatusCode errRc = (serviceRc != UA_STATUSCODE_GOOD) ? serviceRc : itemRc;
+                            if (isSessionLost(session.client, errRc)) {
+                                lost(session, statusText(errRc));
+                                return;
+                            }
+                            emit readProblem(session.id, session.life,
+                                             tr("OPC UA 更新节点 %1 采样周期失败：%2")
+                                                 .arg(pt.nodeId.canonical, statusText(errRc)));
+                        }
+                    } else {
+                        UA_ModifyMonitoredItemsRequest_clear(&modReq);
+                    }
+                }
+                continue;
+            }
 
             auto entry = std::make_unique<MonitoredEntry>();
             entry->session = &session;
@@ -1424,6 +1486,24 @@ class OpcUaWorker final : public QObject
                 continue;
             }
 
+            if (session.connected && !session.pollingFallback && session.subscriptionId != 0 &&
+                !session.monitored.empty()) {
+                const qint64 nowMs = m_clock.elapsed();
+                if (session.lastLivenessEmitAt == 0 || nowMs - session.lastLivenessEmitAt >= 100) {
+                    QStringList aliveNodes;
+                    aliveNodes.reserve(static_cast<qsizetype>(session.monitored.size()));
+                    for (const auto &kv : session.monitored) {
+                        if (kv.second && !kv.second->tombstoned && kv.second->monId != 0 &&
+                            kv.second->lastStatusGood) {
+                            aliveNodes.append(kv.first);
+                        }
+                    }
+                    session.lastLivenessEmitAt = nowMs;
+                    if (!aliveNodes.isEmpty())
+                        emit liveness(session.id, session.life, session.epoch, aliveNodes);
+                }
+            }
+
             hasConnected = true;
             if (!session.writes.isEmpty() || (session.needsDirty && !session.pollingFallback))
                 hasImmediateWork = true;
@@ -1583,6 +1663,17 @@ void OpcUaClient::configure(const QString &id, const QJsonObject &properties)
             if (it != d->sessions.end() && life == it->second->life &&
                 sample.sessionGeneration == it->second->epoch) {
                 emit sampleReceived(sample);
+            }
+        },
+        Qt::QueuedConnection);
+
+    connect(
+        w, &OpcUaWorker::liveness, this,
+        [this](const QString &sid, quint64 life, quint64 epoch, const QStringList &nodeIds) {
+            const auto it = d->sessions.find(sid);
+            if (it != d->sessions.end() && life == it->second->life && epoch == it->second->epoch &&
+                it->second->connected && !nodeIds.isEmpty()) {
+                emit subscriptionLiveness(sid, nodeIds);
             }
         },
         Qt::QueuedConnection);
