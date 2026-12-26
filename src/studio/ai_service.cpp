@@ -143,6 +143,11 @@ QString normalizeParseMode(const QString &rawMode)
     if (mode.compare(QLatin1String("s7"), Qt::CaseInsensitive) == 0) {
         return ParseMode::S7;
     }
+    if (mode.compare(QLatin1String("opcua"), Qt::CaseInsensitive) == 0 ||
+        mode.compare(QLatin1String("opc ua"), Qt::CaseInsensitive) == 0 ||
+        mode.compare(QLatin1String("opc_ua"), Qt::CaseInsensitive) == 0) {
+        return ParseMode::OpcUa;
+    }
     if (mode == QLatin1String("can") || mode == QLatin1String("canSignal")) {
         return ParseMode::CanSignal;
     }
@@ -233,6 +238,15 @@ QJsonObject mergeBindingObject(const QJsonObject &existing, QJsonObject patch)
         }
         patch.insert(QStringLiteral("s7"), mergeJsonObjects(existing.value(QStringLiteral("s7")).toObject(), point));
     }
+    const auto opcua = patch.value(QStringLiteral("opcua"));
+    if (opcua.isString() || opcua.isObject()) {
+        auto point = opcua.toObject();
+        if (opcua.isString()) {
+            point.insert(QStringLiteral("nodeId"), opcua);
+        }
+        patch.insert(QStringLiteral("opcua"),
+                     mergeJsonObjects(existing.value(QStringLiteral("opcua")).toObject(), point));
+    }
     QJsonObject binding = mergeJsonObjects(existing, patch);
     if (binding.isEmpty()) {
         return binding;
@@ -246,6 +260,8 @@ QJsonObject mergeBindingObject(const QJsonObject &existing, QJsonObject patch)
         mode = ParseMode::Modbus;
     } else if (binding.contains(QStringLiteral("s7")) && !binding.contains(QStringLiteral("parseMode"))) {
         mode = ParseMode::S7;
+    } else if (binding.contains(QStringLiteral("opcua")) && !binding.contains(QStringLiteral("parseMode"))) {
+        mode = ParseMode::OpcUa;
     }
     binding.insert(QStringLiteral("parseMode"), mode);
 

@@ -3,6 +3,7 @@
 #include "core/bit_profile.h"
 #include "core/project_logic.h"
 #include "core/project_diagnostics.h"
+#include "core/opcua.h"
 #include "core/s7.h"
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
@@ -252,9 +253,11 @@ bool bindingFieldTypes(const QJsonObject &binding, const QString &owner, QString
         fieldsHaveType(binding, QJsonValue::Double, {"byteOffset", "mbPeriod", "mbBit", "mbRegIndex", "mbSlaveFilter",
         "mbFcFilter", "canStartBit", "canBitLength", "canFactor", "canOffset"}, owner, error) &&
         fieldsHaveType(binding, QJsonValue::Bool, {"canSigned"}, owner, error) &&
-        fieldsHaveType(binding, QJsonValue::Object, {"s7"}, owner, error) &&
+        fieldsHaveType(binding, QJsonValue::Object, {"s7", "opcua"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::String, {"address", "dataType"}, owner, error) &&
-        fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::Double, {"period"}, owner, error);
+        fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::Double, {"period"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("opcua")).toObject(), QJsonValue::String, {"nodeId", "dataType", "access"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("opcua")).toObject(), QJsonValue::Double, {"samplingMs"}, owner, error);
 }
 
 bool objectRows(const QJsonObject &object, const QString &key, std::initializer_list<const char *> textFields,
@@ -359,9 +362,10 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
     }
     if (!bindingFieldTypes(item.value(QStringLiteral("binding")).toObject(), id, error) ||
         !fieldsHaveType(props, QJsonValue::String, {"commandTargetId", "commandEndpoint", "sourceCardId", "sourceEndpoint",
-            "mbWritePoint", "s7WritePoint", "s7InputId", "mbInputId", "parameterName", "recordTriggerPoint",
-            "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId", "sendValueExpression"}, id, error) ||
+            "mbWritePoint", "s7WritePoint", "s7InputId", "opcuaWritePoint", "opcuaInputId", "mbInputId", "parameterName",
+            "recordTriggerPoint", "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId", "sendValueExpression"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("s7Command")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("opcuaCommand")).toObject(), QJsonValue::String, {"nodeId", "dataType"}, id, error) ||
         !fieldsHaveType(props, QJsonValue::Object, {"sendConfiguration"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("sendConfiguration")).toObject(), QJsonValue::String,
                        {"commandMode", "commandTargetId", "commandEndpoint", "onCommand", "offCommand"}, id, error))
@@ -546,6 +550,8 @@ bool visitSendExpressions(const QJsonObject &props, Visitor visit)
 // must explicitly select a format that those readers will reject.
 bool usesV15Features(const QJsonArray &widgets, const QJsonObject &logic)
 {
+    if (OpcUa::usesOpcUa(widgets, logic))
+        return true;
     for (const auto &point : logic.value(QStringLiteral("points")).toArray()) {
         if (usesPollParameters(point.toObject().value(QStringLiteral("binding")).toObject()))
             return true;
@@ -887,7 +893,8 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
         if (hasEndpoint && !allowsRouteEndpoint(transport))
             return fail(error, QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
         const QString id = object.value(idKey).toString();
-        if (id == DataRoute::Broadcast && transport != RouteTransport::S7 && transport != RouteTransport::ModbusSlave)
+        if (id == DataRoute::Broadcast && transport != RouteTransport::S7 && transport != RouteTransport::OpcUa &&
+            transport != RouteTransport::ModbusSlave)
             return true;
         if (id.isEmpty() || (allowExternal && !cards.contains(id)))
             return true;
@@ -962,6 +969,10 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                     const auto s7 = S7::point(resolved->value(QStringLiteral("s7Command")).toObject(), &problem);
                     if (s7)
                         problem = S7::writeValueProblem(*resolved, s7->type, type);
+                } else if (resolved && sendMode == ParseMode::OpcUa) {
+                    const auto ua = OpcUa::point(resolved->value(QStringLiteral("opcuaCommand")).toObject(), &problem);
+                    if (ua)
+                        problem = OpcUa::writeValueProblem(*resolved, ua->dataType, type);
                 }
                 if (!resolved || !problem.isEmpty())
                     return fail(error, QCoreApplication::translate("fhmi", "%1 · %2").arg(
@@ -985,6 +996,8 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                     !CommandEncoder::commandInputIds(props).isEmpty() || sendMode == QLatin1String("Modbus") ||
                     (sendMode == QLatin1String("S7") &&
                      !props.value(QStringLiteral("s7Command")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
+                    (sendMode == ParseMode::OpcUa &&
+                     !props.value(QStringLiteral("opcuaCommand")).toObject().value(QStringLiteral("nodeId")).toString().isEmpty()) ||
                     !props.value(QStringLiteral("command")).toString().trimmed().isEmpty() ||
                     !props.value(QStringLiteral("releaseCommand")).toString().trimmed().isEmpty();
                 if (authored) {
@@ -1165,6 +1178,8 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
         return reject(tr("当前模式不支持子通道"));
     if (transport == RouteTransport::S7 && route.connectionId.isEmpty())
         return reject(tr("请选择 S7 连接"));
+    if (transport == RouteTransport::OpcUa && route.connectionId.isEmpty())
+        return reject(tr("请选择 OPC UA 连接"));
     auto matches = routeConnections(widgets, filter, !route.endpoint.isEmpty(), projectParser);
     const bool explicitCard = !route.connectionId.isEmpty() && !route.isBroadcast();
     if (transport == RouteTransport::Modbus && parserChoice == ModbusParserChoice::OnConnect &&
@@ -1187,7 +1202,7 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
     if (route.isBroadcast()) {
         if (purpose == RoutePurpose::DataPoint)
             return reject(tr("工程数据点需要唯一来源，可用计算点汇总多路数据"));
-        if (transport == RouteTransport::S7)
+        if (transport == RouteTransport::S7 || transport == RouteTransport::OpcUa)
             return reject(tr("连接 %1 与收发模式不匹配").arg(route.connectionId));
         return route;
     }
@@ -1444,6 +1459,34 @@ QJsonObject normalizedGroups(QJsonObject logic)
     return logic;
 }
 
+QJsonArray stripTransientOpcUaSecrets(QJsonArray widgets)
+{
+    for (qsizetype i = 0; i < widgets.size(); ++i) {
+        QJsonObject widget = widgets.at(i).toObject();
+        bool changed = false;
+        if (widget.value(QStringLiteral("type")).toString() == QLatin1String("OpcUaConfigCard")) {
+            QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
+            if (props.contains(QStringLiteral("password"))) {
+                props.remove(QStringLiteral("password"));
+                widget.insert(QStringLiteral("properties"), props);
+                changed = true;
+            }
+        }
+        const auto childrenVal = widget.value(QStringLiteral("children"));
+        if (childrenVal.isArray()) {
+            const QJsonArray children = childrenVal.toArray();
+            const QJsonArray stripped = stripTransientOpcUaSecrets(children);
+            if (stripped != children) {
+                widget.insert(QStringLiteral("children"), stripped);
+                changed = true;
+            }
+        }
+        if (changed)
+            widgets[i] = widget;
+    }
+    return widgets;
+}
+
 } // namespace
 
 QJsonObject Project::toJson() const
@@ -1454,7 +1497,7 @@ QJsonObject Project::toJson() const
         {QStringLiteral("canvas"), QJsonObject{{QStringLiteral("width"), canvasWidth},
                                                {QStringLiteral("height"), canvasHeight},
                                                {QStringLiteral("gridSize"), gridSize}}},
-        {QStringLiteral("widgets"), projectSendConfiguration(widgets, true)},
+        {QStringLiteral("widgets"), stripTransientOpcUaSecrets(projectSendConfiguration(widgets, true))},
         {QStringLiteral("serial"), serial},
     };
     if (!logic.isEmpty())
@@ -1736,7 +1779,8 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         }))
         return false;
     if (!validateRoutes(withPoints, parser, logic.toObject(), error, allowExternalReferences, checkUniqueRoutes) ||
-        !S7::validateWidgets(withPoints, error, allowExternalReferences))
+        !S7::validateWidgets(withPoints, error, allowExternalReferences) ||
+        !OpcUa::validateWidgets(withPoints, error, allowExternalReferences))
         return false;
     if (widgets != data.value(QStringLiteral("widgets")).toArray())
         data.insert(QStringLiteral("widgets"), widgets);

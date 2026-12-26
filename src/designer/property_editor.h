@@ -98,6 +98,7 @@ class PropertyEditor : public FluentQt::ScrollArea
     void commitCardRoutes(const QString &field, const QJsonArray &rows, const QJsonValue &expected);
     void editPropertyRows(const PropDef &def);
     void addS7Rows(QFormLayout *form, const PropDef &def);
+    void addOpcUaRows(QFormLayout *form, const PropDef &def);
     void addPageRows(QFormLayout *form);
     void buildBindingForm(QFormLayout *form);
     void updateModbusMapPicker(const QJsonArray &widgets, const DataRoute &route, bool active);

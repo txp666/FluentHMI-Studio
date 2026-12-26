@@ -105,7 +105,7 @@ const QStringList &kCommandModes()
 {
     static const QStringList list = {QStringLiteral("文本"), // i18n: value
                                      QStringLiteral("HEX"), QStringLiteral("JSON"), QStringLiteral("Modbus"),
-                                     QStringLiteral("CAN"), QStringLiteral("S7")};
+                                     QStringLiteral("CAN"), QStringLiteral("S7"), ParseMode::OpcUa};
     return list;
 }
 const QStringList &kHexTypes()
@@ -260,7 +260,14 @@ QList<PropDef> s7Command()
                                 {QStringLiteral("dataType"),QStringLiteral("REAL")},
                                 {QStringLiteral("value"),QStringLiteral("1")},
                                 {QStringLiteral("onValue"),QStringLiteral("1")},
-                                {QStringLiteral("offValue"),QStringLiteral("0")}}, {}, std::nullopt, std::nullopt, false, {}}};
+                                {QStringLiteral("offValue"),QStringLiteral("0")}}, {}, std::nullopt, std::nullopt, false, {}},
+            PropDef{QStringLiteral("opcuaCommand"), QT_TR_NOOP("OPC UA 写入"), PropType::Object,
+                    QJsonObject{{QStringLiteral("nodeId"), QStringLiteral("ns=2;s=Demo.Setpoint")},
+                                {QStringLiteral("dataType"), QStringLiteral("Auto")},
+                                {QStringLiteral("value"), QStringLiteral("1")},
+                                {QStringLiteral("onValue"), QStringLiteral("true")},
+                                {QStringLiteral("offValue"), QStringLiteral("false")}},
+                    {}, std::nullopt, std::nullopt, false, {}}};
 }
 
 QList<PropDef> notification(const QString &event, const QString &content, const QString &type)
@@ -617,7 +624,8 @@ QList<PropDef> chartSeriesProperties(bool timing)
     const QStringList modes = timing
         ? QStringList{ParseMode::None, ParseMode::CanField, ParseMode::CanSignal, ParseMode::DataPoint}
         : QStringList{ParseMode::None, ParseMode::DataPoint, ParseMode::KeyValue, ParseMode::JsonPath,
-                      ParseMode::HexBytes, ParseMode::Modbus, ParseMode::CanField, ParseMode::CanSignal, ParseMode::S7};
+                      ParseMode::HexBytes, ParseMode::Modbus, ParseMode::CanField, ParseMode::CanSignal,
+                      ParseMode::S7, ParseMode::OpcUa};
     QList<PropDef> properties{
         integer(QStringLiteral("curveCount"), timing ? QT_TR_NOOP("通道数量") : QT_TR_NOOP("曲线数量"), 1, 1, limit),
         integer(QStringLiteral("currentCurve"), timing ? QT_TR_NOOP("当前编辑通道") : QT_TR_NOOP("当前编辑曲线"), 0, 0, limit - 1),
@@ -633,6 +641,11 @@ QList<PropDef> chartSeriesProperties(bool timing)
                                      {QStringLiteral("dataType"), QStringLiteral("REAL")},
                                      {QStringLiteral("period"), 0}};
         properties.append({QStringLiteral("curveS7"), QT_TR_NOOP("S7 采集"), PropType::Object, s7Defaults,
+                           {}, std::nullopt, std::nullopt, false, {}});
+        const QJsonObject opcuaDefaults{{QStringLiteral("nodeId"), QStringLiteral("ns=2;s=Demo.Value")},
+                                        {QStringLiteral("dataType"), QStringLiteral("Auto")},
+                                        {QStringLiteral("samplingMs"), 0}};
+        properties.append({QStringLiteral("curveOpcUa"), QT_TR_NOOP("OPC UA 采集"), PropType::Object, opcuaDefaults,
                            {}, std::nullopt, std::nullopt, false, {}});
     }
     properties.append(str(QStringLiteral("curveKey"), timing ? QT_TR_NOOP("绑定字段") : QT_TR_NOOP("匹配键"), QString()));
@@ -721,6 +734,27 @@ QList<WidgetMeta> chartWidgets()
 QList<WidgetMeta> commWidgets()
 {
     return {
+        meta(QStringLiteral("OpcUaConfigCard"), QT_TR_NOOP("OPC UA 连接卡片"), WidgetCategory::Comm,
+             QStringLiteral("globe"), 440, 250,
+             {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QStringLiteral("OPC UA")),
+              str(QStringLiteral("endpointUrl"), QT_TR_NOOP("端点地址"), QStringLiteral("opc.tcp://127.0.0.1:4840")),
+              choice(QStringLiteral("securityPolicy"), QT_TR_NOOP("安全策略"), QStringLiteral("None"),
+                     OpcUa::securityPolicies()),
+              choice(QStringLiteral("securityMode"), QT_TR_NOOP("安全模式"), QStringLiteral("None"),
+                     OpcUa::securityModes()),
+              choice(QStringLiteral("authMode"), QT_TR_NOOP("认证方式"), QStringLiteral("Anonymous"),
+                     OpcUa::authModes()),
+              str(QStringLiteral("username"), QT_TR_NOOP("用户名"), QString())
+                  .visibleWhen("authMode", {QStringLiteral("Username")}),
+              boolean(QStringLiteral("trustAnyServerCertificate"), QT_TR_NOOP("信任服务端证书"), false),
+              integer(QStringLiteral("publishingIntervalMs"), QT_TR_NOOP("订阅发布周期(ms)"), 250, 20, 60000),
+              integer(QStringLiteral("samplingIntervalMs"), QT_TR_NOOP("默认采样周期(ms)"), 250, 0, 60000),
+              integer(QStringLiteral("timeoutMs"), QT_TR_NOOP("响应超时(ms)"), 3000, 100, 60000),
+              boolean(QStringLiteral("autoConnect"), QT_TR_NOOP("自动连接"), false),
+              boolean(QStringLiteral("autoReconnect"), QT_TR_NOOP("自动重连"), true),
+              integer(QStringLiteral("reconnectIntervalMs"), QT_TR_NOOP("重连间隔(ms)"), 2000, 200, 60000)
+                  .visibleWhen("autoReconnect", {true})},
+             380, 50),
         meta(QStringLiteral("S7ConfigCard"), QT_TR_NOOP("S7 连接卡片"), WidgetCategory::Comm, QStringLiteral("globe"),
              420, 240,
              {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QStringLiteral("S7 PLC")),

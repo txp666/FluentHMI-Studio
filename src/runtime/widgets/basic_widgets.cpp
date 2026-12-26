@@ -502,7 +502,8 @@ void LineEditWidget::sendValue(const QString &value)
         return;
     const QString mode = text("commandMode");
     const auto props = properties();
-    if (value.isEmpty() && mode != QLatin1String("Modbus") && mode != QLatin1String("S7")) {
+    if (value.isEmpty() && mode != QLatin1String("Modbus") && mode != QLatin1String("S7") &&
+        mode != ParseMode::OpcUa) {
         const auto field = props.value(FrameTemplates::SendValueField).toString();
         const auto settings = FrameTemplates::sendSettings(frameTemplates(), props);
         if (field.isEmpty() || !settings || !FrameTemplates::requiredFields(*settings).contains(field))

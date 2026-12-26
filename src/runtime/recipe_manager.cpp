@@ -309,6 +309,8 @@ bool isBooleanDeviceBinding(const QJsonObject &bindingObj)
         return false;
     if (binding->s7)
         return binding->s7->type.isBool();
+    if (binding->opcua)
+        return binding->opcua->dataType == QLatin1String("Boolean");
     if (binding->parseMode == ParseMode::Modbus) {
         const QString area = ModbusArea::prefix(binding->mbArea);
         if (area == QLatin1String("co"))
@@ -317,6 +319,15 @@ bool isBooleanDeviceBinding(const QJsonObject &bindingObj)
             return true;
     }
     return false;
+}
+
+bool isTextDeviceBinding(const QJsonObject &bindingObj)
+{
+    const auto binding = BindingEntry::fromWidget(
+        {{QStringLiteral("type"), QStringLiteral("NumericDisplay")}, {QStringLiteral("binding"), bindingObj}});
+    if (!binding)
+        return false;
+    return binding->opcua && binding->opcua->dataType == QLatin1String("String");
 }
 
 } // namespace
@@ -411,7 +422,7 @@ void RecipeManager::configureProject(const QJsonObject &logic, const QString &pr
             info.kind = PointKind::DevicePoint;
             info.sourceSummary = dataPointSourceText(bindingObj);
             info.isBoolean = isBooleanDeviceBinding(bindingObj);
-            m_isTextParam.insert(name, false);
+            m_isTextParam.insert(name, isTextDeviceBinding(bindingObj));
             m_writableIndexByName.insert(name, int(m_writablePoints.size()));
             m_writablePoints.append(std::move(info));
         }
@@ -1111,16 +1122,40 @@ QString RecipeManager::uniqueRecipeName(const QString &baseName) const
 
 bool RecipeManager::isTextParameter(const QString &pointName) const { return m_isTextParam.value(pointName, false); }
 
+bool RecipeManager::effectiveIsBoolean(const WritablePointInfo &info) const
+{
+    if (info.isBoolean)
+        return true;
+    if (info.kind == PointKind::DevicePoint && !isTextParameter(info.name) && m_data) {
+        const DataPointSample s = m_data->sample(info.name);
+        if (s.quality == DataQuality::Current && s.value.typeId() == QMetaType::Bool)
+            return true;
+    }
+    return false;
+}
+
+bool RecipeManager::effectiveIsText(const WritablePointInfo &info) const
+{
+    if (isTextParameter(info.name))
+        return true;
+    if (info.kind == PointKind::DevicePoint && !info.isBoolean && m_data) {
+        const DataPointSample s = m_data->sample(info.name);
+        if (s.quality == DataQuality::Current && s.value.typeId() == QMetaType::QString)
+            return true;
+    }
+    return false;
+}
+
 QString RecipeManager::serializeValueForTarget(const WritablePointInfo &info, const QVariant &value) const
 {
     if (!value.isValid() || value.isNull())
         return {};
-    if (info.isBoolean) {
+    if (effectiveIsBoolean(info)) {
         if (const auto b = bindingBoolean(value))
             return *b ? QStringLiteral("true") : QStringLiteral("false");
         return displayString(value);
     }
-    if (info.kind == PointKind::Parameter && isTextParameter(info.name))
+    if (effectiveIsText(info))
         return value.toString();
     return dataPointCommandText(value);
 }
@@ -1129,12 +1164,12 @@ QString RecipeManager::formatValueForPoint(const WritablePointInfo &info, const 
 {
     if (!value.isValid() || value.isNull())
         return QStringLiteral("—");
-    if (info.isBoolean) {
+    if (effectiveIsBoolean(info)) {
         if (const auto b = bindingBoolean(value))
             return *b ? QStringLiteral("true") : QStringLiteral("false");
         return displayString(value);
     }
-    if (info.kind == PointKind::Parameter && isTextParameter(info.name))
+    if (effectiveIsText(info))
         return value.toString();
     if (const auto exactInt = toExactInt64(value)) {
         bool neg = false;
@@ -1161,7 +1196,7 @@ QString RecipeManager::formatValueForPoint(const WritablePointInfo &info, const 
 bool RecipeManager::parseTargetValue(const WritablePointInfo &info, const QString &targetText, QVariant *outValue,
                                      QString *error) const
 {
-    if (info.isBoolean) {
+    if (effectiveIsBoolean(info)) {
         const auto parsed = parseStrictBooleanText(targetText);
         if (!parsed) {
             if (error)
@@ -1173,7 +1208,7 @@ bool RecipeManager::parseTargetValue(const WritablePointInfo &info, const QStrin
         return true;
     }
 
-    if (info.kind == PointKind::Parameter && isTextParameter(info.name)) {
+    if (effectiveIsText(info)) {
         if (outValue)
             *outValue = QVariant(targetText.trimmed());
         return true;
@@ -1220,7 +1255,7 @@ bool RecipeManager::valuesMatch(const WritablePointInfo &info, const QVariant &a
     if (deltaOut)
         deltaOut->clear();
 
-    if (info.isBoolean) {
+    if (effectiveIsBoolean(info)) {
         const auto targetBool = parseStrictBooleanText(targetText);
         const auto actualBool = bindingBoolean(actual);
         if (!targetBool || !actualBool)
@@ -1228,7 +1263,7 @@ bool RecipeManager::valuesMatch(const WritablePointInfo &info, const QVariant &a
         return *targetBool == *actualBool;
     }
 
-    if (info.kind == PointKind::Parameter && isTextParameter(info.name))
+    if (effectiveIsText(info))
         return actual.toString().trimmed() == targetText.trimmed();
 
     QVariant targetVar;
@@ -1682,6 +1717,15 @@ void RecipeManager::finishExecution()
 
     emit executionStateChanged();
     emit executionFinished(allSucceeded);
+}
+
+bool isTextDeviceBinding(const QJsonObject &bindingObj)
+{
+    const auto binding = BindingEntry::fromWidget(
+        {{QStringLiteral("type"), QStringLiteral("NumericDisplay")}, {QStringLiteral("binding"), bindingObj}});
+    if (!binding)
+        return false;
+    return binding->opcua && binding->opcua->dataType == QLatin1String("String");
 }
 
 } // namespace fhmi

@@ -7,6 +7,7 @@
 #include "designer/industrial_state_editor.h"
 #include "designer/frame_template_editor.h"
 #include "designer/modbus_point_import_dialog.h"
+#include "designer/opcua_browser_dialog.h"
 #include "designer/project_can_signals.h"
 #include "designer/project_logic_dialog.h"
 #include "designer/project_frame_templates.h"
@@ -38,6 +39,8 @@
 #include "runtime/receive_frame_preview.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/data_widgets.h"
+
+#include <QtCore/QPointer>
 
 #include <FluentQtWidgets/FluentIcon.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -293,6 +296,7 @@ const QHash<QString, QSet<QString>> &modeVisibility()
          {QStringLiteral("command"), QStringLiteral("onCommand"), QStringLiteral("offCommand"),
           QStringLiteral("commandTemplate"), QStringLiteral("commandJsonNewline")}},
         {QStringLiteral("S7"), {QStringLiteral("s7Command")}},
+        {ParseMode::OpcUa, {QStringLiteral("opcuaCommand")}},
         {QStringLiteral("Modbus"),
          {QStringLiteral("mbSlave"), QStringLiteral("mbFunc"), QStringLiteral("mbAddress"), QStringLiteral("mbBit"),
           QStringLiteral("mbBitAction"), QStringLiteral("mbValue"), QStringLiteral("mbDataType"),
@@ -606,6 +610,7 @@ const QHash<QString, QSet<QString>> &chartParseVisibility()
          {QStringLiteral("curveByteOffset"), QStringLiteral("curveDataType"), QStringLiteral("curveByteOrder"),
           QStringLiteral("curveFrameHeader"), QStringLiteral("curveFrameTail")}},
         {ParseMode::S7, {QStringLiteral("curveS7")}},
+        {ParseMode::OpcUa, {QStringLiteral("curveOpcUa")}},
         {ParseMode::Modbus,
          {QStringLiteral("curveMbArea"), QStringLiteral("curveRegIndex"), QStringLiteral("curveMbBit"),
           QStringLiteral("curveMbDataType"), QStringLiteral("curveMbRegOrder"), QStringLiteral("curveMbFcFilter"),
@@ -623,6 +628,7 @@ const QHash<QString, QString> &curveFields()
         {QStringLiteral("curveSourceCardId"),QStringLiteral("sourceCardId")},
         {QStringLiteral("curveSourceEndpoint"),QStringLiteral("sourceEndpoint")},
         {QStringLiteral("curveS7"),QStringLiteral("s7")},
+        {QStringLiteral("curveOpcUa"), QStringLiteral("opcua")},
         {QStringLiteral("curveExpression"), QStringLiteral("expression")},
         {QStringLiteral("curveParseMode"), QStringLiteral("parseMode")},
         {QStringLiteral("curveKey"), QStringLiteral("key")},
@@ -2548,6 +2554,14 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         const auto *def=m_item->meta().prop(objectName);
         if(def && !m_item->properties().contains(storageKey(objectName)))m_item->setPropertyValue(storageKey(objectName),def->defaultValue);
     }
+    if ((name == QLatin1String("commandMode") || name == QLatin1String("curveParseMode")) &&
+        value.toString() == ParseMode::OpcUa) {
+        const QString objectName =
+            name == QLatin1String("commandMode") ? QStringLiteral("opcuaCommand") : QStringLiteral("curveOpcUa");
+        const auto *def = m_item->meta().prop(objectName);
+        if (def && !m_item->properties().contains(storageKey(objectName)))
+            m_item->setPropertyValue(storageKey(objectName), def->defaultValue);
+    }
     const QString key = storageKey(name);
     const QString previousTpMode = name == u"canTransport" ? m_item->propertyValue(key).toString() : QString();
     const bool templateContextChanged = m_item->meta().prop(QStringLiteral("commandInputs")) &&
@@ -2570,7 +2584,8 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         CommandEncoder::usesMomentaryRelease(m_item->properties())) {
         const auto mode = m_item->propertyValue(QStringLiteral("commandMode")).toString();
         const auto release = QStringLiteral("releaseCommand");
-        if ((mode == u"Modbus" || mode == u"S7") && m_item->propertyValue(release).toString().trimmed().isEmpty()) {
+        if ((mode == u"Modbus" || mode == u"S7" || mode == ParseMode::OpcUa) &&
+            m_item->propertyValue(release).toString().trimmed().isEmpty()) {
             m_item->setPropertyValue(release, QStringLiteral("0"));
             if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(release).second)) {
                 const QSignalBlocker blocker(edit);
@@ -3040,7 +3055,8 @@ void PropertyEditor::buildItemProperties()
                 emit modified({});
             });
         }
-        if (m_project && (meta.prop(QStringLiteral("mbSlave")) || meta.prop(QStringLiteral("s7Command")))) {
+        if (m_project && (meta.prop(QStringLiteral("mbSlave")) || meta.prop(QStringLiteral("s7Command")) ||
+                          meta.prop(QStringLiteral("opcuaCommand")))) {
             if (!meta.prop(QStringLiteral("commandInputs"))) {
                 auto *point = new PointChoiceBox(m_content);
                 point->setObjectName(QStringLiteral("writeDevicePoint"));
@@ -3468,6 +3484,8 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
         } else if (def->type == PropType::Object) {
             if (name == QLatin1String("s7Command") || name == QLatin1String("curveS7"))
                 addS7Rows(form, *def);
+            else if (name == QLatin1String("opcuaCommand") || name == QLatin1String("curveOpcUa"))
+                addOpcUaRows(form, *def);
         } else {
             auto *editor = createEditor(*def, itemValue(*def), [this, name](const QJsonValue &v) { commitProperty(name, v); });
             if (name == u"canId" && qobject_cast<FluentQt::LineEdit *>(editor)) {
@@ -4283,6 +4301,95 @@ void PropertyEditor::addS7Rows(QFormLayout *form, const PropDef &def)
     }
 }
 
+void PropertyEditor::addOpcUaRows(QFormLayout *form, const PropDef &def)
+{
+    const QJsonObject object = itemValue(def).toObject();
+    QList<PropDef> fields{
+        {QStringLiteral("nodeId"), tr("OPC UA 节点 ID"), PropType::String, QStringLiteral("ns=2;s=Demo.Value"), {},
+         std::nullopt, std::nullopt, false, {}},
+        {QStringLiteral("dataType"), tr("OPC UA 数据类型"), PropType::Enum, QStringLiteral("Auto"), OpcUa::dataTypes(),
+         std::nullopt, std::nullopt, false, {}}};
+    if (def.name == QLatin1String("curveOpcUa")) {
+        fields.append({QStringLiteral("samplingMs"), tr("采样周期(ms)"), PropType::Int, 0, {}, 0, 60000, false, {}});
+    } else {
+        fields.append({QStringLiteral("value"), tr("写入值"), PropType::String, QStringLiteral("1"), {}, std::nullopt,
+                       std::nullopt, false, {}});
+        fields.append({QStringLiteral("onValue"), tr("开启写入值"), PropType::String, QStringLiteral("true"), {},
+                       std::nullopt, std::nullopt, false, {}});
+        fields.append({QStringLiteral("offValue"), tr("关闭写入值"), PropType::String, QStringLiteral("false"), {},
+                       std::nullopt, std::nullopt, false, {}});
+    }
+    QLineEdit *nodeEdit = nullptr;
+    FluentQt::ComboBox *typeCombo = nullptr;
+    QToolButton *browseBtn = nullptr;
+    for (const PropDef &field : fields) {
+        const auto current = object.value(field.name);
+        auto *editor = createEditor(
+            field, current.isUndefined() ? field.defaultValue : current,
+            [this, root = def.name, name = field.name, defaults = def.defaultValue.toObject()](const QJsonValue &value) {
+                auto settings = m_item->properties().value(storageKey(root)).toObject();
+                if (settings.isEmpty())
+                    settings = defaults;
+                settings.insert(name, value);
+                commitProperty(root, settings, name);
+            });
+        if (field.name == QLatin1String("samplingMs")) {
+            if (auto *spin = qobject_cast<QSpinBox *>(editor))
+                spin->setSpecialValueText(tr("默认周期"));
+        }
+        if (field.name == QLatin1String("nodeId")) {
+            nodeEdit = qobject_cast<QLineEdit *>(editor);
+            auto *row = new QWidget(m_content);
+            auto *box = new QHBoxLayout(row);
+            box->setContentsMargins(0, 0, 0, 0);
+            box->setSpacing(4);
+            box->addWidget(editor, 1);
+            browseBtn = new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::Search), row);
+            browseBtn->setObjectName(QStringLiteral("opcuaNodeBrowserButton_%1").arg(def.name));
+            keepSquareBeside(browseBtn, editor);
+            fluentToolTip(browseBtn, tr("在线浏览 OPC UA 节点"));
+            box->addWidget(browseBtn);
+            addRow(form, def.name + QLatin1Char('.') + field.name, field.label, row, field.helpKey);
+            continue;
+        }
+        if (field.name == QLatin1String("dataType"))
+            typeCombo = qobject_cast<FluentQt::ComboBox *>(editor);
+        addRow(form, def.name + QLatin1Char('.') + field.name, field.label, editor, field.helpKey);
+    }
+    if (browseBtn && nodeEdit && typeCombo && m_project) {
+        const QString rootName = def.name;
+        connect(browseBtn, &QToolButton::clicked, this, [this, nodeEdit, typeCombo, rootName]() {
+            if (!m_project || !m_item)
+                return;
+            const QString preferred = rootName == QLatin1String("opcuaCommand")
+                                          ? m_item->propertyValue(QStringLiteral("commandTargetId")).toString()
+                                          : m_item->propertyValue(storageKey(QStringLiteral("curveSourceCardId"))).toString();
+            auto *dialog =
+                new OpcUaBrowserDialog(*m_project, OpcUaBrowserDialog::Mode::PickSingleNode, window(), preferred);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            QPointer<PropertyEditor> self(this);
+            QPointer<OpcUaBrowserDialog> guard(dialog);
+            QPointer<QLineEdit> nodeGuard(nodeEdit);
+            QPointer<FluentQt::ComboBox> typeGuard(typeCombo);
+            if (dialog->exec() != QDialog::Accepted || !self || !guard || !nodeGuard || !typeGuard)
+                return;
+            const auto picked = guard->pickedNode();
+            if (!picked)
+                return;
+            if (rootName == QLatin1String("opcuaCommand") && !picked->point.isWritable())
+                return;
+            if (!picked->sourceCardId.isEmpty()) {
+                const QString cardProp = rootName == QLatin1String("opcuaCommand")
+                                             ? QStringLiteral("commandTargetId")
+                                             : storageKey(QStringLiteral("curveSourceCardId"));
+                commitProperty(cardProp, picked->sourceCardId);
+            }
+            nodeGuard->setText(picked->point.nodeId.canonical);
+            selectValue(typeGuard, picked->point.dataType);
+        });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Binding
 // ---------------------------------------------------------------------------
@@ -4345,7 +4452,7 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     }
     const QString mode = value("parseMode", binding.isEmpty() ? ParseMode::None : ParseMode::KeyValue).toString();
     QStringList modes{ParseMode::None, ParseMode::KeyValue, ParseMode::DataPoint, ParseMode::JsonPath,
-                      ParseMode::HexBytes, ParseMode::Modbus, ParseMode::S7};
+                      ParseMode::HexBytes, ParseMode::Modbus, ParseMode::S7, ParseMode::OpcUa};
     const bool canAvailable = hasCanCard(currentWidgets(m_project, m_scene));
     for (const auto &canMode : {ParseMode::CanField, ParseMode::CanSignal})
         if (canAvailable || mode == canMode)
@@ -4360,6 +4467,7 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
         modePicker->setCurrentIndex(0);
     add("parseMode", tr("解析模式"), modePicker, QStringLiteral("data.binding"));
     const auto s7=binding.value(QStringLiteral("s7")).toObject();
+    const auto opcua = binding.value(QStringLiteral("opcua")).toObject();
     auto *source = new ConnectionSourceEdit(m_content, m_bindingOnly ? ConnectionSourceEdit::Purpose::DataPoint
                                                                     : ConnectionSourceEdit::Purpose::Binding);
     source->setSources(m_project, m_scene, bindingRouteTransport(mode), value("sourceCardId", QString()).toString());
@@ -4405,6 +4513,58 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     auto *s7Period = spin(0, 60000, s7.value(QStringLiteral("period")).toInt(0));
     s7Period->setSpecialValueText(tr("默认周期"));
     add("s7Period", tr("S7 采集周期(ms)"), s7Period);
+
+    auto *opcuaNodeEdit =
+        line(opcua.value(QStringLiteral("nodeId")).toString(QStringLiteral("ns=2;s=Demo.Value")),
+             QStringLiteral("ns=2;s=Demo.Value"));
+    auto *opcuaNodeRow = new QWidget(m_content);
+    auto *opcuaNodeLayout = new QHBoxLayout(opcuaNodeRow);
+    opcuaNodeLayout->setContentsMargins(0, 0, 0, 0);
+    opcuaNodeLayout->setSpacing(4);
+    auto *opcuaBrowseBtn = new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::Search), opcuaNodeRow);
+    opcuaBrowseBtn->setObjectName(QStringLiteral("opcuaNodeBrowserButton"));
+    keepSquareBeside(opcuaBrowseBtn, opcuaNodeEdit);
+    fluentToolTip(opcuaBrowseBtn, tr("在线浏览 OPC UA 节点"));
+    opcuaNodeLayout->addWidget(opcuaNodeEdit, 1);
+    opcuaNodeLayout->addWidget(opcuaBrowseBtn);
+    m_bindingEditors.insert(QStringLiteral("opcuaNodeId"), opcuaNodeEdit);
+    addRow(form, QStringLiteral("binding.opcuaNodeId"), tr("OPC UA 节点 ID"), opcuaNodeRow);
+    connect(opcuaNodeEdit, &QLineEdit::textChanged, this, [this]() { commitBinding(QStringLiteral("opcuaNodeId")); });
+
+    auto *opcuaTypeCombo =
+        combo(OpcUa::dataTypes(), opcua.value(QStringLiteral("dataType")).toString(QStringLiteral("Auto")));
+    add("opcuaDataType", tr("OPC UA 数据类型"), opcuaTypeCombo);
+    auto *opcuaAccessCombo =
+        combo(OpcUa::accessModes(), opcua.value(QStringLiteral("access")).toString(QStringLiteral("RW")));
+    add("opcuaAccess", tr("OPC UA 权限"), opcuaAccessCombo);
+    auto *opcuaSampling = spin(0, 60000, opcua.value(QStringLiteral("samplingMs")).toInt(0));
+    opcuaSampling->setSpecialValueText(tr("默认周期"));
+    add("opcuaSamplingMs", tr("OPC UA 采样周期(ms)"), opcuaSampling);
+    connect(opcuaBrowseBtn, &QToolButton::clicked, this,
+            [this, opcuaNodeEdit, opcuaTypeCombo, opcuaAccessCombo, source]() {
+                if (!m_project)
+                    return;
+                const QString preferred = selectedValue(source);
+                auto *dialog =
+                    new OpcUaBrowserDialog(*m_project, OpcUaBrowserDialog::Mode::PickSingleNode, window(), preferred);
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                QPointer<PropertyEditor> self(this);
+                QPointer<OpcUaBrowserDialog> guard(dialog);
+                QPointer<QLineEdit> nodeGuard(opcuaNodeEdit);
+                QPointer<FluentQt::ComboBox> typeGuard(opcuaTypeCombo);
+                QPointer<FluentQt::ComboBox> accessGuard(opcuaAccessCombo);
+                QPointer<ConnectionSourceEdit> srcGuard(source);
+                if (dialog->exec() != QDialog::Accepted || !self || !guard || !nodeGuard || !typeGuard || !accessGuard)
+                    return;
+                const auto picked = guard->pickedNode();
+                if (!picked)
+                    return;
+                if (srcGuard && !picked->sourceCardId.isEmpty())
+                    selectValue(srcGuard, picked->sourceCardId);
+                nodeGuard->setText(picked->point.nodeId.canonical);
+                selectValue(typeGuard, picked->point.dataType);
+                selectValue(accessGuard, picked->point.access);
+            });
     const QString example = industrialCapabilities(m_item->typeName()).inputExample;
     if (!example.isEmpty()) {
         auto *hint = new FluentQt::CaptionLabel(tr("接收值示例 %1").arg(example), m_content);
@@ -4425,7 +4585,9 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
         connect(save, &QPushButton::clicked, this, [this] {
             const auto binding = m_item->binding();
             const auto entry = BindingEntry::fromWidget(m_item->toJson());
-            const auto fallback = entry && entry->s7 ? entry->s7->address.canonical : m_item->widgetId();
+            const auto fallback = entry && entry->s7      ? entry->s7->address.canonical
+                                  : entry && entry->opcua ? entry->opcua->nodeId.canonical
+                                                          : m_item->widgetId();
             const auto name = binding.value(QStringLiteral("key")).toString(
                 binding.value(QStringLiteral("jsonPath")).toString(fallback));
             addDataPoint(binding, name, m_item);
@@ -4638,6 +4800,13 @@ void PropertyEditor::commitBinding(const QString &field)
     binding.insert(QStringLiteral("s7"), QJsonObject{{QStringLiteral("address"), textOf("s7Address")},
                                                     {QStringLiteral("dataType"), textOf("s7DataType")},
                                                     {QStringLiteral("period"), intOf("s7Period")}});
+    QJsonObject opcuaObj{{QStringLiteral("nodeId"), textOf("opcuaNodeId")},
+                         {QStringLiteral("dataType"), textOf("opcuaDataType")},
+                         {QStringLiteral("samplingMs"), intOf("opcuaSamplingMs")}};
+    const QString opcuaAccess = textOf("opcuaAccess");
+    if (opcuaAccess == QLatin1String("R"))
+        opcuaObj.insert(QStringLiteral("access"), QStringLiteral("R"));
+    binding.insert(QStringLiteral("opcua"), opcuaObj);
     const QString expression = textOf("expression");
     binding.insert(QStringLiteral("expression"), expression.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(expression));
     m_item->setBinding(binding);
@@ -4874,7 +5043,8 @@ void PropertyEditor::updateVisibility()
             const auto release = QStringLiteral("releaseCommand");
             setRowVisible(release, momentary && mode != u"Modbus");
             if (auto *caption = qobject_cast<QLabel *>(m_rows.value(release).first)) {
-                caption->setText(mode == u"Modbus" || mode == u"S7" ? tr("松开值") : tr("松开发送内容"));
+                caption->setText(mode == u"Modbus" || mode == u"S7" || mode == ParseMode::OpcUa ? tr("松开值")
+                                                                                                : tr("松开发送内容"));
                 caption->buddy()->setAccessibleName(caption->text());
             }
         }
@@ -4900,6 +5070,16 @@ void PropertyEditor::updateVisibility()
             const bool shown=sends && mode==QLatin1String("S7") && (field==QLatin1String("address") || field==QLatin1String("dataType")
                 || (toggle ? field==QLatin1String("onValue")||field==QLatin1String("offValue") : field==QLatin1String("value")&&meta.typeName==QLatin1String("PushButton")));
             setRowVisible(QStringLiteral("s7Command.")+field,shown);
+        }
+        for (const QString &field : {QStringLiteral("nodeId"), QStringLiteral("dataType"), QStringLiteral("value"),
+                                     QStringLiteral("onValue"), QStringLiteral("offValue")}) {
+            const bool toggle = meta.typeName == QLatin1String("ToggleSwitch");
+            const bool shown =
+                sends && mode == ParseMode::OpcUa &&
+                (field == QLatin1String("nodeId") || field == QLatin1String("dataType") ||
+                 (toggle ? field == QLatin1String("onValue") || field == QLatin1String("offValue")
+                         : field == QLatin1String("value") && meta.typeName == QLatin1String("PushButton")));
+            setRowVisible(QStringLiteral("opcuaCommand.") + field, shown);
         }
         const bool byteOrder = batch ? std::any_of(inputs.cbegin(), inputs.cend(), [](const auto &input) {
             return usesByteOrder(input.dataType);
@@ -4952,13 +5132,18 @@ void PropertyEditor::updateVisibility()
         }
         if (unified) {
             for (const char *key : {"command", "commandTemplate", "frameHeader", "frameTail", "dataType", "byteOrder",
-                                    "commandNewline", "commandJsonNewline", "s7Command.value", "mbValue"})
+                                    "commandNewline", "commandJsonNewline", "s7Command.value", "opcuaCommand.value",
+                                    "mbValue"})
                 setRowVisible(QLatin1String(key), false);
             if (listMode == InputListMode::Registers)
                 setRowVisible(QStringLiteral("mbRegOrder"), false);
             if (listMode == InputListMode::S7Value) {
                 setRowVisible(QStringLiteral("s7Command.address"), false);
                 setRowVisible(QStringLiteral("s7Command.dataType"), false);
+            }
+            if (listMode == InputListMode::OpcUaValue) {
+                setRowVisible(QStringLiteral("opcuaCommand.nodeId"), false);
+                setRowVisible(QStringLiteral("opcuaCommand.dataType"), false);
             }
             if (auto *edit = qobject_cast<QPushButton *>(m_rows.value(QStringLiteral("commandInputs")).second)) {
                 edit->setText(!writePoint.isEmpty() ? tr("编辑发送配置 · %1").arg(writePoint)
@@ -5014,7 +5199,8 @@ void PropertyEditor::updateVisibility()
         }
         if (linked)
             for (const char *key : {"mbSlave", "mbAddress", "mbArea", "mbBit", "mbDataType", "mbRegOrder",
-                                    "s7Command.address", "s7Command.dataType"})
+                                    "s7Command.address", "s7Command.dataType", "opcuaCommand.nodeId",
+                                    "opcuaCommand.dataType"})
                 setRowVisible(QLatin1String(key), false);
         setRowVisible(QStringLiteral("commandTargetId"), sends && !linked);
         setRowVisible(QStringLiteral("confirmBeforeSend"), sends && click);
@@ -5171,6 +5357,9 @@ void PropertyEditor::updateVisibility()
                                 QStringLiteral("curveMbRegOrder"));
         for(const QString &field:{QStringLiteral("address"),QStringLiteral("dataType"),QStringLiteral("period")})
             setRowVisible(QStringLiteral("curveS7.")+field,mode==ParseMode::S7);
+        for (const QString &field :
+             {QStringLiteral("nodeId"), QStringLiteral("dataType"), QStringLiteral("samplingMs")})
+            setRowVisible(QStringLiteral("curveOpcUa.") + field, mode == ParseMode::OpcUa);
         // Only once the curve has an ID to judge: an empty one is a field still to fill, not a mistake.
         QString problem;
         if (mode == ParseMode::CanSignal && !binding.value(QStringLiteral("canId")).toString().isEmpty())
@@ -5203,6 +5392,8 @@ void PropertyEditor::updateVisibility()
         updateRouteEndpoint(QStringLiteral("binding.sourceCardId"), QStringLiteral("binding.sourceEndpoint"), usesSource);
         for(const char *field:{"s7Address","s7DataType","s7Period"})
             setRowVisible(QStringLiteral("binding.")+QLatin1String(field),mode==ParseMode::S7);
+        for (const char *field : {"opcuaNodeId", "opcuaDataType", "opcuaAccess", "opcuaSamplingMs"})
+            setRowVisible(QStringLiteral("binding.") + QLatin1String(field), mode == ParseMode::OpcUa);
         const bool usesTemplateField = updateTemplateFieldPicker(
             QStringLiteral("binding.receiveFormat.field"), ReceiveTarget::Binding, combo, mode,
             binding.value(QStringLiteral("key")).toString());
@@ -5288,6 +5479,10 @@ void PropertyEditor::updateVisibility()
             QString s7Error;
             if (!S7::point(binding.value(QStringLiteral("s7")).toObject(), &s7Error))
                 problem = s7Error;
+        } else if (mode == ParseMode::OpcUa) {
+            QString opcuaError;
+            if (!OpcUa::point(binding.value(QStringLiteral("opcua")).toObject(), &opcuaError))
+                problem = opcuaError;
         } else if ((mode == ParseMode::KeyValue || mode == ParseMode::DataPoint || mode == ParseMode::CanField) &&
                  binding.value(QStringLiteral("key")).toString().isEmpty())
             problem = usesTemplateField ? tr("选择模板字段")

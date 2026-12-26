@@ -350,6 +350,19 @@ void RoutedSample::update(DataPointSample sample)
     m_present = true;
 }
 
+bool RoutedSample::refreshFreshness(const DataSource &source, const QDateTime &now)
+{
+    if (!m_present || !m_primary || m_primary->quality != DataQuality::Current || !m_otherSources.isEmpty())
+        return false;
+    const auto &primary = m_primary->source;
+    const bool sameDevice = primary.connectionId == source.connectionId && primary.deviceKey() == source.deviceKey();
+    const bool sameStream = primary.stream == source.stream && primary.endpoint == source.endpoint;
+    if (!sameDevice || !sameStream)
+        return false;
+    m_primary->timestamp = now.isValid() ? now : QDateTime::currentDateTimeUtc();
+    return true;
+}
+
 bool RoutedSample::close(quint64 stream)
 {
     if (m_present && m_primary->source.stream == stream) {
@@ -418,6 +431,18 @@ void ProjectData::setSample(const QString &name, const QVariant &value, const Da
     point->source.update({value, source, timestamp.isValid() ? timestamp : QDateTime::currentDateTimeUtc(), quality, detail});
     if (!point->simulated)
         publish(name, *point, point->source.sample());
+}
+
+void ProjectData::refreshSampleFreshness(const QString &name, const DataSource &source, const QDateTime &now)
+{
+    const auto point = m_points.find(name);
+    if (point == m_points.end() || point->initial.isValid() || point->derived)
+        return;
+    const QDateTime ts = now.isValid() ? now : QDateTime::currentDateTimeUtc();
+    if (point->source.refreshFreshness(source, ts) && !point->simulated &&
+        point->sample.quality == DataQuality::Current) {
+        point->sample.timestamp = ts;
+    }
 }
 
 void ProjectData::setProblem(const QString &name, DataQuality quality, const QString &detail)

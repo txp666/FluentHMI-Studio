@@ -46,6 +46,8 @@ Mode commandMode(QStringView value)
         return Mode::Modbus;
     if (value == QLatin1String("S7"))
         return Mode::S7;
+    if (value == ParseMode::OpcUa)
+        return Mode::OpcUa;
     return Mode::Unknown;
 }
 
@@ -244,6 +246,10 @@ QString describe(const EncodedCommand &command, const QString &mode)
         const auto &s7 = command.s7;
         const QString value = displayString(S7::decodeValue(s7.bytes.constData(), int(s7.bytes.size()), s7.point.type));
         return tr("写入 %1 (%2)\n值 %3").arg(s7.point.address.canonical, s7.point.type.name, value);
+    }
+    case EncodedCommand::Kind::OpcUa: {
+        const auto &ua = command.opcua;
+        return tr("写入 %1 (%2)\n值 %3").arg(ua.point.nodeId.canonical, ua.point.dataType, displayString(ua.value));
     }
     case EncodedCommand::Kind::Can:
         return tr("CAN 报文 %1").arg(command.can.target) + u'\n' + tr("信号赋值 %1").arg(command.can.assignments);
@@ -1198,6 +1204,34 @@ CommandResult s7FromProperties(const QJsonObject &props, const std::optional<QSt
     return CommandResult::ok(command);
 }
 
+CommandResult opcuaFromProperties(const QJsonObject &props, const std::optional<QString> &value)
+{
+    if (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
+    const auto settings = props.value(QStringLiteral("opcuaCommand")).toObject();
+    QString error;
+    const auto point = OpcUa::point(settings, &error);
+    const QString target = props.value(QStringLiteral("commandTargetId")).toString();
+    if (!point)
+        return CommandResult::failure(error);
+    if (target.isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "请选择 OPC UA 目标连接"));
+    if (!point->isWritable())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "OPC UA 只读节点不支持写入"));
+    EncodedCommand command;
+    command.route = {target, QString()};
+    command.kind = EncodedCommand::Kind::OpcUa;
+    command.opcua.targetId = target;
+    command.opcua.point = *point;
+    const QVariant raw = value ? QVariant(*value)
+                               : settings.value(QStringLiteral("value")).isUndefined()
+                                     ? QVariant(QStringLiteral("1"))
+                                     : settings.value(QStringLiteral("value")).toVariant();
+    if (!OpcUa::parseValueForType(raw, point->dataType, &command.opcua.value, &error))
+        return CommandResult::failure(error);
+    return CommandResult::ok(command);
+}
+
 CommandResult modbusFromProperties(const QJsonObject &props, const std::optional<QString> &value)
 {
     const auto slave = integerProp(props, "mbSlave", 1);
@@ -1265,7 +1299,7 @@ bool hasConfiguredSendRoute(const QJsonObject &props, QStringView widgetType)
     if (widgetType == u"DataSendCard" || !commandActivationProperty(widgetType).isEmpty())
         return true;
     const auto mode = props.value("commandMode").toString();
-    if (mode == ParseMode::S7 || mode == u"CAN" || mode == ParseMode::Modbus ||
+    if (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == u"CAN" || mode == ParseMode::Modbus ||
         !props.value("commandTargetId").toString().isEmpty() || !props.value("commandEndpoint").toString().isEmpty())
         return true;
     for (const auto *field : {"command", "commandTemplate", "releaseCommand", "onCommand", "offCommand"})
@@ -1279,6 +1313,7 @@ RouteFilter sendRouteFilter(const QJsonObject &props, QStringView widgetType)
     switch (commandMode(prop(props, "commandMode", {}))) {
     case Mode::Can: return RouteTransport::Can;
     case Mode::S7: return RouteTransport::S7;
+    case Mode::OpcUa: return RouteTransport::OpcUa;
     case Mode::Modbus:
         return ModbusDestination{int(integerProp(props, "mbSlave", 1).value_or(1)),
             widgetType == QLatin1String("ToggleSwitch") ? modbusSwitchFunction(props)
@@ -1291,6 +1326,7 @@ RouteFilter sendRouteFilter(const EncodedCommand &command)
 {
     switch (command.kind) {
     case EncodedCommand::Kind::S7: return RouteTransport::S7;
+    case EncodedCommand::Kind::OpcUa: return RouteTransport::OpcUa;
     case EncodedCommand::Kind::Can:
     case EncodedCommand::Kind::CanFrame: return RouteTransport::Can;
     case EncodedCommand::Kind::Modbus: return command.modbus.destination();
@@ -1309,6 +1345,7 @@ InputListMode inputListMode(const QJsonObject &props)
     case Mode::Modbus:
         return functionCode(prop(props, "mbFunc", {})) == 0x10 ? InputListMode::Registers : InputListMode::ModbusValue;
     case Mode::S7: return InputListMode::S7Value;
+    case Mode::OpcUa: return InputListMode::OpcUaValue;
     case Mode::Unknown: break;
     }
     return InputListMode::None;
@@ -1326,6 +1363,8 @@ QString singleInputProperty(InputListMode mode)
         return QStringLiteral("mbInputId");
     if (mode == InputListMode::S7Value)
         return QStringLiteral("s7InputId");
+    if (mode == InputListMode::OpcUaValue)
+        return QStringLiteral("opcuaInputId");
     return {};
 }
 
@@ -1486,7 +1525,7 @@ void mapInputIds(QJsonObject &properties, const std::function<QString(const QStr
         if (before != after)
             object.insert(key, after);
     };
-    for (const auto &key : {QStringLiteral("s7InputId"), QStringLiteral("mbInputId")})
+    for (const auto &key : {QStringLiteral("s7InputId"), QStringLiteral("opcuaInputId"), QStringLiteral("mbInputId")})
         update(properties, key);
     const auto mapRows = [&update](QJsonObject &object, const QString &key) {
         const auto original = object.value(key).toArray();
@@ -1581,6 +1620,12 @@ CommandResult switchFromProperties(const QJsonObject &props, bool checked, const
         const auto config = props.value(QStringLiteral("s7Command")).toObject();
         const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
         return s7FromProperties(props, value.isUndefined() ? QString::number(checked ? 1 : 0) : value.toVariant().toString());
+    }
+    if (mode == ParseMode::OpcUa) {
+        const auto config = props.value(QStringLiteral("opcuaCommand")).toObject();
+        const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
+        return opcuaFromProperties(props, value.isUndefined() ? (checked ? QStringLiteral("true") : QStringLiteral("false"))
+                                                              : value.toVariant().toString());
     }
     const QString value = prop(props, checked ? "onCommand" : "offCommand", {}).trimmed();
     return value.isEmpty() ? CommandResult{} : encode(props, value, nullptr, frameTemplates);
@@ -2080,6 +2125,8 @@ CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrame
 
     if (mode == Mode::S7)
         return s7FromProperties(props, value);
+    if (mode == Mode::OpcUa)
+        return opcuaFromProperties(props, value);
     if (mode == Mode::Modbus) {
         return modbusFromProperties(props, value);
     }
@@ -2140,12 +2187,17 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
             if (!input)
                 return missingInput(0, inputs.first());
         }
-        const auto value = input ? std::optional(input->value.trimmed()) : std::nullopt;
+        const auto value = input
+                               ? std::optional(listMode == InputListMode::OpcUaValue ? input->value
+                                                                                     : input->value.trimmed())
+                               : std::nullopt;
         QJsonObject command = props;
         if (listMode == InputListMode::ModbusValue && !command.contains(QStringLiteral("mbFunc")))
             command.insert(QStringLiteral("mbFunc"), functionOptions({0x03}).first());
-        auto result = listMode == InputListMode::S7Value ? s7FromProperties(props, value)
-                                                        : modbusFromProperties(command, value);
+        auto result = listMode == InputListMode::S7Value
+                          ? s7FromProperties(props, value)
+                          : listMode == InputListMode::OpcUaValue ? opcuaFromProperties(props, value)
+                                                                  : modbusFromProperties(command, value);
         if (input && result.command)
             result.command->inputValues.append(*input);
         return result;
@@ -2198,7 +2250,9 @@ CommandResult buttonReleaseFromProperties(const QJsonObject &props, BinaryFrameL
     }
     if (value.isEmpty())
         return {};
-    return mode == Mode::S7 ? s7FromProperties(props, value) : encode(props, value, layout, frameTemplates);
+    return mode == Mode::S7      ? s7FromProperties(props, value)
+           : mode == Mode::OpcUa ? opcuaFromProperties(props, value)
+                                 : encode(props, value, layout, frameTemplates);
 }
 
 } // namespace fhmi::CommandEncoder

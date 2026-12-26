@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.13.0
+    VERSION 0.14.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -38,7 +38,12 @@ endif()
 include("${FLUENTQTWIDGETS_ROOT}/cmake/FqwLocateQt.cmake")
 fqw_locate_qt(6.12.1)
 find_package(Qt6 6.12.1 REQUIRED COMPONENTS Core Gui Widgets Svg Network SerialPort Sql)
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 include(cmake/Snap7.cmake)
+include(cmake/OpcUa.cmake)
 
 set(CMAKE_DISABLE_FIND_PACKAGE_Qt6Multimedia ON CACHE BOOL "" FORCE)
 set(CMAKE_DISABLE_FIND_PACKAGE_Qt6MultimediaWidgets ON CACHE BOOL "" FORCE)
@@ -47,10 +52,6 @@ set(FQW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(FQW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FQW_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 add_subdirectory("${FLUENTQTWIDGETS_ROOT}" "${CMAKE_BINARY_DIR}/_deps/fluentqtwidgets" EXCLUDE_FROM_ALL)
-
-if(MSVC)
-    add_compile_options(/utf-8)
-endif()
 
 # Warnings for this project's own code only (FluentQtWidgets was added above).
 function(fhmi_warnings target)
@@ -66,6 +67,7 @@ endfunction()
 # Qt Core only, so every rule here is unit-testable without a GUI.
 # ---------------------------------------------------------------------------
 add_library(fhmi_core STATIC
+    src/core/opcua.h src/core/opcua.cpp
     src/core/s7.h src/core/s7.cpp
     src/core/s7_address.h src/core/s7_address.cpp
     src/core/s7_codec.h src/core/s7_codec.cpp
@@ -145,6 +147,8 @@ target_link_libraries(fhmi_core PUBLIC Qt6::Core)
 # fhmi_comm: transport links (serial, TCP, MQTT, UDP, CAN) behind one hub.
 # ---------------------------------------------------------------------------
 add_library(fhmi_comm STATIC
+    src/comm/opcua/opcua_pki.h src/comm/opcua/opcua_pki.cpp
+    src/comm/opcua/opcua_client.h src/comm/opcua/opcua_client.cpp
     src/comm/s7/s7_client.h src/comm/s7/s7_client.cpp
     src/comm/can/can_discovery.cpp
     src/comm/can/can_discovery.h
@@ -194,7 +198,7 @@ add_library(fhmi_comm STATIC
     src/comm/udp_link.cpp
     src/comm/udp_link.h
 )
-target_link_libraries(fhmi_comm PUBLIC fhmi_core Qt6::Network Qt6::SerialPort PRIVATE snap7)
+target_link_libraries(fhmi_comm PUBLIC fhmi_core Qt6::Network Qt6::SerialPort PRIVATE snap7 fhmi_open62541 fhmi_mbedtls)
 target_compile_definitions(fhmi_comm PUBLIC
     $<$<BOOL:${FHMI_CAN_DIAGNOSTICS}>:FHMI_CAN_DIAGNOSTICS=1>)
 if(WIN32)
@@ -211,6 +215,7 @@ endif()
 # exported applications all build their controls from this one library.
 # ---------------------------------------------------------------------------
 add_library(fhmi_runtime STATIC
+    src/runtime/widgets/opcua_config_card.cpp src/runtime/widgets/opcua_config_card.h
     src/runtime/widgets/s7_config_card.cpp src/runtime/widgets/s7_config_card.h
     src/runtime/widgets/industrial_widget.cpp
     src/runtime/widgets/industrial_widget.h
@@ -303,6 +308,8 @@ target_link_libraries(fhmi_runtime PUBLIC fhmi_comm Qt6::Widgets Qt6::Svg Qt6::S
 # fhmi_designer: canvas, palette and property editor.
 # ---------------------------------------------------------------------------
 add_library(fhmi_designer STATIC
+    src/designer/opcua_browser_dialog.cpp
+    src/designer/opcua_browser_dialog.h
     src/designer/canvas_item.cpp
     src/designer/canvas_item.h
     src/designer/command_preview.cpp
@@ -465,12 +472,16 @@ add_dependencies(FluentHMIStudio FluentHMIRuntime)
 foreach(app IN ITEMS FluentHMIStudio FluentHMIRuntime)
     if(APPLE)
         set(s7_license_dir "$<TARGET_BUNDLE_CONTENT_DIR:${app}>/Resources/licenses/snap7")
+        set(opcua_license_dir "$<TARGET_BUNDLE_CONTENT_DIR:${app}>/Resources/licenses/open62541")
+        set(mbedtls_license_dir "$<TARGET_BUNDLE_CONTENT_DIR:${app}>/Resources/licenses/mbedtls")
         add_custom_command(TARGET ${app} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${app}>/Frameworks"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:snap7>" "$<TARGET_BUNDLE_CONTENT_DIR:${app}>/Frameworks/$<TARGET_SONAME_FILE_NAME:snap7>")
         set_property(TARGET ${app} APPEND PROPERTY BUILD_RPATH "@executable_path/../Frameworks")
     else()
         set(s7_license_dir "$<TARGET_FILE_DIR:${app}>/licenses/snap7")
+        set(opcua_license_dir "$<TARGET_FILE_DIR:${app}>/licenses/open62541")
+        set(mbedtls_license_dir "$<TARGET_FILE_DIR:${app}>/licenses/mbedtls")
         if(WIN32)
             add_custom_command(TARGET ${app} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:snap7>" "$<TARGET_FILE_DIR:${app}>")
         else()
@@ -482,7 +493,14 @@ foreach(app IN ITEMS FluentHMIStudio FluentHMIRuntime)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SNAP7_ROOT}/gpl.txt" "${s7_license_dir}/GPL-3.0.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SNAP7_ROOT}/lgpl-3.0.txt" "${s7_license_dir}/LGPL-3.0.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SNAP7-NOTICE.md" "${s7_license_dir}/NOTICE.md"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/patches/snap7-macos.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/snap7-connect-timeout.patch" "${s7_license_dir}")
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/patches/snap7-macos.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/snap7-connect-timeout.patch" "${s7_license_dir}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${opcua_license_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FHMI_OPEN62541_ROOT}/LICENSE" "${opcua_license_dir}/LICENSE"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/third_party/OPEN62541-NOTICE.md" "${opcua_license_dir}/NOTICE.md"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/patches/open62541-threadlocal-rng.patch" "${opcua_license_dir}/open62541-threadlocal-rng.patch"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${mbedtls_license_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FHMI_MBEDTLS_ROOT}/LICENSE" "${mbedtls_license_dir}/LICENSE"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MBEDTLS-NOTICE.md" "${mbedtls_license_dir}/NOTICE.md")
 endforeach()
 # On Windows, Qt's DLLs and plugins go beside the executables, which share the build folder, so they start without
 # Qt on PATH (F5 in VS Code, a double click). The tests there then load Qt from that folder too, and some run on the
@@ -530,6 +548,12 @@ if(FHMI_BUILD_TESTS)
     target_link_libraries(tst_s7 PRIVATE fhmi_comm snap7 Qt6::Test)
     add_test(NAME s7 COMMAND tst_s7)
     set_tests_properties(s7 PROPERTIES TIMEOUT 20)
+
+    add_executable(tst_opcua tests/tst_opcua.cpp resources/app.qrc resources/widget_icons.qrc)
+    target_link_libraries(tst_opcua PRIVATE fhmi_studio fhmi_open62541 Qt6::Test)
+    target_compile_definitions(tst_opcua PRIVATE FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
+    add_test(NAME opcua COMMAND tst_opcua)
+    set_tests_properties(opcua PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file modbus_map)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)
         target_link_libraries(tst_${test_name} PRIVATE fhmi_core Qt6::Test)

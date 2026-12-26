@@ -93,6 +93,28 @@ def snap7_notices(destination):
     return [f"licenses/snap7/{p.name}" for p in sorted(folder.iterdir())]
 
 
+def opcua_notices(destination):
+    copied = []
+    specs = (
+        ("open62541", (
+            (ROOT / "third_party/open62541/LICENSE", "LICENSE"),
+            (ROOT / "third_party/OPEN62541-NOTICE.md", "NOTICE.md"),
+            (ROOT / "patches/open62541-threadlocal-rng.patch", "open62541-threadlocal-rng.patch"),
+        )),
+        ("mbedtls", (
+            (ROOT / "third_party/mbedtls/LICENSE", "LICENSE"),
+            (ROOT / "third_party/MBEDTLS-NOTICE.md", "NOTICE.md"),
+        )),
+    )
+    for lib, files in specs:
+        folder = destination / "licenses" / lib
+        folder.mkdir(parents=True, exist_ok=True)
+        for source, name in files:
+            shutil.copy2(source, folder / name)
+        copied.extend(f"licenses/{lib}/{p.name}" for p in sorted(folder.iterdir()))
+    return copied
+
+
 def bundle_studio_resources(destination):
     for name in ("examples", "docs"):
         shutil.copytree(ROOT / name, destination / name, ignore=shutil.ignore_patterns(".DS_Store"))
@@ -101,6 +123,7 @@ def bundle_studio_resources(destination):
     licenses.mkdir(parents=True, exist_ok=True)
     for name in ("LICENCE.md", "AUTHORS.md"):
         shutil.copy2(source / name, licenses / name)
+    opcua_notices(destination)
 
 
 def user_env(**extra):
@@ -399,7 +422,7 @@ def package_windows(build_dir, output_dir, version, config):
                  capture_output=True, text=True).stdout
     sdk = snap7_library(build_dir, config)
     shutil.copy2(sdk, stage / "snap7.dll")
-    runtime_files = ["FluentHMIRuntime.exe", "snap7.dll"] + snap7_notices(stage) + [line.strip().replace("\\", "/") for line in listed.splitlines()
+    runtime_files = ["FluentHMIRuntime.exe", "snap7.dll"] + snap7_notices(stage) + opcua_notices(stage) + [line.strip().replace("\\", "/") for line in listed.splitlines()
                                                 if line.strip()]
     shutil.copy2(find_built(build_dir, "FluentHMIStudio.exe", config), stage)
     run([deploy, *deploy_args, stage / "FluentHMIStudio.exe"])
@@ -664,7 +687,7 @@ def package_linux(build_dir, output_dir, version, config):
     # The runtime's libraries first, as on Windows: runtime-files.txt lists what the runtime takes, so an exported
     # application copies those files and leaves the studio's own behind.
     runtime_libs = bundle_linux_libs([runtime] + [source for source, _ in plugins], stage / "lib", qt_prefix)
-    runtime_files = ["FluentHMIRuntime", "qt.conf"] + snap7_notices(stage) + [rel for _, rel in plugins] + [f"lib/{n}" for n in runtime_libs]
+    runtime_files = ["FluentHMIRuntime", "qt.conf"] + snap7_notices(stage) + opcua_notices(stage) + [rel for _, rel in plugins] + [f"lib/{n}" for n in runtime_libs]
     # The studio's own: offscreen, for --export where there is no display (a board over SSH).
     offscreen = qt_prefix / "plugins" / "platforms" / "libqoffscreen.so"
     shutil.copy2(offscreen, stage / "plugins" / "platforms")

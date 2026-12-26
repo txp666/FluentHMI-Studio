@@ -1249,6 +1249,25 @@ void RealtimeChartWidget::onAttached()
         }
     }));
 
+    QList<OpcUa::Need> opcuaNeeds;
+    for (const Curve &curve : m_curves) {
+        if (curve.binding && curve.binding->opcua)
+            opcuaNeeds.append(OpcUa::Need{curve.binding->sourceCardId, *curve.binding->opcua});
+    }
+    context()->setOpcUaCurveNeeds(this, opcuaNeeds);
+    live(connect(context(), &RuntimeContext::opcuaSample, this, [this](const OpcUa::Sample &sample) {
+        for (size_t i = 0; i < m_curves.size(); ++i) {
+            const auto &binding = m_curves[i].binding;
+            if (binding && binding->opcua && binding->sourceCardId == sample.sourceCardId &&
+                binding->opcua->nodeId.canonical == sample.nodeId) {
+                if (sample.quality == QLatin1String("good"))
+                    receiveCurve(int(i), sample.value, {sample.sourceCardId, 0, {}});
+                else
+                    updateCurve(int(i), {{}, {}, {}, DataQuality::Old, {}});
+            }
+        }
+    }));
+
     // Curve bindings participate in the same automatic read plan as the other Modbus consumers.
     QList<ModbusNeed> needs;
     for (const Curve &curve : m_curves) {
@@ -1333,6 +1352,7 @@ void RealtimeChartWidget::onDetached()
 {
     context()->setCurveNeeds(this, {});
     context()->setS7CurveNeeds(this, {});
+    context()->setOpcUaCurveNeeds(this, {});
     for (const auto &history : m_histories) {
         history->clear();
     }

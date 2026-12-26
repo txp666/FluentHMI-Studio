@@ -60,7 +60,7 @@ jobs:
       - name: Check out sources and submodules
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: true
 
       - name: Use the Ubuntu mirror
         if: runner.os == 'Linux'

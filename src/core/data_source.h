@@ -45,7 +45,7 @@ struct DataRoute
     }
 };
 
-enum class RouteTransport { Any, Bytes, Can, S7, Modbus, ModbusSlave };
+enum class RouteTransport { Any, Bytes, Can, S7, OpcUa, Modbus, ModbusSlave };
 enum class ModbusParserChoice { Project, OnConnect };
 
 struct ModbusDestination
@@ -98,6 +98,7 @@ inline bool supportsRouteTransport(QStringView cardType, RouteTransport transpor
     case RouteTransport::Modbus: return bytes;
     case RouteTransport::Can: return can;
     case RouteTransport::S7: return cardType == QLatin1String("S7ConfigCard");
+    case RouteTransport::OpcUa: return cardType == QLatin1String("OpcUaConfigCard");
     case RouteTransport::ModbusSlave: return localSlave;
     }
     return false;
@@ -105,7 +106,9 @@ inline bool supportsRouteTransport(QStringView cardType, RouteTransport transpor
 
 inline bool isConnectionCard(QStringView cardType)
 {
-    return supportsRouteTransport(cardType, RouteTransport::Any) || supportsRouteTransport(cardType, RouteTransport::S7);
+    return supportsRouteTransport(cardType, RouteTransport::Any) ||
+           supportsRouteTransport(cardType, RouteTransport::S7) ||
+           supportsRouteTransport(cardType, RouteTransport::OpcUa);
 }
 
 inline bool supportsRouteEndpoint(QStringView cardType)

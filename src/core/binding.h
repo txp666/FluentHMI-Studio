@@ -2,6 +2,7 @@
 #include "core/data_source.h"
 
 #include "core/can_signal.h"
+#include "core/opcua.h"
 #include "core/s7.h"
 #include "core/protocol_parser.h"
 
@@ -45,6 +46,7 @@ inline const QString KeyValue = QStringLiteral("键值匹配");    // i18n: valu
 inline const QString JsonPath = QStringLiteral("JSON路径");    // i18n: value
 inline const QString HexBytes = QStringLiteral("HEX字节提取"); // i18n: value
 inline const QString S7 = QStringLiteral("S7");
+inline const QString OpcUa = QStringLiteral("OPC UA");
 inline const QString Modbus = QStringLiteral("Modbus");
 inline const QString CanSignal = QStringLiteral("CAN信号"); // i18n: value
 inline const QString CanField = QStringLiteral("CAN 信号名称"); // i18n: value
@@ -56,6 +58,8 @@ inline RouteTransport bindingRouteTransport(QStringView mode)
         return RouteTransport::Can;
     if (mode == ParseMode::S7)
         return RouteTransport::S7;
+    if (mode == ParseMode::OpcUa)
+        return RouteTransport::OpcUa;
     if (mode == ParseMode::Modbus)
         return RouteTransport::Modbus;
     return mode == ParseMode::HexBytes ? RouteTransport::Bytes : RouteTransport::Any;
@@ -140,6 +144,7 @@ class BindingEntry
     QString sourceEndpoint;
     DataRoute route() const { return {sourceCardId, sourceEndpoint}; }
     std::optional<S7::Point> s7;
+    std::optional<OpcUa::Point> opcua;
     QString widgetId;
     QString projectPoint; // Internal destination, separate from widget IDs.
     QString typeName;
@@ -182,7 +187,7 @@ class BindingEntry
     bool usesParsedData() const
     {
         return parseMode != ParseMode::DataPoint && parseMode != ParseMode::HexBytes &&
-               parseMode != ParseMode::CanSignal && parseMode != ParseMode::S7;
+               parseMode != ParseMode::CanSignal && parseMode != ParseMode::S7 && parseMode != ParseMode::OpcUa;
     }
     bool usesRawData() const { return parseMode == ParseMode::HexBytes; }
 
