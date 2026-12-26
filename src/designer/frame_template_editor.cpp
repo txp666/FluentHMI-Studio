@@ -125,16 +125,16 @@ QList<FrameField> frameFields(const QString &text, bool useSignals)
             const QString value = assignment.mid(equals + 1).trimmed();
             const auto parts = CommandEncoder::templateParts(value);
             if (parts.size() == 1 && parts.first().isInput)
-                fields.append({name, parts.first().text, {}});
+                fields.append(FrameField{name, parts.first().text, {}});
             else
-                fields.append({name, {}, value});
+                fields.append(FrameField{name, {}, value});
         }
     } else {
         for (const auto &part : CommandEncoder::templateParts(text)) {
             if (part.isInput)
-                fields.append({{}, part.text, {}});
+                fields.append(FrameField{{}, part.text, {}});
             else if (!part.text.trimmed().isEmpty())
-                fields.append({{}, {}, part.text.trimmed()});
+                fields.append(FrameField{{}, {}, part.text.trimmed()});
         }
     }
     return fields;

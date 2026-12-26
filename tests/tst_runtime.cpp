@@ -5894,7 +5894,7 @@ class TestRuntime : public QObject
     {
         const auto definitions = CanSignalSet::build({}, QStringLiteral("123 Kp : 0|16@1+\n123 Ki : 16|16@1+"));
         QVERIFY(definitions);
-        const QList<CanPreviewSource> sources{{QStringLiteral("can"), definitions, {}}};
+        const QList<CanPreviewSource> sources{CanPreviewSource{QStringLiteral("can"), definitions, {}}};
         const CommandInputSamples inputs{
             {QStringLiteral("first"), {{QStringLiteral("258"), QStringLiteral("Kp")}}},
             {QStringLiteral("second"), {{QStringLiteral("3"), {}}}}};

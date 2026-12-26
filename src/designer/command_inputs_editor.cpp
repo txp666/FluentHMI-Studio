@@ -129,7 +129,7 @@ CommandInputsEditor::CommandInputsEditor(const QJsonObject &properties, InputVal
             const auto id = selectedValue(m_singleSource);
             m_rows.clear();
             if (!id.isEmpty())
-                m_rows.append({id, {}, {}});
+                m_rows.append(CommandEncoder::CommandInput{id, {}, {}});
             emit changed({}, {});
         });
         return;
@@ -229,7 +229,7 @@ void CommandInputsEditor::appendNewInput(bool dropdown)
 void CommandInputsEditor::append(const QString &id)
 {
     if (m_single) {
-        m_rows = {{id, {}, {}}};
+        m_rows = {CommandEncoder::CommandInput{id, {}, {}}};
         populate();
         emit changed({}, {});
         return;

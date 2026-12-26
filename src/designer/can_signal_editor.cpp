@@ -1079,7 +1079,7 @@ void CanSignalDialog::editSignal(int index)
 std::optional<CanSignalEdit> editCanSignals(const Project *project, const QJsonObject &properties, QWidget *parent,
                                            std::function<bool(const CanSignalEdit &, QWidget *)> approve)
 {
-    CanSignalDialog dialog(project, {{{}, properties, {}}}, {}, {}, true, parent);
+    CanSignalDialog dialog(project, {CanSignalSource{{}, properties, {}}}, {}, {}, true, parent);
     dialog.reviewBeforeSave(std::move(approve));
     if (dialog.exec() == QDialog::Accepted)
         return dialog.edit();
