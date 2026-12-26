@@ -1,5 +1,6 @@
 #include "player/player_window.h"
 
+#include "runtime/comm_diagnostics_view.h"
 #include "runtime/periodic_task_view.h"
 #include "runtime/project_data_view.h"
 #include "runtime/runtime_context.h"
@@ -139,6 +140,14 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
             });
             toolsLayout->addWidget(monitor);
         }
+        auto *commDiag = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh),
+                                                             tr("通信诊断"), tools);
+        commDiag->setObjectName(QStringLiteral("playerCommDiagnosticsButton"));
+        commDiag->setFixedHeight(26);
+        connect(commDiag, &QPushButton::clicked, this, [this]() {
+            openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), this);
+        });
+        toolsLayout->addWidget(commDiag);
         QPushButton *periodic = createPeriodicTasksButton(m_surface->context()->periodicSender(), tools);
         periodic->setFixedHeight(26);
         toolsLayout->addWidget(periodic);

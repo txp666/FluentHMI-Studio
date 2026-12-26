@@ -84,6 +84,19 @@ AlarmsPage::AlarmsPage(ProjectEdits edits, QWidget *parent) : QWidget(parent), m
     m_name->setObjectName("alarmId");
     m_condition = new FluentQt::LineEdit(m_detail);
     m_condition->setObjectName("alarmCondition");
+    m_clearCondition = new FluentQt::LineEdit(m_detail);
+    m_clearCondition->setObjectName("alarmClearCondition");
+    m_clearCondition->setPlaceholderText(tr("留空则触发条件不成立即恢复"));
+    m_raiseDelay = new FluentQt::SpinBox(m_detail);
+    m_raiseDelay->setObjectName("alarmRaiseDelay");
+    m_raiseDelay->setRange(0, 3600000);
+    m_raiseDelay->setSingleStep(100);
+    m_raiseDelay->setSuffix(QStringLiteral(" ms"));
+    m_clearDelay = new FluentQt::SpinBox(m_detail);
+    m_clearDelay->setObjectName("alarmClearDelay");
+    m_clearDelay->setRange(0, 3600000);
+    m_clearDelay->setSingleStep(100);
+    m_clearDelay->setSuffix(QStringLiteral(" ms"));
     m_level = new FluentQt::SpinBox(m_detail);
     m_level->setObjectName("alarmLevel");
     m_level->setRange(1, 3);
@@ -92,8 +105,11 @@ AlarmsPage::AlarmsPage(ProjectEdits edits, QWidget *parent) : QWidget(parent), m
     m_text->setObjectName("alarmText");
     form->addRow(tr("名称"), m_name);
     form->addRow(tr("触发条件"), m_condition);
+    form->addRow(tr("恢复条件"), m_clearCondition);
     auto *threshold = new FluentQt::PushButton(tr("按阈值生成条件"), m_detail);
     form->addRow(threshold);
+    form->addRow(tr("触发延时"), m_raiseDelay);
+    form->addRow(tr("恢复延时"), m_clearDelay);
     form->addRow(tr("级别"), m_level);
     form->addRow(m_ack);
     form->addRow(tr("报警文字"), m_text);
@@ -157,6 +173,15 @@ AlarmsPage::AlarmsPage(ProjectEdits edits, QWidget *parent) : QWidget(parent), m
         selectAlarm(name);
     });
     connect(m_condition, &QLineEdit::textChanged, this, [this](const QString &v) { write("condition", v, true); });
+    connect(m_clearCondition, &QLineEdit::textChanged, this, [this](const QString &v) {
+        write("clearCondition", v.trimmed().isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(v), true);
+    });
+    connect(m_raiseDelay, &QSpinBox::valueChanged, this, [this](int v) {
+        write("raiseDelayMs", v > 0 ? QJsonValue(v) : QJsonValue(QJsonValue::Undefined), true);
+    });
+    connect(m_clearDelay, &QSpinBox::valueChanged, this, [this](int v) {
+        write("clearDelayMs", v > 0 ? QJsonValue(v) : QJsonValue(QJsonValue::Undefined), true);
+    });
     connect(m_text, &QLineEdit::textChanged, this, [this](const QString &v) { write("text", v, true); });
     connect(m_level, &QSpinBox::valueChanged, this, [this](int v) { write("level", v, true); });
     connect(m_ack, &QCheckBox::toggled, this, [this](bool on) { write("ackRequired", on, false); });
@@ -165,9 +190,18 @@ AlarmsPage::AlarmsPage(ProjectEdits edits, QWidget *parent) : QWidget(parent), m
             m_edits.change([&](Project &p) { p.logic.insert("soundEnabled", on); });
     });
     connect(threshold, &QPushButton::clicked, this, [this] {
-        const auto expression = editThresholdCondition(dataPointNames(m_view.logic), window());
-        if (!expression.isEmpty())
-            write("condition", expression, false);
+        const auto result = editThresholdAlarmConditions(dataPointNames(m_view.logic), window());
+        if (!result.accepted || m_key.isEmpty())
+            return;
+        m_edits.change([&](Project &p) {
+            editLogicEntry(p, "alarms", "id", m_key, [&](QJsonObject &a) {
+                a.insert("condition", result.condition);
+                if (result.clearCondition.trimmed().isEmpty())
+                    a.remove("clearCondition");
+                else
+                    a.insert("clearCondition", result.clearCondition);
+            });
+        });
     });
     const auto follow = [this](QListWidgetItem *item) { emit pointRequested(item->text()); };
     connect(m_links, &QListWidget::itemClicked, this, follow);
@@ -179,7 +213,14 @@ void AlarmsPage::write(const QString &field, const QJsonValue &value, bool merge
     if (m_loading || m_key.isEmpty())
         return;
     m_edits.change(
-        [&](Project &p) { editLogicEntry(p, "alarms", "id", m_key, [&](QJsonObject &a) { a.insert(field, value); }); },
+        [&](Project &p) {
+            editLogicEntry(p, "alarms", "id", m_key, [&](QJsonObject &a) {
+                if (value.isUndefined())
+                    a.remove(field);
+                else
+                    a.insert(field, value);
+            });
+        },
         merge ? QStringLiteral("alarm/%1/%2").arg(m_key, field) : QString());
 }
 
@@ -217,13 +258,14 @@ void AlarmsPage::filter()
             const auto alarm = value.toObject();
             const auto id = alarm.value("id").toString();
             const auto condition = alarm.value("condition").toString();
+            const auto clearCondition = alarm.value("clearCondition").toString();
             const auto text = alarm.value("text").toString();
             const int level = alarm.value("level").toInt(2);
             const bool ack = alarm.value("ackRequired").toBool(true);
             if ((m_filterIssues->isChecked() && !m_problems.contains(id)) ||
                 (m_filterLevel->currentIndex() && level != m_filterLevel->currentIndex()) ||
                 (m_filterAck->currentIndex() && ack != (m_filterAck->currentIndex() == 1)) ||
-                !QStringList{id, condition, text}.join(u'\n').contains(m_search->text(), Qt::CaseInsensitive))
+                !QStringList{id, condition, clearCondition, text}.join(u'\n').contains(m_search->text(), Qt::CaseInsensitive))
                 continue;
             if (m_table->rowCount() <= row)
                 m_table->insertRow(row);
@@ -263,16 +305,24 @@ void AlarmsPage::details()
     if ((changed || !m_name->hasFocus()) && m_name->text() != id)
         m_name->setText(id);
     const auto condition = alarm.value("condition").toString();
+    const auto clearCondition = alarm.value("clearCondition").toString();
     const auto text = alarm.value("text").toString();
     if (m_condition->text() != condition)
         m_condition->setText(condition);
+    if (m_clearCondition->text() != clearCondition)
+        m_clearCondition->setText(clearCondition);
     if (m_text->text() != text)
         m_text->setText(text);
+    m_raiseDelay->setValue(alarm.value("raiseDelayMs").toInt(0));
+    m_clearDelay->setValue(alarm.value("clearDelayMs").toInt(0));
     m_level->setValue(alarm.value("level").toInt(2));
     m_ack->setChecked(alarm.value("ackRequired").toBool(true));
     m_problem->setText(m_problems.value(id).join(u'\n'));
     m_trial->setExpression(m_condition->text(), m_view.logic);
-    const auto dependencies = Expression::references(m_condition->text());
+    auto dependencies = Expression::references(m_condition->text());
+    if (!m_clearCondition->text().trimmed().isEmpty())
+        dependencies.append(Expression::references(m_clearCondition->text()));
+    dependencies.removeDuplicates();
     for (int i = 0; i < dependencies.size(); ++i) {
         if (auto *link = m_links->item(i))
             link->setText(dependencies.at(i));
@@ -304,9 +354,15 @@ void AlarmsPage::selectAlarm(const QString &id, const QString &slot)
     m_table->setCurrentCell(row, 0);
     if (!slot.isEmpty()) {
         QWidget *field = slot == u"id" ? m_name : m_condition;
-        if (slot == u"level")
+        if (slot == u"clearCondition")
+            field = m_clearCondition;
+        else if (slot == u"raiseDelayMs")
+            field = m_raiseDelay;
+        else if (slot == u"clearDelayMs")
+            field = m_clearDelay;
+        else if (slot == u"level")
             field = m_level;
-        if (slot == u"ackRequired")
+        else if (slot == u"ackRequired")
             field = m_ack;
         field->setFocus();
     }

@@ -18,6 +18,7 @@ constexpr qint64 kDueSlackMs = 10;
 
 ModbusPoller::ModbusPoller(RuntimeContext *context) : QObject(context), m_context(context), m_timer(new QTimer(this))
 {
+    qRegisterMetaType<ModbusPoller::BlockSample>();
     m_timer->setTimerType(Qt::PreciseTimer); // a block's period is kept to the tick
     connect(m_timer, &QTimer::timeout, this, &ModbusPoller::poll);
     // When the block due next falls between two ticks.
@@ -212,15 +213,16 @@ void ModbusPoller::poll()
             channel->due[next] = now + block.period;
             const ModbusRequest request{block.slave, block.fc, block.start, block.count, {}};
             const int plan = channel->plan;
+            const qint64 sentAt = now;
             const std::weak_ptr<Channel> weak = channel;
             const auto frame = master->enqueue(request, channel->settings.timeoutMs, ModbusMaster::Priority::Read,
-                                               [this, weak, next, plan](const ModbusResult &result) {
-                if (auto alive = weak.lock()) blockDone(alive, next, plan, result);
+                                               [this, weak, next, plan, sentAt](const ModbusResult &result) {
+                if (auto alive = weak.lock()) blockDone(alive, next, plan, sentAt, result);
             });
             if (frame.isEmpty()) {
                 ModbusResult failed;
                 failed.problem = tr("发送失败");
-                blockDone(channel, next, plan, failed);
+                blockDone(channel, next, plan, sentAt, failed);
             }
         }
     }
@@ -232,30 +234,48 @@ void ModbusPoller::poll()
     if (!m_waiting && !m_wake->isActive()) m_wake->start(int(std::max<qint64>(1, wake)));
 }
 
-void ModbusPoller::blockDone(const std::shared_ptr<Channel> &channel, int block, int plan, const ModbusResult &result)
+void ModbusPoller::blockDone(const std::shared_ptr<Channel> &channel, int block, int plan, qint64 sentAt,
+                             const ModbusResult &result)
 {
     if (!m_active || result.cancelled) return;
-    if (plan == channel->plan && block < channel->results.size()) {
+    if (plan == channel->plan && block >= 0 && block < channel->blocks.size()) {
+        const ModbusBlock polledBlock = channel->blocks.at(block);
+        BlockSample sample;
+        sample.connectionId = channel->link ? channel->link->connectionId() : QString();
+        sample.endpoint = channel->endpoint;
+        sample.block = polledBlock;
+        sample.configuredPeriodMs = polledBlock.period > 0 ? polledBlock.period : channel->settings.defaultPeriod;
+        sample.rttMs = std::max<qint64>(0, m_context->now() - sentAt);
+        sample.ok = result.ok;
+        sample.timeout = result.timedOut;
+        if (!result.ok) {
+            const QString exception = modbusException(result.message);
+            sample.error = !exception.isEmpty() ? exception : (!result.problem.isEmpty() ? result.problem : tr("无响应超时"));
+        }
         if (!result.ok && channel->link) {
-            m_context->modbusReadFailed(*channel->link, channel->endpoint, channel->blocks.at(block),
+            m_context->modbusReadFailed(*channel->link, channel->endpoint, polledBlock,
                                         channel->settings.fallbackSlave);
         }
-        auto &slot = channel->results[block];
-        if (!slot || slot->ok) slot = result;
-        if (std::all_of(channel->results.cbegin(), channel->results.cend(), [](const auto &r) { return r.has_value(); })) {
-            QString status = tr("%1 块 · 正常").arg(channel->blocks.size());
-            for (int k = 0; k < channel->blocks.size(); ++k) {
-                const auto &r = *channel->results.at(k);
-                if (r.ok) continue;
-                const auto b = channel->blocks.at(k);
-                const QString exception = modbusException(r.message);
-                status = exception.isEmpty() ? tr("第 %1 块无响应（从站 %2 功能码 %3 地址 %4）").arg(k + 1).arg(b.slave).arg(b.fc).arg(b.start)
-                                             : tr("第 %1 块%2").arg(k + 1).arg(exception);
-                break;
+        if (block < channel->results.size()) {
+            auto &slot = channel->results[block];
+            if (!slot || slot->ok) slot = result;
+            if (std::all_of(channel->results.cbegin(), channel->results.cend(), [](const auto &r) { return r.has_value(); })) {
+                QString status = tr("%1 块 · 正常").arg(channel->blocks.size());
+                for (int k = 0; k < channel->blocks.size(); ++k) {
+                    const auto &r = *channel->results.at(k);
+                    if (r.ok) continue;
+                    const auto b = channel->blocks.at(k);
+                    const QString exception = modbusException(r.message);
+                    status = exception.isEmpty() ? tr("第 %1 块无响应（从站 %2 功能码 %3 地址 %4）").arg(k + 1).arg(b.slave).arg(b.fc).arg(b.start)
+                                                 : tr("第 %1 块%2").arg(k + 1).arg(exception);
+                    break;
+                }
+                channel->results = QList<std::optional<ModbusResult>>(channel->blocks.size());
+                describe(*channel, status);
             }
-            channel->results = QList<std::optional<ModbusResult>>(channel->blocks.size());
-            describe(*channel, status);
         }
+        emit blockSampled(sample);
+        if (!m_active) return;
     }
     if (m_polling) m_wake->start(0);
     else poll();

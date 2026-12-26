@@ -1,16 +1,22 @@
 #include "studio/preview_page.h"
 
+#include "runtime/comm_diagnostics_view.h"
+#include "runtime/point_simulator.h"
 #include "runtime/project_data_view.h"
 #include "runtime/periodic_task_view.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
+#include "studio/point_simulator_view.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
+#include <FluentQtWidgets/StyleSheet.h>
+#include <FluentQtWidgets/Theme.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <FluentQtWidgets/Widgets/InfoBar.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/ScrollArea.h>
 
+#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QVBoxLayout>
 
@@ -50,9 +56,16 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     m_dataMonitor = new FluentQt::PushButton(tr("工程数据监视"), this);
     m_dataMonitor->setObjectName(QStringLiteral("openProjectDataMonitor"));
     m_dataMonitor->hide();
+    m_commDiag = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh), tr("通信诊断"), this);
+    m_commDiag->setObjectName(QStringLiteral("openCommDiagnostics"));
+    m_simulatorBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::DeveloperTools), tr("数据模拟"), this);
+    m_simulatorBtn->setObjectName(QStringLiteral("openPointSimulator"));
+    m_simulatorBtn->hide();
     bar->addWidget(m_run);
     bar->addWidget(m_export);
     bar->addWidget(m_dataMonitor);
+    bar->addWidget(m_commDiag);
+    bar->addWidget(m_simulatorBtn);
     bar->addSpacing(12);
     bar->addWidget(m_status);
     bar->addStretch();
@@ -62,11 +75,32 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     scroll->setAlignment(Qt::AlignCenter);
     scroll->setFrameShape(QFrame::NoFrame);
     m_surface = new RuntimeSurface;
-    bar->insertWidget(3, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
+    bar->insertWidget(5, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
     scroll->setWidget(m_surface);
     scroll->enableTransparentBackground();
 
+    m_simBanner = new QFrame(this);
+    m_simBanner->setObjectName(QStringLiteral("simulationIsolationBanner"));
+    auto *bannerLayout = new QHBoxLayout(m_simBanner);
+    bannerLayout->setContentsMargins(12, 6, 12, 6);
+    bannerLayout->setSpacing(8);
+    m_simBannerLabel = new FluentQt::BodyLabel(m_simBanner);
+    m_simBannerLabel->setWordWrap(true);
+    bannerLayout->addWidget(m_simBannerLabel, 1);
+    m_simEnableIsolationBtn = new FluentQt::PushButton(tr("开启写入隔离"), m_simBanner);
+    m_simEnableIsolationBtn->setObjectName(QStringLiteral("simBannerEnableIsolation"));
+    m_simEnableIsolationBtn->hide();
+    auto *openSimBtn = new FluentQt::PushButton(tr("打开模拟器"), m_simBanner);
+    openSimBtn->setObjectName(QStringLiteral("simBannerOpenSimulator"));
+    auto *stopSimBtn = new FluentQt::PushButton(tr("停止模拟"), m_simBanner);
+    stopSimBtn->setObjectName(QStringLiteral("simBannerStopAll"));
+    bannerLayout->addWidget(m_simEnableIsolationBtn);
+    bannerLayout->addWidget(openSimBtn);
+    bannerLayout->addWidget(stopSimBtn);
+    m_simBanner->hide();
+
     layout->addLayout(bar);
+    layout->addWidget(m_simBanner);
     layout->addWidget(scroll, 1);
 
     connect(m_run, &QPushButton::clicked, this, [this]() { m_running ? stop() : start(); });
@@ -74,6 +108,22 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     connect(m_dataMonitor, &QPushButton::clicked, this, [this] {
         openProjectDataMonitor(m_project.logic, m_surface->context()->projectData(), window());
     });
+    connect(m_commDiag, &QPushButton::clicked, this, [this] {
+        openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), window());
+    });
+    connect(m_simulatorBtn, &QPushButton::clicked, this, [this] {
+        openPointSimulatorDialog(m_project.logic, m_surface->context()->pointSimulator(), window());
+    });
+    connect(openSimBtn, &QPushButton::clicked, this, [this] {
+        openPointSimulatorDialog(m_project.logic, m_surface->context()->pointSimulator(), window());
+    });
+    connect(m_simEnableIsolationBtn, &QPushButton::clicked, this, [this] {
+        m_surface->context()->pointSimulator()->setWriteIsolationEnabled(true);
+    });
+    connect(stopSimBtn, &QPushButton::clicked, this, [this] {
+        m_surface->context()->pointSimulator()->stopAll();
+    });
+    connect(m_surface->context()->pointSimulator(), &PointSimulator::stateChanged, this, &PreviewPage::updateSimulatorUi);
     connect(m_surface, &RuntimeSurface::notificationRequested, this, &PreviewPage::showNotification);
     connect(m_surface->context(), &RuntimeContext::receivePointRequested, this, &PreviewPage::receivePointRequested);
     auto *hub = m_surface->context()->hub();
@@ -93,6 +143,20 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
                 if (!endpoint.isEmpty())
                     emit endpointObserved(link->connectionId(), endpoint);
     });
+}
+
+PreviewPage::~PreviewPage()
+{
+    if (m_surface) {
+        m_surface->disconnect(this);
+        if (auto *ctx = m_surface->context()) {
+            ctx->disconnect(this);
+            if (auto *hub = ctx->hub())
+                hub->disconnect(this);
+            if (auto *sim = ctx->pointSimulator())
+                sim->disconnect(this);
+        }
+    }
 }
 
 void PreviewPage::setProject(const Project &project)
@@ -119,7 +183,10 @@ void PreviewPage::start()
     m_run->setText(tr("停止预览"));
     m_run->setIcon(FluentQt::icon(FluentQt::FluentIcon::Pause));
     m_status->setText(tr("运行中 · 用链路卡片连接设备"));
-    m_dataMonitor->setVisible(!m_project.logic.value(QStringLiteral("points")).toArray().isEmpty());
+    const bool hasPoints = !m_project.logic.value(QStringLiteral("points")).toArray().isEmpty();
+    m_dataMonitor->setVisible(hasPoints);
+    m_simulatorBtn->setVisible(hasPoints);
+    updateSimulatorUi();
 }
 
 void PreviewPage::stop()
@@ -130,6 +197,31 @@ void PreviewPage::stop()
     m_run->setIcon(FluentQt::icon(FluentQt::FluentIcon::Play));
     m_status->setText(tr("已停止"));
     m_dataMonitor->hide();
+    m_simulatorBtn->hide();
+    updateSimulatorUi();
+}
+
+void PreviewPage::updateSimulatorUi()
+{
+    auto *sim = m_surface ? m_surface->context()->pointSimulator() : nullptr;
+    const int activeCount = (m_running && sim) ? sim->activeSimulationCount() : 0;
+    m_simulatorBtn->setText(activeCount > 0 ? tr("数据模拟 (%1)").arg(activeCount) : tr("数据模拟"));
+    const bool showBanner = m_running && activeCount > 0;
+    m_simBanner->setVisible(showBanner);
+    if (!showBanner)
+        return;
+    const bool isolated = sim->isWriteIsolationEnabled();
+    m_simEnableIsolationBtn->setVisible(!isolated);
+    m_simBannerLabel->setText(
+        isolated ? tr("模拟模式运行中（%1 个点）· 真实设备写入已隔离").arg(activeCount)
+                 : tr("模拟模式运行中（%1 个点）· 注意：真实设备写入未隔离").arg(activeCount));
+    const QString lightStyle = isolated
+        ? QStringLiteral("QFrame#simulationIsolationBanner { background-color: #FFF4CE; border: 1px solid #E0A000; border-radius: 6px; }")
+        : QStringLiteral("QFrame#simulationIsolationBanner { background-color: #FDE7E9; border: 1px solid #D13438; border-radius: 6px; }");
+    const QString darkStyle = isolated
+        ? QStringLiteral("QFrame#simulationIsolationBanner { background-color: #433519; border: 1px solid #F7B500; border-radius: 6px; }")
+        : QStringLiteral("QFrame#simulationIsolationBanner { background-color: #442726; border: 1px solid #FF6B6B; border-radius: 6px; }");
+    FluentQt::FluentStyleSheet::setCustomStyleSheet(m_simBanner, lightStyle, darkStyle);
 }
 
 void PreviewPage::showNotification(const QString &title, const QString &content, const QString &type, int durationMs)

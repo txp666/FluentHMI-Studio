@@ -4,6 +4,7 @@
 #include "comm/modbus_master.h"
 
 #include <QtCore/QList>
+#include <QtCore/QMetaType>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
@@ -41,6 +42,18 @@ class ModbusPoller : public QObject
         bool operator!=(const Settings &other) const { return !(*this == other); }
     };
 
+    struct BlockSample
+    {
+        QString connectionId;
+        QString endpoint;
+        ModbusBlock block;
+        int configuredPeriodMs = 0;
+        qint64 rttMs = 0;
+        bool ok = false;
+        bool timeout = false;
+        QString error;
+    };
+
     explicit ModbusPoller(RuntimeContext *context);
 
     // The link cards of the project, in the order they attached: the order of the document. Each names the
@@ -71,6 +84,7 @@ class ModbusPoller : public QObject
 
   signals:
     void statusChanged(const QString &status, const QString &toolTip);
+    void blockSampled(const fhmi::ModbusPoller::BlockSample &sample);
 
   private:
     struct Channel
@@ -88,7 +102,8 @@ class ModbusPoller : public QObject
     };
     void halt();
     void replan(Channel &channel, const QList<ModbusNeed> &needs);
-    void blockDone(const std::shared_ptr<Channel> &channel, int block, int plan, const ModbusResult &result);
+    void blockDone(const std::shared_ptr<Channel> &channel, int block, int plan, qint64 sentAt,
+                   const ModbusResult &result);
     void describe(Channel &channel, const QString &status);
     void updateStatus();
 
@@ -115,3 +130,5 @@ class ModbusPoller : public QObject
 };
 
 } // namespace fhmi
+
+Q_DECLARE_METATYPE(fhmi::ModbusPoller::BlockSample)

@@ -2173,6 +2173,265 @@ class TestProject : public QObject
             return issue.target == u"DormantPt";
         }));
     }
+
+    void uidp16AlarmDebounceAndHysteresisVersioning()
+    {
+        const auto singleArray = [](const QJsonValue &value) {
+            QJsonArray array;
+            array.append(value);
+            return array;
+        };
+        const QJsonObject tempPoint{{"name", "temp"}, {"initialValue", 25.0}};
+        const QJsonObject decimalInput{{"type", "LineEdit"}, {"id", "setpoint"},
+                                       {"properties", QJsonObject{{"inputType", "decimal"}}}};
+
+        // Alarms without debounce/hysteresis (or with explicit zero/empty defaults) stay on 1.3 (or 1.5 with v1.5 widgets).
+        const QList<QJsonObject> legacyAlarms{
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2}},
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                        {"raiseDelayMs", 0}, {"clearDelayMs", 0}, {"clearCondition", ""}},
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                        {"raiseDelayMs", 0}, {"clearDelayMs", 0}, {"clearCondition", "   "}},
+        };
+        for (const auto &alarm : legacyAlarms) {
+            Project project;
+            project.logic = QJsonObject{{"points", singleArray(tempPoint)}, {"alarms", singleArray(alarm)}};
+            QString error;
+            const auto doc13 = project.toJson();
+            QCOMPARE(doc13.value("version").toString(), QStringLiteral("1.3"));
+            QVERIFY2(Project::validate(doc13, &error), qPrintable(error));
+
+            project.widgets = singleArray(decimalInput);
+            const auto doc15 = project.toJson();
+            QCOMPARE(doc15.value("version").toString(), QStringLiteral("1.5"));
+            QVERIFY2(Project::validate(doc15, &error), qPrintable(error));
+        }
+
+        // Any positive raiseDelayMs, positive clearDelayMs, or non-empty clearCondition stays on UIDP 1.5.
+        const QList<QJsonObject> v15Alarms{
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2}, {"raiseDelayMs", 500}},
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2}, {"clearDelayMs", 1000}},
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                        {"clearCondition", "T[\"temp\"] <= 75"}},
+            QJsonObject{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                        {"raiseDelayMs", 500}, {"clearDelayMs", 1000}, {"clearCondition", "T[\"temp\"] <= 75"}},
+        };
+        for (const auto &alarm : v15Alarms) {
+            Project project;
+            project.logic = QJsonObject{{"points", singleArray(tempPoint)}, {"alarms", singleArray(alarm)}};
+            const auto doc = project.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+
+            Project loaded, draft;
+            QString error;
+            QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), doc);
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QCOMPARE(draft.toJson(), doc);
+
+            auto downgraded = doc;
+            downgraded.insert("version", "1.4");
+            error.clear();
+            QVERIFY(!Project::fromJson(downgraded, &loaded, &error));
+            QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
+            error.clear();
+            QVERIFY(!Project::fromJsonForEditing(downgraded, &draft, &error));
+            QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
+        }
+
+        // A UIDP 1.5 project combining v1.4 (enumTables, rules), v1.5 (decimal LineEdit) and alarm debounce validates cleanly.
+        Project combined;
+        combined.enumTables = QJsonObject{{"mode", QStringLiteral("0=停止\n1=运行")}};
+        combined.widgets = singleArray(QJsonObject{
+            {"type", "LineEdit"},
+            {"id", "setpoint"},
+            {"properties", QJsonObject{{"inputType", "decimal"}, {"inputMin", "0"}, {"inputMax", "200.5"}}},
+        });
+        const QJsonObject startupRule{
+            {"name", "initTemp"},
+            {"trigger", "startup"},
+            {"actions", singleArray(automationAction("setParameter", "temp", "30"))},
+        };
+        const QJsonObject fullAlarm{
+            {"id", "overTemp"},
+            {"condition", "T[\"temp\"] > 80"},
+            {"clearCondition", "T[\"temp\"] <= 75"},
+            {"raiseDelayMs", 500},
+            {"clearDelayMs", 1000},
+            {"level", 3},
+        };
+        combined.logic = QJsonObject{
+            {"points", singleArray(tempPoint)},
+            {"rules", singleArray(startupRule)},
+            {"alarms", singleArray(fullAlarm)},
+        };
+        const auto combinedDoc = combined.toJson();
+        QCOMPARE(combinedDoc.value("version").toString(), QStringLiteral("1.5"));
+        Project validated, loaded, draft;
+        QString error;
+        QVERIFY2(Project::validate(combinedDoc, &error, false, &validated), qPrintable(error));
+        QCOMPARE(validated.toJson(), combinedDoc);
+        QVERIFY2(Project::fromJson(combinedDoc, &loaded, &error), qPrintable(error));
+        QCOMPARE(loaded.toJson(), combinedDoc);
+        QVERIFY2(Project::fromJsonForEditing(combinedDoc, &draft, &error), qPrintable(error));
+        QCOMPARE(draft.toJson(), combinedDoc);
+        QVERIFY(collectProjectIssues(loaded).isEmpty());
+    }
+
+    void alarmDebounceValidationDiagnosticsAndRename()
+    {
+        const auto singleArray = [](const QJsonValue &value) {
+            QJsonArray array;
+            array.append(value);
+            return array;
+        };
+        const auto makeProject = [&](const QJsonObject &alarm) {
+            Project project;
+            QJsonArray points;
+            points.append(QJsonObject{{"name", "temp"}, {"initialValue", 25.0}});
+            project.logic = QJsonObject{{"points", points}, {"alarms", singleArray(alarm)}};
+            return project;
+        };
+        const auto hasIssue = [](const QList<ProjectIssue> &issues, const QString &ownerKey, const QString &code,
+                                 const QString &slot, const QString &target = {}) {
+            return std::any_of(issues.cbegin(), issues.cend(), [&](const ProjectIssue &issue) {
+                return issue.ownerKind == ProjectOwnerKind::Alarm && issue.ownerKey == ownerKey &&
+                       issue.code == code && issue.slot == slot && issue.target == target;
+            });
+        };
+
+        // Boundary valid delays (0 and 3600000 ms) pass validation cleanly.
+        {
+            const Project validBoundary = makeProject(QJsonObject{
+                {"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                {"raiseDelayMs", 0}, {"clearDelayMs", 3600000}});
+            QVERIFY(projectLogicProblem(validBoundary.logic).isEmpty());
+            QString error;
+            QVERIFY2(Project::validate(validBoundary.toJson(), &error), qPrintable(error));
+            QVERIFY(collectProjectIssues(validBoundary).isEmpty());
+        }
+
+        // Negative, out-of-range, and non-integer delays fail validation and report alarm.delay diagnostics.
+        const auto checkBadDelay = [&](const QString &field, const QJsonValue &value) {
+            QJsonObject alarm{{"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2}};
+            alarm.insert(field, value);
+            const Project project = makeProject(alarm);
+            QVERIFY(!projectLogicProblem(project.logic).isEmpty());
+            QString error;
+            QVERIFY(!Project::validate(project.toJson(), &error));
+            QVERIFY(!error.isEmpty());
+            const auto issues = collectProjectIssues(project);
+            QVERIFY(hasIssue(issues, QStringLiteral("overTemp"), QStringLiteral("alarm.delay"), field));
+        };
+        checkBadDelay(QStringLiteral("raiseDelayMs"), -1);
+        checkBadDelay(QStringLiteral("clearDelayMs"), 3600001);
+        checkBadDelay(QStringLiteral("raiseDelayMs"), 12.5);
+
+        // Non-string clearCondition is rejected structurally by projectLogicProblem, Project::validate, and editing load.
+        {
+            const Project project = makeProject(QJsonObject{
+                {"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2}, {"clearCondition", 123}});
+            QVERIFY(!projectLogicProblem(project.logic).isEmpty());
+            QString error;
+            const auto doc = project.toJson();
+            QVERIFY(!Project::validate(doc, &error));
+            QVERIFY(!error.isEmpty());
+            Project draft;
+            QVERIFY(!Project::fromJsonForEditing(doc, &draft, &error));
+            QVERIFY(!error.isEmpty());
+        }
+
+        // Syntax error and missing data point in clearCondition stay editable drafts but fail validation & diagnostics.
+        {
+            const Project syntaxProject = makeProject(QJsonObject{
+                {"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                {"clearCondition", "T[\"temp\"] <="}});
+            const auto doc = syntaxProject.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+            Project draft;
+            QString error;
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QVERIFY(!projectLogicProblem(draft.logic).isEmpty());
+            QVERIFY(!Project::validate(doc, &error));
+            QVERIFY(!error.isEmpty());
+            const auto issues = collectProjectIssues(draft);
+            QVERIFY(hasIssue(issues, QStringLiteral("overTemp"), QStringLiteral("expression.syntax"),
+                             QStringLiteral("clearCondition")));
+        }
+        {
+            const Project missingProject = makeProject(QJsonObject{
+                {"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"level", 2},
+                {"clearCondition", "T[\"missing\"] < 10"}});
+            const auto doc = missingProject.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+            Project draft;
+            QString error;
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QVERIFY(!projectLogicProblem(draft.logic).isEmpty());
+            QVERIFY(!Project::validate(doc, &error));
+            QVERIFY(!error.isEmpty());
+            const auto issues = collectProjectIssues(draft);
+            QVERIFY(hasIssue(issues, QStringLiteral("overTemp"), QStringLiteral("point.missing"),
+                             QStringLiteral("clearCondition"), QStringLiteral("missing")));
+        }
+
+        // References include alarms referencing a point only in clearCondition; renameDataPoint updates both fields.
+        Project project;
+        QJsonArray points;
+        points.append(QJsonObject{{"name", "temp"}, {"initialValue", 25.0}});
+        points.append(QJsonObject{{"name", "coolant"}, {"initialValue", 20.0}});
+        QJsonArray alarms;
+        alarms.append(QJsonObject{
+            {"id", "overTemp"}, {"condition", "T[\"temp\"] > 80"}, {"clearCondition", "T[\"temp\"] <= 75"},
+            {"raiseDelayMs", 500}, {"clearDelayMs", 1000}, {"level", 2}});
+        alarms.append(QJsonObject{
+            {"id", "coolantGuard"}, {"condition", "T[\"temp\"] > 90"}, {"clearCondition", "T[\"coolant\"] < 30"},
+            {"level", 2}});
+        alarms.append(QJsonObject{
+            {"id", "simple"}, {"condition", "T[\"temp\"] > 100"}, {"level", 1}});
+        project.logic = QJsonObject{{"points", points}, {"alarms", alarms}};
+
+        const auto coolantRefs = collectDataPointReferences(project, QStringLiteral("coolant"));
+        QCOMPARE(coolantRefs.size(), 1);
+        QCOMPARE(coolantRefs.first().ownerKind, ProjectOwnerKind::Alarm);
+        QCOMPARE(coolantRefs.first().ownerKey, QStringLiteral("coolantGuard"));
+        QCOMPARE(coolantRefs.first().slot, QStringLiteral("clearCondition"));
+        QCOMPARE(coolantRefs.first().target, QStringLiteral("coolant"));
+        const auto coolantSummaries = dataPointReferences(project, QStringLiteral("coolant"));
+        QCOMPARE(coolantSummaries.size(), 1);
+        QCOMPARE(coolantSummaries.first(), coolantRefs.first().summary);
+        QVERIFY(coolantSummaries.first().contains(QStringLiteral("coolantGuard")));
+
+        renameDataPoint(&project, QStringLiteral("temp"), QStringLiteral("motorTemp"));
+        const auto updatedAlarms = project.logic.value("alarms").toArray();
+        QCOMPARE(updatedAlarms.size(), 3);
+        const auto updatedOverTemp = updatedAlarms.at(0).toObject();
+        QCOMPARE(updatedOverTemp.value("condition").toString(), QStringLiteral("T[\"motorTemp\"] > 80"));
+        QCOMPARE(updatedOverTemp.value("clearCondition").toString(), QStringLiteral("T[\"motorTemp\"] <= 75"));
+        const auto updatedCoolant = updatedAlarms.at(1).toObject();
+        QCOMPARE(updatedCoolant.value("condition").toString(), QStringLiteral("T[\"motorTemp\"] > 90"));
+        QCOMPARE(updatedCoolant.value("clearCondition").toString(), QStringLiteral("T[\"coolant\"] < 30"));
+        const auto updatedSimple = updatedAlarms.at(2).toObject();
+        QCOMPARE(updatedSimple.value("condition").toString(), QStringLiteral("T[\"motorTemp\"] > 100"));
+        QVERIFY(!updatedSimple.contains("clearCondition"));
+
+        QVERIFY(collectDataPointReferences(project, QStringLiteral("temp")).isEmpty());
+        QVERIFY(dataPointReferences(project, QStringLiteral("temp")).isEmpty());
+        const auto motorRefs = collectDataPointReferences(project, QStringLiteral("motorTemp"));
+        QCOMPARE(motorRefs.size(), 4);
+        QVERIFY(std::any_of(motorRefs.cbegin(), motorRefs.cend(), [](const ProjectReference &ref) {
+            return ref.ownerKind == ProjectOwnerKind::Alarm && ref.ownerKey == u"overTemp" &&
+                   ref.slot == u"condition" && ref.target == u"motorTemp";
+        }));
+        QVERIFY(std::any_of(motorRefs.cbegin(), motorRefs.cend(), [](const ProjectReference &ref) {
+            return ref.ownerKind == ProjectOwnerKind::Alarm && ref.ownerKey == u"overTemp" &&
+                   ref.slot == u"clearCondition" && ref.target == u"motorTemp";
+        }));
+
+        QString error;
+        QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
+        QVERIFY(collectProjectIssues(project).isEmpty());
+    }
 };
 
 QTEST_APPLESS_MAIN(TestProject)

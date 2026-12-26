@@ -13,9 +13,11 @@
 #include "comm/modbus_slave.h"
 #include "runtime/app_dialog.h"
 #include "runtime/automation_engine.h"
+#include "runtime/comm_diagnostics.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
+#include "runtime/point_simulator.h"
 #include "runtime/ui_helpers.h"
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
@@ -171,6 +173,12 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             m_writeDrainTimer->stop();
     });
     m_s7 = new S7Client(this);
+    m_diagnostics = new CommDiagnostics(m_hub, m_poller, m_s7, this);
+    m_simulator = new PointSimulator(m_data, this);
+    connect(m_simulator, &PointSimulator::stateChanged, this, [this] {
+        if (m_simulator->shouldIsolateHardwareWrites() && m_periodic->count() > 0)
+            m_periodic->stopAll();
+    });
     m_s7Timer = new QTimer(this);
     m_s7Timer->setInterval(100);
     connect(m_s7Timer,&QTimer::timeout,this,[this] {
@@ -573,6 +581,10 @@ void RuntimeContext::configureData(const Project &project)
                   QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex()) +
                   QStringLiteral(".json");
     m_data->configure(project.logic, history);
+    m_diagnostics->setConfiguredCards(m_connectionCards, m_projectParser);
+    const QString explicitLogicId = project.logic.value(QStringLiteral("id")).toString().trimmed();
+    const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : path;
+    m_simulator->configureProject(project.logic, simKey);
     m_automation->configure(project);
     m_alarmSound->setProperty("enabled", project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
@@ -598,6 +610,9 @@ void RuntimeContext::clear()
     m_pendingS7Sessions.clear();
     clearReplyWaits();
     m_periodic->stopAll();
+    m_simulator->setRunning(false);
+    m_simulator->configureProject({});
+    m_diagnostics->reset();
     m_data->configure({});
     m_alarmSound->stop();
     m_widgets.clear();
@@ -725,6 +740,7 @@ void RuntimeContext::setActive(bool active)
         }
     }
     m_poller->setActive(active);
+    m_simulator->setRunning(active);
     if(active)m_s7Timer->start();else {m_s7Timer->stop();m_s7->setNeeds({});}
     if (active) {
         m_hub->deliverSlaveStart(); // the bound controls start from the slaves' tables
@@ -878,6 +894,10 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
     command.route = *target;
     const auto targets = commandTargets(command);
     if (periodic ? targets.links.isEmpty() : targets.size() == 0) {
+        if (m_simulator && m_simulator->shouldIsolateHardwareWrites()) {
+            interceptWriteIfIsolated(command, targets, mode);
+            return;
+        }
         if (expectation && !confirm)
             sendResolved(command, targets);
         else
@@ -895,6 +915,10 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
         if (intervalMs > 0) {
             if (!m_active)
                 return;
+            if (m_simulator && m_simulator->shouldIsolateHardwareWrites()) {
+                interceptWriteIfIsolated(command, targets, mode);
+                return;
+            }
             const auto id = source->property("fhmiWidgetId").toString();
             const auto caption = (source->typeName() == QLatin1String("PushButton") ? source->text("text")
                                                                                   : source->text("title")).trimmed();
@@ -1225,9 +1249,108 @@ void RuntimeContext::flushPendingWrites()
         notify(tr("提示"), tr("停止运行时仍有写入命令待发送，请检查设备状态"), NotifyType::Warning);
 }
 
+bool RuntimeContext::interceptWriteIfIsolated(const EncodedCommand &command, const CommandTargets &targets,
+                                              const QString &mode)
+{
+    if (!m_simulator || !m_simulator->shouldIsolateHardwareWrites())
+        return false;
+    tryLoopbackIsolatedWrite(command);
+    const QStringList labels = commandTargetLabels(command, targets);
+    QString targetText = labels.isEmpty() ? commandTargetText(command.kind, command.route) : labels.join(QStringLiteral(", "));
+    if (targetText.trimmed().isEmpty())
+        targetText = tr("未指定设备");
+    const QString summary = commandSummary(command, mode);
+    emit writeIsolated(targetText, summary);
+    const qint64 t = now();
+    if (t - m_lastIsolationToastMs >= 1500) {
+        m_lastIsolationToastMs = t;
+        notify(tr("模拟隔离"), tr("[模拟隔离] 已拦截发送至 %1").arg(targetText), NotifyType::Warning, 2000);
+    }
+    return true;
+}
+
+void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
+{
+    if (!m_simulator || !m_simulator->loopbackWritesToManualPoints())
+        return;
+    if (command.kind == EncodedCommand::Kind::S7) {
+        const auto &point = command.s7.point;
+        const QVariant decoded = S7::decodeValue(command.s7.bytes.constData(), command.s7.bytes.size(), point.type,
+                                                 point.type.isBool() ? point.address.bit : 0);
+        if (!decoded.isValid())
+            return;
+        for (const BindingEntry &binding : m_bindings) {
+            if (binding.projectPoint.isEmpty() || !binding.s7)
+                continue;
+            if (!command.route.connectionId.isEmpty() && !binding.sourceCardId.isEmpty() &&
+                binding.sourceCardId != command.route.connectionId)
+                continue;
+            if (binding.s7->address.canonical == point.address.canonical && binding.s7->type.name == point.type.name) {
+                const QVariant value = binding.evaluateStrict(decoded);
+                if (value.isValid())
+                    m_simulator->handleIsolatedPointWrite(binding.projectPoint, value);
+            }
+        }
+        return;
+    }
+    if (command.kind != EncodedCommand::Kind::Modbus)
+        return;
+    const auto &req = command.modbus;
+    for (const BindingEntry &binding : m_bindings) {
+        if (binding.projectPoint.isEmpty() || binding.parseMode != ParseMode::Modbus)
+            continue;
+        if (!command.route.connectionId.isEmpty() && !command.route.isBroadcast() && !binding.sourceCardId.isEmpty() &&
+            binding.sourceCardId != command.route.connectionId)
+            continue;
+        if (!command.route.endpoint.isEmpty() && !binding.sourceEndpoint.isEmpty() &&
+            binding.sourceEndpoint != command.route.endpoint)
+            continue;
+        if (binding.mbSlaveFilter >= 0 && binding.mbSlaveFilter != req.slave)
+            continue;
+        const QString area = ModbusArea::prefix(binding.mbArea);
+        QVariant raw;
+        if (req.func == 5 && area == QLatin1String("co") && binding.mbRegIndex == req.address) {
+            raw = QVariant(req.value != 0 ? 1 : 0);
+        } else if (req.func == 6 && area == QLatin1String("hr") && binding.mbRegIndex == req.address) {
+            if (req.writesBit()) {
+                if (binding.mbBit != req.bit)
+                    continue;
+                const auto cur = bindingInteger(m_data->sample(binding.projectPoint).value).value_or(0);
+                if (req.bitAction == ModbusBitAction::Set)
+                    raw = 1;
+                else if (req.bitAction == ModbusBitAction::Clear)
+                    raw = 0;
+                else
+                    raw = (cur == 0 ? 1 : 0);
+            } else if (binding.mbBit < 0 && CommandEncoder::registerCount(binding.mbDataType) == 1) {
+                raw = decodeModbusRegisters({quint16(req.value & 0xFFFF)}, binding.mbDataType, binding.mbRegOrder,
+                                            binding.mbScale, binding.mbOffset);
+            }
+        } else if (req.func == 16 && area == QLatin1String("hr") && binding.mbBit < 0) {
+            const int count = CommandEncoder::registerCount(binding.mbDataType);
+            const int offset = binding.mbRegIndex - req.address;
+            if (count > 0 && offset >= 0 && offset + count <= req.registers.size()) {
+                QList<quint16> slice;
+                slice.reserve(count);
+                for (int i = 0; i < count; ++i)
+                    slice.append(req.registers.at(offset + i));
+                raw = decodeModbusRegisters(std::move(slice), binding.mbDataType, binding.mbRegOrder, binding.mbScale,
+                                            binding.mbOffset);
+            }
+        }
+        if (raw.isValid()) {
+            const QVariant value = binding.evaluateStrict(raw);
+            if (value.isValid())
+                m_simulator->handleIsolatedPointWrite(binding.projectPoint, value);
+        }
+    }
+}
+
 bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTargets &targets,
                                   QList<QByteArray> *sent)
 {
+    if (interceptWriteIfIsolated(command, targets))
+        return false;
     QString error;
     if (command.kind == EncodedCommand::Kind::S7) {
         auto write = command.s7;
@@ -1269,6 +1392,43 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
     const QString id = widget->property("fhmiWidgetId").toString();
     if (id.isEmpty())
         return;
+    if (m_simulator && m_simulator->shouldIsolateHardwareWrites()) {
+        const auto hasWritableSlaveTarget = [&](const BindingEntry &target) {
+            if (target.parseMode != ParseMode::Modbus || target.mbAccess == u"R" || !target.expression.trimmed().isEmpty())
+                return false;
+            const QString table = ModbusArea::prefix(target.mbArea);
+            if (table.isEmpty())
+                return false;
+            const auto slaves = m_hub->modbusSlaves(target.route());
+            return slaves.size() == 1 &&
+                   (target.mbSlaveFilter < 0 || slaves.first()->settings().slave == target.mbSlaveFilter);
+        };
+        bool matchedSlaveTarget = false;
+        bool loopedBack = false;
+        for (const BindingEntry &binding : m_bindings) {
+            if (binding.widgetId != id || !binding.expression.trimmed().isEmpty())
+                continue;
+            if (binding.parseMode == ParseMode::Modbus) {
+                matchedSlaveTarget |= hasWritableSlaveTarget(binding);
+            } else if (binding.parseMode == ParseMode::DataPoint && !binding.key.isEmpty()) {
+                for (const BindingEntry &pointBinding : m_bindings) {
+                    if (pointBinding.projectPoint == binding.key && hasWritableSlaveTarget(pointBinding))
+                        matchedSlaveTarget = true;
+                }
+                if (m_simulator->handleIsolatedPointWrite(binding.key, value))
+                    loopedBack = true;
+            }
+        }
+        if (matchedSlaveTarget || loopedBack) {
+            emit writeIsolated(id, QString::number(value));
+            const qint64 t = now();
+            if (t - m_lastIsolationToastMs >= 1500) {
+                m_lastIsolationToastMs = t;
+                notify(tr("模拟隔离"), tr("[模拟隔离] 已拦截发送至 %1").arg(id), NotifyType::Warning, 2000);
+            }
+        }
+        return;
+    }
     const auto writeEntry = [&](const BindingEntry &target) {
         if (target.parseMode != ParseMode::Modbus || target.mbAccess == u"R" || !target.expression.trimmed().isEmpty())
             return;

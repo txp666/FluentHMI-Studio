@@ -5,6 +5,7 @@
 #include <QtWidgets/QWidget>
 
 namespace FluentQt {
+class BodyLabel;
 class CaptionLabel;
 class PrimaryPushButton;
 class PushButton;
@@ -22,6 +23,7 @@ class PreviewPage : public QWidget
 
   public:
     explicit PreviewPage(QWidget *parent = nullptr);
+    ~PreviewPage() override;
 
     void setProject(const Project &project);
     // The design changed: stop a preview that would otherwise run the old one.
@@ -38,6 +40,7 @@ class PreviewPage : public QWidget
   private:
     void start();
     void stop();
+    void updateSimulatorUi();
     void showNotification(const QString &title, const QString &content, const QString &type, int durationMs);
 
     Project m_project;
@@ -46,7 +49,12 @@ class PreviewPage : public QWidget
     FluentQt::PrimaryPushButton *m_run = nullptr;
     FluentQt::PushButton *m_export = nullptr;
     FluentQt::PushButton *m_dataMonitor = nullptr;
+    FluentQt::PushButton *m_commDiag = nullptr;
+    FluentQt::PushButton *m_simulatorBtn = nullptr;
     FluentQt::CaptionLabel *m_status = nullptr;
+    QWidget *m_simBanner = nullptr;
+    FluentQt::BodyLabel *m_simBannerLabel = nullptr;
+    FluentQt::PushButton *m_simEnableIsolationBtn = nullptr;
 };
 
 } // namespace fhmi

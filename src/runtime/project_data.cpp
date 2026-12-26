@@ -220,8 +220,22 @@ QString dataQualityText(DataQuality quality)
 
 ProjectData::ProjectData(QObject *parent) : QObject(parent)
 {
+    m_monotonic.start();
     m_expiry.setInterval(100);
     connect(&m_expiry, &QTimer::timeout, this, &ProjectData::expireSamples);
+    m_debounceTimer.setSingleShot(true);
+    connect(&m_debounceTimer, &QTimer::timeout, this, &ProjectData::processPendingDebounces);
+}
+
+qint64 ProjectData::nowMs() const
+{
+    return m_clock ? m_clock() : m_monotonic.elapsed();
+}
+
+void ProjectData::setClock(std::function<qint64()> clock)
+{
+    m_clock = std::move(clock);
+    rescheduleDebounceTimer();
 }
 
 ProjectData::Condition ProjectData::condition(const QString &expression)
@@ -234,8 +248,11 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
 {
     flushHistory();
     m_historyFile = historyFile;
+    m_debounceTimer.stop();
     m_derived.clear();
-    m_alarmConditions.clear();
+    m_alarmRules.clear();
+    const bool hadSimulations = !m_simulatedPoints.isEmpty();
+    m_simulatedPoints.clear();
     m_values = {};
     m_points.clear();
     m_expiry.stop();
@@ -251,6 +268,7 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
         state.staleAfterMs = point.value(QStringLiteral("staleAfterMs")).toInt();
         if (isProjectParameter(point)) {
             state.initial = point.value(QStringLiteral("initialValue")).toVariant();
+            state.lastParameterValue = state.initial;
             state.sample = {state.initial, {}, QDateTime::currentDateTimeUtc(), DataQuality::Current, {}};
         } else if (state.staleAfterMs > 0 && !m_expiry.isActive()) {
             m_expiry.start();
@@ -261,9 +279,12 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
         if (!formula.isEmpty())
             formulas.insert(name, formula);
     }
-    for (const auto &name : dataPointOrder(logic))
-        if (const auto formula = formulas.constFind(name); formula != formulas.cend())
+    for (const auto &name : dataPointOrder(logic)) {
+        if (const auto formula = formulas.constFind(name); formula != formulas.cend()) {
+            m_points[name].derived = true;
             m_derived.append({name, condition(formula.value())});
+        }
+    }
     const QDateTime configuredAt = QDateTime::currentDateTimeUtc();
     for (const auto &a : logic.value(QStringLiteral("alarms")).toArray()) {
         const auto alarm = a.toObject();
@@ -276,7 +297,14 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
         state.ackRequired = alarm.value(QStringLiteral("ackRequired")).toBool(true);
         state.unknownAt = configuredAt;
         m_states.append(state);
-        m_alarmConditions.append(condition(alarm.value(QStringLiteral("condition")).toString()));
+        AlarmRule rule;
+        rule.raiseCondition = condition(alarm.value(QStringLiteral("condition")).toString());
+        const QString clearExpr = alarm.value(QStringLiteral("clearCondition")).toString().trimmed();
+        if (!clearExpr.isEmpty())
+            rule.clearCondition = condition(clearExpr);
+        rule.raiseDelayMs = std::clamp(alarm.value(QStringLiteral("raiseDelayMs")).toInt(0), 0, 3600000);
+        rule.clearDelayMs = std::clamp(alarm.value(QStringLiteral("clearDelayMs")).toInt(0), 0, 3600000);
+        m_alarmRules.append(std::move(rule));
     }
     if (!historyFile.isEmpty()) {
         auto *writer = historyWriter();
@@ -285,6 +313,8 @@ void ProjectData::configure(const QJsonObject &logic, const QString &historyFile
         QMetaObject::invokeMethod(writer, [writer, historyFile] { writer->load(historyFile); }, Qt::QueuedConnection);
     }
     m_initialEvaluation = true;
+    if (hadSimulations)
+        emit simulationChanged();
 }
 DataPointSample ProjectData::sample(const QString &name) const
 {
@@ -386,7 +416,8 @@ void ProjectData::setSample(const QString &name, const QVariant &value, const Da
     if (point == m_points.end() || point->initial.isValid())
         return;
     point->source.update({value, source, timestamp.isValid() ? timestamp : QDateTime::currentDateTimeUtc(), quality, detail});
-    publish(name, *point, point->source.sample());
+    if (!point->simulated)
+        publish(name, *point, point->source.sample());
 }
 
 void ProjectData::setProblem(const QString &name, DataQuality quality, const QString &detail)
@@ -427,7 +458,7 @@ bool ProjectData::setParameter(const QString &name, const QString &text, bool in
         value = parsed ? QVariant(*parsed) : QVariant();
     }
     if (!value.isValid()) {
-        if (invalidateOnError) {
+        if (invalidateOnError && !point->simulated) {
             setProblem(name, DataQuality::Invalid, tr("工程参数的值与类型不匹配"));
             evaluate();
         }
@@ -443,6 +474,9 @@ bool ProjectData::setParameter(const QString &name, const QString &text, bool in
         }
     }
     // Qt can compare an integer and a double as equal even when the double lost a digit.
+    point->lastParameterValue = value;
+    if (point->simulated)
+        return true;
     if (point->sample.quality == DataQuality::Current &&
         (!exactInteger || point->sample.value.metaType() == value.metaType()) && point->sample.value == value)
         return true;
@@ -454,7 +488,7 @@ bool ProjectData::setParameter(const QString &name, const QString &text, bool in
 void ProjectData::invalidateParameter(const QString &name, const QString &detail)
 {
     const auto point = m_points.constFind(name);
-    if (point == m_points.cend() || !point->initial.isValid() ||
+    if (point == m_points.cend() || !point->initial.isValid() || point->simulated ||
         (point->sample.quality == DataQuality::Invalid && point->sample.detail == detail))
         return;
     setProblem(name, DataQuality::Invalid, detail);
@@ -466,7 +500,7 @@ void ProjectData::markOld(const QString &name, quint64 stream)
     const auto point = m_points.find(name);
     if (point == m_points.end())
         return;
-    if (point->source.markOld(stream))
+    if (point->source.markOld(stream) && !point->simulated)
         publish(name, *point, point->source.sample());
 }
 
@@ -476,7 +510,7 @@ void ProjectData::expireSamples()
     for (auto point = m_points.begin(); point != m_points.end(); ++point) {
         if (point->staleAfterMs <= 0)
             continue;
-        if (point->source.expire(now, point->staleAfterMs))
+        if (point->source.expire(now, point->staleAfterMs) && !point->simulated)
             publish(point.key(), *point, point->source.sample());
     }
     evaluate();
@@ -485,7 +519,7 @@ void ProjectData::expireSamples()
 void ProjectData::invalidateStream(quint64 stream)
 {
     for (auto point = m_points.begin(); point != m_points.end(); ++point)
-        if (point->source.close(stream))
+        if (point->source.close(stream) && !point->simulated)
             publish(point.key(), *point, point->source.sample());
     evaluate();
 }
@@ -493,10 +527,73 @@ void ProjectData::clearValues()
 {
     for (auto point = m_points.begin(); point != m_points.end(); ++point) {
         point->source = {};
-        if (!point->initial.isValid() && point->sample.quality != DataQuality::ConfigurationError)
+        if (!point->simulated && !point->initial.isValid() && point->sample.quality != DataQuality::ConfigurationError)
             setProblem(point.key(), DataQuality::Waiting);
     }
+    for (auto &rule : m_alarmRules) {
+        rule.pendingRaiseDueMs.reset();
+        rule.pendingClearDueMs.reset();
+    }
+    m_debounceTimer.stop();
     evaluate();
+}
+
+void ProjectData::setSimulatedPoint(const QString &name, const QVariant &value, DataQuality quality,
+                                    const QString &detail)
+{
+    const auto point = m_points.find(name);
+    if (point == m_points.end())
+        return;
+    point->simulated = true;
+    m_simulatedPoints.insert(name);
+    publish(name, *point,
+            {value, DataSource{QStringLiteral("@sim"), {}, {}, 0}, QDateTime::currentDateTimeUtc(), quality,
+             detail.isEmpty() ? tr("模拟值") : detail});
+    evaluate();
+    emit simulationChanged();
+}
+
+void ProjectData::restorePointAfterSimulation(const QString &name, Point &point)
+{
+    point.simulated = false;
+    point.sample = {};
+    if (point.initial.isValid()) {
+        const QVariant realValue = point.lastParameterValue.isValid() ? point.lastParameterValue : point.initial;
+        publish(name, point, {realValue, {}, QDateTime::currentDateTimeUtc(), DataQuality::Current, {}});
+    } else if (point.derived) {
+        m_values.insert(name, QVariant());
+        m_changed.insert(name);
+    } else {
+        publish(name, point, point.source.sample());
+    }
+}
+
+void ProjectData::clearSimulatedPoint(const QString &name)
+{
+    if (!m_simulatedPoints.remove(name))
+        return;
+    if (const auto point = m_points.find(name); point != m_points.end())
+        restorePointAfterSimulation(name, *point);
+    evaluate();
+    emit simulationChanged();
+}
+
+void ProjectData::clearAllSimulations()
+{
+    if (m_simulatedPoints.isEmpty())
+        return;
+    const auto names = std::exchange(m_simulatedPoints, {});
+    for (const auto &name : names) {
+        if (const auto point = m_points.find(name); point != m_points.end())
+            restorePointAfterSimulation(name, *point);
+    }
+    evaluate();
+    emit simulationChanged();
+}
+
+bool ProjectData::isPointSimulated(const QString &name) const
+{
+    return m_simulatedPoints.contains(name);
 }
 QVariant ProjectData::calculate(const QString &expression) const
 {
@@ -515,6 +612,81 @@ QVariant ProjectData::calculate(const QString &expression) const
     };
     return Expression::evaluate(expression, {}, resolve);
 }
+void ProjectData::raiseAlarm(AlarmState &state, const QDateTime &now)
+{
+    state.active = true;
+    state.acknowledged = !state.ackRequired;
+    state.silenced = false;
+    state.raisedAt = now;
+    state.clearedAt = {};
+    record(state, QStringLiteral("raised"), now);
+    emit alarmRaised(state);
+}
+
+void ProjectData::clearAlarm(AlarmState &state, const QDateTime &now)
+{
+    state.active = false;
+    state.clearedAt = now;
+    record(state, QStringLiteral("cleared"), now);
+}
+
+void ProjectData::rescheduleDebounceTimer()
+{
+    std::optional<qint64> earliest;
+    for (const auto &rule : m_alarmRules) {
+        if (rule.pendingRaiseDueMs && (!earliest || *rule.pendingRaiseDueMs < *earliest))
+            earliest = *rule.pendingRaiseDueMs;
+        if (rule.pendingClearDueMs && (!earliest || *rule.pendingClearDueMs < *earliest))
+            earliest = *rule.pendingClearDueMs;
+    }
+    if (!earliest) {
+        m_debounceTimer.stop();
+        return;
+    }
+    const qint64 delay = std::max<qint64>(0, *earliest - nowMs());
+    m_debounceTimer.start(int(std::min<qint64>(delay, 2147483647LL)));
+}
+
+void ProjectData::processPendingDebounces()
+{
+    const qint64 t = nowMs();
+    const auto now = QDateTime::currentDateTimeUtc();
+    bool changed = false;
+    for (qsizetype i = 0; i < m_states.size(); ++i) {
+        auto &rule = m_alarmRules[i];
+        auto &state = m_states[i];
+        if (rule.pendingRaiseDueMs && t >= *rule.pendingRaiseDueMs) {
+            rule.pendingRaiseDueMs.reset();
+            if (!state.active) {
+                const auto wantRaise = bindingBoolean(calculate(rule.raiseCondition.expression));
+                if (wantRaise.value_or(false)) {
+                    state.known = true;
+                    state.unknownAt = {};
+                    raiseAlarm(state, now);
+                    changed = true;
+                }
+            }
+        } else if (rule.pendingClearDueMs && t >= *rule.pendingClearDueMs) {
+            rule.pendingClearDueMs.reset();
+            if (state.active) {
+                const auto wantRaise = bindingBoolean(calculate(rule.raiseCondition.expression));
+                const auto wantClear = rule.clearCondition.expression.isEmpty()
+                    ? (wantRaise.has_value() ? std::optional<bool>(!*wantRaise) : std::nullopt)
+                    : bindingBoolean(calculate(rule.clearCondition.expression));
+                if (wantRaise.has_value() && !*wantRaise && wantClear.value_or(false)) {
+                    state.known = true;
+                    state.unknownAt = {};
+                    clearAlarm(state, now);
+                    changed = true;
+                }
+            }
+        }
+    }
+    rescheduleDebounceTimer();
+    if (changed)
+        emit alarmsChanged();
+}
+
 void ProjectData::evaluate()
 {
     const bool initial = std::exchange(m_initialEvaluation, false);
@@ -522,6 +694,8 @@ void ProjectData::evaluate()
         return;
     auto touched = std::exchange(m_changed, {});
     for (const auto &derived : m_derived) {
+        if (m_simulatedPoints.contains(derived.name))
+            continue;
         if (!initial && !touched.contains(derived.name) && !derived.formula.inputs.intersects(touched))
             continue;
         const auto value = calculate(derived.formula.expression);
@@ -536,39 +710,88 @@ void ProjectData::evaluate()
     emit valuesChanged(changes);
     bool changed = false;
     const auto now = QDateTime::currentDateTimeUtc();
+    const qint64 t = nowMs();
     for (qsizetype i = 0; i < m_states.size(); ++i) {
-        const auto &condition = m_alarmConditions.at(i);
-        if (!initial && !condition.inputs.intersects(touched))
+        auto &rule = m_alarmRules[i];
+        if (!initial && !rule.raiseCondition.inputs.intersects(touched) &&
+            !rule.clearCondition.inputs.intersects(touched))
             continue;
         auto &state = m_states[i];
-        const auto value = bindingBoolean(calculate(condition.expression));
+        const auto wantRaise = bindingBoolean(calculate(rule.raiseCondition.expression));
+        const auto wantClear = rule.clearCondition.expression.isEmpty()
+            ? (wantRaise.has_value() ? std::optional<bool>(!*wantRaise) : std::nullopt)
+            : bindingBoolean(calculate(rule.clearCondition.expression));
         const bool wasKnown = state.known;
-        state.known = value.has_value();
-        if (!state.known) {
-            if (initial || wasKnown || !state.unknownAt.isValid()) {
-                state.unknownAt = now;
-                changed = true;
+        if (!state.active) {
+            rule.pendingClearDueMs.reset();
+            if (!wantRaise.has_value()) {
+                rule.pendingRaiseDueMs.reset();
+                state.known = false;
+                if (initial || wasKnown || !state.unknownAt.isValid()) {
+                    state.unknownAt = now;
+                    changed = true;
+                }
+                continue;
             }
-            continue;
-        }
-        changed |= !wasKnown;
-        state.unknownAt = {};
-        if (*value == state.active)
-            continue;
-        state.active = *value;
-        changed = true;
-        if (*value) {
-            state.acknowledged = !state.ackRequired;
-            state.silenced = false;
-            state.raisedAt = now;
-            state.clearedAt = {};
-            record(state, QStringLiteral("raised"), now);
-            emit alarmRaised(state);
+            changed |= !wasKnown;
+            state.known = true;
+            state.unknownAt = {};
+            if (*wantRaise) {
+                if (rule.raiseDelayMs <= 0) {
+                    rule.pendingRaiseDueMs.reset();
+                    raiseAlarm(state, now);
+                    changed = true;
+                } else {
+                    if (!rule.pendingRaiseDueMs)
+                        rule.pendingRaiseDueMs = t + rule.raiseDelayMs;
+                    if (t >= *rule.pendingRaiseDueMs) {
+                        rule.pendingRaiseDueMs.reset();
+                        raiseAlarm(state, now);
+                        changed = true;
+                    }
+                }
+            } else {
+                rule.pendingRaiseDueMs.reset();
+            }
         } else {
-            state.clearedAt = now;
-            record(state, QStringLiteral("cleared"), now);
+            rule.pendingRaiseDueMs.reset();
+            if (wantRaise.value_or(false)) {
+                changed |= !wasKnown;
+                state.known = true;
+                state.unknownAt = {};
+                rule.pendingClearDueMs.reset();
+            } else if (!wantRaise.has_value() || !wantClear.has_value()) {
+                rule.pendingClearDueMs.reset();
+                state.known = false;
+                if (initial || wasKnown || !state.unknownAt.isValid()) {
+                    state.unknownAt = now;
+                    changed = true;
+                }
+            } else {
+                changed |= !wasKnown;
+                state.known = true;
+                state.unknownAt = {};
+                if (*wantClear) {
+                    if (rule.clearDelayMs <= 0) {
+                        rule.pendingClearDueMs.reset();
+                        clearAlarm(state, now);
+                        changed = true;
+                    } else {
+                        if (!rule.pendingClearDueMs)
+                            rule.pendingClearDueMs = t + rule.clearDelayMs;
+                        if (t >= *rule.pendingClearDueMs) {
+                            rule.pendingClearDueMs.reset();
+                            clearAlarm(state, now);
+                            changed = true;
+                        }
+                    }
+                } else {
+                    rule.pendingClearDueMs.reset();
+                }
+            }
         }
     }
+    rescheduleDebounceTimer();
     if (changed)
         emit alarmsChanged();
 }

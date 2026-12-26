@@ -38,10 +38,10 @@ class AlarmsPage : public QWidget
     QWidget *m_detail;
     QTableWidget *m_table;
     FluentQt::LineEdit *m_search;
-    QLineEdit *m_name, *m_condition, *m_text;
+    QLineEdit *m_name, *m_condition, *m_clearCondition, *m_text;
     FluentQt::ComboBox *m_filterLevel, *m_filterAck;
     QCheckBox *m_filterIssues, *m_ack, *m_sound;
-    QSpinBox *m_level;
+    QSpinBox *m_level, *m_raiseDelay, *m_clearDelay;
     QLabel *m_problem;
     QListWidget *m_links;
     ExpressionTrial *m_trial;

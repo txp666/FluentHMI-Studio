@@ -7,6 +7,7 @@
 #include "core/hex_utils.h"
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
+#include "runtime/point_simulator.h"
 #include "runtime/runtime_context.h"
 #include "runtime/receive_frame_preview.h"
 #include "runtime/send_frame_fields.h"
@@ -23,21 +24,29 @@
 #include <FluentQtWidgets/Widgets/ComboBox.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
+#include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/SmoothScrollDelegate.h>
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
+#include <QtCore/QEvent>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QScopedValueRollback>
+#include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtGui/QAbstractTextDocumentLayout>
+#include <QtGui/QAction>
+#include <QtGui/QClipboard>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QShortcut>
 #include <QtGui/QTextBlock>
 #include <QtGui/QTextCursor>
 #include <QtWidgets/QApplication>
@@ -47,6 +56,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSizePolicy>
+#include <QtWidgets/QTableView>
 #include <QtWidgets/QTextEdit>
 #include <QtWidgets/QVBoxLayout>
 
@@ -1057,6 +1067,34 @@ void RealtimeChartWidget::onDetached()
 // DataTable
 // ---------------------------------------------------------------------------
 
+namespace {
+
+class NumericSortTableItem : public QTableWidgetItem
+{
+  public:
+    using QTableWidgetItem::QTableWidgetItem;
+
+    bool operator<(const QTableWidgetItem &other) const override
+    {
+        const auto lhs = bindingFloat(text());
+        const auto rhs = bindingFloat(other.text());
+        if (lhs && rhs)
+            return *lhs < *rhs;
+        return QString::compare(text(), other.text(), Qt::CaseInsensitive) < 0;
+    }
+};
+
+QString sanitizeTsvCell(QString cell)
+{
+    cell.replace(QLatin1String("\r\n"), QStringLiteral(" "));
+    cell.replace(QLatin1Char('\t'), QLatin1Char(' '));
+    cell.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    cell.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    return cell;
+}
+
+} // namespace
+
 DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiWidget(meta, parent)
 {
     auto *layout = new QVBoxLayout(this);
@@ -1072,7 +1110,29 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_jumpLatest->setFixedHeight(26);
     m_jumpLatest->hide();
     bar->addWidget(m_jumpLatest);
+
+    m_searchEdit = new FluentQt::LineEdit(m_toolbar);
+    m_searchEdit->setObjectName(QStringLiteral("tableSearchEdit"));
+    m_searchEdit->setPlaceholderText(tr("搜索…"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setFixedHeight(26);
+    m_searchEdit->setMaximumWidth(190);
+    bar->addWidget(m_searchEdit);
+
+    m_searchCount = new FluentQt::CaptionLabel(m_toolbar);
+    m_searchCount->setObjectName(QStringLiteral("tableSearchCount"));
+    m_searchCount->hide();
+    bar->addWidget(m_searchCount);
+
     bar->addStretch(1);
+
+    m_freezeBtn = new FluentQt::ToolButton(FluentQt::icon(FluentQt::FluentIcon::Pin), m_toolbar);
+    m_freezeBtn->setObjectName(QStringLiteral("tableFreezeFirstCol"));
+    m_freezeBtn->setCheckable(true);
+    m_freezeBtn->setFixedSize(26, 26);
+    fluentToolTip(m_freezeBtn, tr("冻结首列"));
+    bar->addWidget(m_freezeBtn);
+
     m_pause = new FluentQt::ToolButton(FluentQt::icon(FluentQt::FluentIcon::Pause), m_toolbar);
     m_pause->setObjectName(QStringLiteral("tablePause"));
     m_pause->setCheckable(true);
@@ -1094,9 +1154,61 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
 
     m_table = new FluentQt::TableWidget(this);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectItems);
+    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_table->setSortingEnabled(false);
+    m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     enableTableWordWrap(m_table, 34, TableWrapScope::VisibleRows);
     enableHorizontalWheelScroll(m_table);
+
+    auto *copyShortcut = new QShortcut(QKeySequence::Copy, m_table);
+    copyShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(copyShortcut, &QShortcut::activated, this, [this] { copySelectionToClipboard(false); });
+    connect(m_table, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint &pos) { showContextMenu(m_table, pos); });
+
+    m_frozenView = new QTableView(m_table);
+    m_frozenView->setObjectName(QStringLiteral("tableFrozenColumn"));
+    m_frozenView->setModel(m_table->model());
+    m_frozenView->setSelectionModel(m_table->selectionModel());
+    m_frozenView->setFocusPolicy(Qt::NoFocus);
+    m_frozenView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_frozenView->setFrameShape(QFrame::NoFrame);
+    m_frozenView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_frozenView->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_frozenView->setAutoFillBackground(true);
+    m_frozenView->setShowGrid(m_table->showGrid());
+    m_frozenView->setAlternatingRowColors(m_table->alternatingRowColors());
+    m_frozenView->setSelectionMode(m_table->selectionMode());
+    m_frozenView->setSelectionBehavior(m_table->selectionBehavior());
+    installWrappingTableDelegate(m_frozenView);
+    m_frozenView->setVerticalScrollMode(m_table->verticalScrollMode());
+    m_frozenView->verticalHeader()->setMinimumSectionSize(34);
+    m_frozenView->verticalHeader()->setDefaultSectionSize(34);
+    m_frozenView->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_frozenView->verticalHeader()->hide();
+    m_frozenView->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_frozenView->horizontalHeader()->setSectionsClickable(true);
+    m_frozenView->horizontalHeader()->setSortIndicatorShown(false);
+    m_frozenView->horizontalHeader()->setHighlightSections(false);
+    m_frozenView->setStyleSheet(QStringLiteral(
+        "QTableView { border: none; border-right: 1px solid palette(mid); background-color: palette(base); }"));
+    m_frozenView->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_frozenView->hide();
+    m_table->viewport()->stackUnder(m_frozenView);
+    connect(m_frozenView, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint &pos) { showContextMenu(m_frozenView, pos); });
+    connect(m_frozenView->horizontalHeader(), &QHeaderView::sectionClicked, this, [this](int col) {
+        if (col == 0)
+            sortByColumn(0);
+    });
+
+    m_table->installEventFilter(this);
+    if (m_table->viewport())
+        m_table->viewport()->installEventFilter(this);
+    if (m_frozenView->viewport())
+        m_frozenView->viewport()->installEventFilter(this);
+
     // Wrapped rows can grow after scrollToBottom(). Follow that range change only while following the tail.
     auto *scroll = m_table->verticalScrollBar();
     connect(scroll, &QScrollBar::rangeChanged, this, [this, scroll](int, int maximum) {
@@ -1107,16 +1219,55 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
         syncSmoothScroll();
     });
     connect(scroll, &QScrollBar::valueChanged, this, [this, scroll](int value) {
+        if (m_frozenView && m_frozenView->verticalScrollBar() && !m_syncingFrozenScroll) {
+            const QScopedValueRollback<bool> syncGuard(m_syncingFrozenScroll, true);
+            m_frozenView->verticalScrollBar()->setValue(value);
+        }
         if (!m_table || m_updatingScroll || !logging() || scroll->maximum() <= 0)
             return;
         const bool atBottom = value >= scroll->maximum();
         if (!atBottom && m_followTail) {
             m_followTail = false;
             updateJumpLatestButton();
-        } else if (atBottom && !m_followTail) {
+        } else if (atBottom && !m_followTail && m_sortColumn < 0) {
             returnToLatest();
         }
     });
+    connect(m_frozenView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+        if (m_syncingFrozenScroll || !m_table || !m_table->verticalScrollBar())
+            return;
+        const QScopedValueRollback<bool> syncGuard(m_syncingFrozenScroll, true);
+        m_table->verticalScrollBar()->setValue(value);
+        syncSmoothScroll();
+    });
+
+    auto *hHeader = m_table->horizontalHeader();
+    hHeader->setSectionsClickable(true);
+    hHeader->setSortIndicatorShown(false);
+    connect(hHeader, &QHeaderView::sectionClicked, this, &DataTableWidget::sortByColumn);
+    connect(hHeader, &QHeaderView::sectionResized, this, [this](int logicalIndex, int oldSize, int newSize) {
+        if (logicalIndex == 0 && m_frozenView) {
+            m_frozenView->setColumnWidth(0, newSize);
+            updateFrozenGeometry();
+        }
+        if (!m_restoringColumns && isLive() && oldSize != newSize && m_columnSaveTimer) {
+            const bool autoStretchedLast =
+                m_table->columnCount() > 1 && logicalIndex + 1 >= m_table->columnCount() &&
+                m_table->horizontalHeader()->stretchLastSection();
+            if (!autoStretchedLast)
+                m_columnSaveTimer->start();
+        }
+    });
+    connect(hHeader, &QHeaderView::geometriesChanged, this, &DataTableWidget::updateFrozenGeometry);
+    connect(hHeader, &QHeaderView::sectionCountChanged, this, [this](int, int) { updateFrozenGeometry(); });
+
+    auto *vHeader = m_table->verticalHeader();
+    connect(vHeader, &QHeaderView::sectionResized, this, [this](int logicalIndex, int, int newSize) {
+        if (m_frozenView && m_frozenView->verticalHeader())
+            m_frozenView->verticalHeader()->resizeSection(logicalIndex, newSize);
+    });
+    connect(vHeader, &QHeaderView::geometriesChanged, this, &DataTableWidget::updateFrozenGeometry);
+
     layout->addWidget(m_table, 1);
     m_recordHint = new FluentQt::BodyLabel(tr("请在设计器配置逐行记录的源字段和列标题"), this);
     m_recordHint->setAlignment(Qt::AlignCenter);
@@ -1128,6 +1279,21 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
     m_refreshTimer->setInterval(40);
     connect(m_refreshTimer, &QTimer::timeout, this, &DataTableWidget::flushPending);
 
+    m_searchTimer = new QTimer(this);
+    m_searchTimer->setSingleShot(true);
+    m_searchTimer->setInterval(150);
+    connect(m_searchTimer, &QTimer::timeout, this, &DataTableWidget::applySearchFilter);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this] {
+        if (m_searchTimer)
+            m_searchTimer->start();
+    });
+
+    m_columnSaveTimer = new QTimer(this);
+    m_columnSaveTimer->setSingleShot(true);
+    m_columnSaveTimer->setInterval(200);
+    connect(m_columnSaveTimer, &QTimer::timeout, this, &DataTableWidget::saveColumnWidths);
+
+    connect(m_freezeBtn, &QToolButton::toggled, this, &DataTableWidget::setFirstColumnFrozen);
     connect(m_jumpLatest, &QPushButton::clicked, this, &DataTableWidget::returnToLatest);
     connect(m_pause, &QToolButton::toggled, this, [this](bool paused) {
         m_paused = paused;
@@ -1142,10 +1308,13 @@ DataTableWidget::DataTableWidget(const WidgetMeta &meta, QWidget *parent) : HmiW
         m_reviewing = false;
         m_followTail = true;
         m_unseenRecords = 0;
+        clearSortIndicator();
         {
             const QScopedValueRollback<bool> guard(m_updatingScroll, true);
             m_table->setRowCount(0);
         }
+        m_visibleMatches = 0;
+        updateSearchCount();
         updateJumpLatestButton();
     });
     connect(exportBtn, &QToolButton::clicked, this, &DataTableWidget::exportCsv);
@@ -1157,8 +1326,469 @@ DataTableWidget::~DataTableWidget()
         m_recordTimer->stop();
     if (m_refreshTimer)
         m_refreshTimer->stop();
-    if (m_table && m_table->verticalScrollBar())
-        m_table->verticalScrollBar()->disconnect(this);
+    if (m_searchTimer)
+        m_searchTimer->stop();
+    if (m_columnSaveTimer)
+        m_columnSaveTimer->stop();
+    if (m_table) {
+        if (auto *vBar = m_table->verticalScrollBar())
+            vBar->disconnect(this);
+        if (auto *hHeader = m_table->horizontalHeader())
+            hHeader->disconnect(this);
+        if (auto *vHeader = m_table->verticalHeader())
+            vHeader->disconnect(this);
+    }
+    if (m_frozenView) {
+        if (auto *vBar = m_frozenView->verticalScrollBar())
+            vBar->disconnect(this);
+        if (auto *hHeader = m_frozenView->horizontalHeader())
+            hHeader->disconnect(this);
+    }
+}
+
+bool DataTableWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_frozenView && watched == m_frozenView->viewport() && event->type() == QEvent::MouseButtonPress) {
+        if (m_table)
+            m_table->setFocus(Qt::MouseFocusReason);
+    } else if (m_table && (watched == m_table || watched == m_table->viewport())) {
+        switch (event->type()) {
+        case QEvent::Resize:
+        case QEvent::Show:
+        case QEvent::Hide:
+        case QEvent::LayoutRequest:
+        case QEvent::StyleChange:
+        case QEvent::FontChange:
+            updateFrozenGeometry();
+            break;
+        default:
+            break;
+        }
+    }
+    return HmiWidget::eventFilter(watched, event);
+}
+
+QString DataTableWidget::selectedTsv(bool includeHeaders) const
+{
+    if (!m_table || !m_table->selectionModel())
+        return {};
+    const QModelIndexList rawIndexes = m_table->selectionModel()->selectedIndexes();
+    QSet<QPair<int, int>> selectedCells;
+    QSet<int> rowSet;
+    QSet<int> colSet;
+    for (const QModelIndex &idx : rawIndexes) {
+        if (!idx.isValid() || m_table->isRowHidden(idx.row()) || m_table->isColumnHidden(idx.column()))
+            continue;
+        selectedCells.insert({idx.row(), idx.column()});
+        rowSet.insert(idx.row());
+        colSet.insert(idx.column());
+    }
+    if (selectedCells.isEmpty())
+        return {};
+    QList<int> rows = rowSet.values();
+    QList<int> cols = colSet.values();
+    std::sort(rows.begin(), rows.end());
+    std::sort(cols.begin(), cols.end());
+
+    QStringList lines;
+    lines.reserve(rows.size() + (includeHeaders ? 1 : 0));
+    if (includeHeaders) {
+        QStringList headerCells;
+        headerCells.reserve(cols.size());
+        for (int col : cols) {
+            const auto *hItem = m_table->horizontalHeaderItem(col);
+            headerCells.append(sanitizeTsvCell(hItem ? hItem->text() : QString()));
+        }
+        lines.append(headerCells.join(QLatin1Char('\t')));
+    }
+    for (int row : rows) {
+        QStringList cells;
+        cells.reserve(cols.size());
+        for (int col : cols) {
+            if (selectedCells.contains({row, col})) {
+                const auto *item = m_table->item(row, col);
+                cells.append(sanitizeTsvCell(item ? item->text() : QString()));
+            } else {
+                cells.append(QString());
+            }
+        }
+        lines.append(cells.join(QLatin1Char('\t')));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+void DataTableWidget::copySelectionToClipboard(bool includeHeaders) const
+{
+    const QString tsv = selectedTsv(includeHeaders);
+    if (!tsv.isEmpty()) {
+        if (QClipboard *clipboard = QApplication::clipboard())
+            clipboard->setText(tsv);
+    }
+}
+
+void DataTableWidget::setSearchText(const QString &query)
+{
+    if (m_searchEdit && m_searchEdit->text() != query)
+        m_searchEdit->setText(query);
+    if (m_searchTimer)
+        m_searchTimer->stop();
+    applySearchFilter();
+}
+
+QString DataTableWidget::searchText() const
+{
+    return m_searchEdit ? m_searchEdit->text() : QString();
+}
+
+int DataTableWidget::visibleMatchCount() const
+{
+    if (!m_table)
+        return 0;
+    int visible = 0;
+    const int rows = m_table->rowCount();
+    for (int r = 0; r < rows; ++r) {
+        if (!m_table->isRowHidden(r))
+            ++visible;
+    }
+    return visible;
+}
+
+void DataTableWidget::applyFirstColumnFrozen(bool frozen)
+{
+    m_freezeFirstColumn = frozen;
+    if (m_freezeBtn) {
+        const QSignalBlocker blocker(m_freezeBtn);
+        m_freezeBtn->setChecked(frozen);
+    }
+    if (frozen)
+        syncFrozenRows();
+    updateFrozenGeometry();
+}
+
+void DataTableWidget::setFirstColumnFrozen(bool frozen)
+{
+    const bool changed = (m_freezeFirstColumn != frozen);
+    applyFirstColumnFrozen(frozen);
+    if (changed && isLive())
+        saveViewPreference(QStringLiteral("freezeFirstColumn"), m_freezeFirstColumn);
+}
+
+void DataTableWidget::resetColumnWidths()
+{
+    if (m_columnSaveTimer)
+        m_columnSaveTimer->stop();
+    if (isLive())
+        saveViewPreference(columnWidthsKey(), QString());
+    applyDefaultColumnWidths();
+}
+
+void DataTableWidget::showContextMenu(QTableView *view, const QPoint &pos)
+{
+    if (!m_table || !view)
+        return;
+    auto *menu = new FluentQt::CheckableMenu(this);
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+
+    const bool hasSelection = !selectedTsv(false).isEmpty();
+    auto *copySelected = menu->addAction(tr("复制所选"));
+    copySelected->setEnabled(hasSelection);
+    connect(copySelected, &QAction::triggered, this, [this] { copySelectionToClipboard(false); });
+
+    auto *copyWithHeaders = menu->addAction(tr("复制所选（含表头）"));
+    copyWithHeaders->setEnabled(hasSelection);
+    connect(copyWithHeaders, &QAction::triggered, this, [this] { copySelectionToClipboard(true); });
+
+    QString cellText;
+    bool hasCell = false;
+    if (const auto *current = m_table->currentItem();
+        current && m_table->currentRow() >= 0 && !m_table->isRowHidden(m_table->currentRow())) {
+        cellText = current->text();
+        hasCell = true;
+    } else {
+        const QModelIndex idx = view->indexAt(view->viewport()->mapFrom(view, pos));
+        if (idx.isValid() && !m_table->isRowHidden(idx.row())) {
+            cellText = idx.data(Qt::DisplayRole).toString();
+            hasCell = true;
+        }
+    }
+    auto *copyCell = menu->addAction(tr("复制当前单元格"));
+    copyCell->setEnabled(hasCell);
+    connect(copyCell, &QAction::triggered, this, [cellText] {
+        if (QClipboard *clipboard = QApplication::clipboard())
+            clipboard->setText(cellText);
+    });
+
+    auto *selectAll = menu->addAction(tr("全选"));
+    selectAll->setEnabled(visibleMatchCount() > 0 && m_table->columnCount() > 0);
+    connect(selectAll, &QAction::triggered, this, [this] {
+        if (m_table)
+            m_table->selectAll();
+    });
+
+    menu->addSeparator();
+
+    auto *freezeAction = menu->addCheckableAction(tr("冻结首列"), m_freezeFirstColumn);
+    connect(freezeAction, &QAction::triggered, this, [this](bool checked) { setFirstColumnFrozen(checked); });
+
+    auto *resetWidths = menu->addAction(tr("重置列宽"));
+    resetWidths->setEnabled(m_table->columnCount() > 0);
+    connect(resetWidths, &QAction::triggered, this, &DataTableWidget::resetColumnWidths);
+
+    menu->exec(view->mapToGlobal(pos), true);
+}
+
+bool DataTableWidget::rowMatchesSearch(int row, const QString &needle) const
+{
+    if (needle.isEmpty())
+        return true;
+    const int cols = m_table->columnCount();
+    for (int c = 0; c < cols; ++c) {
+        const auto *item = m_table->item(row, c);
+        if (item && item->text().contains(needle, Qt::CaseInsensitive))
+            return true;
+    }
+    return false;
+}
+
+void DataTableWidget::applySearchFilter()
+{
+    if (!m_table)
+        return;
+    const QString needle = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    const int total = m_table->rowCount();
+    int visible = 0;
+    for (int r = 0; r < total; ++r) {
+        const bool matched = rowMatchesSearch(r, needle);
+        if (m_table->isRowHidden(r) == matched)
+            m_table->setRowHidden(r, !matched);
+        if (m_frozenView && m_frozenView->isRowHidden(r) == matched)
+            m_frozenView->setRowHidden(r, !matched);
+        if (matched)
+            ++visible;
+    }
+    m_visibleMatches = visible;
+    updateSearchCount();
+}
+
+void DataTableWidget::updateSearchCount()
+{
+    if (!m_searchCount || !m_table)
+        return;
+    const QString needle = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    if (needle.isEmpty()) {
+        m_searchCount->hide();
+        m_searchCount->clear();
+        return;
+    }
+    m_searchCount->setText(QStringLiteral("%1 / %2").arg(m_visibleMatches).arg(m_table->rowCount()));
+    m_searchCount->show();
+}
+
+void DataTableWidget::updateFrozenGeometry()
+{
+    if (!m_table || !m_frozenView)
+        return;
+    const int cols = m_table->columnCount();
+    if (!m_freezeFirstColumn || cols <= 1 || !m_table->isVisible()) {
+        m_frozenView->hide();
+        return;
+    }
+    for (int c = 1; c < cols; ++c)
+        m_frozenView->setColumnHidden(c, true);
+    m_frozenView->setColumnHidden(0, false);
+
+    const int col0Width = m_table->columnWidth(0);
+    if (col0Width <= 0) {
+        m_frozenView->hide();
+        return;
+    }
+    m_frozenView->setColumnWidth(0, col0Width);
+    const int headerH = m_table->horizontalHeader()->isVisible() ? m_table->horizontalHeader()->height() : 0;
+    m_frozenView->horizontalHeader()->setFixedHeight(headerH);
+
+    const int frame = m_table->frameWidth();
+    const int x = (m_table->verticalHeader()->isVisible() ? m_table->verticalHeader()->width() : 0) + frame;
+    const int y = frame;
+    const int vpW = m_table->viewport()->width();
+    const int w = vpW > 0 ? std::min(col0Width, vpW) : col0Width;
+    const int h = m_table->viewport()->height() + headerH;
+    m_frozenView->setGeometry(x, y, w, h);
+    m_frozenView->show();
+    m_frozenView->raise();
+    if (m_frozenView->verticalScrollBar() && m_table->verticalScrollBar()) {
+        const QScopedValueRollback<bool> syncGuard(m_syncingFrozenScroll, true);
+        m_frozenView->verticalScrollBar()->setValue(m_table->verticalScrollBar()->value());
+    }
+}
+
+void DataTableWidget::syncFrozenRows()
+{
+    if (!m_table || !m_frozenView)
+        return;
+    const int rows = m_table->rowCount();
+    auto *srcV = m_table->verticalHeader();
+    auto *dstV = m_frozenView->verticalHeader();
+    for (int r = 0; r < rows; ++r) {
+        const bool hidden = m_table->isRowHidden(r);
+        if (m_frozenView->isRowHidden(r) != hidden)
+            m_frozenView->setRowHidden(r, hidden);
+        if (srcV && dstV) {
+            const int h = srcV->sectionSize(r);
+            if (dstV->sectionSize(r) != h)
+                dstV->resizeSection(r, h);
+        }
+    }
+    if (m_frozenView->verticalScrollBar() && m_table->verticalScrollBar()) {
+        const QScopedValueRollback<bool> syncGuard(m_syncingFrozenScroll, true);
+        m_frozenView->verticalScrollBar()->setValue(m_table->verticalScrollBar()->value());
+    }
+}
+
+QString DataTableWidget::columnWidthsKey() const
+{
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    static constexpr char kNul = '\0';
+    static constexpr char kSep = '\x1f';
+    hash.addData(logging() ? QByteArrayView("log", 3) : QByteArrayView("frame", 5));
+    hash.addData(QByteArrayView(&kNul, 1));
+    for (const QString &field : m_recordFields) {
+        hash.addData(field.toUtf8());
+        hash.addData(QByteArrayView(&kSep, 1));
+    }
+    hash.addData(QByteArrayView(&kNul, 1));
+    if (m_table) {
+        for (int c = 0; c < m_table->columnCount(); ++c) {
+            const auto *item = m_table->horizontalHeaderItem(c);
+            hash.addData((item ? item->text() : QString()).toUtf8());
+            hash.addData(QByteArrayView(&kSep, 1));
+        }
+    }
+    return QStringLiteral("columnWidths/") + QString::fromLatin1(hash.result().toHex().left(16));
+}
+
+void DataTableWidget::applyDefaultColumnWidths()
+{
+    if (!m_table)
+        return;
+    QHeaderView *header = m_table->horizontalHeader();
+    const int cols = m_table->columnCount();
+    if (!header || cols <= 0)
+        return;
+    const QScopedValueRollback<bool> guard(m_restoringColumns, true);
+    header->setMinimumSectionSize(56);
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setStretchLastSection(false);
+    if (logging()) {
+        for (int c = 0; c < cols; ++c) {
+            const bool isTime = m_recordFields.value(c) == kTimeField;
+            header->resizeSection(c, isTime ? 124 : 136);
+        }
+    } else {
+        header->resizeSection(0, 170);
+        if (cols > 1)
+            header->resizeSection(1, 170);
+    }
+    header->setStretchLastSection(true);
+    if (m_frozenView)
+        m_frozenView->setColumnWidth(0, m_table->columnWidth(0));
+    updateFrozenGeometry();
+}
+
+void DataTableWidget::restoreColumnWidths()
+{
+    if (!m_table || !isLive())
+        return;
+    QHeaderView *header = m_table->horizontalHeader();
+    const int cols = m_table->columnCount();
+    if (!header || cols <= 0)
+        return;
+    const QString saved = viewPreference(columnWidthsKey(), QString()).toString().trimmed();
+    if (saved.isEmpty())
+        return;
+    const QStringList parts = saved.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    if (parts.size() != cols)
+        return;
+    QList<int> widths;
+    widths.reserve(cols);
+    const int minSize = std::max(1, header->minimumSectionSize());
+    for (const QString &part : parts) {
+        bool ok = false;
+        const int width = part.trimmed().toInt(&ok);
+        if (!ok || width < minSize)
+            return;
+        widths.append(width);
+    }
+    const QScopedValueRollback<bool> guard(m_restoringColumns, true);
+    for (int c = 0; c < cols; ++c)
+        header->resizeSection(c, widths.at(c));
+    if (m_frozenView)
+        m_frozenView->setColumnWidth(0, m_table->columnWidth(0));
+    updateFrozenGeometry();
+}
+
+void DataTableWidget::saveColumnWidths()
+{
+    if (!m_table || !isLive())
+        return;
+    const QHeaderView *header = m_table->horizontalHeader();
+    const int cols = m_table->columnCount();
+    if (!header || cols <= 0)
+        return;
+    QStringList parts;
+    parts.reserve(cols);
+    const int minSize = std::max(1, header->minimumSectionSize());
+    for (int c = 0; c < cols; ++c)
+        parts.append(QString::number(std::max(minSize, header->sectionSize(c))));
+    saveViewPreference(columnWidthsKey(), parts.join(QLatin1Char(',')));
+}
+
+void DataTableWidget::clearSortIndicator()
+{
+    m_sortColumn = -1;
+    m_sortOrder = Qt::AscendingOrder;
+    if (m_table && m_table->horizontalHeader())
+        m_table->horizontalHeader()->setSortIndicatorShown(false);
+    if (m_frozenView && m_frozenView->horizontalHeader())
+        m_frozenView->horizontalHeader()->setSortIndicatorShown(false);
+}
+
+void DataTableWidget::sortByColumn(int column)
+{
+    if (!m_table || column < 0 || column >= m_table->columnCount())
+        return;
+    if (m_sortColumn == column) {
+        m_sortOrder = (m_sortOrder == Qt::AscendingOrder) ? Qt::DescendingOrder : Qt::AscendingOrder;
+    } else {
+        m_sortColumn = column;
+        m_sortOrder = Qt::AscendingOrder;
+    }
+    if (auto *header = m_table->horizontalHeader()) {
+        header->setSortIndicator(m_sortColumn, m_sortOrder);
+        header->setSortIndicatorShown(true);
+    }
+    if (m_frozenView && m_frozenView->horizontalHeader()) {
+        if (m_sortColumn == 0) {
+            m_frozenView->horizontalHeader()->setSortIndicator(0, m_sortOrder);
+            m_frozenView->horizontalHeader()->setSortIndicatorShown(true);
+        } else {
+            m_frozenView->horizontalHeader()->setSortIndicatorShown(false);
+        }
+    }
+    if (logging()) {
+        flushPending();
+        if (!m_reviewing) {
+            snapshotLiveRecords();
+            m_reviewing = true;
+            m_followTail = false;
+            updateJumpLatestButton();
+        }
+    }
+    {
+        const QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        m_table->sortItems(m_sortColumn, m_sortOrder);
+    }
+    applySearchFilter();
+    syncFrozenRows();
 }
 
 bool DataTableWidget::logging() const
@@ -1173,11 +1803,14 @@ bool DataTableWidget::loggingPoints() const
 
 void DataTableWidget::apply()
 {
+    if (m_columnSaveTimer)
+        m_columnSaveTimer->stop();
     discardPending();
     m_liveRecords.clear();
     m_reviewing = false;
     m_followTail = true;
     m_unseenRecords = 0;
+    clearSortIndicator();
     m_maxRows = std::clamp(integer("maxRows"), 10, 50000);
     m_recordFields.clear();
     QStringList headers;
@@ -1199,24 +1832,19 @@ void DataTableWidget::apply()
                                             [](const QString &field) { return field != kTimeField; });
     m_table->setVisible(!records || hasSourceField);
     m_recordHint->setVisible(records && !hasSourceField);
-    m_table->setRowCount(0);
-    m_table->setColumnCount(int(headers.size()));
-    m_table->setHorizontalHeaderLabels(headers);
-    m_table->verticalHeader()->setVisible(!records);
-    QHeaderView *header = m_table->horizontalHeader();
-    header->setMinimumSectionSize(56);
-    header->setSectionResizeMode(QHeaderView::Interactive);
-    header->setStretchLastSection(true);
-    if (!headers.isEmpty()) {
-        if (records) {
-            for (int c = 0; c + 1 < headers.size(); ++c) {
-                const bool isTime = m_recordFields.value(c) == kTimeField;
-                header->resizeSection(c, isTime ? 124 : 136);
-            }
-        } else {
-            header->resizeSection(0, 170);
-        }
+    {
+        const QScopedValueRollback<bool> guard(m_restoringColumns, true);
+        m_table->setRowCount(0);
+        m_table->setColumnCount(int(headers.size()));
+        m_table->setHorizontalHeaderLabels(headers);
+        m_table->verticalHeader()->setVisible(!records);
     }
+    applyDefaultColumnWidths();
+    if (isLive())
+        restoreColumnWidths();
+    m_visibleMatches = 0;
+    updateSearchCount();
+    updateFrozenGeometry();
     updateJumpLatestButton();
 }
 
@@ -1227,8 +1855,13 @@ void DataTableWidget::onAttached()
     m_reviewing = false;
     m_followTail = true;
     m_unseenRecords = 0;
+    clearSortIndicator();
     if (m_pause)
         m_pause->setChecked(false);
+    applyFirstColumnFrozen(viewPreference(QStringLiteral("freezeFirstColumn"), false).toBool());
+    restoreColumnWidths();
+    m_visibleMatches = visibleMatchCount();
+    updateSearchCount();
     updateJumpLatestButton();
     if (m_toolbar)
         m_toolbar->setVisible(true);
@@ -1259,12 +1892,19 @@ void DataTableWidget::onAttached()
 
 void DataTableWidget::onDetached()
 {
+    if (m_columnSaveTimer && m_columnSaveTimer->isActive()) {
+        m_columnSaveTimer->stop();
+        saveColumnWidths();
+    }
+    if (m_searchTimer)
+        m_searchTimer->stop();
     m_recordTimer->stop();
     discardPending();
     m_liveRecords.clear();
     m_reviewing = false;
     m_followTail = true;
     m_unseenRecords = 0;
+    clearSortIndicator();
     updateJumpLatestButton();
     if (m_toolbar)
         m_toolbar->hide();
@@ -1293,7 +1933,8 @@ bool DataTableWidget::saveCsv(const QString &path, QString *error)
         return false;
     }
     const auto escape = [](QString cell) {
-        if (cell.contains(QLatin1Char(',')) || cell.contains(QLatin1Char('"')) || cell.contains(QLatin1Char('\n'))) {
+        if (cell.contains(QLatin1Char(',')) || cell.contains(QLatin1Char('"')) ||
+            cell.contains(QLatin1Char('\n')) || cell.contains(QLatin1Char('\r'))) {
             cell.replace(QLatin1Char('"'), QStringLiteral("\"\""));
             return QLatin1Char('"') + cell + QLatin1Char('"');
         }
@@ -1428,9 +2069,26 @@ void DataTableWidget::restoreTopVisibleRow(int row, int pixelOffset)
     syncSmoothScroll();
 }
 
+void DataTableWidget::snapshotLiveRecords()
+{
+    m_liveRecords.clear();
+    const int existingRows = m_table->rowCount();
+    const int columns = m_table->columnCount();
+    for (int r = 0; r < existingRows; ++r) {
+        QStringList rowValues;
+        rowValues.reserve(columns);
+        for (int c = 0; c < columns; ++c) {
+            const auto *item = m_table->item(r, c);
+            rowValues.append(item ? item->text() : QString());
+        }
+        m_liveRecords.push_back(std::move(rowValues));
+    }
+}
+
 void DataTableWidget::returnToLatest()
 {
     m_refreshTimer->stop();
+    clearSortIndicator();
     const auto pending = std::exchange(m_pendingRecords, {});
     if (m_reviewing) {
         for (const auto &record : pending) {
@@ -1447,7 +2105,7 @@ void DataTableWidget::returnToLatest()
                     if (item->text() != record.at(column))
                         item->setText(record.at(column));
                 } else {
-                    m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+                    m_table->setItem(row, column, new NumericSortTableItem(record.at(column)));
                 }
             }
             ++row;
@@ -1456,6 +2114,8 @@ void DataTableWidget::returnToLatest()
         m_reviewing = false;
         m_followTail = true;
         m_unseenRecords = 0;
+        applySearchFilter();
+        syncFrozenRows();
         m_table->scrollToBottom();
         syncSmoothScroll();
         updateJumpLatestButton();
@@ -1495,18 +2155,38 @@ void DataTableWidget::flushPending()
         updateJumpLatestButton();
         return;
     }
+    const QString needle = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    const auto filterAppendedRows = [this, &needle](int startRow, int endRow) {
+        if (!needle.isEmpty()) {
+            for (int r = startRow; r < endRow; ++r) {
+                const bool matched = rowMatchesSearch(r, needle);
+                m_table->setRowHidden(r, !matched);
+                if (m_frozenView)
+                    m_frozenView->setRowHidden(r, !matched);
+            }
+            m_visibleMatches = visibleMatchCount();
+            updateSearchCount();
+        } else if (m_frozenView) {
+            for (int r = startRow; r < endRow; ++r) {
+                if (m_frozenView->isRowHidden(r))
+                    m_frozenView->setRowHidden(r, false);
+            }
+        }
+    };
     const int remove = std::max(0, m_table->rowCount() + count - m_maxRows);
     if (m_followTail) {
         const QScopedValueRollback<bool> guard(m_updatingScroll, true);
         if (remove > 0)
             m_table->model()->removeRows(0, remove);
-        int row = m_table->rowCount();
+        const int startRow = m_table->rowCount();
+        int row = startRow;
         m_table->setRowCount(row + count);
         for (const auto &record : records) {
             for (int column = 0; column < record.size(); ++column)
-                m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+                m_table->setItem(row, column, new NumericSortTableItem(record.at(column)));
             ++row;
         }
+        filterAppendedRows(startRow, row);
         m_table->scrollToBottom();
         syncSmoothScroll();
         return;
@@ -1516,18 +2196,7 @@ void DataTableWidget::flushPending()
     const int topRow = topVisibleRow(&pixelOffset);
     if (topRow >= 0 && remove > topRow) {
         // Freeze the visible review buffer so top-row eviction never deletes what the user is reading.
-        m_liveRecords.clear();
-        const int existingRows = m_table->rowCount();
-        const int columns = m_table->columnCount();
-        for (int r = 0; r < existingRows; ++r) {
-            QStringList rowValues;
-            rowValues.reserve(columns);
-            for (int c = 0; c < columns; ++c) {
-                const auto *item = m_table->item(r, c);
-                rowValues.append(item ? item->text() : QString());
-            }
-            m_liveRecords.push_back(std::move(rowValues));
-        }
+        snapshotLiveRecords();
         for (const auto &record : records) {
             if (m_liveRecords.size() == std::size_t(m_maxRows))
                 m_liveRecords.pop_front();
@@ -1543,13 +2212,15 @@ void DataTableWidget::flushPending()
         const QScopedValueRollback<bool> guard(m_updatingScroll, true);
         if (remove > 0)
             m_table->model()->removeRows(0, remove);
-        int row = m_table->rowCount();
+        const int startRow = m_table->rowCount();
+        int row = startRow;
         m_table->setRowCount(row + count);
         for (const auto &record : records) {
             for (int column = 0; column < record.size(); ++column)
-                m_table->setItem(row, column, new QTableWidgetItem(record.at(column)));
+                m_table->setItem(row, column, new NumericSortTableItem(record.at(column)));
             ++row;
         }
+        filterAppendedRows(startRow, row);
         restoreTopVisibleRow(std::max(0, topRow - remove), pixelOffset);
     }
     m_unseenRecords += count;
@@ -1583,7 +2254,7 @@ void DataTableWidget::showFrame(const Message &message)
             if (item->text() != text)
                 item->setText(text);
         } else {
-            m_table->setItem(row, column, new QTableWidgetItem(text));
+            m_table->setItem(row, column, new NumericSortTableItem(text));
         }
     };
     int row = 0;
@@ -1591,6 +2262,11 @@ void DataTableWidget::showFrame(const Message &message)
         setCell(row, 0, it.key());
         setCell(row, 1, displayString(it.value()));
     }
+    if (m_sortColumn >= 0 && m_sortColumn < m_table->columnCount())
+        m_table->sortItems(m_sortColumn, m_sortOrder);
+    applySearchFilter();
+    if (m_freezeFirstColumn)
+        syncFrozenRows();
 }
 
 // ---------------------------------------------------------------------------
@@ -1867,6 +2543,15 @@ void ModbusSlaveTableWidget::edited(QTableWidgetItem *item)
     if (value && m_editInitialValues && !isLive()) {
         m_design->write(t, address, {*value});
         showChange(m_design->changeMessage(1, t, {address}));
+        return;
+    }
+    if (isLive() && context() && context()->pointSimulator() &&
+        context()->pointSimulator()->shouldIsolateHardwareWrites()) {
+        m_filling = true;
+        item->setText(display(current->value(t, address)));
+        m_filling = false;
+        const QString widgetId = property("fhmiWidgetId").toString();
+        context()->notify(tr("模拟隔离"), tr("[模拟隔离] 已拦截发送至 %1").arg(widgetId), NotifyType::Warning, 2000);
         return;
     }
     if (!value || !m_slave->write(t, address, {*value})) {

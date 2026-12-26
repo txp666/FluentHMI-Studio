@@ -221,6 +221,9 @@ void replaceDataPointReferences(Project *project, const QString &previous, const
         auto alarm = alarms[i].toObject();
         alarm.insert(QStringLiteral("condition"),
                      Expression::renameReference(alarm.value(QStringLiteral("condition")).toString(), previous, current));
+        if (alarm.contains(QStringLiteral("clearCondition")))
+            alarm.insert(QStringLiteral("clearCondition"),
+                         Expression::renameReference(alarm.value(QStringLiteral("clearCondition")).toString(), previous, current));
         alarms[i] = alarm;
     }
     if (project->logic.contains(QStringLiteral("alarms")))
@@ -802,6 +805,25 @@ QString projectLogicProblem(const QJsonObject &logic)
         const auto problem = expressionProblem(alarm.value(QStringLiteral("condition")).toString(), names);
         if (!problem.isEmpty())
             return tr("报警 %1：%2").arg(id, problem);
+        for (const char *delayKey : {"raiseDelayMs", "clearDelayMs"}) {
+            const auto v = alarm.value(QLatin1String(delayKey));
+            if (!v.isUndefined()) {
+                const double d = v.toDouble();
+                if (!v.isDouble() || !std::isfinite(d) || d != std::floor(d) || d < 0 || d > 3600000)
+                    return tr("报警 %1：延时必须为 0 到 3600000 毫秒的整数").arg(id);
+            }
+        }
+        const auto clearCondition = alarm.value(QStringLiteral("clearCondition"));
+        if (!clearCondition.isUndefined()) {
+            if (!clearCondition.isString())
+                return tr("报警 %1：恢复条件必须是表达式文本").arg(id);
+            const auto clearExpr = clearCondition.toString().trimmed();
+            if (!clearExpr.isEmpty()) {
+                const auto clearProblem = expressionProblem(clearExpr, names);
+                if (!clearProblem.isEmpty())
+                    return tr("报警 %1：%2").arg(id, clearProblem);
+            }
+        }
     }
     const auto rules = logic.value(QStringLiteral("rules")).toArray();
     if (!rules.isEmpty()) {
