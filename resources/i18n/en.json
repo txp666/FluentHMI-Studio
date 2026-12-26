@@ -2021,6 +2021,7 @@
  "故障与瞬态尖峰注入": "Fault & transient spike injection",
  "故障后采集中": "Capturing post-trigger",
  "故障后采集中 · %1": "Capturing post-trigger · %1",
+ "故障后采样点数已达上限，已截断后续波形采样": "Post-trigger sample limit reached; subsequent waveform samples truncated",
  "故障回放与多源分析": "Fault playback & analysis",
  "故障录波": "Fault recorder",
  "故障录波 (监测中)": "Fault recorder (armed)",

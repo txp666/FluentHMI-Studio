@@ -11,14 +11,66 @@
 #include <QtCore/QDir>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QMetaObject>
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
 #include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QThread>
 
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
 namespace fhmi {
+
+class FaultSaveWorker : public QObject
+{
+  public:
+    struct SaveResult
+    {
+        quint64 generation = 0;
+        qint64 faultId = 0;
+        QString error;
+    };
+
+    explicit FaultSaveWorker(QObject *parent = nullptr) : QObject(parent) {}
+
+    void saveCapture(quint64 generation, const QString &dbPath, const FaultRecordSummary &meta,
+                     const QList<HistorySample> &samples, const QList<FaultEventRow> &events,
+                     const QPointer<FaultRecorder> &owner)
+    {
+        QString saveErr;
+        const qint64 faultId = HistoryStore::saveFaultCapture(dbPath, meta, samples, events, &saveErr);
+        {
+            QMutexLocker lock(&m_mutex);
+            m_completed.append(SaveResult{generation, faultId, saveErr});
+        }
+        if (owner) {
+            QMetaObject::invokeMethod(
+                owner,
+                [owner]() {
+                    if (owner) {
+                        owner->drainCompletedSaves();
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+    }
+
+    QList<SaveResult> takeCompleted()
+    {
+        QMutexLocker lock(&m_mutex);
+        QList<SaveResult> out;
+        out.swap(m_completed);
+        return out;
+    }
+
+  private:
+    QMutex m_mutex;
+    QList<SaveResult> m_completed;
+};
+
 namespace {
 
 constexpr int kMinPreTriggerSec = 1;
@@ -31,6 +83,7 @@ constexpr int kMinAlarmLevel = 1;
 constexpr int kMaxAlarmLevel = 3;
 constexpr qsizetype kMaxRingFrames = 12000;
 constexpr qsizetype kMaxRingEvents = 6000;
+constexpr qsizetype kMaxActiveCaptureEvents = 30000;
 constexpr qint64 kPreTriggerGraceMs = 500;
 constexpr qint64 kMinMaxPostWindowMs = 120000;
 constexpr qsizetype kMaxHexPreviewBytes = 96;
@@ -121,12 +174,22 @@ FaultRecorder::FaultRecorder(ProjectData *data, CommHub *hub, QObject *parent)
 
 FaultRecorder::~FaultRecorder()
 {
+    m_destroying = true;
     stop();
+    if (m_saveThread) {
+        m_saveThread->quit();
+        m_saveThread->wait();
+        delete m_saveWorker;
+        m_saveWorker = nullptr;
+        delete m_saveThread;
+        m_saveThread = nullptr;
+    }
 }
 
 void FaultRecorder::configureProject(const QJsonObject &logic, const QString &projectName, const QString &storageKey)
 {
     stop();
+    ++m_projectGeneration;
 
     m_projectName = projectName;
     m_storageKey = storageKey;
@@ -238,6 +301,8 @@ void FaultRecorder::stop()
         finalizeActiveCapture(&saveErr);
     }
 
+    flush();
+
     const bool wasArmed = (m_state != State::Disarmed);
     m_timer.stop();
     m_state = State::Disarmed;
@@ -250,7 +315,7 @@ void FaultRecorder::stop()
     m_lastPointCaptureMs = 0;
     m_lastConditionActive = false;
 
-    if (wasArmed) {
+    if (wasArmed && !m_destroying) {
         emit stateChanged();
         emit statsUpdated();
     }
@@ -330,32 +395,46 @@ bool FaultRecorder::finalizeActiveCapture(QString *error)
                                : m_activeConfig.outputDir.trimmed();
     const QString dbPath = QDir(outDir).filePath(QStringLiteral("history.sqlite"));
 
-    QString saveErr;
-    const qint64 faultId = HistoryStore::saveFaultCapture(dbPath, meta, finished.samples, finished.events, &saveErr);
-
-    // Return to Armed state while keeping recent ring-buffer continuity.
+    // Return to Armed state immediately while keeping recent ring-buffer continuity.
     m_state = State::Armed;
     pruneRingBuffers(nowMs);
 
-    if (faultId <= 0) {
-        const QString msg = saveErr.isEmpty() ? tr("保存故障录波数据失败") : saveErr;
-        if (error) {
-            *error = msg;
+    ensureSaveWorker();
+    ++m_pendingSaves;
+    const quint64 generation = m_projectGeneration;
+    QPointer<FaultRecorder> owner(this);
+    QMetaObject::invokeMethod(
+        m_saveWorker,
+        [worker = m_saveWorker, generation, dbPath, meta, samples = std::move(finished.samples),
+         events = std::move(finished.events), owner]() {
+            worker->saveCapture(generation, dbPath, meta, samples, events, owner);
+        },
+        Qt::QueuedConnection);
+
+    if (m_clock) {
+        flush();
+        if (!m_lastSaveSucceeded) {
+            if (error) {
+                *error = m_lastError;
+            }
+            return false;
         }
-        reportError(msg);
-        emit stateChanged();
-        emit statsUpdated();
-        return false;
+        return true;
     }
 
-    ++m_capturedFaultCount;
-    m_lastFaultId = faultId;
-    m_lastError.clear();
-
-    emit faultCaptured(faultId);
-    emit stateChanged();
-    emit statsUpdated();
+    if (!m_destroying) {
+        emit stateChanged();
+        emit statsUpdated();
+    }
     return true;
+}
+
+void FaultRecorder::flush()
+{
+    if (m_saveWorker && m_saveThread && m_saveThread->isRunning() && m_pendingSaves > 0) {
+        QMetaObject::invokeMethod(m_saveWorker, []() {}, Qt::BlockingQueuedConnection);
+    }
+    drainCompletedSaves();
 }
 
 void FaultRecorder::recordOperation(const QString &source, const QString &summary, const QString &detail)
@@ -446,6 +525,12 @@ void FaultRecorder::stepCapture()
     if (nowEpochMs() >= m_activeCapture.endAtMs) {
         finalizeActiveCapture();
     }
+}
+
+void FaultRecorder::setCaptureSampleLimitsForTest(qsizetype maxPreSamples, qsizetype maxPostSamples)
+{
+    m_maxPreCaptureSamples = std::max<qsizetype>(1, maxPreSamples);
+    m_maxPostCaptureSamples = std::max<qsizetype>(1, maxPostSamples);
 }
 
 void FaultRecorder::saveToSettings() const
@@ -752,14 +837,33 @@ void FaultRecorder::capturePointFrame(qint64 timestampMs)
     }
 
     if (m_state == State::CapturingPost) {
-        constexpr qsizetype kMaxActiveCaptureSamples = 250000;
-        if (m_activeCapture.samples.size() < kMaxActiveCaptureSamples) {
-            const qsizetype remaining = kMaxActiveCaptureSamples - m_activeCapture.samples.size();
+        if (m_activeCapture.postSampleCount < m_maxPostCaptureSamples) {
+            const qsizetype remaining = m_maxPostCaptureSamples - m_activeCapture.postSampleCount;
             const qsizetype toCopy = std::min(remaining, frame.samples.size());
             m_activeCapture.samples.reserve(m_activeCapture.samples.size() + toCopy);
             for (qsizetype i = 0; i < toCopy; ++i) {
                 m_activeCapture.samples.append(frame.samples.at(i));
             }
+            m_activeCapture.postSampleCount += toCopy;
+            if (toCopy < frame.samples.size() && !m_activeCapture.postTruncated) {
+                m_activeCapture.postTruncated = true;
+                FaultEventRow truncEv;
+                truncEv.timestampMs = timestampMs;
+                truncEv.kind = FaultEventKind::Trigger;
+                truncEv.source = tr("故障录波");
+                truncEv.summary = tr("故障后采样点数已达上限，已截断后续波形采样");
+                m_activeCapture.events.append(truncEv);
+                m_eventRing.push_back(std::move(truncEv));
+            }
+        } else if (!m_activeCapture.postTruncated) {
+            m_activeCapture.postTruncated = true;
+            FaultEventRow truncEv;
+            truncEv.timestampMs = timestampMs;
+            truncEv.kind = FaultEventKind::Trigger;
+            truncEv.source = tr("故障录波");
+            truncEv.summary = tr("故障后采样点数已达上限，已截断后续波形采样");
+            m_activeCapture.events.append(truncEv);
+            m_eventRing.push_back(std::move(truncEv));
         }
     }
 
@@ -786,7 +890,6 @@ void FaultRecorder::appendEvent(qint64 timestampMs, FaultEventKind kind, const Q
     ev.detail = detail;
 
     if (m_state == State::CapturingPost) {
-        constexpr qsizetype kMaxActiveCaptureEvents = 30000;
         if (m_activeCapture.events.size() < kMaxActiveCaptureEvents) {
             m_activeCapture.events.append(ev);
         }
@@ -838,23 +941,57 @@ void FaultRecorder::beginOrExtendCapture(qint64 triggerMs, const QString &trigge
     m_activeCapture.triggerSource = triggerSource;
     m_activeCapture.triggerSummary = triggerSummary;
 
-    // Copy pre-trigger point frames from ring buffer.
+    // Copy pre-trigger point frames from ring buffer, keeping the most recent frames closest to triggerMs
+    // within m_maxPreCaptureSamples so large pre-trigger windows never starve post-trigger capture.
     qint64 earliestTs = triggerMs;
-    for (const RingFrame &frame : m_pointRing) {
+    qsizetype preBudgetUsed = 0;
+    size_t firstPreIdx = m_pointRing.size();
+    for (size_t i = m_pointRing.size(); i > 0; --i) {
+        const RingFrame &frame = m_pointRing.at(i - 1);
         if (frame.timestampMs < preStartMs) {
-            continue;
+            break;
         }
-        earliestTs = std::min(earliestTs, frame.timestampMs);
-        for (const HistorySample &hs : frame.samples) {
-            m_activeCapture.samples.append(hs);
+        const qsizetype frameSamples = frame.samples.size();
+        if (preBudgetUsed > 0 && preBudgetUsed + frameSamples > m_maxPreCaptureSamples) {
+            break;
+        }
+        preBudgetUsed += frameSamples;
+        firstPreIdx = i - 1;
+        if (preBudgetUsed >= m_maxPreCaptureSamples) {
+            break;
+        }
+    }
+    if (firstPreIdx < m_pointRing.size()) {
+        m_activeCapture.samples.reserve(std::min(preBudgetUsed, m_maxPreCaptureSamples));
+        qsizetype copied = 0;
+        for (size_t i = firstPreIdx; i < m_pointRing.size() && copied < m_maxPreCaptureSamples; ++i) {
+            const RingFrame &frame = m_pointRing.at(i);
+            earliestTs = std::min(earliestTs, frame.timestampMs);
+            const qsizetype take = std::min(frame.samples.size(), m_maxPreCaptureSamples - copied);
+            for (qsizetype j = 0; j < take; ++j) {
+                m_activeCapture.samples.append(frame.samples.at(j));
+            }
+            copied += take;
         }
     }
 
-    // Copy pre-trigger events from ring buffer.
-    for (const FaultEventRow &ev : m_eventRing) {
-        if (ev.timestampMs < preStartMs) {
-            continue;
+    // Copy pre-trigger events from ring buffer, capping to the most recent half of the event budget so
+    // post-trigger events always retain dedicated capacity.
+    constexpr qsizetype kMaxPreEvents = kMaxActiveCaptureEvents / 2;
+    size_t firstEventIdx = m_eventRing.size();
+    qsizetype preEventsCount = 0;
+    for (size_t i = m_eventRing.size(); i > 0; --i) {
+        if (m_eventRing.at(i - 1).timestampMs < preStartMs) {
+            break;
         }
+        if (preEventsCount >= kMaxPreEvents) {
+            break;
+        }
+        ++preEventsCount;
+        firstEventIdx = i - 1;
+    }
+    for (size_t i = firstEventIdx; i < m_eventRing.size(); ++i) {
+        const FaultEventRow &ev = m_eventRing.at(i);
         earliestTs = std::min(earliestTs, ev.timestampMs);
         m_activeCapture.events.append(ev);
     }
@@ -894,8 +1031,61 @@ void FaultRecorder::syncAlarmSnapshot()
 void FaultRecorder::reportError(const QString &message)
 {
     m_lastError = message;
-    emit errorOccurred(message);
-    emit statsUpdated();
+    if (!m_destroying) {
+        emit errorOccurred(message);
+        emit statsUpdated();
+    }
+}
+
+void FaultRecorder::ensureSaveWorker()
+{
+    if (m_saveWorker && m_saveThread && m_saveThread->isRunning()) {
+        return;
+    }
+    m_saveThread = new QThread;
+    m_saveThread->setObjectName(QStringLiteral("FaultSaveWorkerThread"));
+    m_saveWorker = new FaultSaveWorker;
+    m_saveWorker->moveToThread(m_saveThread);
+    m_saveThread->start();
+}
+
+void FaultRecorder::drainCompletedSaves()
+{
+    if (!m_saveWorker) {
+        return;
+    }
+    const QList<FaultSaveWorker::SaveResult> results = m_saveWorker->takeCompleted();
+    if (results.isEmpty()) {
+        return;
+    }
+
+    for (const FaultSaveWorker::SaveResult &res : results) {
+        if (m_pendingSaves > 0) {
+            --m_pendingSaves;
+        }
+        if (res.generation != m_projectGeneration) {
+            continue;
+        }
+        if (res.faultId <= 0) {
+            m_lastSaveSucceeded = false;
+            const QString msg = res.error.isEmpty() ? tr("保存故障录波数据失败") : res.error;
+            reportError(msg);
+            if (!m_destroying) {
+                emit stateChanged();
+                emit statsUpdated();
+            }
+            continue;
+        }
+        m_lastSaveSucceeded = true;
+        ++m_capturedFaultCount;
+        m_lastFaultId = res.faultId;
+        m_lastError.clear();
+        if (!m_destroying) {
+            emit faultCaptured(res.faultId);
+            emit stateChanged();
+            emit statsUpdated();
+        }
+    }
 }
 
 } // namespace fhmi

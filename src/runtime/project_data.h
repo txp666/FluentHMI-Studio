@@ -95,6 +95,7 @@ class ProjectData : public QObject
     QSet<QString> simulatedPoints() const { return m_simulatedPoints; }
   signals:
     void valuesChanged(const fhmi::Message &values);
+    void parameterWritten(const QString &name, const QVariant &value);
     void alarmsChanged();
     void historyChanged();
     void alarmRaised(const fhmi::AlarmState &alarm);

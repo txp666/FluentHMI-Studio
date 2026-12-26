@@ -193,6 +193,13 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                 if (m_faultRecorder)
                     m_faultRecorder->recordOperation(actor, summary, target);
             });
+    connect(m_data, &ProjectData::parameterWritten, this, [this](const QString &name, const QVariant &value) {
+        const QString actor = m_currentParameterActor.isEmpty() ? tr("用户操作") : m_currentParameterActor;
+        const QString text = value.typeId() == QMetaType::Bool
+                                 ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+                                 : dataPointCommandText(value);
+        emit operationPerformed(actor, name, tr("设置参数 %1 = %2").arg(name, text));
+    });
     m_recipeManager = new RecipeManager(m_data, this);
     m_recipeManager->setWriteHandler([this](const QString &pointName, const QVariant &value, QString *error) {
         return writeDataPoint(pointName, value, error, tr("参数配方"));
@@ -1420,9 +1427,9 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
         const QString text = value.typeId() == QMetaType::Bool
                                  ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
                                  : dataPointCommandText(value);
+        const QScopedValueRollback<QString> actorGuard(m_currentParameterActor, actorLabel);
         if (!m_data->setParameter(pointName, text))
             return setErr(tr("工程参数 %1 写入失败").arg(pointName));
-        emit operationPerformed(actorLabel, pointName, tr("设置参数 %1 = %2").arg(pointName, text));
         return true;
     }
 

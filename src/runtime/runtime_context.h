@@ -206,6 +206,7 @@ class RuntimeContext : public QObject
     DataRecorder *m_recorder = nullptr;
     FaultRecorder *m_faultRecorder = nullptr;
     RecipeManager *m_recipeManager = nullptr;
+    QString m_currentParameterActor;
     qint64 m_lastIsolationToastMs = -10000;
     QTimer *m_writeDrainTimer = nullptr;
     QList<SendTarget> m_pendingLinks;

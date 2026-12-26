@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace fhmi {
@@ -27,6 +28,48 @@ namespace {
 
 constexpr int kMaxStepIntervalMs = 60000;
 constexpr int kMaxVerifyTimeoutMs = 60000;
+
+struct ExactInt64
+{
+    bool isUnsigned = false;
+    qint64 s = 0;
+    quint64 u = 0;
+};
+
+std::optional<ExactInt64> toExactInt64(const QVariant &value)
+{
+    switch (value.typeId()) {
+    case QMetaType::Char:
+    case QMetaType::SChar:
+    case QMetaType::Short:
+    case QMetaType::Int:
+    case QMetaType::Long:
+    case QMetaType::LongLong:
+        return ExactInt64{false, value.toLongLong(), 0};
+    case QMetaType::UChar:
+    case QMetaType::UShort:
+    case QMetaType::UInt:
+    case QMetaType::ULong:
+    case QMetaType::ULongLong:
+        return ExactInt64{true, 0, value.toULongLong()};
+    default:
+        return std::nullopt;
+    }
+}
+
+void splitSignMagnitude(const ExactInt64 &v, bool *negative, quint64 *magnitude)
+{
+    if (v.isUnsigned) {
+        *negative = false;
+        *magnitude = v.u;
+    } else if (v.s >= 0) {
+        *negative = false;
+        *magnitude = static_cast<quint64>(v.s);
+    } else {
+        *negative = true;
+        *magnitude = static_cast<quint64>(-(v.s + 1)) + 1ULL;
+    }
+}
 
 std::optional<bool> parseStrictBooleanText(const QString &raw)
 {
@@ -429,7 +472,7 @@ QString RecipeManager::createRecipeFromCurrent(const QString &name, const QStrin
 
         RecipeItem item;
         item.pointName = info.name;
-        item.targetValue = isCurrent ? formatValueForPoint(info, sample.value) : QString();
+        item.targetValue = isCurrent ? serializeValueForTarget(info, sample.value) : QString();
         item.selected = isCurrent;
         recipe.items.append(std::move(item));
     }
@@ -469,7 +512,7 @@ bool RecipeManager::updateRecipeFromCurrent(const QString &recipeId, bool onlyVa
         if (isCurrent) {
             RecipeItem item;
             item.pointName = info.name;
-            item.targetValue = formatValueForPoint(info, sample.value);
+            item.targetValue = serializeValueForTarget(info, sample.value);
             item.selected = prevIt != existingByPoint.constEnd() ? prevIt->selected : true;
             newItems.append(std::move(item));
         } else if (onlyValidCurrent) {
@@ -1068,6 +1111,20 @@ QString RecipeManager::uniqueRecipeName(const QString &baseName) const
 
 bool RecipeManager::isTextParameter(const QString &pointName) const { return m_isTextParam.value(pointName, false); }
 
+QString RecipeManager::serializeValueForTarget(const WritablePointInfo &info, const QVariant &value) const
+{
+    if (!value.isValid() || value.isNull())
+        return {};
+    if (info.isBoolean) {
+        if (const auto b = bindingBoolean(value))
+            return *b ? QStringLiteral("true") : QStringLiteral("false");
+        return displayString(value);
+    }
+    if (info.kind == PointKind::Parameter && isTextParameter(info.name))
+        return value.toString();
+    return dataPointCommandText(value);
+}
+
 QString RecipeManager::formatValueForPoint(const WritablePointInfo &info, const QVariant &value) const
 {
     if (!value.isValid() || value.isNull())
@@ -1079,9 +1136,23 @@ QString RecipeManager::formatValueForPoint(const WritablePointInfo &info, const 
     }
     if (info.kind == PointKind::Parameter && isTextParameter(info.name))
         return value.toString();
+    if (const auto exactInt = toExactInt64(value)) {
+        bool neg = false;
+        quint64 mag = 0;
+        splitSignMagnitude(*exactInt, &neg, &mag);
+        constexpr quint64 kMaxExactDoubleInt = 9007199254740992ULL; // 2^53
+        if (mag > kMaxExactDoubleInt || info.decimals <= 0 || info.decimals > 6)
+            return dataPointCommandText(value);
+        const double num = neg ? -static_cast<double>(mag) : static_cast<double>(mag);
+        return QString::number(num, 'f', info.decimals);
+    }
     if (const auto num = bindingFloat(value)) {
-        if (info.decimals >= 0 && info.decimals <= 6)
-            return QString::number(*num, 'f', info.decimals);
+        if (info.decimals >= 0 && info.decimals <= 6) {
+            const double scale = std::pow(10.0, info.decimals);
+            const double rounded = std::round(*num * scale) / scale;
+            if (std::isfinite(rounded) && std::abs(*num - rounded) <= 1e-12)
+                return QString::number(*num, 'f', info.decimals);
+        }
         return dataPointCommandText(value);
     }
     return displayString(value);
@@ -1160,12 +1231,74 @@ bool RecipeManager::valuesMatch(const WritablePointInfo &info, const QVariant &a
     if (info.kind == PointKind::Parameter && isTextParameter(info.name))
         return actual.toString().trimmed() == targetText.trimmed();
 
+    QVariant targetVar;
+    if (!parseTargetValue(info, targetText, &targetVar))
+        return false;
+
+    const double tol = std::isfinite(tolerance) ? std::max(0.0, tolerance) : 0.0;
+    const auto actualInt = toExactInt64(actual);
+    const auto targetInt = toExactInt64(targetVar);
+    if (actualInt && targetInt) {
+        bool aNeg = false;
+        bool tNeg = false;
+        quint64 aMag = 0;
+        quint64 tMag = 0;
+        splitSignMagnitude(*actualInt, &aNeg, &aMag);
+        splitSignMagnitude(*targetInt, &tNeg, &tMag);
+
+        bool targetGreater = false;
+        bool overflowDiff = false;
+        quint64 absDiff = 0;
+
+        if (aNeg == tNeg) {
+            if (tMag == aMag) {
+                return true;
+            }
+            if (!tNeg) {
+                targetGreater = (tMag > aMag);
+                absDiff = targetGreater ? (tMag - aMag) : (aMag - tMag);
+            } else {
+                targetGreater = (tMag < aMag);
+                absDiff = (tMag > aMag) ? (tMag - aMag) : (aMag - tMag);
+            }
+        } else {
+            targetGreater = !tNeg;
+            if (tMag > std::numeric_limits<quint64>::max() - aMag) {
+                overflowDiff = true;
+                absDiff = std::numeric_limits<quint64>::max();
+            } else {
+                absDiff = tMag + aMag;
+            }
+        }
+
+        constexpr double kTwoPow64 = 18446744073709551616.0;
+        bool withinTol = false;
+        if (overflowDiff) {
+            withinTol = (static_cast<double>(tMag) + static_cast<double>(aMag)) <= tol;
+        } else if (tol >= kTwoPow64) {
+            withinTol = true;
+        } else if (tol >= 1.0) {
+            withinTol = absDiff <= static_cast<quint64>(std::floor(tol));
+        }
+        if (withinTol)
+            return true;
+
+        if (deltaOut) {
+            if (!overflowDiff) {
+                *deltaOut = (targetGreater ? QStringLiteral("+") : QStringLiteral("-")) + QString::number(absDiff);
+            } else {
+                const double approx = (targetGreater ? 1.0 : -1.0) * (static_cast<double>(tMag) + static_cast<double>(aMag));
+                *deltaOut = formatDeltaNumber(approx, info.decimals);
+            }
+        }
+        return false;
+    }
+
     const auto targetNum = parseFiniteDoubleText(targetText);
     const auto actualNum = bindingFloat(actual);
     if (!targetNum || !actualNum || !std::isfinite(*actualNum))
         return false;
 
-    const double tol = std::isfinite(tolerance) ? std::max(0.0, tolerance) : 0.0;
     const double diff = *targetNum - *actualNum;
     if (std::abs(diff) <= tol)
         return true;

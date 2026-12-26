@@ -15044,6 +15044,336 @@ class TestRuntime : public QObject
         recipeWin->close();
         QCoreApplication::processEvents();
     }
+
+    void pr84CodexReviewRegressions()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 1 & 2. RecipeManager: full-precision capture (no decimals truncation) and exact 64-bit integer comparison.
+        {
+            ProjectData data;
+            const QJsonObject logic{
+                {QStringLiteral("points"),
+                 QJsonArray{
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("FineGain")},
+                                 {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                 {QStringLiteral("decimals"), 1},
+                                 {QStringLiteral("initialValue"), 12.345}},
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("BigCounter")},
+                                 {QStringLiteral("decimals"), 0},
+                                 {QStringLiteral("binding"),
+                                  QJsonObject{{QStringLiteral("parseMode"), QStringLiteral("Modbus")},
+                                              {QStringLiteral("mbArea"), QStringLiteral("保持寄存器")}, // i18n: ignore
+                                              {QStringLiteral("mbAccess"), QStringLiteral("RW")},
+                                              {QStringLiteral("mbRegIndex"), 0},
+                                              {QStringLiteral("mbDataType"), QStringLiteral("int64")}}}},
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("BigUnsigned")},
+                                 {QStringLiteral("decimals"), 0},
+                                 {QStringLiteral("binding"),
+                                  QJsonObject{{QStringLiteral("parseMode"), QStringLiteral("Modbus")},
+                                              {QStringLiteral("mbArea"), QStringLiteral("保持寄存器")}, // i18n: ignore
+                                              {QStringLiteral("mbAccess"), QStringLiteral("RW")},
+                                              {QStringLiteral("mbRegIndex"), 4},
+                                              {QStringLiteral("mbDataType"), QStringLiteral("uint64")}}}}}}};
+            data.configure(logic);
+            const DataSource src{QStringLiteral("mb1"), 1, QStringLiteral("127.0.0.1:502")};
+            data.setSample(QStringLiteral("BigCounter"), QVariant(qint64(9007199254740992LL)), src,
+                           DataQuality::Current);
+            data.setSample(QStringLiteral("BigUnsigned"), QVariant(quint64(18446744073709551615ULL)), src,
+                           DataQuality::Current);
+            data.evaluate();
+
+            RecipeManager mgr(&data);
+            mgr.setStorageFilePathForTest(dir.filePath(QStringLiteral("pr84_recipes.json")));
+            mgr.configureProject(logic, QStringLiteral("PR84Precision"));
+
+            const QString rid = mgr.createRecipeFromCurrent(QStringLiteral("ExactSnap"));
+            QVERIFY(!rid.isEmpty());
+            const auto rec = mgr.recipeById(rid);
+            QVERIFY(rec.has_value());
+
+            QHash<QString, QString> targets;
+            for (const auto &it : rec->items)
+                targets.insert(it.pointName, it.targetValue);
+            QCOMPARE(targets.value(QStringLiteral("FineGain")), QStringLiteral("12.345"));
+            QCOMPARE(targets.value(QStringLiteral("BigCounter")), QStringLiteral("9007199254740992"));
+            QCOMPARE(targets.value(QStringLiteral("BigUnsigned")), QStringLiteral("18446744073709551615"));
+
+            // All captured values must compare Equal immediately.
+            const auto equalRows = mgr.compareRecipe(rid, 0.001);
+            QCOMPARE(equalRows.size(), 3);
+            for (const auto &row : equalRows) {
+                QCOMPARE(row.status, RecipeManager::DiffStatus::Equal);
+                if (row.point.name == QLatin1String("FineGain"))
+                    QCOMPARE(row.currentText, QStringLiteral("12.345"));
+            }
+
+            // updateRecipeFromCurrent must also preserve full precision.
+            QVERIFY(data.setParameter(QStringLiteral("FineGain"), QStringLiteral("98.7654")));
+            QString updErr;
+            QVERIFY2(mgr.updateRecipeFromCurrent(rid, true, &updErr), qPrintable(updErr));
+            const auto recUpd = mgr.recipeById(rid);
+            QVERIFY(recUpd.has_value());
+            QString updatedFine;
+            for (const auto &it : recUpd->items) {
+                if (it.pointName == QLatin1String("FineGain"))
+                    updatedFine = it.targetValue;
+            }
+            QCOMPARE(updatedFine, QStringLiteral("98.7654"));
+
+            // Exact 64-bit integer diff above 2^53: 9007199254740992 vs 9007199254740993 must NOT collapse to Equal.
+            RecipeManager::Recipe shifted = *recUpd;
+            for (auto &it : shifted.items) {
+                if (it.pointName == QLatin1String("BigCounter"))
+                    it.targetValue = QStringLiteral("9007199254740993");
+                else if (it.pointName == QLatin1String("BigUnsigned"))
+                    it.targetValue = QStringLiteral("18446744073709551614");
+            }
+            QString saveErr;
+            QVERIFY2(mgr.saveRecipe(shifted, &saveErr), qPrintable(saveErr));
+
+            const auto diffTight = mgr.compareRecipe(rid, 0.001);
+            for (const auto &row : diffTight) {
+                if (row.point.name == QLatin1String("BigCounter")) {
+                    QCOMPARE(row.status, RecipeManager::DiffStatus::Different);
+                    QCOMPARE(row.deltaText, QStringLiteral("+1"));
+                } else if (row.point.name == QLatin1String("BigUnsigned")) {
+                    QCOMPARE(row.status, RecipeManager::DiffStatus::Different);
+                    QCOMPARE(row.deltaText, QStringLiteral("-1"));
+                }
+            }
+            // With tolerance 1.0, exact diff of 1 matches.
+            const auto diffTol1 = mgr.compareRecipe(rid, 1.0);
+            for (const auto &row : diffTol1) {
+                if (row.point.name == QLatin1String("BigCounter") || row.point.name == QLatin1String("BigUnsigned"))
+                    QCOMPARE(row.status, RecipeManager::DiffStatus::Equal);
+            }
+        }
+
+        // 3. FaultRecorder: independent pre/post sample budgets & explicit post-cap truncation event.
+        {
+            ProjectData data;
+            CommHub hub;
+            const QJsonObject logic{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("P1")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 1.0}},
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("P2")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 2.0}}}}};
+            data.configure(logic);
+
+            FaultRecorder rec(&data, &hub);
+            qint64 clockMs = 1700000000000LL;
+            rec.setClock([&]() { return clockMs; });
+            // Pre-cap = 4 samples (2 frames x 2 points), Post-cap = 3 samples.
+            rec.setCaptureSampleLimitsForTest(4, 3);
+            rec.configureProject(logic, QStringLiteral("BudgetTest"));
+            FaultRecorder::Config cfg;
+            cfg.preTriggerSec = 10;
+            cfg.postTriggerSec = 5;
+            cfg.sampleIntervalMs = 100;
+            cfg.recordAllPoints = true;
+            cfg.outputDir = dir.filePath(QStringLiteral("budget_db"));
+            rec.setConfig(cfg);
+
+            QString err;
+            QVERIFY2(rec.setArmed(true, &err), qPrintable(err)); // frame @ t+0 (2 samples)
+            clockMs += 1000;
+            rec.sampleNow(); // frame @ t+1000
+            clockMs += 1000;
+            rec.sampleNow(); // frame @ t+2000
+            clockMs += 1000;
+            rec.sampleNow(); // frame @ t+3000 (newest pre-trigger frame)
+
+            // Trigger at t+3000: pre-trigger must retain ONLY the 2 newest frames (t+2000 & t+3000 => 4 samples).
+            QVERIFY2(rec.triggerManual(QStringLiteral("BudgetTrigger"), &err), qPrintable(err));
+
+            // Post-trigger frames must NOT be starved by pre-trigger cap!
+            clockMs += 1000;
+            rec.sampleNow(); // +2 post samples (total post = 2 <= 3)
+            clockMs += 1000;
+            rec.sampleNow(); // +1 post sample (total post = 3, hits cap -> truncation notice event!)
+            clockMs += 1000;
+            rec.sampleNow(); // skipped beyond post cap, no duplicate truncation notice
+
+            clockMs += 5000;
+            rec.stepCapture(); // finalizes synchronously since m_clock is set
+            QCOMPARE(rec.status().capturedFaultCount, quint64(1));
+            const qint64 fid = rec.status().lastFaultId;
+            QVERIFY(fid > 0);
+
+            const auto summary = HistoryStore::getFaultRecord(rec.effectiveSqlitePath(), fid, &err);
+            QVERIFY2(summary.has_value(), qPrintable(err));
+            // 4 pre samples + 3 post samples = 7 samples total.
+            QCOMPARE(summary->sampleCount, qint64(7));
+            // Earliest sample must be t+2000 (newest pre frames kept, older t+0 and t+1000 dropped).
+            QCOMPARE(summary->startAtMs, 1700000002000LL);
+
+            const auto events = HistoryStore::queryFaultEvents(rec.effectiveSqlitePath(), fid, &err);
+            int truncNotices = 0;
+            for (const auto &ev : events) {
+                if (ev.summary.contains(QStringLiteral("已截断后续波形采样"))) // i18n: ignore
+                    ++truncNotices;
+            }
+            QCOMPARE(truncNotices, 1);
+            rec.stop();
+        }
+
+        // 4. Direct ProjectData::setParameter(), RuntimeContext::writeDataPoint(), and AutomationEngine::SetParameter
+        //    must all record exactly one operation event with accurate actor and no duplicates.
+        {
+            Project project;
+            project.appName = QStringLiteral("OpAuditTest");
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("Setpoint")},
+                                 {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                 {QStringLiteral("initialValue"), 100.0}},
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("TriggerFlag")},
+                                 {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                 {QStringLiteral("initialValue"), false}},
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("AutoTarget")},
+                                 {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                 {QStringLiteral("initialValue"), 0.0}}}},
+                {QStringLiteral("rules"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("id"), QStringLiteral("r1")},
+                     {QStringLiteral("enabled"), true},
+                     {QStringLiteral("trigger"), AutomationTrigger::ConditionRising},
+                     {QStringLiteral("condition"), QStringLiteral("T['TriggerFlag']")},
+                     {QStringLiteral("actions"),
+                      QJsonArray{QJsonObject{{QStringLiteral("kind"), AutomationActionKind::SetParameter},
+                                             {QStringLiteral("target"), QStringLiteral("AutoTarget")},
+                                             {QStringLiteral("expression"), QStringLiteral("777")}}}}}}}};
+
+            RuntimeContext ctx;
+            ctx.configureData(project);
+            ctx.setActive(true);
+
+            auto *fault = ctx.faultRecorder();
+            QVERIFY(fault);
+            qint64 clockMs = 1700000100000LL;
+            fault->setClock([&]() { return clockMs; });
+            FaultRecorder::Config cfg;
+            cfg.preTriggerSec = 10;
+            cfg.postTriggerSec = 5;
+            cfg.captureOperations = true;
+            cfg.outputDir = dir.filePath(QStringLiteral("op_audit_db"));
+            fault->setConfig(cfg);
+            QVERIFY(fault->setArmed(true));
+
+            QList<QPair<QString, QString>> observedOps;
+            QObject::connect(&ctx, &RuntimeContext::operationPerformed, &ctx,
+                             [&](const QString &actor, const QString &target, const QString &summary) {
+                                 observedOps.append({actor, target + QLatin1Char('|') + summary});
+                             });
+
+            // (a) Direct ProjectData::setParameter (as LineEdit/ToggleSwitch/ProjectDataView do)
+            clockMs += 100;
+            QVERIFY(ctx.projectData()->setParameter(QStringLiteral("Setpoint"), QStringLiteral("250")));
+
+            // (b) RuntimeContext::writeDataPoint with explicit actor (as RecipeManager does)
+            clockMs += 100;
+            QString writeErr;
+            QVERIFY2(ctx.writeDataPoint(QStringLiteral("Setpoint"), 350.0, &writeErr, QStringLiteral("参数配方")), // i18n: ignore
+                     qPrintable(writeErr));
+
+            // (c) AutomationEngine SetParameter triggered by TriggerFlag rising edge
+            clockMs += 100;
+            QVERIFY(ctx.projectData()->setParameter(QStringLiteral("TriggerFlag"), QStringLiteral("true")));
+
+            QCOMPARE(observedOps.size(), 4);
+            QCOMPARE(observedOps.at(0).first, QStringLiteral("用户操作")); // i18n: ignore
+            QVERIFY(observedOps.at(0).second.contains(QStringLiteral("Setpoint")));
+            QCOMPARE(observedOps.at(1).first, QStringLiteral("参数配方")); // i18n: ignore
+            QVERIFY(observedOps.at(1).second.contains(QStringLiteral("Setpoint")));
+            // AutomationEngine runs inside evaluate() during TriggerFlag's setParameter, so AutoTarget logs with "联动规则"
+            // and TriggerFlag logs with "用户操作".
+            bool sawAutoRule = false;
+            bool sawTriggerUser = false;
+            for (int i = 2; i < observedOps.size(); ++i) {
+                if (observedOps.at(i).first == QStringLiteral("联动规则") && // i18n: ignore
+                    observedOps.at(i).second.contains(QStringLiteral("AutoTarget"))) {
+                    sawAutoRule = true;
+                }
+                if (observedOps.at(i).first == QStringLiteral("用户操作") && // i18n: ignore
+                    observedOps.at(i).second.contains(QStringLiteral("TriggerFlag"))) {
+                    sawTriggerUser = true;
+                }
+            }
+            QVERIFY(sawAutoRule);
+            QVERIFY(sawTriggerUser);
+
+            // Verify all 4 operations landed in the captured FaultRecord.
+            clockMs += 100;
+            QVERIFY(fault->triggerManual(QStringLiteral("OpAudit")));
+            clockMs += 6000;
+            fault->stepCapture();
+            const qint64 fid = fault->status().lastFaultId;
+            QVERIFY(fid > 0);
+            QString err;
+            const auto events = HistoryStore::queryFaultEvents(fault->effectiveSqlitePath(), fid, &err);
+            int opEvents = 0;
+            for (const auto &ev : events) {
+                if (ev.kind == FaultEventKind::Operation)
+                    ++opEvents;
+            }
+            QCOMPARE(opEvents, 4);
+            fault->stop();
+        }
+
+        // 5. FaultRecorder: live (non-clock) async background persistence via FaultSaveWorker + flush() on stop().
+        {
+            ProjectData data;
+            CommHub hub;
+            const QJsonObject logic{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("LiveSignal")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 42.0}}}}};
+            data.configure(logic);
+
+            FaultRecorder rec(&data, &hub);
+            // Intentionally do NOT set m_clock so finalizeActiveCapture() dispatches asynchronously!
+            rec.configureProject(logic, QStringLiteral("AsyncSaveTest"));
+            FaultRecorder::Config cfg;
+            cfg.preTriggerSec = 5;
+            cfg.postTriggerSec = 2;
+            cfg.sampleIntervalMs = 50;
+            cfg.recordAllPoints = true;
+            cfg.outputDir = dir.filePath(QStringLiteral("async_db"));
+            rec.setConfig(cfg);
+
+            QSignalSpy capturedSpy(&rec, &FaultRecorder::faultCaptured);
+            QString err;
+            QVERIFY2(rec.setArmed(true, &err), qPrintable(err));
+            QVERIFY2(rec.triggerManual(QStringLiteral("AsyncFirst"), &err), qPrintable(err));
+            QVERIFY2(rec.finalizeActiveCapture(&err), qPrintable(err));
+            QCOMPARE(rec.state(), FaultRecorder::State::Armed);
+
+            // Background thread completes asynchronously and notifies main thread via QueuedConnection.
+            QTRY_COMPARE_WITH_TIMEOUT(capturedSpy.count(), 1, 5000);
+            QCOMPARE(rec.status().capturedFaultCount, quint64(1));
+            QVERIFY(!rec.hasPendingSaves());
+
+            // Second capture finalized via stop() must flush synchronously without losing the record.
+            QVERIFY2(rec.triggerManual(QStringLiteral("AsyncFlushOnStop"), &err), qPrintable(err));
+            rec.stop();
+            QVERIFY(!rec.hasPendingSaves());
+            QCOMPARE(rec.status().capturedFaultCount, quint64(2));
+
+            const auto records = HistoryStore::listFaultRecords(rec.effectiveSqlitePath(), &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(records.size(), 2);
+        }
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
 };
 
 QTEST_MAIN(TestRuntime)

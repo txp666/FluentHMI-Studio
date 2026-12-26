@@ -194,10 +194,7 @@ void AutomationEngine::execute(const Rule &rule)
         if (!value.isValid())
             continue;
         if (kind == AutomationActionKind::SetParameter) {
-            const auto text = value.typeId() == QMetaType::Bool
-                                  ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
-                                  : dataPointCommandText(value);
-            data->setParameter(target, text);
+            m_context->writeDataPoint(target, value, nullptr, tr("联动规则"));
         } else if (kind == AutomationActionKind::WritePoint)
             writePoint(target, value);
     }

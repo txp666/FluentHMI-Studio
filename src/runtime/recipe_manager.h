@@ -174,6 +174,7 @@ class RecipeManager : public QObject
     bool isTextParameter(const QString &pointName) const;
 
     QString formatValueForPoint(const WritablePointInfo &info, const QVariant &value) const;
+    QString serializeValueForTarget(const WritablePointInfo &info, const QVariant &value) const;
     bool parseTargetValue(const WritablePointInfo &info, const QString &targetText, QVariant *outValue,
                           QString *error = nullptr) const;
     bool valuesMatch(const WritablePointInfo &info, const QVariant &actual, const QString &targetText,

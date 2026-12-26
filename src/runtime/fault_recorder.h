@@ -19,14 +19,18 @@
 #include <deque>
 #include <functional>
 
+class QThread;
+
 namespace fhmi {
 
 class CanLink;
 class CommHub;
+class FaultSaveWorker;
 
 class FaultRecorder : public QObject
 {
     Q_OBJECT
+    friend class FaultSaveWorker;
   public:
     enum class State
     {
@@ -83,6 +87,8 @@ class FaultRecorder : public QObject
     void stop();
     bool triggerManual(const QString &reason = {}, QString *error = nullptr);
     bool finalizeActiveCapture(QString *error = nullptr);
+    void flush();
+    bool hasPendingSaves() const { return m_pendingSaves > 0; }
     void recordOperation(const QString &source, const QString &summary, const QString &detail = {});
 
     State state() const { return m_state; }
@@ -100,6 +106,7 @@ class FaultRecorder : public QObject
     qint64 nowEpochMs() const;
     void sampleNow();
     void stepCapture();
+    void setCaptureSampleLimitsForTest(qsizetype maxPreSamples, qsizetype maxPostSamples);
 
     void saveToSettings() const;
     void loadFromSettings();
@@ -129,6 +136,8 @@ class FaultRecorder : public QObject
         QString triggerSummary;
         QList<HistorySample> samples;
         QList<FaultEventRow> events;
+        qsizetype postSampleCount = 0;
+        bool postTruncated = false;
     };
 
     static Config sanitizeConfig(Config config);
@@ -156,11 +165,21 @@ class FaultRecorder : public QObject
                               const QString &triggerDetail = {});
     void syncAlarmSnapshot();
     void reportError(const QString &message);
+    void ensureSaveWorker();
+    void drainCompletedSaves();
 
     QPointer<ProjectData> m_data;
     QPointer<CommHub> m_hub;
     QTimer m_timer;
     std::function<qint64()> m_clock;
+    QThread *m_saveThread = nullptr;
+    FaultSaveWorker *m_saveWorker = nullptr;
+    int m_pendingSaves = 0;
+    quint64 m_projectGeneration = 0;
+    bool m_lastSaveSucceeded = true;
+    bool m_destroying = false;
+    qsizetype m_maxPreCaptureSamples = 600000;
+    qsizetype m_maxPostCaptureSamples = 600000;
 
     QString m_projectName;
     QString m_storageKey;
