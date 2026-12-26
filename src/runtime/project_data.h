@@ -2,11 +2,13 @@
 #include "core/data_source.h"
 #include "core/message.h"
 #include <QtCore/QDateTime>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QObject>
 #include <QtCore/QSet>
 #include <QtCore/QTimer>
+#include <functional>
 #include <optional>
 
 namespace fhmi {
@@ -79,18 +81,40 @@ class ProjectData : public QObject
     void acknowledge(const QString &id = {});
     void silence();
     void flushHistory();
+
+    qint64 nowMs() const;
+    void setClock(std::function<qint64()> clock);
+    void processPendingDebounces();
+
+    void setSimulatedPoint(const QString &name, const QVariant &value,
+                           DataQuality quality = DataQuality::Current,
+                           const QString &detail = {});
+    void clearSimulatedPoint(const QString &name);
+    void clearAllSimulations();
+    bool isPointSimulated(const QString &name) const;
+    QSet<QString> simulatedPoints() const { return m_simulatedPoints; }
   signals:
     void valuesChanged(const fhmi::Message &values);
     void alarmsChanged();
     void historyChanged();
     void alarmRaised(const fhmi::AlarmState &alarm);
     void storageError(const QString &message);
+    void simulationChanged();
 
   private:
     struct Condition
     {
         QString expression;
         QSet<QString> inputs;
+    };
+    struct AlarmRule
+    {
+        Condition raiseCondition;
+        Condition clearCondition;
+        int raiseDelayMs = 0;
+        int clearDelayMs = 0;
+        std::optional<qint64> pendingRaiseDueMs;
+        std::optional<qint64> pendingClearDueMs;
     };
     struct DerivedPoint
     {
@@ -102,7 +126,10 @@ class ProjectData : public QObject
         DataPointSample sample;
         RoutedSample source;
         QVariant initial;
+        QVariant lastParameterValue;
         int staleAfterMs = 0;
+        bool simulated = false;
+        bool derived = false;
     };
     static Condition condition(const QString &expression);
     void record(const AlarmState &state, const QString &event, const QDateTime &time);
@@ -111,12 +138,20 @@ class ProjectData : public QObject
     void reportHistoryError(const QString &file, const QString &message);
     void publish(const QString &name, Point &point, DataPointSample sample);
     void expireSamples();
+    void rescheduleDebounceTimer();
+    void restorePointAfterSimulation(const QString &name, Point &point);
+    void raiseAlarm(AlarmState &state, const QDateTime &now);
+    void clearAlarm(AlarmState &state, const QDateTime &now);
     QList<DerivedPoint> m_derived;
-    QList<Condition> m_alarmConditions;
+    QList<AlarmRule> m_alarmRules;
     Message m_values;
     QSet<QString> m_changed;
+    QSet<QString> m_simulatedPoints;
     QHash<QString, Point> m_points;
     QTimer m_expiry;
+    QElapsedTimer m_monotonic;
+    std::function<qint64()> m_clock;
+    QTimer m_debounceTimer;
     QList<AlarmState> m_states;
     QJsonArray m_history;
     QJsonArray m_recent;

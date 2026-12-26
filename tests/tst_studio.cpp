@@ -15,6 +15,9 @@
 #include "designer/property_editor.h"
 #include "designer/widget_palette.h"
 #include "runtime/app_dialog.h"
+#include "runtime/point_simulator.h"
+#include "runtime/runtime_context.h"
+#include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
 #include "studio/ai_assistant_panel.h"
 #include "studio/designer_page.h"
@@ -2421,6 +2424,169 @@ class TestStudio : public QObject
         QVERIFY(rulesTable);
         QCOMPARE(rulesTable->rowCount(), 1);
         QVERIFY(rulesTable->item(0, 1)->data(Qt::UserRole + 2).toString().isEmpty());
+    }
+
+    void alarmsPageDebounceAndHysteresisEditing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        Project project;
+        QJsonArray points;
+        points.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("temp")},
+                                  {QStringLiteral("initialValue"), 25.0}});
+        QJsonArray alarms;
+        alarms.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("OverTemp")},
+                                  {QStringLiteral("condition"), QStringLiteral("T[\"temp\"] > 80")},
+                                  {QStringLiteral("level"), 2},
+                                  {QStringLiteral("ackRequired"), true}});
+        project.logic.insert(QStringLiteral("points"), points);
+        project.logic.insert(QStringLiteral("alarms"), alarms);
+        QCOMPARE(project.toJson().value(QStringLiteral("version")).toString(), QStringLiteral("1.3"));
+
+        const QString path = dir.filePath(QStringLiteral("alarm_debounce.uidp"));
+        QString error;
+        QVERIFY2(project.saveForEditing(path, &error), qPrintable(error));
+
+        DesignerPage designer;
+        designer.resize(1280, 840);
+        designer.show();
+        QVERIFY(designer.openProject(path));
+        designer.findChild<QPushButton *>(QStringLiteral("projectLogicButton"))->click();
+        auto *workspace = designer.findChild<ProjectLogicWorkspace *>();
+        QVERIFY(workspace);
+        workspace->open(QStringLiteral("alarms"), QStringLiteral("OverTemp"));
+
+        auto *clearCondition = workspace->findChild<QLineEdit *>(QStringLiteral("alarmClearCondition"));
+        auto *raiseDelay = workspace->findChild<QSpinBox *>(QStringLiteral("alarmRaiseDelay"));
+        auto *clearDelay = workspace->findChild<QSpinBox *>(QStringLiteral("alarmClearDelay"));
+        QVERIFY(clearCondition && raiseDelay && clearDelay);
+
+        clearCondition->setText(QStringLiteral("T[\"temp\"] <= 75"));
+        raiseDelay->setValue(1500);
+        clearDelay->setValue(3000);
+
+        const Project updated = designer.snapshot();
+        const QJsonObject alarmAfterSet = updated.logic.value(QStringLiteral("alarms")).toArray().at(0).toObject();
+        QCOMPARE(alarmAfterSet.value(QStringLiteral("clearCondition")).toString(), QStringLiteral("T[\"temp\"] <= 75"));
+        QCOMPARE(alarmAfterSet.value(QStringLiteral("raiseDelayMs")).toInt(), 1500);
+        QCOMPARE(alarmAfterSet.value(QStringLiteral("clearDelayMs")).toInt(), 3000);
+        const QJsonObject updatedJson = updated.toJson();
+        QCOMPARE(updatedJson.value(QStringLiteral("version")).toString(), QStringLiteral("1.5"));
+        QVERIFY2(Project::validate(updatedJson, &error), qPrintable(error));
+
+        clearCondition->setText(QString());
+        raiseDelay->setValue(0);
+        clearDelay->setValue(0);
+
+        const Project cleared = designer.snapshot();
+        const QJsonObject alarmAfterClear = cleared.logic.value(QStringLiteral("alarms")).toArray().at(0).toObject();
+        QVERIFY(!alarmAfterClear.contains(QStringLiteral("clearCondition")));
+        QVERIFY(!alarmAfterClear.contains(QStringLiteral("raiseDelayMs")));
+        QVERIFY(!alarmAfterClear.contains(QStringLiteral("clearDelayMs")));
+        const QJsonObject clearedJson = cleared.toJson();
+        QCOMPARE(clearedJson.value(QStringLiteral("version")).toString(), QStringLiteral("1.3"));
+        QVERIFY2(Project::validate(clearedJson, &error), qPrintable(error));
+    }
+
+    void previewPageDiagnosticsSimulatorAndIsolationBanner()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        Project project;
+        project.appName = QStringLiteral("PreviewDiagSimTest");
+        project.filePath = dir.filePath(QStringLiteral("preview_diag_sim.uidp"));
+        QJsonArray points;
+        points.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("temp")},
+                                  {QStringLiteral("initialValue"), 22.5},
+                                  {QStringLiteral("unit"), QStringLiteral("°C")}});
+        project.logic.insert(QStringLiteral("points"), points);
+
+        PreviewPage preview;
+        preview.resize(1100, 760);
+        preview.setProject(project);
+        preview.show();
+
+        QPushButton *runBtn = nullptr;
+        for (auto *btn : preview.findChildren<QPushButton *>()) {
+            if (btn->text() == PreviewPage::tr("运行预览")) {
+                runBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(runBtn);
+        runBtn->click();
+        QVERIFY(preview.isRunning());
+
+        auto *commDiagBtn = preview.findChild<QPushButton *>(QStringLiteral("openCommDiagnostics"));
+        auto *simBtn = preview.findChild<QPushButton *>(QStringLiteral("openPointSimulator"));
+        auto *banner = preview.findChild<QWidget *>(QStringLiteral("simulationIsolationBanner"));
+        auto *enableIsoBtn = preview.findChild<QPushButton *>(QStringLiteral("simBannerEnableIsolation"));
+        auto *stopAllBtn = preview.findChild<QPushButton *>(QStringLiteral("simBannerStopAll"));
+        QVERIFY(commDiagBtn && simBtn && banner && enableIsoBtn && stopAllBtn);
+        QVERIFY(commDiagBtn->isVisible());
+        QVERIFY(simBtn->isVisible());
+        QVERIFY(!banner->isVisible());
+
+        auto *surface = preview.findChild<RuntimeSurface *>();
+        QVERIFY(surface && surface->context() && surface->context()->pointSimulator());
+        auto *sim = surface->context()->pointSimulator();
+
+        PointSimulator::ChannelConfig cfg;
+        cfg.mode = PointSimulator::Mode::Manual;
+        cfg.manualValue = 88.0;
+        sim->setChannel(QStringLiteral("temp"), cfg);
+
+        QVERIFY(banner->isVisible());
+        QVERIFY(!enableIsoBtn->isVisible());
+        QVERIFY(simBtn->text().contains(QStringLiteral("(1)")));
+        auto *bannerLabel = banner->findChild<QLabel *>();
+        QVERIFY(bannerLabel);
+        QVERIFY(bannerLabel->text().contains(QStringLiteral("真实设备写入已隔离")));
+
+        sim->setWriteIsolationEnabled(false);
+        QVERIFY(!sim->isWriteIsolationEnabled());
+        QVERIFY(banner->isVisible());
+        QVERIFY(enableIsoBtn->isVisible());
+        QVERIFY(bannerLabel->text().contains(QStringLiteral("未隔离")));
+
+        enableIsoBtn->click();
+        QVERIFY(sim->isWriteIsolationEnabled());
+        QVERIFY(!enableIsoBtn->isVisible());
+
+        stopAllBtn->click();
+        QCOMPARE(sim->activeSimulationCount(), 0);
+        QVERIFY(!banner->isVisible());
+        QVERIFY(!simBtn->text().contains(QStringLiteral("(1)")));
+
+        commDiagBtn->click();
+        QPointer<QWidget> diagWin;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QLatin1String("commDiagnosticsWindow")) {
+                diagWin = w;
+                break;
+            }
+        }
+        QVERIFY(diagWin && diagWin->isVisible());
+        diagWin->close();
+        QTRY_VERIFY(diagWin.isNull());
+
+        simBtn->click();
+        QPointer<QWidget> simWin;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QLatin1String("pointSimulatorWindow")) {
+                simWin = w;
+                break;
+            }
+        }
+        QVERIFY(simWin && simWin->isVisible());
+        simWin->close();
+        QTRY_VERIFY(simWin.isNull());
+
+        runBtn->click();
+        QVERIFY(!preview.isRunning());
+        QCoreApplication::processEvents();
     }
 };
 

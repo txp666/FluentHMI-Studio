@@ -66,6 +66,8 @@ signals:
     void sample(quint64 life, const fhmi::S7::Sample &sample);
     void written(quint64 life, quint64 epoch, bool success, const QString &error);
     void readProblem(quint64 life, const QString &message);
+    void readTelemetry(quint64 life, const QString &address, int configuredPeriodMs, qint64 rttMs, bool ok,
+                       const QString &error);
 private:
     struct Read { S7::Point point; qint64 due=0; int lastError=0; };
     bool cancelled() const { return m_activeLife->load() != m_life; }
@@ -124,9 +126,13 @@ private:
                 Read &read=m_reads[selected]; const auto point=read.point;
                 read.due=now+(point.period>0?point.period:m_config.period);
                 QByteArray bytes(point.type.byteCount,'\0');
+                const qint64 t0 = m_clock.elapsed();
                 const int code=Cli_ReadArea(m_native,area(point.address),point.address.dbNumber,point.address.byteOffset,
                                             point.type.byteCount,S7WLByte,bytes.data());
+                const qint64 rtt = std::max<qint64>(0, m_clock.elapsed() - t0);
                 if(cancelled()) return;
+                emit readTelemetry(m_life, point.address.canonical, point.period > 0 ? point.period : m_config.period,
+                                   rtt, code == 0, code ? problem(code) : QString());
                 if(code) {
                     if(read.lastError!=code) {
                         read.lastError=code;
@@ -189,7 +195,10 @@ struct S7Client::Impl {
     std::map<QString,std::unique_ptr<Session>> sessions;
     quint64 nextLife=0;
 };
-S7Client::S7Client(QObject *parent):QObject(parent),d(std::make_unique<Impl>()) { qRegisterMetaType<S7::Sample>(); }
+S7Client::S7Client(QObject *parent):QObject(parent),d(std::make_unique<Impl>()) {
+    qRegisterMetaType<S7::Sample>();
+    qRegisterMetaType<S7Client::ReadTelemetry>();
+}
 S7Client::~S7Client() { clear(); }
 void S7Client::configure(const QString &id,const QJsonObject &properties) {
     if(d->sessions.count(id)) remove(id);
@@ -234,6 +243,13 @@ void S7Client::configure(const QString &id,const QJsonObject &properties) {
     connect(s->worker,&S7Worker::readProblem,this,[this,id](quint64 life,const QString &message) {
         const auto it=d->sessions.find(id);if(it!=d->sessions.end()&&life==it->second->life)emit logMessage(id+QStringLiteral(": ")+message);
     });
+    connect(s->worker, &S7Worker::readTelemetry, this,
+            [this, id](quint64 life, const QString &address, int period, qint64 rtt, bool ok, const QString &error) {
+                const auto it = d->sessions.find(id);
+                if (it != d->sessions.end() && life == it->second->life)
+                    emit readSampled(ReadTelemetry{id, address, period, rtt, ok, error});
+            },
+            Qt::QueuedConnection);
     s->thread->start();d->sessions.emplace(id,std::move(session));
     if(config->autoConnect) open(id);
 }

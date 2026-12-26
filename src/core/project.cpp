@@ -306,8 +306,8 @@ bool editingLogicStructure(const QJsonObject &logic, QString *error)
                     !(initial.isDouble() && std::isfinite(initial.toDouble())))
                     return fail(error, QCoreApplication::translate("fhmi", "工程参数 %1 的初始值无效").arg(name));
             } else if (key == u"alarms") {
-                if (!fieldsHaveType(obj, QJsonValue::String, {"condition", "text"}, name, error) ||
-                    !fieldsHaveType(obj, QJsonValue::Double, {"level"}, name, error) ||
+                if (!fieldsHaveType(obj, QJsonValue::String, {"condition", "clearCondition", "text"}, name, error) ||
+                    !fieldsHaveType(obj, QJsonValue::Double, {"level", "raiseDelayMs", "clearDelayMs"}, name, error) ||
                     !fieldsHaveType(obj, QJsonValue::Bool, {"ackRequired"}, name, error))
                     return false;
             } else if (!fieldsHaveType(obj, QJsonValue::String, {"id", "trigger", "condition", "tabWidgetId"}, name, error) ||
@@ -548,6 +548,13 @@ bool usesV15Features(const QJsonArray &widgets, const QJsonObject &logic)
 {
     for (const auto &point : logic.value(QStringLiteral("points")).toArray()) {
         if (usesPollParameters(point.toObject().value(QStringLiteral("binding")).toObject()))
+            return true;
+    }
+    for (const auto &entry : logic.value(QStringLiteral("alarms")).toArray()) {
+        const auto alarm = entry.toObject();
+        if (alarm.value(QStringLiteral("raiseDelayMs")).toDouble(0) > 0 ||
+            alarm.value(QStringLiteral("clearDelayMs")).toDouble(0) > 0 ||
+            !alarm.value(QStringLiteral("clearCondition")).toString().trimmed().isEmpty())
             return true;
     }
     return !visitWidgets(widgets, [](const QJsonObject &widget) {
@@ -1587,7 +1594,8 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         return fail(error, QCoreApplication::translate("fhmi", "工程枚举表必须是对象"));
     if (version != u"1.5" && usesV15Features(widgets, logic.toObject()))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.5 格式"));
-    if (version != u"1.5" && version != u"1.4" && (!tables.isEmpty() || usesV14Features(widgets, logic.toObject())))
+    if (version != u"1.5" && version != u"1.4" &&
+        (!tables.isEmpty() || usesV14Features(widgets, logic.toObject())))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.4 格式"));
     for (auto it = tables.begin(); it != tables.end(); ++it) {
         if (it.key().isEmpty() || it.key() != it.key().trimmed() || !it.value().isString())

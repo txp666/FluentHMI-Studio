@@ -55,6 +55,16 @@ class Inspector
             owner = Owner::Alarm;
             key = alarm.value("id").toString();
             expression("condition", alarm.value("condition").toString(), tr("报警 %1").arg(key));
+            if (!alarm.value("clearCondition").toString().trimmed().isEmpty())
+                expression("clearCondition", alarm.value("clearCondition").toString(), tr("报警 %1").arg(key));
+            for (const char *slot : {"raiseDelayMs", "clearDelayMs"}) {
+                const auto v = alarm.value(QLatin1String(slot));
+                if (!v.isUndefined()) {
+                    const double d = v.toDouble();
+                    if (!v.isDouble() || !std::isfinite(d) || d != std::floor(d) || d < 0 || d > 3600000)
+                        issue("alarm.delay", QLatin1String(slot), {}, tr("报警延时必须为 0 到 3600000 毫秒的整数"));
+                }
+            }
             const int level = alarm.value("level").toInt(2);
             if (level < 1 || level > 3)
                 issue("alarm.level", "level", {}, tr("报警级别必须为 1、2 或 3，3 级最高"));

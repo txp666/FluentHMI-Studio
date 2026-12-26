@@ -12,6 +12,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QVBoxLayout>
+#include <cmath>
 
 namespace fhmi {
 namespace {
@@ -32,10 +33,10 @@ QJsonValue scalarValue(const QString &text)
     return QJsonValue(text);
 }
 
-QString editThresholdCondition(const QStringList &names, QWidget *parent)
+ThresholdAlarmConditions editThresholdAlarmConditions(const QStringList &names, QWidget *parent)
 {
     AppDialog dialog(tr("按阈值生成条件"), parent);
-    dialog.setPreferredSize(QSize(500, 310));
+    dialog.setPreferredSize(QSize(500, 360));
     auto *form = new QFormLayout;
     dialog.viewLayout()->addLayout(form);
     auto *point = new FluentQt::ComboBox(&dialog);
@@ -47,22 +48,88 @@ QString editThresholdCondition(const QStringList &names, QWidget *parent)
     comparison->setCurrentIndex(0);
     auto *threshold = new FluentQt::LineEdit(&dialog);
     threshold->setText(QStringLiteral("0"));
+    auto *hysteresis = new FluentQt::LineEdit(&dialog);
+    hysteresis->setObjectName("thresholdHysteresis");
+    hysteresis->setPlaceholderText(tr("留空无回差，例如 2"));
     form->addRow(tr("工程数据点"), point);
     form->addRow(tr("比较运算"), comparison);
     form->addRow(tr("阈值"), threshold);
+    form->addRow(tr("回差"), hysteresis);
     auto *problem = new FluentQt::CaptionLabel(&dialog);
     form->addRow(problem);
+    const auto supportsHysteresis = [](const QString &op) {
+        return op == u">" || op == u">=" || op == u"<" || op == u"<=";
+    };
+    const auto updateHysteresisEnabled = [&] {
+        const bool enabled = supportsHysteresis(comparison->currentText());
+        hysteresis->setEnabled(enabled);
+        if (!enabled)
+            hysteresis->clear();
+    };
+    QObject::connect(comparison, &FluentQt::ComboBox::currentIndexChanged, &dialog, updateHysteresisEnabled);
+    updateHysteresisEnabled();
     dialog.setValidator([&] {
         const auto value = scalarValue(threshold->text());
-        if (!point->currentText().isEmpty() && (value.isDouble() || value.isBool()))
-            return true;
-        problem->setText(tr("请选择数据点并填写数值或布尔阈值"));
-        return false;
+        if (point->currentText().isEmpty() || (!value.isDouble() && !value.isBool())) {
+            problem->setText(tr("请选择数据点并填写数值或布尔阈值"));
+            return false;
+        }
+        const auto op = comparison->currentText();
+        const auto hystText = hysteresis->text().trimmed();
+        if (supportsHysteresis(op) && !hystText.isEmpty()) {
+            if (!value.isDouble() || !std::isfinite(value.toDouble())) {
+                problem->setText(tr("使用回差时阈值必须为有限数值"));
+                return false;
+            }
+            const auto hystValue = scalarValue(hystText);
+            if (!hystValue.isDouble() || !std::isfinite(hystValue.toDouble()) || hystValue.toDouble() <= 0) {
+                problem->setText(tr("回差必须为大于 0 的有限数值"));
+                return false;
+            }
+            const double x = value.toDouble();
+            const double h = hystValue.toDouble();
+            const double clearVal = (op == u">" || op == u">=") ? (x - h) : (x + h);
+            if (!std::isfinite(clearVal)) {
+                problem->setText(tr("回差必须为大于 0 的有限数值"));
+                return false;
+            }
+        }
+        problem->clear();
+        return true;
     });
     if (dialog.exec() != QDialog::Accepted)
         return {};
     const auto reference = Expression::renameReference(QStringLiteral("T[\"_\"]"), QStringLiteral("_"), point->currentText());
-    return QStringLiteral("%1 %2 %3").arg(reference, comparison->currentText(), displayString(scalarValue(threshold->text()).toVariant()));
+    const auto op = comparison->currentText();
+    const auto value = scalarValue(threshold->text());
+    ThresholdAlarmConditions result;
+    result.accepted = true;
+    result.condition = QStringLiteral("%1 %2 %3").arg(reference, op, displayString(value.toVariant()));
+    const auto hystText = hysteresis->text().trimmed();
+    if (supportsHysteresis(op) && !hystText.isEmpty()) {
+        const double x = value.toDouble();
+        const double h = scalarValue(hystText).toDouble();
+        const bool upper = op == u">" || op == u">=";
+        const double rawClear = upper ? (x - h) : (x + h);
+        const double clearVal = QString::number(rawClear, 'g', 12).toDouble();
+        QString clearOp;
+        if (op == u">")
+            clearOp = QStringLiteral("<=");
+        else if (op == u">=")
+            clearOp = QStringLiteral("<");
+        else if (op == u"<")
+            clearOp = QStringLiteral(">=");
+        else
+            clearOp = QStringLiteral(">");
+        result.clearCondition = QStringLiteral("%1 %2 %3").arg(reference, clearOp, displayString(QVariant(clearVal)));
+    }
+    return result;
+}
+
+QString editThresholdCondition(const QStringList &names, QWidget *parent)
+{
+    const auto result = editThresholdAlarmConditions(names, parent);
+    return result.accepted ? result.condition : QString();
 }
 
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "core/s7.h"
+#include <QtCore/QMetaType>
 #include <QtCore/QObject>
 #include <memory>
 
@@ -8,6 +9,16 @@ namespace fhmi {
 class S7Client : public QObject {
     Q_OBJECT
 public:
+    struct ReadTelemetry
+    {
+        QString connectionId;
+        QString address;
+        int configuredPeriodMs = 0;
+        qint64 rttMs = 0;
+        bool ok = false;
+        QString error;
+    };
+
     explicit S7Client(QObject *parent = nullptr);
     ~S7Client() override;
     void configure(const QString &id, const QJsonObject &properties);
@@ -26,8 +37,11 @@ signals:
     void errorOccurred(const QString &id, const QString &message);
     void logMessage(const QString &message);
     void writeFinished(const QString &id, bool success, const QString &error);
+    void readSampled(const fhmi::S7Client::ReadTelemetry &sample);
 private:
     struct Impl;
     std::unique_ptr<Impl> d;
 };
 } // namespace fhmi
+
+Q_DECLARE_METATYPE(fhmi::S7Client::ReadTelemetry)

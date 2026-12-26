@@ -15,6 +15,7 @@
 #include <vector>
 
 class QPlainTextEdit;
+class QTableView;
 class QTableWidgetItem;
 class QTextEdit;
 class QTimer;
@@ -119,10 +120,20 @@ class DataTableWidget : public HmiWidget
     ~DataTableWidget() override;
     bool saveCsv(const QString &path, QString *error = nullptr);
 
+    QString selectedTsv(bool includeHeaders = false) const;
+    void copySelectionToClipboard(bool includeHeaders = false) const;
+    void setSearchText(const QString &query);
+    QString searchText() const;
+    int visibleMatchCount() const;
+    void setFirstColumnFrozen(bool frozen);
+    bool isFirstColumnFrozen() const { return m_freezeFirstColumn; }
+    void resetColumnWidths();
+
   protected:
     void apply() override;
     void onAttached() override;
     void onDetached() override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     void onMessage(const Message &message, const DataSource &source);
@@ -131,6 +142,7 @@ class DataTableWidget : public HmiWidget
     void scheduleRefresh();
     void flushPending();
     void discardPending();
+    void snapshotLiveRecords();
     void returnToLatest();
     void updateJumpLatestButton();
     void syncSmoothScroll();
@@ -140,14 +152,33 @@ class DataTableWidget : public HmiWidget
     void exportCsv();
     bool logging() const;
     bool loggingPoints() const;
+    void showContextMenu(QTableView *view, const QPoint &pos);
+    bool rowMatchesSearch(int row, const QString &needle) const;
+    void applySearchFilter();
+    void updateSearchCount();
+    void applyFirstColumnFrozen(bool frozen);
+    void updateFrozenGeometry();
+    void syncFrozenRows();
+    QString columnWidthsKey() const;
+    void applyDefaultColumnWidths();
+    void restoreColumnWidths();
+    void saveColumnWidths();
+    void sortByColumn(int column);
+    void clearSortIndicator();
 
     QPointer<QWidget> m_toolbar;
     QPointer<FluentQt::PushButton> m_jumpLatest;
+    QPointer<FluentQt::LineEdit> m_searchEdit;
+    QPointer<FluentQt::CaptionLabel> m_searchCount;
+    QPointer<FluentQt::ToolButton> m_freezeBtn;
     QPointer<FluentQt::ToolButton> m_pause;
     QPointer<FluentQt::TableWidget> m_table;
+    QPointer<QTableView> m_frozenView;
     QPointer<FluentQt::BodyLabel> m_recordHint;
     QPointer<QTimer> m_recordTimer;
     QPointer<QTimer> m_refreshTimer;
+    QPointer<QTimer> m_searchTimer;
+    QPointer<QTimer> m_columnSaveTimer;
     std::optional<Message> m_pendingFrame;
     QList<QStringList> m_pendingRecords;
     std::deque<QStringList> m_liveRecords;
@@ -159,7 +190,13 @@ class DataTableWidget : public HmiWidget
     bool m_followTail = true;
     bool m_reviewing = false;
     bool m_updatingScroll = false;
+    bool m_syncingFrozenScroll = false;
+    bool m_freezeFirstColumn = false;
+    bool m_restoringColumns = false;
     int m_unseenRecords = 0;
+    int m_visibleMatches = 0;
+    int m_sortColumn = -1;
+    Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
 };
 
 // One area of a single Modbus slave's data table. In a live project, double-clicking edits that slave.

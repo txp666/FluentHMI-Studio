@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.10.8
+    VERSION 0.11.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -234,6 +234,12 @@ add_library(fhmi_runtime STATIC
     src/runtime/hmi_widget.h
     src/runtime/modbus_poller.cpp
     src/runtime/modbus_poller.h
+    src/runtime/comm_diagnostics.cpp
+    src/runtime/comm_diagnostics.h
+    src/runtime/comm_diagnostics_view.cpp
+    src/runtime/comm_diagnostics_view.h
+    src/runtime/point_simulator.cpp
+    src/runtime/point_simulator.h
     src/runtime/can_recorder.cpp
     src/runtime/can_recorder.h
     src/runtime/project_data.cpp
@@ -405,6 +411,8 @@ add_library(fhmi_studio STATIC
     src/studio/main_window.h
     src/studio/preview_page.cpp
     src/studio/preview_page.h
+    src/studio/point_simulator_view.cpp
+    src/studio/point_simulator_view.h
     src/studio/settings_page.cpp
     src/studio/settings_page.h
     src/studio/update_controller.cpp

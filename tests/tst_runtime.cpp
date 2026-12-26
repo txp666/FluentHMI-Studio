@@ -33,11 +33,13 @@
 #include "runtime/app_dialog.h"
 #include "runtime/appearance.h"
 #include "runtime/can_recorder.h"
+#include "runtime/comm_diagnostics.h"
 #include "runtime/date_time_input.h"
 #include "runtime/field_help.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
 #include "runtime/periodic_sender.h"
+#include "runtime/point_simulator.h"
 #include "runtime/project_data.h"
 #include "runtime/receive_frame_preview.h"
 #include "runtime/runtime_context.h"
@@ -11783,6 +11785,806 @@ class TestRuntime : public QObject
         QCOMPARE(canLabel->text(), QStringLiteral("0x00010002"));
         emit hub->canFrameDecoded(canFrame, {{"Word32", qlonglong(2)}}, canSource);
         QCOMPARE(canLabel->text(), QStringLiteral("0x00000002"));
+    }
+
+    void alarmDebounceHysteresisAndAntiChatter()
+    {
+        qint64 clockMs = 0;
+        ProjectData data;
+        data.setClock([&] { return clockMs; });
+
+        QJsonArray points;
+        points.append(QJsonObject{{"name", "temp"}});
+        points.append(QJsonObject{{"name", "x"}});
+        points.append(QJsonObject{{"name", "doubleTemp"}, {"expression", "T[\"temp\"] * 2"}});
+
+        QJsonArray alarms;
+        alarms.append(QJsonObject{{"id", "overTemp"},
+                                  {"text", "温度过高"},
+                                  {"condition", "T[\"temp\"] > 80"},
+                                  {"clearCondition", "T[\"temp\"] <= 75"},
+                                  {"raiseDelayMs", 1000},
+                                  {"clearDelayMs", 2000},
+                                  {"level", 3}});
+        alarms.append(QJsonObject{{"id", "overlap"},
+                                  {"text", "重叠条件"},
+                                  {"condition", "T[\"x\"] >= 50"},
+                                  {"clearCondition", "T[\"x\"] <= 60"},
+                                  {"raiseDelayMs", 0},
+                                  {"clearDelayMs", 0},
+                                  {"level", 2}});
+
+        data.configure(QJsonObject{{"points", points}, {"alarms", alarms}});
+
+        const auto findAlarm = [&](const QString &id) -> AlarmState {
+            for (const AlarmState &state : data.alarms()) {
+                if (state.id == id)
+                    return state;
+            }
+            return {};
+        };
+        const DataSource src{QStringLiteral("sensor1"), 1, {}};
+        const auto pushTemp = [&](const QVariant &v, DataQuality q = DataQuality::Current) {
+            data.setSample(QStringLiteral("temp"), v, src, q);
+            data.evaluate();
+        };
+
+        QSignalSpy raisedSpy(&data, &ProjectData::alarmRaised);
+
+        // 1. Raise debounce + anti-chatter cancellation.
+        clockMs = 0;
+        pushTemp(85.0);
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).known);
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).active);
+        QCOMPARE(raisedSpy.count(), 0);
+
+        clockMs = 500;
+        pushTemp(79.0); // Drops before 1000 ms raiseDelay -> cancels pending raise.
+        clockMs = 1500;
+        data.processPendingDebounces();
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).active);
+        QCOMPARE(raisedSpy.count(), 0);
+
+        // 2. Sustained fault raises exactly at t = 3000 ms.
+        clockMs = 2000;
+        pushTemp(85.0);
+        clockMs = 2999;
+        data.processPendingDebounces();
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).active);
+        QCOMPARE(raisedSpy.count(), 0);
+
+        clockMs = 3000;
+        data.processPendingDebounces();
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+        QCOMPARE(raisedSpy.count(), 1);
+        QCOMPARE(raisedSpy.first().first().value<AlarmState>().id, QStringLiteral("overTemp"));
+
+        // 3. Hysteresis deadband: 75 < 78 <= 80 keeps alarm active indefinitely.
+        clockMs = 3500;
+        pushTemp(78.0);
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+        clockMs = 10000;
+        data.processPendingDebounces();
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+
+        // 4. Clear debounce + anti-chatter cancellation.
+        clockMs = 10000;
+        pushTemp(70.0); // wantClear == true -> arms clear for t = 12000.
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+        clockMs = 11000;
+        pushTemp(77.0); // Back into deadband -> cancels pending clear.
+        clockMs = 13000;
+        data.processPendingDebounces();
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+
+        // 5. Sustained healthy value clears at t = 15000 ms.
+        clockMs = 13000;
+        pushTemp(70.0);
+        clockMs = 14999;
+        data.processPendingDebounces();
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+        clockMs = 15000;
+        data.processPendingDebounces();
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).active);
+
+        // 6. Raise priority when raise and clear conditions overlap (50 <= x <= 60).
+        data.setSample(QStringLiteral("x"), 55.0, src, DataQuality::Current);
+        data.evaluate();
+        QVERIFY(findAlarm(QStringLiteral("overlap")).active);
+        QVERIFY(findAlarm(QStringLiteral("overlap")).known);
+        data.setSample(QStringLiteral("x"), 55.0, src, DataQuality::Current);
+        data.evaluate();
+        QVERIFY(findAlarm(QStringLiteral("overlap")).active);
+        data.setSample(QStringLiteral("x"), 40.0, src, DataQuality::Current);
+        data.evaluate();
+        QVERIFY(!findAlarm(QStringLiteral("overlap")).active);
+
+        // 7. Unknown input preservation: Old / Invalid must NOT fake-clear an active alarm.
+        clockMs = 20000;
+        pushTemp(85.0);
+        clockMs = 21000;
+        data.processPendingDebounces();
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+
+        pushTemp(85.0, DataQuality::Old);
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).known);
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+
+        pushTemp(QVariant(), DataQuality::Invalid);
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).known);
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+
+        // Clear alarm cleanly before testing simulation override.
+        clockMs = 22000;
+        pushTemp(70.0);
+        clockMs = 24000;
+        data.processPendingDebounces();
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).active);
+        QCOMPARE(data.sample(QStringLiteral("doubleTemp")).value.toDouble(), 140.0);
+
+        // 8. ProjectData simulation override: drives derived points & debounced alarms,
+        // buffers real samples underneath, and restores real value immediately on clear.
+        clockMs = 30000;
+        data.setSimulatedPoint(QStringLiteral("temp"), 90.0);
+        QVERIFY(data.isPointSimulated(QStringLiteral("temp")));
+        QCOMPARE(data.sample(QStringLiteral("temp")).value.toDouble(), 90.0);
+        QCOMPARE(data.sample(QStringLiteral("doubleTemp")).value.toDouble(), 180.0);
+        QVERIFY(!findAlarm(QStringLiteral("overTemp")).active);
+
+        clockMs = 31000;
+        data.processPendingDebounces();
+        QVERIFY(findAlarm(QStringLiteral("overTemp")).active);
+
+        // Real device sample arrives while simulated -> buffered underneath, does not override 90.0.
+        pushTemp(20.0);
+        QCOMPARE(data.sample(QStringLiteral("temp")).value.toDouble(), 90.0);
+        QCOMPARE(data.sample(QStringLiteral("doubleTemp")).value.toDouble(), 180.0);
+
+        // Clearing simulation immediately restores buffered real 20.0 and recalculates doubleTemp = 40.0.
+        data.clearSimulatedPoint(QStringLiteral("temp"));
+        QVERIFY(!data.isPointSimulated(QStringLiteral("temp")));
+        QCOMPARE(data.sample(QStringLiteral("temp")).value.toDouble(), 20.0);
+        QCOMPARE(data.sample(QStringLiteral("doubleTemp")).value.toDouble(), 40.0);
+    }
+
+    void commDiagnosticsMetricsJitterAndExport()
+    {
+        RuntimeContext ctx;
+        auto *diag = ctx.commDiagnostics();
+        QVERIFY(diag);
+
+        qint64 clockMs = 1000;
+        diag->setClock([&] { return clockMs; });
+
+        // 1. UI jitter sampling is disabled by default (zero background overhead).
+        QVERIFY(!diag->isUiJitterSamplingEnabled());
+        diag->setUiJitterSamplingEnabled(true);
+        QVERIFY(diag->isUiJitterSamplingEnabled());
+
+        const QList<double> jitterInputs{50.0, 5.0, 45.0, 10.0, 40.0, 15.0, 35.0, 20.0, 30.0, 25.0};
+        for (double sample : jitterInputs)
+            diag->recordUiJitterSampleForTest(sample);
+
+        const auto jitter = diag->uiJitter();
+        QCOMPARE(jitter.sampleCount, 10);
+        QVERIFY(qFuzzyCompare(jitter.p50Ms, 27.5));
+        QVERIFY(qFuzzyCompare(jitter.p95Ms, 47.75));
+        QVERIFY(qFuzzyCompare(jitter.maxMs, 50.0));
+
+        diag->setUiJitterSamplingEnabled(false);
+        QVERIFY(!diag->isUiJitterSamplingEnabled());
+
+        // 2. Configured cards start as Disconnected.
+        QJsonArray cards;
+        cards.append(QJsonObject{
+            {"id", "mb1"},
+            {"type", "TcpConfigCard"},
+            {"properties", QJsonObject{{"defaultParser", "modbus_tcp"},
+                                       {"defaultHost", "127.0.0.1"},
+                                       {"defaultPort", 502},
+                                       {"modbusPeriod", 200}}}});
+        cards.append(QJsonObject{
+            {"id", "s7_1"},
+            {"type", "S7ConfigCard"},
+            {"properties", QJsonObject{{"host", "192.168.0.10"},
+                                       {"port", 102},
+                                       {"rack", 0},
+                                       {"slot", 1},
+                                       {"period", 250}}}});
+        cards.append(QJsonObject{
+            {"id", "stream1"},
+            {"type", "SerialConfigCard"},
+            {"properties", QJsonObject{{"defaultParser", "line"},
+                                       {"defaultPortName", "COM3"},
+                                       {"defaultBaud", "115200"}}}});
+        diag->setConfiguredCards(cards, QStringLiteral("line"));
+
+        const auto findConn = [&](const QString &id) -> CommDiagnostics::ConnectionMetrics {
+            for (const auto &c : diag->snapshot()) {
+                if (c.connectionId == id)
+                    return c;
+            }
+            return {};
+        };
+
+        QCOMPARE(diag->snapshot().size(), 3);
+        QCOMPARE(findConn(QStringLiteral("mb1")).health, CommDiagnostics::Health::Disconnected);
+        QCOMPARE(findConn(QStringLiteral("s7_1")).health, CommDiagnostics::Health::Disconnected);
+        QCOMPARE(findConn(QStringLiteral("stream1")).health, CommDiagnostics::Health::Disconnected);
+
+        // 3. Polled Modbus metrics: Healthy -> Slow -> Degraded (3 consecutive failures).
+        FakeLink mbLink;
+        QVERIFY(mbLink.setParser(QStringLiteral("modbus_tcp"), {}));
+        ctx.hub()->addLink(&mbLink, QStringLiteral("mb1"));
+        QVERIFY(findConn(QStringLiteral("mb1")).connected);
+        QCOMPARE(findConn(QStringLiteral("mb1")).health, CommDiagnostics::Health::Healthy);
+
+        ModbusBlock blk{1, 3, 0, 10, 200};
+        const auto emitMb = [&](qint64 atMs, qint64 rttMs, bool ok, const QString &err = {}) {
+            clockMs = atMs;
+            ModbusPoller::BlockSample sample;
+            sample.connectionId = QStringLiteral("mb1");
+            sample.endpoint = QStringLiteral("127.0.0.1:502");
+            sample.block = blk;
+            sample.configuredPeriodMs = 200;
+            sample.rttMs = rttMs;
+            sample.ok = ok;
+            sample.timeout = !ok;
+            sample.error = err;
+            emit ctx.modbusPoller()->blockSampled(sample);
+        };
+
+        emitMb(1000, 10, true);
+        emitMb(1200, 30, true);
+        {
+            const auto mb = findConn(QStringLiteral("mb1"));
+            QCOMPARE(mb.configuredPeriodMs, 200);
+            QVERIFY(qFuzzyCompare(mb.actualPeriodMs, 200.0));
+            QVERIFY(qFuzzyCompare(mb.avgRttMs, 20.0));
+            QCOMPARE(mb.maxRttMs, qint64(30));
+            QCOMPARE(mb.totalRequests, quint64(2));
+            QCOMPARE(mb.failedRequests, quint64(0));
+            QCOMPARE(mb.consecutiveFailures, 0);
+            QCOMPARE(mb.blocks.size(), 1);
+            QCOMPARE(mb.health, CommDiagnostics::Health::Healthy);
+        }
+
+        // Delayed sample shifts EMA actual period to 0.25 * 600 + 0.75 * 200 = 300 ms (> 200 * 1.35 = 270) -> Slow.
+        emitMb(1800, 40, true);
+        {
+            const auto mb = findConn(QStringLiteral("mb1"));
+            QVERIFY(qFuzzyCompare(mb.actualPeriodMs, 300.0));
+            QCOMPARE(mb.health, CommDiagnostics::Health::Slow);
+        }
+
+        // 3 consecutive failures -> Degraded.
+        emitMb(2000, 1000, false, QStringLiteral("timeout"));
+        emitMb(2200, 1000, false, QStringLiteral("timeout"));
+        emitMb(2400, 1000, false, QStringLiteral("timeout"));
+        {
+            const auto mb = findConn(QStringLiteral("mb1"));
+            QCOMPARE(mb.totalRequests, quint64(6));
+            QCOMPARE(mb.failedRequests, quint64(3));
+            QCOMPARE(mb.consecutiveFailures, 3);
+            QCOMPARE(mb.maxRttMs, qint64(1000));
+            QCOMPARE(mb.health, CommDiagnostics::Health::Degraded);
+            QCOMPARE(mb.blocks.size(), 1);
+            QCOMPARE(mb.blocks.first().requests, quint64(6));
+            QCOMPARE(mb.blocks.first().failures, quint64(3));
+            QCOMPARE(mb.blocks.first().consecutiveFailures, 3);
+            QCOMPARE(mb.blocks.first().lastError, QStringLiteral("timeout"));
+        }
+
+        // 4. Polled S7 metrics.
+        emit ctx.s7Client()->statusChanged(QStringLiteral("s7_1"), true, QStringLiteral("connected"));
+        clockMs = 3000;
+        emit ctx.s7Client()->readSampled(S7Client::ReadTelemetry{
+            QStringLiteral("s7_1"), QStringLiteral("DB1.DBW0"), 250, 12, true, {}});
+        clockMs = 3250;
+        emit ctx.s7Client()->readSampled(S7Client::ReadTelemetry{
+            QStringLiteral("s7_1"), QStringLiteral("DB1.DBW0"), 250, 18, true, {}});
+        {
+            const auto s7 = findConn(QStringLiteral("s7_1"));
+            QVERIFY(s7.connected);
+            QCOMPARE(s7.configuredPeriodMs, 250);
+            QVERIFY(qFuzzyCompare(s7.actualPeriodMs, 250.0));
+            QVERIFY(qFuzzyCompare(s7.avgRttMs, 15.0));
+            QCOMPARE(s7.maxRttMs, qint64(18));
+            QCOMPARE(s7.totalRequests, quint64(2));
+            QCOMPARE(s7.failedRequests, quint64(0));
+            QCOMPARE(s7.blocks.size(), 1);
+            QCOMPARE(s7.blocks.first().key, QStringLiteral("DB1.DBW0"));
+            QCOMPARE(s7.health, CommDiagnostics::Health::Healthy);
+        }
+
+        // 5. Stream link metrics: RX/TX bytes & frames/sec on tickRates() + rejectedFrames.
+        FakeLink streamLink;
+        ctx.hub()->addLink(&streamLink, QStringLiteral("stream1"));
+        clockMs = 4000;
+        diag->tickRates(); // Establish exact 1000 ms rate window baseline.
+
+        streamLink.inject(QByteArrayLiteral("hello=1\n")); // 8 bytes
+        clockMs = 4250;
+        streamLink.inject(QByteArrayLiteral("world=22\n")); // 9 bytes
+        QVERIFY(streamLink.send(QByteArrayLiteral("PING\n"))); // 5 bytes
+
+        clockMs = 5000;
+        diag->tickRates();
+        {
+            const auto st = findConn(QStringLiteral("stream1"));
+            QCOMPARE(st.rxTotalFrames, quint64(2));
+            QCOMPARE(st.rxTotalBytes, quint64(17));
+            QCOMPARE(st.txTotalFrames, quint64(1));
+            QCOMPARE(st.txTotalBytes, quint64(5));
+            QVERIFY(qFuzzyCompare(st.rxFramesPerSec, 2.0));
+            QVERIFY(qFuzzyCompare(st.rxBytesPerSec, 17.0));
+            QVERIFY(qFuzzyCompare(st.txFramesPerSec, 1.0));
+            QVERIFY(qFuzzyCompare(st.txBytesPerSec, 5.0));
+            QCOMPARE(st.lastInterPacketMs, qint64(250));
+            QCOMPARE(st.health, CommDiagnostics::Health::Healthy);
+        }
+
+        emit ctx.hub()->frameRejected(FrameNotice{FrameNotice::Reason::Checksum, QByteArray(8, '\0'), 8, 8},
+                                      streamLink.dataSource());
+        {
+            const auto st = findConn(QStringLiteral("stream1"));
+            QCOMPARE(st.rejectedFrames, quint64(1));
+            QVERIFY(!st.lastError.isEmpty());
+            QCOMPARE(st.health, CommDiagnostics::Health::Slow);
+        }
+
+        // 6. CSV export text and UTF-8 BOM file write.
+        const QString csvText = diag->exportCsvText();
+        QVERIFY(csvText.contains(QStringLiteral("mb1")));
+        QVERIFY(csvText.contains(QStringLiteral("s7_1")));
+        QVERIFY(csvText.contains(QStringLiteral("stream1")));
+        QVERIFY(csvText.contains(QStringLiteral("FC3")));
+        QVERIFY(csvText.contains(QStringLiteral("DB1.DBW0")));
+        QVERIFY(csvText.contains(QStringLiteral("27.5")));
+        QVERIFY(csvText.contains(QString::number(jitter.p95Ms, 'f', 1)));
+        QVERIFY(csvText.contains(QStringLiteral("50.0")));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString csvPath = dir.filePath(QStringLiteral("comm_diag.csv"));
+        QString saveError;
+        QVERIFY2(diag->saveCsv(csvPath, &saveError), qPrintable(saveError));
+
+        QFile csvFile(csvPath);
+        QVERIFY(csvFile.open(QIODevice::ReadOnly));
+        const QByteArray rawCsv = csvFile.readAll();
+        QVERIFY(rawCsv.startsWith(QByteArray("\xEF\xBB\xBF", 3)));
+        QCOMPARE(rawCsv.mid(3), csvText.toUtf8());
+    }
+
+    void pointSimulatorWaveformsFaultsWriteIsolationAndPlayerBoundary()
+    {
+        QJsonObject plcProps{{"defaultParser", "modbus_tcp"},
+                             {"modbusPeriod", 60000},
+                             {"slaveHrCount", 16},
+                             {"slaveInit", "hr0=10\nhr1=20"}};
+        QJsonObject setpointPt = modbusPoint(QStringLiteral("setpoint"), QStringLiteral("plc"), 0);
+        {
+            QJsonObject b = setpointPt.value(QStringLiteral("binding")).toObject();
+            b.insert(QStringLiteral("mbWriteFunc"), 6);
+            b.insert(QStringLiteral("mbAccess"), QStringLiteral("RW"));
+            b.insert(QStringLiteral("mbPeriod"), 60000);
+            setpointPt.insert(QStringLiteral("binding"), b);
+        }
+        QJsonObject tempPt = modbusPoint(QStringLiteral("temp"), QStringLiteral("plc"), 1);
+        {
+            QJsonObject b = tempPt.value(QStringLiteral("binding")).toObject();
+            b.insert(QStringLiteral("mbPeriod"), 60000);
+            tempPt.insert(QStringLiteral("binding"), b);
+        }
+
+        QJsonArray points;
+        points.append(setpointPt);
+        points.append(tempPt);
+        points.append(QJsonObject{{"name", "delta"}, {"expression", "T[\"temp\"] - T[\"setpoint\"]"}});
+        points.append(parameter(QStringLiteral("mode"), 0));
+
+        Project project;
+        project.appName = QStringLiteral("SimBoundaryApp");
+        QJsonArray widgets;
+        widgets.append(tcpCard("plc", 0, plcProps));
+        project.widgets = widgets;
+        project.logic = QJsonObject{{"points", points}};
+
+        RuntimeSurface surface;
+        surface.build(project);
+        auto *context = surface.context();
+        auto *data = context->projectData();
+        auto *sim = context->pointSimulator();
+        QVERIFY(context && data && sim);
+
+        // Reconfigure simulator with empty storageKey to avoid touching QSettings.
+        sim->configureProject(project.logic, {});
+        qint64 simMs = 0;
+        sim->setClock([&] { return simMs; });
+        context->setClock([&] { return simMs; });
+
+        // Wire a real ModbusSlave over FakeLink and verify baseline live read completes.
+        ModbusSlave remoteSlave({1}, ModbusSlaveStore::fromProperties(plcProps));
+        FakeLink wireLink;
+        QVERIFY(wireLink.setParser(QStringLiteral("modbus_tcp"), {}));
+        connect(&wireLink, &Link::bytesSent, &wireLink, [&](const QByteArray &adu) {
+            wireLink.inject(remoteSlave.request(ModbusFraming::Tcp, adu).reply);
+        }, Qt::QueuedConnection);
+        context->hub()->addLink(&wireLink, QStringLiteral("plc"));
+        QTRY_COMPARE(data->sample(QStringLiteral("setpoint")).value.toDouble(), 10.0);
+        QTRY_COMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 20.0);
+
+        sim->setRunning(true);
+
+        // 1. Manual waveform.
+        PointSimulator::ChannelConfig manualCfg;
+        manualCfg.mode = PointSimulator::Mode::Manual;
+        manualCfg.manualValue = 25.0;
+        sim->setChannel(QStringLiteral("setpoint"), manualCfg);
+        QCOMPARE(data->sample(QStringLiteral("setpoint")).value.toDouble(), 25.0);
+
+        // 2. Sine waveform at t = 0, T/4, T/2, 3T/4 + derived point delta.
+        PointSimulator::ChannelConfig sineCfg;
+        sineCfg.mode = PointSimulator::Mode::Sine;
+        sineCfg.center = 50.0;
+        sineCfg.amplitude = 20.0;
+        sineCfg.periodMs = 4000;
+        sineCfg.phaseDeg = 0.0;
+        sineCfg.decimals = 2;
+        simMs = 0;
+        sim->setChannel(QStringLiteral("temp"), sineCfg);
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("temp")).value.toDouble(), 50.0));
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("delta")).value.toDouble(), 25.0));
+
+        simMs = 1000; // T/4 -> center + amplitude
+        sim->stepSimulation();
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("temp")).value.toDouble(), 70.0));
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("delta")).value.toDouble(), 45.0));
+
+        simMs = 2000; // T/2 -> center
+        sim->stepSimulation();
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("temp")).value.toDouble(), 50.0));
+
+        // 3. Ramp waveform.
+        PointSimulator::ChannelConfig rampCfg;
+        rampCfg.mode = PointSimulator::Mode::Ramp;
+        rampCfg.minValue = 10.0;
+        rampCfg.maxValue = 110.0;
+        rampCfg.periodMs = 1000;
+        rampCfg.decimals = 1;
+        simMs = 0;
+        sim->setChannel(QStringLiteral("temp"), rampCfg);
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("temp")).value.toDouble(), 10.0));
+        simMs = 250;
+        sim->stepSimulation();
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("temp")).value.toDouble(), 35.0));
+        simMs = 500;
+        sim->stepSimulation();
+        QVERIFY(qFuzzyCompare(data->sample(QStringLiteral("temp")).value.toDouble(), 60.0));
+
+        // 4. Square waveform (within duty vs outside duty).
+        PointSimulator::ChannelConfig sqCfg;
+        sqCfg.mode = PointSimulator::Mode::Square;
+        sqCfg.minValue = 0.0;
+        sqCfg.maxValue = 100.0;
+        sqCfg.periodMs = 1000;
+        sqCfg.dutyPct = 30.0;
+        simMs = 100; // 10% < 30% -> high
+        sim->setChannel(QStringLiteral("temp"), sqCfg);
+        QCOMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 100.0);
+        simMs = 400; // 40% >= 30% -> low
+        sim->stepSimulation();
+        QCOMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 0.0);
+
+        // 5. Random waveform stays within [minValue, maxValue].
+        PointSimulator::ChannelConfig randCfg;
+        randCfg.mode = PointSimulator::Mode::Random;
+        randCfg.minValue = 15.0;
+        randCfg.maxValue = 25.0;
+        randCfg.stepIntervalMs = 100;
+        randCfg.decimals = 2;
+        simMs = 0;
+        sim->setChannel(QStringLiteral("temp"), randCfg);
+        for (int step = 0; step < 5; ++step) {
+            simMs = step * 100;
+            sim->stepSimulation();
+            const double val = data->sample(QStringLiteral("temp")).value.toDouble();
+            QVERIFY2(val >= 15.0 && val <= 25.0, qPrintable(QString::number(val)));
+        }
+
+        // 6. EnumCycle waveform cycles through enum list.
+        PointSimulator::ChannelConfig enumCfg;
+        enumCfg.mode = PointSimulator::Mode::EnumCycle;
+        enumCfg.enumValues = {QStringLiteral("0"), QStringLiteral("10"), QStringLiteral("RUN")};
+        enumCfg.stepIntervalMs = 500;
+        simMs = 0;
+        sim->setChannel(QStringLiteral("mode"), enumCfg);
+        QCOMPARE(data->sample(QStringLiteral("mode")).value.toInt(), 0);
+        simMs = 500;
+        sim->stepSimulation();
+        QCOMPARE(data->sample(QStringLiteral("mode")).value.toInt(), 10);
+        simMs = 1000;
+        sim->stepSimulation();
+        QCOMPARE(data->sample(QStringLiteral("mode")).value.toString(), QStringLiteral("RUN"));
+        simMs = 1500;
+        sim->stepSimulation();
+        QCOMPARE(data->sample(QStringLiteral("mode")).value.toInt(), 0);
+
+        // 7. Quality fault injection & clear.
+        PointSimulator::ChannelConfig tempManual;
+        tempManual.mode = PointSimulator::Mode::Manual;
+        tempManual.manualValue = 42.0;
+        sim->setChannel(QStringLiteral("temp"), tempManual);
+        QCOMPARE(data->sample(QStringLiteral("temp")).quality, DataQuality::Current);
+
+        sim->injectQualityFault(QStringLiteral("temp"), DataQuality::Old, QStringLiteral("stale test"));
+        QCOMPARE(data->sample(QStringLiteral("temp")).quality, DataQuality::Old);
+
+        sim->clearQualityFault(QStringLiteral("temp"));
+        QCOMPARE(data->sample(QStringLiteral("temp")).quality, DataQuality::Current);
+        QCOMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 42.0);
+
+        // 8. Spike injection & deterministic auto-recovery after durationMs.
+        simMs = 5000;
+        sim->injectSpike(QStringLiteral("temp"), 999.0, 500);
+        QCOMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 999.0);
+        QCOMPARE(data->sample(QStringLiteral("delta")).value.toDouble(), 974.0);
+
+        simMs = 5499;
+        sim->stepSimulation();
+        QCOMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 999.0);
+
+        simMs = 5500;
+        sim->stepSimulation();
+        QCOMPARE(data->sample(QStringLiteral("temp")).value.toDouble(), 42.0);
+        QCOMPARE(data->sample(QStringLiteral("delta")).value.toDouble(), 17.0);
+
+        // 9. Hardware Write Isolation + loopback to Manual simulated point + bypass when disabled/stopped.
+        QVERIFY(sim->isWriteIsolationEnabled());
+        QVERIFY(sim->loopbackWritesToManualPoints());
+        QVERIFY(sim->shouldIsolateHardwareWrites());
+
+        const auto makeWriteHr0 = [](int value) {
+            EncodedCommand cmd;
+            cmd.kind = EncodedCommand::Kind::Modbus;
+            cmd.route = DataRoute{QStringLiteral("plc"), {}};
+            cmd.modbus.slave = 1;
+            cmd.modbus.func = 6;
+            cmd.modbus.address = 0;
+            cmd.modbus.value = value;
+            return CommandResult::ok(std::move(cmd));
+        };
+
+        QSignalSpy isolatedSpy(context, &RuntimeContext::writeIsolated);
+        wireLink.sent.clear();
+        QVERIFY(!context->send(makeWriteHr0(77)));
+        QCOMPARE(isolatedSpy.count(), 1);
+        QVERIFY(wireLink.sent.isEmpty());
+        QCOMPARE(remoteSlave.store().value(QStringLiteral("hr"), 0), quint16(10));
+        // Loopback updated the Manual simulated setpoint and derived delta!
+        QCOMPARE(data->sample(QStringLiteral("setpoint")).value.toDouble(), 77.0);
+        QCOMPARE(sim->channel(QStringLiteral("setpoint")).manualValue.toDouble(), 77.0);
+        QCOMPARE(data->sample(QStringLiteral("delta")).value.toDouble(), -35.0);
+
+        // Disabling write isolation lets outbound writes reach the wire link and real slave.
+        sim->setWriteIsolationEnabled(false);
+        QVERIFY(!sim->shouldIsolateHardwareWrites());
+        wireLink.sent.clear();
+        QVERIFY(context->send(makeWriteHr0(88)));
+        QCOMPARE(isolatedSpy.count(), 1);
+        QVERIFY(!wireLink.sent.isEmpty());
+        QTRY_COMPARE(remoteSlave.store().value(QStringLiteral("hr"), 0), quint16(88));
+
+        // Re-enabling write isolation then stopping all simulations also allows normal hardware writes.
+        sim->setWriteIsolationEnabled(true);
+        sim->stopAll();
+        QVERIFY(!sim->hasActiveSimulations());
+        QVERIFY(!sim->shouldIsolateHardwareWrites());
+        wireLink.sent.clear();
+        QVERIFY(context->send(makeWriteHr0(99)));
+        QCOMPARE(isolatedSpy.count(), 1);
+        QTRY_COMPARE(remoteSlave.store().value(QStringLiteral("hr"), 0), quint16(99));
+
+        surface.clear();
+
+        // 10. PlayerWindow boundary: has Comm Diagnostics button, MUST NOT expose any Point Simulator button.
+        PlayerWindow player(project, nullptr, false);
+        QVERIFY(player.findChild<QPushButton *>(QStringLiteral("playerCommDiagnosticsButton")) != nullptr);
+        for (const QAbstractButton *btn : player.findChildren<QAbstractButton *>()) {
+            const QString obj = btn->objectName();
+            const QString txt = btn->text();
+            QVERIFY2(!obj.contains(QStringLiteral("simulator"), Qt::CaseInsensitive), qPrintable(obj));
+            QVERIFY2(!txt.contains(QStringLiteral("模拟")), qPrintable(txt));
+            QVERIFY2(!txt.contains(QStringLiteral("Simulator"), Qt::CaseInsensitive), qPrintable(txt));
+        }
+    }
+
+    void dataTableSelectionTsvSearchFreezeWidthsAndSafeSort()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString projPath = dir.filePath(QStringLiteral("dt_prefs_test.uidp"));
+        {
+            QFile f(projPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("{}");
+        }
+
+        Project project;
+        project.filePath = projPath;
+        RuntimeContext context;
+        context.configureData(project);
+        context.setActive(true);
+
+        QJsonArray cols;
+        cols.append(QJsonObject{{"field", "@time"}, {"label", "时间"}});
+        cols.append(QJsonObject{{"field", "name"}, {"label", "名称"}});
+        cols.append(QJsonObject{{"field", "value"}, {"label", "数值"}});
+
+        const QJsonObject logProps{{"recordMode", "逐行记录"}, {"maxRows", 100}, {"recordColumns", cols}};
+        std::unique_ptr<HmiWidget> widget(createHmiWidget(QStringLiteral("DataTable"), logProps));
+        auto *dt = dynamic_cast<DataTableWidget *>(widget.get());
+        QVERIFY(dt);
+        context.registerWidget(QStringLiteral("dtLog"), widget.get());
+        widget->resize(560, 280);
+        widget->attach(&context);
+        widget->show();
+        QCoreApplication::processEvents();
+
+        auto *table = widget->findChild<QTableWidget *>();
+        auto *jumpLatest = widget->findChild<QAbstractButton *>(QStringLiteral("tableJumpLatest"));
+        auto *frozenView = widget->findChild<QTableView *>(QStringLiteral("tableFrozenColumn"));
+        QVERIFY(table && jumpLatest && frozenView);
+
+        // Feed 4 rows with numeric strings & text.
+        emit context.hub()->messageReceived({{"name", "PumpA"}, {"value", "10"}}, {});
+        emit context.hub()->messageReceived({{"name", "ValveB"}, {"value", "2"}}, {});
+        emit context.hub()->messageReceived({{"name", "SensorC"}, {"value", "100"}}, {});
+        emit context.hub()->messageReceived({{"name", "MotorD"}, {"value", "3.5"}}, {});
+        QTRY_COMPARE(table->rowCount(), 4);
+
+        // 1. TSV copy (with & without headers + clipboard + hidden rows excluded).
+        table->clearSelection();
+        table->setRangeSelected(QTableWidgetSelectionRange(0, 1, 1, 2), true);
+        QCOMPARE(dt->selectedTsv(false), QStringLiteral("PumpA\t10\nValveB\t2"));
+        QCOMPARE(dt->selectedTsv(true), QStringLiteral("名称\t数值\nPumpA\t10\nValveB\t2"));
+        dt->copySelectionToClipboard(true);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("名称\t数值\nPumpA\t10\nValveB\t2"));
+
+        table->clearSelection();
+        table->setRangeSelected(QTableWidgetSelectionRange(0, 1, 2, 2), true);
+        dt->setSearchText(QStringLiteral("Pump"));
+        QCOMPARE(dt->visibleMatchCount(), 1);
+        QCOMPARE(dt->selectedTsv(false), QStringLiteral("PumpA\t10"));
+
+        // 2. Search filter preserves full live buffer for rows arriving while filtered.
+        emit context.hub()->messageReceived({{"name", "PumpB"}, {"value", "25"}}, {});
+        emit context.hub()->messageReceived({{"name", "ValveC"}, {"value", "8"}}, {});
+        QTRY_COMPARE(table->rowCount(), 6);
+        QCOMPARE(dt->visibleMatchCount(), 2);
+
+        dt->setSearchText(QString());
+        QCOMPARE(dt->visibleMatchCount(), 6);
+
+        // 3. Freeze first column toggles tableFrozenColumn visibility and column hiding.
+        QVERIFY(!dt->isFirstColumnFrozen());
+        QVERIFY(frozenView->isHidden());
+        dt->setFirstColumnFrozen(true);
+        QVERIFY(dt->isFirstColumnFrozen());
+        QVERIFY(frozenView->isVisible());
+        QVERIFY(!frozenView->isColumnHidden(0));
+        QVERIFY(frozenView->isColumnHidden(1));
+        QVERIFY(frozenView->isColumnHidden(2));
+
+        dt->setFirstColumnFrozen(false);
+        QVERIFY(!dt->isFirstColumnFrozen());
+        QVERIFY(frozenView->isHidden());
+
+        // 4. Column width persistence across detach/re-attach, schema change, and resetColumnWidths().
+        const int defaultCol1Width = table->columnWidth(1);
+        QVERIFY(defaultCol1Width > 0);
+        const int customCol1Width = defaultCol1Width + 84;
+        table->horizontalHeader()->resizeSection(1, customCol1Width);
+        QCOMPARE(table->columnWidth(1), customCol1Width);
+
+        widget->detach(); // Flushes pending column width save synchronously.
+        table->horizontalHeader()->resizeSection(1, defaultCol1Width);
+        QCOMPARE(table->columnWidth(1), defaultCol1Width);
+        widget->attach(&context);
+        QCOMPARE(table->columnWidth(1), customCol1Width);
+
+        // Changing recordColumns changes the preference key so old widths no longer apply.
+        QJsonArray altCols;
+        altCols.append(QJsonObject{{"field", "@time"}, {"label", "时间"}});
+        altCols.append(QJsonObject{{"field", "device"}, {"label", "设备"}});
+        altCols.append(QJsonObject{{"field", "value"}, {"label", "数值"}});
+        widget->setProperties(QJsonObject{{"recordMode", "逐行记录"}, {"maxRows", 100}, {"recordColumns", altCols}});
+        QCOMPARE(table->columnWidth(1), defaultCol1Width);
+
+        // Restore original columns -> saved custom width re-applies; resetColumnWidths() restores default.
+        widget->setProperties(logProps);
+        QCOMPARE(table->columnWidth(1), customCol1Width);
+        dt->resetColumnWidths();
+        QCOMPARE(table->columnWidth(1), defaultCol1Width);
+        widget->detach();
+        widget->attach(&context);
+        QCOMPARE(table->columnWidth(1), defaultCol1Width);
+
+        // 5. Safe streaming sort: numeric order, frozen review buffer, (+3) jump button, chronological restore.
+        emit context.hub()->messageReceived({{"name", "PumpA"}, {"value", "10"}}, {});
+        emit context.hub()->messageReceived({{"name", "ValveB"}, {"value", "2"}}, {});
+        emit context.hub()->messageReceived({{"name", "SensorC"}, {"value", "100"}}, {});
+        emit context.hub()->messageReceived({{"name", "MotorD"}, {"value", "3.5"}}, {});
+        QTRY_COMPARE(table->rowCount(), 4);
+
+        emit table->horizontalHeader()->sectionClicked(2); // Sort ascending on numeric "value" column.
+        QVERIFY(table->horizontalHeader()->isSortIndicatorShown());
+        QCOMPARE(table->horizontalHeader()->sortIndicatorSection(), 2);
+        QCOMPARE(table->horizontalHeader()->sortIndicatorOrder(), Qt::AscendingOrder);
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("2"));
+        QCOMPARE(table->item(1, 2)->text(), QStringLiteral("3.5"));
+        QCOMPARE(table->item(2, 2)->text(), QStringLiteral("10"));
+        QCOMPARE(table->item(3, 2)->text(), QStringLiteral("100"));
+        QVERIFY(!jumpLatest->isHidden());
+
+        // Stream 3 new live rows while sorted -> table stays frozen in sorted order & button shows (+3).
+        emit context.hub()->messageReceived({{"name", "New1"}, {"value", "1"}}, {});
+        emit context.hub()->messageReceived({{"name", "New2"}, {"value", "50"}}, {});
+        emit context.hub()->messageReceived({{"name", "New3"}, {"value", "5"}}, {});
+        QTRY_VERIFY(jumpLatest->text().contains(QStringLiteral("(+3)")));
+        QCOMPARE(table->rowCount(), 4);
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("2"));
+        QCOMPARE(table->item(3, 2)->text(), QStringLiteral("100"));
+
+        // Click tableJumpLatest -> clears sort indicator and restores all 7 rows in chronological arrival order.
+        jumpLatest->click();
+        QVERIFY(!table->horizontalHeader()->isSortIndicatorShown());
+        QVERIFY(jumpLatest->isHidden());
+        QCOMPARE(table->rowCount(), 7);
+        const QStringList expectedChronological{QStringLiteral("10"), QStringLiteral("2"), QStringLiteral("100"),
+                                                QStringLiteral("3.5"), QStringLiteral("1"), QStringLiteral("50"),
+                                                QStringLiteral("5")};
+        for (int r = 0; r < expectedChronological.size(); ++r)
+            QCOMPARE(table->item(r, 2)->text(), expectedChronological.at(r));
+
+        // 6. 最新一帧 mode: numeric sort, search filter, and TSV copy.
+        std::unique_ptr<HmiWidget> frameWidget(
+            createHmiWidget(QStringLiteral("DataTable"), QJsonObject{{"recordMode", "最新一帧"}}));
+        auto *frameDt = dynamic_cast<DataTableWidget *>(frameWidget.get());
+        QVERIFY(frameDt);
+        frameWidget->resize(420, 240);
+        frameWidget->attach(&context);
+        frameWidget->show();
+        auto *frameTable = frameWidget->findChild<QTableWidget *>();
+        QVERIFY(frameTable);
+
+        emit context.hub()->messageReceived(
+            {{"alpha", "10"}, {"beta", "2"}, {"gamma", "100"}, {"delta", "3.5"}}, {});
+        QTRY_COMPARE(frameTable->rowCount(), 4);
+
+        frameDt->setSearchText(QStringLiteral("beta"));
+        QCOMPARE(frameDt->visibleMatchCount(), 1);
+        frameDt->setSearchText(QString());
+        QCOMPARE(frameDt->visibleMatchCount(), 4);
+
+        emit frameTable->horizontalHeader()->sectionClicked(1);
+        QCOMPARE(frameTable->item(0, 1)->text(), QStringLiteral("2"));
+        QCOMPARE(frameTable->item(1, 1)->text(), QStringLiteral("3.5"));
+        QCOMPARE(frameTable->item(2, 1)->text(), QStringLiteral("10"));
+        QCOMPARE(frameTable->item(3, 1)->text(), QStringLiteral("100"));
+
+        frameTable->clearSelection();
+        frameTable->setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), true);
+        QCOMPARE(frameDt->selectedTsv(true), QStringLiteral("字段\t值\nbeta\t2\ndelta\t3.5"));
+
+        // New frame keeps active numeric sort.
+        emit context.hub()->messageReceived(
+            {{"alpha", "20"}, {"beta", "1"}, {"gamma", "50"}, {"delta", "5"}}, {});
+        QTRY_COMPARE(frameTable->item(0, 1)->text(), QStringLiteral("1"));
+        QCOMPARE(frameTable->item(1, 1)->text(), QStringLiteral("5"));
+        QCOMPARE(frameTable->item(2, 1)->text(), QStringLiteral("20"));
+        QCOMPARE(frameTable->item(3, 1)->text(), QStringLiteral("50"));
     }
 };
 
