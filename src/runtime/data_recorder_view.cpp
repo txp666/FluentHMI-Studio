@@ -21,6 +21,7 @@
 #include <FluentQtWidgets/Widgets/InfoBar.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
+#include <FluentQtWidgets/Widgets/ScrollArea.h>
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
@@ -56,7 +57,6 @@
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
-#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QVBoxLayout>
@@ -711,12 +711,10 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
         auto *settingsTitle = new FluentQt::StrongBodyLabel(tr("记录配置"), settingsCard);
         settingsOuter->addWidget(settingsTitle);
 
-        auto *formScroll = new QScrollArea(settingsCard);
+        auto *formScroll = new FluentQt::ScrollArea(settingsCard);
         formScroll->setFrameShape(QFrame::NoFrame);
         formScroll->setWidgetResizable(true);
-        formScroll->viewport()->setAutoFillBackground(false);
         auto *formHost = new QWidget(formScroll);
-        formHost->setAutoFillBackground(false);
 
         auto *form = new QFormLayout(formHost);
         form->setContentsMargins(0, 0, 6, 0);
@@ -793,6 +791,7 @@ class DataRecorderWindow final : public FluentQt::FluentWidget
         form->addRow(tr("分卷阈值"), m_rotationValueSpin);
 
         formScroll->setWidget(formHost);
+        formScroll->enableTransparentBackground();
         settingsOuter->addWidget(formScroll, 1);
 
         // Right: point selection card.

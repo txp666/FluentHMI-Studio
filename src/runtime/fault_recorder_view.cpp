@@ -22,6 +22,7 @@
 #include <FluentQtWidgets/Widgets/InfoBar.h>
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
+#include <FluentQtWidgets/Widgets/ScrollArea.h>
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/Slider.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
@@ -55,7 +56,6 @@
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
-#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QVBoxLayout>
@@ -744,12 +744,10 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         settingsOuter->setSpacing(10);
         settingsOuter->addWidget(new FluentQt::StrongBodyLabel(tr("录波窗口与触发规则"), settingsCard));
 
-        auto *formScroll = new QScrollArea(settingsCard);
+        auto *formScroll = new FluentQt::ScrollArea(settingsCard);
         formScroll->setFrameShape(QFrame::NoFrame);
         formScroll->setWidgetResizable(true);
-        formScroll->viewport()->setAutoFillBackground(false);
         auto *formHost = new QWidget(formScroll);
-        formHost->setAutoFillBackground(false);
 
         auto *form = new QFormLayout(formHost);
         form->setContentsMargins(0, 0, 6, 0);
@@ -826,6 +824,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         form->addRow(tr("输出目录"), dirRow);
 
         formScroll->setWidget(formHost);
+        formScroll->enableTransparentBackground();
         settingsOuter->addWidget(formScroll, 1);
 
         // Right: point selection card.
@@ -1008,20 +1007,19 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         auto *waveHeader = new QHBoxLayout;
         waveHeader->setContentsMargins(0, 0, 0, 0);
         waveHeader->setSpacing(8);
-        m_pointStripScroll = new QScrollArea(waveCard);
+        m_pointStripScroll = new FluentQt::SingleDirectionScrollArea(Qt::Horizontal, waveCard);
         m_pointStripScroll->setFrameShape(QFrame::NoFrame);
         m_pointStripScroll->setWidgetResizable(true);
         m_pointStripScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         m_pointStripScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_pointStripScroll->setFixedHeight(32);
-        m_pointStripScroll->viewport()->setAutoFillBackground(false);
         m_pointStripHost = new QWidget(m_pointStripScroll);
-        m_pointStripHost->setAutoFillBackground(false);
         m_pointStripLayout = new QHBoxLayout(m_pointStripHost);
         m_pointStripLayout->setContentsMargins(0, 0, 0, 0);
         m_pointStripLayout->setSpacing(10);
         m_pointStripLayout->addStretch(1);
         m_pointStripScroll->setWidget(m_pointStripHost);
+        m_pointStripScroll->enableTransparentBackground();
 
         auto *fitBtn =
             new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::FitPage), waveCard);
@@ -2144,7 +2142,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     FluentQt::PushButton *m_exportCsvBtn = nullptr;
     FluentQt::PushButton *m_deleteFaultBtn = nullptr;
 
-    QScrollArea *m_pointStripScroll = nullptr;
+    FluentQt::SingleDirectionScrollArea *m_pointStripScroll = nullptr;
     QWidget *m_pointStripHost = nullptr;
     QHBoxLayout *m_pointStripLayout = nullptr;
     QList<QPointer<FluentQt::CheckBox>> m_pointChecks;
