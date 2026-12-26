@@ -28,9 +28,6 @@ void keepSquareBeside(QAbstractButton *button, QWidget *field);
 // 32 px MessageBoxBase / DialogActionLayout action buttons.
 void initExtraDialogButton(QAbstractButton *button);
 
-// Repairs QTBUG-151308 (1 px spinbox edit field) when running against Qt 6.12.0; no-op on Qt 6.12.1+.
-void installSpinBoxGeometryFix();
-
 // Installs one Fluent tooltip filter on the widget. Set text here or update it later with setToolTip().
 void fluentToolTip(QWidget *widget, const QString &text = QString());
 

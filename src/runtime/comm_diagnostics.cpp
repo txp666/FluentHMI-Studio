@@ -201,16 +201,29 @@ CommDiagnostics::CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s
             if (m_paused || bytes.isEmpty())
                 return;
             auto &entry = ensureEntry(source.connectionId);
-            const qint64 now = nowMs();
-            if (entry.lastRxAtMs >= 0)
-                entry.metrics.lastInterPacketMs = std::max<qint64>(0, now - entry.lastRxAtMs);
-            entry.lastRxAtMs = now;
-            entry.metrics.rxTotalFrames += 1;
             entry.metrics.rxTotalBytes += quint64(bytes.size());
-            entry.bucketRxFrames += 1;
             entry.bucketRxBytes += quint64(bytes.size());
             emit updated();
         });
+
+        connect(m_hub, &CommHub::unitReceived, this,
+                [this](const QByteArray &bytes, const Message &message, const DataSource &source) {
+                    if (m_paused || source.canText || bytes.isEmpty())
+                        return;
+                    if (message.isEmpty()) {
+                        if (const Link *link = m_hub->sourceLink(source);
+                            link && link->parserType() == QLatin1String("line") && !link->answersModbus())
+                            return;
+                    }
+                    auto &entry = ensureEntry(source.connectionId);
+                    const qint64 now = nowMs();
+                    if (entry.lastRxAtMs >= 0)
+                        entry.metrics.lastInterPacketMs = std::max<qint64>(0, now - entry.lastRxAtMs);
+                    entry.lastRxAtMs = now;
+                    entry.metrics.rxTotalFrames += 1;
+                    entry.bucketRxFrames += 1;
+                    emit updated();
+                });
 
         connect(m_hub, &CommHub::bytesSent, this, [this](const QByteArray &bytes, const DataSource &source) {
             if (m_paused || source.canText || bytes.isEmpty())
@@ -649,6 +662,15 @@ void CommDiagnostics::setPaused(bool paused)
     m_paused = paused;
     if (!m_paused) {
         m_lastRateTickMs = nowMs();
+        for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
+            it->lastRxAtMs = -1;
+            it->bucketRxFrames = 0;
+            it->bucketTxFrames = 0;
+            it->bucketRxBytes = 0;
+            it->bucketTxBytes = 0;
+            for (auto bit = it->blocks.begin(); bit != it->blocks.end(); ++bit)
+                bit->lastSampleAtMs = -1;
+        }
         if (m_jitterEnabled)
             m_jitterElapsed.restart();
         syncLiveConnections();

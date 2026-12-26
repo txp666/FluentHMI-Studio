@@ -3,8 +3,12 @@
 #include "runtime/comm_diagnostics_view.h"
 #include "runtime/data_recorder.h"
 #include "runtime/data_recorder_view.h"
+#include "runtime/fault_recorder.h"
+#include "runtime/fault_recorder_view.h"
 #include "runtime/periodic_task_view.h"
 #include "runtime/project_data_view.h"
+#include "runtime/recipe_manager.h"
+#include "runtime/recipe_manager_view.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
@@ -155,6 +159,38 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                              : PlayerWindow::tr("数据记录"));
             });
             toolsLayout->addWidget(recorderBtn);
+
+            auto *faultBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::Ringer),
+                                                                 tr("故障录波"), tools);
+            faultBtn->setObjectName(QStringLiteral("playerFaultRecorderButton"));
+            faultBtn->setFixedHeight(26);
+            auto *fault = m_surface->context()->faultRecorder();
+            connect(faultBtn, &QPushButton::clicked, this, [this, logic, fault]() {
+                openFaultRecorderDialog(logic, fault, this);
+            });
+            connect(fault, &FaultRecorder::stateChanged, faultBtn, [fault, faultBtn]() {
+                if (fault->isCapturingPost())
+                    faultBtn->setText(PlayerWindow::tr("故障录波 (采集中)"));
+                else if (fault->isArmed())
+                    faultBtn->setText(PlayerWindow::tr("故障录波 (监测中)"));
+                else
+                    faultBtn->setText(PlayerWindow::tr("故障录波"));
+            });
+            toolsLayout->addWidget(faultBtn);
+
+            auto *recipeBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::Document),
+                                                                  tr("参数配方"), tools);
+            recipeBtn->setObjectName(QStringLiteral("playerRecipeManagerButton"));
+            recipeBtn->setFixedHeight(26);
+            auto *recipe = m_surface->context()->recipeManager();
+            connect(recipeBtn, &QPushButton::clicked, this, [this, logic, recipe]() {
+                openRecipeManagerDialog(logic, recipe, this);
+            });
+            connect(recipe, &RecipeManager::executionStateChanged, recipeBtn, [recipe, recipeBtn]() {
+                recipeBtn->setText(recipe->isApplying() ? PlayerWindow::tr("参数配方 (写入中)")
+                                                        : PlayerWindow::tr("参数配方"));
+            });
+            toolsLayout->addWidget(recipeBtn);
         }
         auto *commDiag = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh),
                                                              tr("通信诊断"), tools);

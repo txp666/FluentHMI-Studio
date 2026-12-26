@@ -23,10 +23,12 @@ class AutomationEngine;
 class CanSignalSet;
 class CommDiagnostics;
 class DataRecorder;
+class FaultRecorder;
 class HmiWidget;
 class ModbusPoller;
 class PeriodicSender;
 class PointSimulator;
+class RecipeManager;
 
 namespace NotifyType {
 inline const QString Success = QStringLiteral("成功"); // i18n: value
@@ -55,6 +57,11 @@ class RuntimeContext : public QObject
     CommDiagnostics *commDiagnostics() const { return m_diagnostics; }
     PointSimulator *pointSimulator() const { return m_simulator; }
     DataRecorder *dataRecorder() const { return m_recorder; }
+    FaultRecorder *faultRecorder() const { return m_faultRecorder; }
+    RecipeManager *recipeManager() const { return m_recipeManager; }
+
+    bool writeDataPoint(const QString &pointName, const QVariant &value, QString *error = nullptr,
+                        const QString &actor = {});
 
     void registerWidget(const QString &id, HmiWidget *widget);
     HmiWidget *registeredWidget(const QString &id) const;
@@ -120,6 +127,7 @@ class RuntimeContext : public QObject
     void receivePointRequested(const QJsonObject &binding, const QString &name);
     void notificationRequested(const QString &title, const QString &content, const QString &type, int durationMs);
     void writeIsolated(const QString &target, const QString &summary);
+    void operationPerformed(const QString &actor, const QString &target, const QString &summary);
 
   private:
     struct CommandTargets
@@ -134,7 +142,8 @@ class RuntimeContext : public QObject
     CommandTargets commandTargets(const EncodedCommand &command) const;
     QJsonArray activeModbusCards() const;
     QStringList commandTargetLabels(const EncodedCommand &command, const CommandTargets &targets) const;
-    bool sendResolved(const EncodedCommand &command, const CommandTargets &targets, QList<QByteArray> *sent = nullptr);
+    bool sendResolved(const EncodedCommand &command, const CommandTargets &targets, QList<QByteArray> *sent = nullptr,
+                      QString *errorOut = nullptr);
     bool interceptWriteIfIsolated(const EncodedCommand &command, const CommandTargets &targets,
                                   const QString &mode = {});
     void tryLoopbackIsolatedWrite(const EncodedCommand &command);
@@ -195,6 +204,8 @@ class RuntimeContext : public QObject
     CommDiagnostics *m_diagnostics = nullptr;
     PointSimulator *m_simulator = nullptr;
     DataRecorder *m_recorder = nullptr;
+    FaultRecorder *m_faultRecorder = nullptr;
+    RecipeManager *m_recipeManager = nullptr;
     qint64 m_lastIsolationToastMs = -10000;
     QTimer *m_writeDrainTimer = nullptr;
     QList<SendTarget> m_pendingLinks;

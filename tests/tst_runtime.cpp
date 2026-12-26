@@ -36,6 +36,7 @@
 #include "runtime/comm_diagnostics.h"
 #include "runtime/data_recorder.h"
 #include "runtime/date_time_input.h"
+#include "runtime/fault_recorder.h"
 #include "runtime/field_help.h"
 #include "runtime/history_store.h"
 #include "runtime/hmi_widget.h"
@@ -44,6 +45,7 @@
 #include "runtime/point_simulator.h"
 #include "runtime/project_data.h"
 #include "runtime/receive_frame_preview.h"
+#include "runtime/recipe_manager.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
@@ -109,6 +111,7 @@
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 #include <QtSql/QSqlDatabase>
+#include <QtSql/QSqlQuery>
 #include <QtTest/QAbstractItemModelTester>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
@@ -13663,6 +13666,1383 @@ class TestRuntime : public QObject
         reopenedWidget2->attach(&context);
         QCOMPARE(reopenedChart2->xAxisMode(), QStringLiteral("相对时间"));
         reopenedWidget2->detach();
+    }
+
+    void historyStoreFaultTablesAndCsvExport()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("fault_store.sqlite"));
+
+        const qint64 t0 = 1710100010000LL;
+        FaultRecordSummary meta1;
+        meta1.projectName = QStringLiteral("FaultStoreProj");
+        meta1.triggerAtMs = t0;
+        meta1.startAtMs = t0 - 5000;
+        meta1.endAtMs = t0 + 3000;
+        meta1.triggerSource = QStringLiteral("alm_overtemp");
+        meta1.triggerSummary = QStringLiteral("Overtemp fault");
+
+        QList<HistorySample> samples1;
+        const auto addSample = [](QList<HistorySample> &dst, qint64 ts, const QString &pt,
+                                  std::optional<double> num, const QString &text, int quality) {
+            HistorySample s;
+            s.timestampMs = ts;
+            s.pointName = pt;
+            s.numValue = num;
+            s.textValue = text;
+            s.quality = quality;
+            dst.append(std::move(s));
+        };
+        addSample(samples1, t0 - 4000, QStringLiteral("temp"), 80.0, QStringLiteral("80"),
+                  static_cast<int>(DataQuality::Current));
+        addSample(samples1, t0 - 4000, QStringLiteral("state"), std::nullopt, QStringLiteral("RUN"),
+                  static_cast<int>(DataQuality::Current));
+        addSample(samples1, t0, QStringLiteral("temp"), 95.5, QStringLiteral("95.5"),
+                  static_cast<int>(DataQuality::Current));
+        addSample(samples1, t0, QStringLiteral("state"), std::nullopt, QStringLiteral("TRIP"),
+                  static_cast<int>(DataQuality::Current));
+        addSample(samples1, t0 + 2000, QStringLiteral("temp"), 88.5, QStringLiteral("88.5"),
+                  static_cast<int>(DataQuality::Current));
+
+        QList<FaultEventRow> events1;
+        const auto addEvent = [](QList<FaultEventRow> &dst, qint64 ts, FaultEventKind kind, const QString &source,
+                                 const QString &summary, const QString &detail) {
+            FaultEventRow ev;
+            ev.timestampMs = ts;
+            ev.kind = kind;
+            ev.source = source;
+            ev.summary = summary;
+            ev.detail = detail;
+            dst.append(std::move(ev));
+        };
+        addEvent(events1, t0 - 2000, FaultEventKind::PacketRx, QStringLiteral("plc1"), QStringLiteral("RX 4 bytes"),
+                 QStringLiteral("[4 B] 01 03 00 02"));
+        addEvent(events1, t0 - 1000, FaultEventKind::Operation, QStringLiteral("operator"),
+                 QStringLiteral("Raise limit"), QStringLiteral("setpoint=90"));
+        addEvent(events1, t0, FaultEventKind::Alarm, QStringLiteral("alm_overtemp"), QStringLiteral("L2 Overtemp"),
+                 QStringLiteral("temp >= 95"));
+        addEvent(events1, t0, FaultEventKind::Trigger, QStringLiteral("alm_overtemp"),
+                 QStringLiteral("Overtemp fault"), QStringLiteral("trigger detail"));
+        addEvent(events1, t0 + 1500, FaultEventKind::PacketTx, QStringLiteral("plc1"), QStringLiteral("TX 6 bytes"),
+                 QStringLiteral("[6 B] 01 06 00 01 00 00"));
+
+        QString err;
+        const qint64 faultId1 = HistoryStore::saveFaultCapture(dbPath, meta1, samples1, events1, &err);
+        QVERIFY2(faultId1 > 0, qPrintable(err));
+
+        // Save a second later fault capture so ordering and isolated cascade delete are verified.
+        FaultRecordSummary meta2;
+        meta2.projectName = QStringLiteral("FaultStoreProj");
+        meta2.triggerAtMs = t0 + 60000;
+        meta2.startAtMs = t0 + 55000;
+        meta2.endAtMs = t0 + 65000;
+        meta2.triggerSource = QStringLiteral("manual");
+        meta2.triggerSummary = QStringLiteral("Manual snapshot");
+        QList<HistorySample> samples2;
+        addSample(samples2, t0 + 60000, QStringLiteral("temp"), 42.0, QStringLiteral("42"),
+                  static_cast<int>(DataQuality::Current));
+        QList<FaultEventRow> events2;
+        addEvent(events2, t0 + 60000, FaultEventKind::Trigger, QStringLiteral("manual"),
+                 QStringLiteral("Manual snapshot"), {});
+        const qint64 faultId2 = HistoryStore::saveFaultCapture(dbPath, meta2, samples2, events2, &err);
+        QVERIFY2(faultId2 > faultId1, qPrintable(err));
+
+        // listFaultRecords orders by trigger_at_ms DESC, id DESC.
+        const QList<FaultRecordSummary> records = HistoryStore::listFaultRecords(dbPath, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(records.size(), 2);
+        QCOMPARE(records.at(0).id, faultId2);
+        QCOMPARE(records.at(1).id, faultId1);
+
+        // getFaultRecord
+        const auto rec1 = HistoryStore::getFaultRecord(dbPath, faultId1, &err);
+        QVERIFY2(rec1.has_value(), qPrintable(err));
+        QCOMPARE(rec1->id, faultId1);
+        QVERIFY(rec1->sessionId > 0);
+        QCOMPARE(rec1->projectName, QStringLiteral("FaultStoreProj"));
+        QCOMPARE(rec1->triggerAtMs, t0);
+        QCOMPARE(rec1->startAtMs, t0 - 5000);
+        QCOMPARE(rec1->endAtMs, t0 + 3000);
+        QCOMPARE(rec1->triggerSource, QStringLiteral("alm_overtemp"));
+        QCOMPARE(rec1->triggerSummary, QStringLiteral("Overtemp fault"));
+        QCOMPARE(rec1->pointCount, 2);
+        QCOMPARE(rec1->sampleCount, qint64(5));
+        QCOMPARE(rec1->eventCount, qint64(5));
+
+        const auto rec2 = HistoryStore::getFaultRecord(dbPath, faultId2, &err);
+        QVERIFY2(rec2.has_value(), qPrintable(err));
+        QVERIFY(rec2->sessionId > 0);
+        QVERIFY(rec2->sessionId != rec1->sessionId);
+
+        // queryFaultEvents
+        const QList<FaultEventRow> queriedEvents = HistoryStore::queryFaultEvents(dbPath, faultId1, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(queriedEvents.size(), 5);
+        QCOMPARE(queriedEvents.at(0).kind, FaultEventKind::PacketRx);
+        QCOMPARE(queriedEvents.at(0).timestampMs, t0 - 2000);
+        QCOMPARE(queriedEvents.at(1).kind, FaultEventKind::Operation);
+        QCOMPARE(queriedEvents.at(2).kind, FaultEventKind::Alarm);
+        QCOMPARE(queriedEvents.at(3).kind, FaultEventKind::Trigger);
+        QCOMPARE(queriedEvents.at(4).kind, FaultEventKind::PacketTx);
+        QCOMPARE(queriedEvents.at(4).detail, QStringLiteral("[6 B] 01 06 00 01 00 00"));
+
+        // querySeries on backing sessionId
+        const QList<HistoryPointSeries> series =
+            HistoryStore::querySeries(dbPath, rec1->sessionId, {QStringLiteral("temp")}, 0, 0, 1000, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(series.size(), 1);
+        QCOMPARE(series.first().pointName, QStringLiteral("temp"));
+        QVERIFY(series.first().hasNumeric);
+        QCOMPARE(series.first().points.size(), 3);
+        QVERIFY(qFuzzyCompare(series.first().minValue, 80.0));
+        QVERIFY(qFuzzyCompare(series.first().maxValue, 95.5));
+        QVERIFY(qFuzzyCompare(series.first().avgValue, 88.0));
+
+        // exportFaultToCsv (UTF-8 BOM + waveform & event CSV rows)
+        const QString waveCsvPath = dir.filePath(QStringLiteral("fault1_wave.csv"));
+        const QString eventsCsvPath = dir.filePath(QStringLiteral("fault1_events.csv"));
+        QVERIFY2(HistoryStore::exportFaultToCsv(dbPath, faultId1, waveCsvPath, eventsCsvPath, &err), qPrintable(err));
+
+        const QByteArray bom("\xEF\xBB\xBF", 3);
+        {
+            QFile wf(waveCsvPath);
+            QVERIFY(wf.open(QIODevice::ReadOnly));
+            const QByteArray raw = wf.readAll();
+            QVERIFY(raw.startsWith(bom));
+            const QStringList lines = QString::fromUtf8(raw.mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+            QCOMPARE(lines.size(), 6); // header + 5 sample rows
+            QVERIFY(lines.at(1).contains(QStringLiteral("temp")) || lines.at(1).contains(QStringLiteral("state")));
+            QVERIFY(QString::fromUtf8(raw.mid(3)).contains(QStringLiteral("95.5")));
+            QVERIFY(QString::fromUtf8(raw.mid(3)).contains(QStringLiteral("TRIP")));
+        }
+        {
+            QFile ef(eventsCsvPath);
+            QVERIFY(ef.open(QIODevice::ReadOnly));
+            const QByteArray raw = ef.readAll();
+            QVERIFY(raw.startsWith(bom));
+            const QStringList lines = QString::fromUtf8(raw.mid(3)).split(QStringLiteral("\r\n"), Qt::SkipEmptyParts);
+            QCOMPARE(lines.size(), 6); // header + 5 events
+            QCOMPARE(lines.at(0), QStringLiteral("RelativeMs,Timestamp,Kind,Source,Summary,Detail"));
+            QVERIFY(lines.at(1).startsWith(QStringLiteral("-2000,")));
+            QVERIFY(lines.at(1).contains(FaultRecorder::eventKindLabel(FaultEventKind::PacketRx)));
+            QVERIFY(lines.at(2).startsWith(QStringLiteral("-1000,")));
+            QVERIFY(lines.at(2).contains(FaultRecorder::eventKindLabel(FaultEventKind::Operation)));
+            QVERIFY(lines.at(3).startsWith(QStringLiteral("0,")));
+            QVERIFY(lines.at(3).contains(FaultRecorder::eventKindLabel(FaultEventKind::Alarm)));
+            QVERIFY(lines.at(4).startsWith(QStringLiteral("0,")));
+            QVERIFY(lines.at(4).contains(FaultRecorder::eventKindLabel(FaultEventKind::Trigger)));
+            QVERIFY(lines.at(5).startsWith(QStringLiteral("1500,")));
+            QVERIFY(lines.at(5).contains(FaultRecorder::eventKindLabel(FaultEventKind::PacketTx)));
+        }
+
+        // deleteFaultRecord: cascading removal across fault_records, fault_events, sessions, and samples
+        QVERIFY2(HistoryStore::deleteFaultRecord(dbPath, faultId1, &err), qPrintable(err));
+        QVERIFY(!HistoryStore::getFaultRecord(dbPath, faultId1, &err).has_value());
+        QVERIFY(HistoryStore::queryFaultEvents(dbPath, faultId1, &err).isEmpty());
+        QVERIFY(HistoryStore::querySeries(dbPath, rec1->sessionId, {}, 0, 0, 1000, &err).isEmpty());
+        QVERIFY(!HistoryStore::deleteFaultRecord(dbPath, faultId1, &err));
+        QVERIFY(!err.isEmpty());
+
+        const QList<FaultRecordSummary> remaining = HistoryStore::listFaultRecords(dbPath, &err);
+        QCOMPARE(remaining.size(), 1);
+        QCOMPARE(remaining.first().id, faultId2);
+
+        // Verify directly in SQLite that all 4 tables removed faultId1/sessionId1 rows while keeping faultId2.
+        const QString verifyConn = QStringLiteral("tst_fault_cascade_verify");
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), verifyConn);
+            db.setDatabaseName(dbPath);
+            QVERIFY(db.open());
+            const auto countRows = [&](const QString &sql, qint64 id) -> qint64 {
+                QSqlQuery q(db);
+                q.prepare(sql);
+                q.addBindValue(id);
+                if (!q.exec() || !q.next())
+                    return -1;
+                return q.value(0).toLongLong();
+            };
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM fault_records WHERE id = ?"), faultId1), qint64(0));
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM fault_events WHERE fault_id = ?"), faultId1),
+                     qint64(0));
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM sessions WHERE id = ?"), rec1->sessionId),
+                     qint64(0));
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM samples WHERE session_id = ?"), rec1->sessionId),
+                     qint64(0));
+
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM fault_records WHERE id = ?"), faultId2), qint64(1));
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM fault_events WHERE fault_id = ?"), faultId2),
+                     qint64(1));
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM sessions WHERE id = ?"), rec2->sessionId),
+                     qint64(1));
+            QCOMPARE(countRows(QStringLiteral("SELECT COUNT(*) FROM samples WHERE session_id = ?"), rec2->sessionId),
+                     qint64(1));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(verifyConn);
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void faultRecorderPrePostRingAndMultiSourceTriggers()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString outDir = dir.filePath(QStringLiteral("fault_rec_out"));
+
+        const QJsonObject logic{
+            {"points", QJsonArray{
+                           QJsonObject{{"name", "temp"}, {"binding", QJsonObject{{"key", "temp"}}}},
+                           QJsonObject{{"name", "pressure"}, {"binding", QJsonObject{{"key", "pressure"}}}},
+                       }},
+            {"alarms", QJsonArray{
+                           QJsonObject{{"id", "alm_low_l1"},
+                                       {"text", "L1 Notice"},
+                                       {"level", 1},
+                                       {"condition", "T[\"pressure\"] >= 70"},
+                                       {"raiseDelayMs", 0}},
+                           QJsonObject{{"id", "alm_high_l2"},
+                                       {"text", "High Pressure L2"},
+                                       {"level", 2},
+                                       {"condition", "T[\"pressure\"] >= 80"},
+                                       {"raiseDelayMs", 500},
+                                       {"clearDelayMs", 0}},
+                       }}};
+
+        ProjectData data;
+        CommHub hub;
+        FakeLink link;
+        hub.addLink(&link, QStringLiteral("plc_link"));
+
+        qint64 clockMs = 1710200000000LL;
+        data.setClock([&] { return clockMs; });
+        data.configure(logic);
+
+        FaultRecorder recorder(&data, &hub);
+        recorder.setClock([&] { return clockMs; });
+        recorder.configureProject(logic, QStringLiteral("FaultRecProj"), {});
+
+        FaultRecorder::Config cfg;
+        cfg.preTriggerSec = 10;
+        cfg.postTriggerSec = 5;
+        cfg.sampleIntervalMs = 5000;
+        cfg.recordAllPoints = true;
+        cfg.capturePackets = true;
+        cfg.captureAlarms = true;
+        cfg.captureOperations = true;
+        cfg.triggerOnAlarm = true;
+        cfg.minAlarmLevel = 2;
+        cfg.triggerCondition = QStringLiteral("T[\"temp\"] > 90");
+        cfg.outputDir = outDir;
+        recorder.setConfig(cfg);
+
+        QSignalSpy capturedSpy(&recorder, &FaultRecorder::faultCaptured);
+
+        const auto pushPoints = [&](double temp, double pressure) {
+            const DataSource src{QStringLiteral("plc_link"), 1, {}};
+            data.setSample(QStringLiteral("temp"), temp, src, DataQuality::Current);
+            data.setSample(QStringLiteral("pressure"), pressure, src, DataQuality::Current);
+            data.evaluate();
+        };
+
+        pushPoints(50.0, 40.0);
+        QString err;
+        QVERIFY2(recorder.setArmed(true, &err), qPrintable(err));
+        QCOMPARE(recorder.state(), FaultRecorder::State::Armed);
+
+        // 1. Advance clock over 20 s pushing samples, raw RX/TX packets, and operations.
+        const qint64 startClock = clockMs;
+        for (int sec = 1; sec <= 20; ++sec) {
+            clockMs = startClock + qint64(sec) * 1000LL;
+            pushPoints(50.0 + sec, 40.0);
+            recorder.sampleNow();
+            if (sec == 4) {
+                link.inject(QByteArrayLiteral("old_rx=0\n"));
+                recorder.recordOperation(QStringLiteral("op"), QStringLiteral("old_op"), QStringLiteral("evicted"));
+            } else if (sec == 15) {
+                link.inject(QByteArrayLiteral("pre_rx=1\n"));
+                QVERIFY(link.send(QByteArrayLiteral("pre_tx=1\n")));
+                recorder.recordOperation(QStringLiteral("op"), QStringLiteral("pre_op"), QStringLiteral("in_window"));
+            }
+        }
+
+        // Ring buffer evicted samples older than preTriggerSec (10s + 500ms grace).
+        {
+            const FaultRecorder::Status st = recorder.status();
+            QCOMPARE(st.state, FaultRecorder::State::Armed);
+            QVERIFY2(st.bufferedSpanMs <= 10500, qPrintable(QString::number(st.bufferedSpanMs)));
+            QVERIFY(st.bufferedFrameCount <= 12);
+        }
+
+        // 2. Trigger via debounced L2 alarm (L1 alarm at pressure=75 must NOT trigger minAlarmLevel=2).
+        clockMs = startClock + 20200LL;
+        pushPoints(70.0, 75.0);
+        QCOMPARE(recorder.state(), FaultRecorder::State::Armed);
+
+        clockMs = startClock + 20500LL;
+        pushPoints(70.0, 85.0);
+        // Debounce raiseDelayMs=500 has not elapsed yet -> still Armed.
+        QCOMPARE(recorder.state(), FaultRecorder::State::Armed);
+
+        const qint64 triggerMs = startClock + 21000LL;
+        clockMs = triggerMs;
+        data.processPendingDebounces();
+        QCOMPARE(recorder.state(), FaultRecorder::State::CapturingPost);
+        QCOMPARE(recorder.status().activeTriggerAtMs, triggerMs);
+        QCOMPARE(recorder.status().activeCaptureEndMs, triggerMs + 5000LL);
+
+        // Post-trigger events: RX/TX, Operation, and Alarm clear.
+        clockMs = triggerMs + 2000LL;
+        link.inject(QByteArrayLiteral("post_rx=2\n"));
+        QVERIFY(link.send(QByteArrayLiteral("post_tx=2\n")));
+        recorder.recordOperation(QStringLiteral("op"), QStringLiteral("post_op"), QStringLiteral("during_post"));
+        pushPoints(72.0, 50.0); // Clears L2 alarm -> records alarm recovery event.
+        recorder.sampleNow();
+
+        // Re-trigger during post-capture extends activeCaptureEndMs.
+        const qint64 retriggerMs = triggerMs + 3000LL;
+        clockMs = retriggerMs;
+        QVERIFY2(recorder.triggerManual(QStringLiteral("retrigger_extend"), &err), qPrintable(err));
+        const qint64 extendedEndMs = retriggerMs + 5000LL;
+        QCOMPARE(recorder.state(), FaultRecorder::State::CapturingPost);
+        QCOMPARE(recorder.status().activeCaptureEndMs, extendedEndMs);
+
+        // At original endAtMs (triggerMs + 5000), capture is still active because it was extended.
+        clockMs = triggerMs + 5000LL;
+        recorder.stepCapture();
+        QCOMPARE(recorder.state(), FaultRecorder::State::CapturingPost);
+        QCOMPARE(capturedSpy.size(), 0);
+
+        // Advance past extendedEndMs + stepCapture() -> persists to SQLite and emits faultCaptured(id).
+        clockMs = extendedEndMs;
+        recorder.stepCapture();
+        QCOMPARE(recorder.state(), FaultRecorder::State::Armed);
+        QCOMPARE(capturedSpy.size(), 1);
+        const qint64 faultId1 = capturedSpy.at(0).at(0).toLongLong();
+        QVERIFY(faultId1 > 0);
+
+        // Verify saved fault record contains all 4 sources and only samples in [T0 - 10s, extendedEndMs].
+        const QString dbPath = recorder.effectiveSqlitePath();
+        const auto saved1 = HistoryStore::getFaultRecord(dbPath, faultId1, &err);
+        QVERIFY2(saved1.has_value(), qPrintable(err));
+        QCOMPARE(saved1->triggerAtMs, triggerMs);
+        QVERIFY(saved1->startAtMs >= triggerMs - 10000LL);
+        QVERIFY(saved1->endAtMs >= extendedEndMs);
+
+        const auto tempSeries =
+            HistoryStore::querySeries(dbPath, saved1->sessionId, {QStringLiteral("temp")}, 0, 0, 1000, &err);
+        QCOMPARE(tempSeries.size(), 1);
+        QVERIFY(!tempSeries.first().points.isEmpty());
+        for (const auto &pt : tempSeries.first().points) {
+            QVERIFY2(pt.first >= triggerMs - 10000LL && pt.first <= extendedEndMs,
+                     qPrintable(QStringLiteral("ts=%1 not in [%2, %3]").arg(pt.first).arg(triggerMs - 10000LL).arg(extendedEndMs)));
+        }
+
+        const auto events1 = HistoryStore::queryFaultEvents(dbPath, faultId1, &err);
+        bool hasRx = false;
+        bool hasTx = false;
+        bool hasOpPre = false;
+        bool hasOpPost = false;
+        bool hasOldEvicted = false;
+        int alarmEvents = 0;
+        int triggerEvents = 0;
+        for (const FaultEventRow &ev : events1) {
+            if (ev.kind == FaultEventKind::PacketRx)
+                hasRx = true;
+            if (ev.kind == FaultEventKind::PacketTx)
+                hasTx = true;
+            if (ev.kind == FaultEventKind::Operation && ev.summary == QLatin1String("pre_op"))
+                hasOpPre = true;
+            if (ev.kind == FaultEventKind::Operation && ev.summary == QLatin1String("post_op"))
+                hasOpPost = true;
+            if (ev.summary == QLatin1String("old_op") || ev.detail.contains(QStringLiteral("6F 6C 64 5F 72 78")))
+                hasOldEvicted = true;
+            if (ev.kind == FaultEventKind::Alarm)
+                ++alarmEvents;
+            if (ev.kind == FaultEventKind::Trigger)
+                ++triggerEvents;
+        }
+        QVERIFY(hasRx);
+        QVERIFY(hasTx);
+        QVERIFY(hasOpPre);
+        QVERIFY(hasOpPost);
+        QVERIFY(!hasOldEvicted);
+        QVERIFY2(alarmEvents >= 2, qPrintable(QString::number(alarmEvents))); // raise + clear
+        QVERIFY2(triggerEvents >= 2, qPrintable(QString::number(triggerEvents))); // L2 trigger + retrigger
+
+        // 3. Custom expression rising-edge trigger: temp 85 -> 95.
+        clockMs = extendedEndMs + 5000LL;
+        pushPoints(85.0, 40.0);
+        QCOMPARE(recorder.state(), FaultRecorder::State::Armed);
+
+        const qint64 exprTriggerMs = clockMs + 1000LL;
+        clockMs = exprTriggerMs;
+        pushPoints(95.0, 40.0);
+        QCOMPARE(recorder.state(), FaultRecorder::State::CapturingPost);
+        QCOMPARE(recorder.status().activeTriggerAtMs, exprTriggerMs);
+        const qint64 exprEndMs = exprTriggerMs + 5000LL;
+        QCOMPARE(recorder.status().activeCaptureEndMs, exprEndMs);
+
+        // Staying above 90 (95 -> 98) is not a rising edge and must not extend capture.
+        clockMs = exprTriggerMs + 1000LL;
+        pushPoints(98.0, 40.0);
+        QCOMPARE(recorder.status().activeCaptureEndMs, exprEndMs);
+
+        clockMs = exprEndMs;
+        recorder.stepCapture();
+        QCOMPARE(recorder.state(), FaultRecorder::State::Armed);
+        QCOMPARE(capturedSpy.size(), 2);
+        const qint64 faultId2 = capturedSpy.at(1).at(0).toLongLong();
+        QVERIFY(faultId2 > faultId1);
+
+        // 4. Disarmed one-click triggerManual() + stop() mid-CapturingPost finalizes & saves partial capture.
+        recorder.stop();
+        QCOMPARE(recorder.state(), FaultRecorder::State::Disarmed);
+
+        const qint64 manualMs = exprEndMs + 10000LL;
+        clockMs = manualMs;
+        pushPoints(60.0, 40.0);
+        QVERIFY2(recorder.triggerManual(QStringLiteral("one_click_from_disarmed"), &err), qPrintable(err));
+        QCOMPARE(recorder.state(), FaultRecorder::State::CapturingPost);
+
+        clockMs = manualMs + 2000LL;
+        pushPoints(61.5, 41.0);
+        recorder.sampleNow();
+        QCOMPARE(capturedSpy.size(), 2); // Still mid-CapturingPost (postTriggerSec = 5s).
+
+        recorder.stop(); // Must finalize & persist partial capture without data loss!
+        QCOMPARE(recorder.state(), FaultRecorder::State::Disarmed);
+        QCOMPARE(capturedSpy.size(), 3);
+        const qint64 faultId3 = capturedSpy.at(2).at(0).toLongLong();
+        QVERIFY(faultId3 > faultId2);
+
+        const auto saved3 = HistoryStore::getFaultRecord(dbPath, faultId3, &err);
+        QVERIFY2(saved3.has_value(), qPrintable(err));
+        QCOMPARE(saved3->triggerSummary, QStringLiteral("one_click_from_disarmed"));
+        QVERIFY(saved3->sampleCount >= 2);
+        QVERIFY(saved3->eventCount >= 1);
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void recipeManagerDiscoveryCrudDiffAndFileIo()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeModbusPoint = [](const QString &name, const QString &area, int reg, const QString &access,
+                                  int writeFunc = 0) {
+            QJsonObject b{{"parseMode", "Modbus"},
+                          {"sourceCardId", "plc_mb"},
+                          {"mbArea", area},
+                          {"mbRegIndex", reg},
+                          {"mbDataType", "uint16"},
+                          {"mbAccess", access}};
+            if (writeFunc > 0)
+                b.insert(QStringLiteral("mbWriteFunc"), writeFunc);
+            return QJsonObject{{"name", name}, {"binding", b}};
+        };
+        auto makeS7Point = [](const QString &name, const QString &addr, const QString &dataType) {
+            return QJsonObject{
+                {"name", name},
+                {"binding", QJsonObject{{"parseMode", "S7"},
+                                        {"sourceCardId", "plc_s7"},
+                                        {"s7", QJsonObject{{"address", addr}, {"dataType", dataType}}}}}};
+        };
+
+        QJsonObject kpParam = parameter(QStringLiteral("kp"), 1.5);
+        kpParam.insert(QStringLiteral("decimals"), 2);
+        const QJsonObject enabledParam = parameter(QStringLiteral("enabled"), false);
+
+        const QJsonObject logic{
+            {"points",
+             QJsonArray{
+                 kpParam,
+                 enabledParam,
+                 makeModbusPoint(QStringLiteral("setpoint"), QStringLiteral("保持寄存器"), 0, // i18n: ignore
+                                 QStringLiteral("RW"), 6),
+                 makeModbusPoint(QStringLiteral("valve"), QStringLiteral("线圈"), 0, // i18n: ignore
+                                 QStringLiteral("RW")),
+                 makeS7Point(QStringLiteral("s7_speed"), QStringLiteral("DB1.DBW0"), QStringLiteral("WORD")),
+                 makeModbusPoint(QStringLiteral("ro_ir"), QStringLiteral("输入寄存器"), 1, // i18n: ignore
+                                 QStringLiteral("R")),
+                 makeModbusPoint(QStringLiteral("ro_hr"), QStringLiteral("保持寄存器"), 2, // i18n: ignore
+                                 QStringLiteral("R"), 6),
+                 makeS7Point(QStringLiteral("s7_input"), QStringLiteral("I0.0"), QStringLiteral("BOOL")),
+                 QJsonObject{{"name", "derived_sp"}, {"expression", "T[\"setpoint\"] * 2"}},
+             }}};
+
+        ProjectData data;
+        data.configure(logic);
+
+        RecipeManager mgr(&data);
+        qint64 clockMs = 1710300000000LL;
+        mgr.setClock([&] { return clockMs; });
+        mgr.setStorageFilePathForTest(dir.filePath(QStringLiteral("recipes_store.json")));
+        mgr.configureProject(logic, QStringLiteral("RecipeProj"), QStringLiteral("recipe_test_key"));
+
+        // 1. Discovery: ONLY writable device points + parameters (excludes read-only & derived points).
+        const QList<RecipeManager::WritablePointInfo> discovered = mgr.writablePoints();
+        QStringList discoveredNames;
+        QHash<QString, RecipeManager::WritablePointInfo> infoByName;
+        for (const auto &info : discovered) {
+            discoveredNames.append(info.name);
+            infoByName.insert(info.name, info);
+        }
+        QCOMPARE(discoveredNames,
+                 (QStringList{QStringLiteral("kp"), QStringLiteral("enabled"), QStringLiteral("setpoint"),
+                              QStringLiteral("valve"), QStringLiteral("s7_speed")}));
+        QCOMPARE(infoByName.value(QStringLiteral("kp")).kind, RecipeManager::PointKind::Parameter);
+        QCOMPARE(infoByName.value(QStringLiteral("kp")).isBoolean, false);
+        QCOMPARE(infoByName.value(QStringLiteral("enabled")).kind, RecipeManager::PointKind::Parameter);
+        QCOMPARE(infoByName.value(QStringLiteral("enabled")).isBoolean, true);
+        QCOMPARE(infoByName.value(QStringLiteral("setpoint")).kind, RecipeManager::PointKind::DevicePoint);
+        QCOMPARE(infoByName.value(QStringLiteral("setpoint")).isBoolean, false);
+        QCOMPARE(infoByName.value(QStringLiteral("valve")).kind, RecipeManager::PointKind::DevicePoint);
+        QCOMPARE(infoByName.value(QStringLiteral("valve")).isBoolean, true);
+        QCOMPARE(infoByName.value(QStringLiteral("s7_speed")).kind, RecipeManager::PointKind::DevicePoint);
+        QCOMPARE(infoByName.value(QStringLiteral("s7_speed")).isBoolean, false);
+
+        // 2. CRUD: createRecipeFromCurrent, saveRecipe, renameRecipe, duplicateRecipe, deleteRecipe.
+        const DataSource mbSrc{QStringLiteral("plc_mb"), 1, {}};
+        data.setSample(QStringLiteral("setpoint"), 100.0, mbSrc, DataQuality::Current);
+        data.setSample(QStringLiteral("valve"), true, mbSrc, DataQuality::Current);
+        data.evaluate();
+        // s7_speed deliberately left Waiting (CurrentUnavailable).
+
+        const QString id1 = mgr.createRecipeFromCurrent(QStringLiteral("BaseRecipe"), QStringLiteral("Initial"));
+        QVERIFY(!id1.isEmpty());
+        QCOMPARE(mgr.recipes().size(), 1);
+        auto rec1 = mgr.recipeById(id1);
+        QVERIFY(rec1.has_value());
+        QCOMPARE(rec1->items.size(), 5);
+
+        // Update target values for diff & round-trip checks.
+        for (RecipeManager::RecipeItem &item : rec1->items) {
+            if (item.pointName == QLatin1String("kp")) {
+                item.targetValue = QStringLiteral("1.53"); // within 0.05 tolerance of 1.50 -> Equal
+            } else if (item.pointName == QLatin1String("setpoint")) {
+                item.targetValue = QStringLiteral("102.5"); // +2.5 from 100.0 -> Different
+            } else if (item.pointName == QLatin1String("s7_speed")) {
+                item.targetValue = QStringLiteral("1500"); // current Waiting -> CurrentUnavailable
+                item.selected = true;
+            } else if (item.pointName == QLatin1String("valve")) {
+                item.targetValue = QStringLiteral("not_bool"); // invalid boolean -> InvalidTarget
+            } else if (item.pointName == QLatin1String("enabled")) {
+                item.targetValue = QStringLiteral("false");
+                item.selected = false;
+            }
+        }
+        QString err;
+        clockMs += 1000;
+        QVERIFY2(mgr.saveRecipe(*rec1, &err), qPrintable(err));
+
+        // 3. compareRecipe with float tolerance.
+        const QList<RecipeManager::DiffRow> diff = mgr.compareRecipe(id1, 0.05);
+        QCOMPARE(diff.size(), 5);
+        QHash<QString, RecipeManager::DiffRow> diffByName;
+        for (const auto &row : diff)
+            diffByName.insert(row.point.name, row);
+        QCOMPARE(diffByName.value(QStringLiteral("kp")).status, RecipeManager::DiffStatus::Equal);
+        QCOMPARE(diffByName.value(QStringLiteral("setpoint")).status, RecipeManager::DiffStatus::Different);
+        QCOMPARE(diffByName.value(QStringLiteral("setpoint")).deltaText, QStringLiteral("+2.5"));
+        QCOMPARE(diffByName.value(QStringLiteral("s7_speed")).status, RecipeManager::DiffStatus::CurrentUnavailable);
+        QCOMPARE(diffByName.value(QStringLiteral("valve")).status, RecipeManager::DiffStatus::InvalidTarget);
+        QCOMPARE(diffByName.value(QStringLiteral("enabled")).status, RecipeManager::DiffStatus::Equal);
+
+        // Negative signed delta check.
+        data.setSample(QStringLiteral("setpoint"), 105.0, mbSrc, DataQuality::Current);
+        data.evaluate();
+        const QList<RecipeManager::DiffRow> negDiff = mgr.compareRecipe(id1, 0.05);
+        for (const auto &row : negDiff) {
+            if (row.point.name == QLatin1String("setpoint")) {
+                QCOMPARE(row.status, RecipeManager::DiffStatus::Different);
+                QCOMPARE(row.deltaText, QStringLiteral("-2.5"));
+            }
+        }
+
+        // Rename & duplicate.
+        QVERIFY2(mgr.renameRecipe(id1, QStringLiteral("RenamedRecipe"), QStringLiteral("Updated desc"), &err),
+                 qPrintable(err));
+        QCOMPARE(mgr.recipeById(id1)->name, QStringLiteral("RenamedRecipe"));
+        QCOMPARE(mgr.recipeById(id1)->description, QStringLiteral("Updated desc"));
+
+        const QString dupId = mgr.duplicateRecipe(id1, QStringLiteral("DupRecipe"));
+        QVERIFY(!dupId.isEmpty());
+        QVERIFY(dupId != id1);
+        QCOMPARE(mgr.recipes().size(), 2);
+        QCOMPARE(mgr.recipeById(dupId)->items.size(), 5);
+
+        // 4. JSON & CSV export / import round-trip.
+        const QString jsonPath = dir.filePath(QStringLiteral("export_recipe.json"));
+        const QString csvPath = dir.filePath(QStringLiteral("export_recipe.csv"));
+        QVERIFY2(mgr.exportRecipeToFile(id1, jsonPath, &err), qPrintable(err));
+        QVERIFY2(mgr.exportRecipeToFile(id1, csvPath, &err), qPrintable(err));
+
+        // Verify CSV UTF-8 BOM and header.
+        {
+            QFile f(csvPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray raw = f.readAll();
+            QVERIFY(raw.startsWith(QByteArray("\xEF\xBB\xBF", 3)));
+            QVERIFY(QString::fromUtf8(raw.mid(3)).startsWith(QStringLiteral("point,value,selected\r\n")));
+        }
+
+        // Delete original & duplicate, then import JSON and CSV back cleanly.
+        QVERIFY2(mgr.deleteRecipe(dupId, &err), qPrintable(err));
+        QVERIFY2(mgr.deleteRecipe(id1, &err), qPrintable(err));
+        QVERIFY(mgr.recipes().isEmpty());
+
+        int importedJsonCount = 0;
+        QVERIFY2(mgr.importRecipesFromFile(jsonPath, &err, &importedJsonCount), qPrintable(err));
+        QCOMPARE(importedJsonCount, 1);
+        QCOMPARE(mgr.recipes().size(), 1);
+        const RecipeManager::Recipe jsonLoaded = mgr.recipes().first();
+        QCOMPARE(jsonLoaded.name, QStringLiteral("RenamedRecipe"));
+        QCOMPARE(jsonLoaded.items.size(), 5);
+        QCOMPARE(jsonLoaded.items.at(1).pointName, QStringLiteral("enabled"));
+        QCOMPARE(jsonLoaded.items.at(1).selected, false);
+        QCOMPARE(jsonLoaded.items.at(2).pointName, QStringLiteral("setpoint"));
+        QCOMPARE(jsonLoaded.items.at(2).targetValue, QStringLiteral("102.5"));
+
+        int importedCsvCount = 0;
+        QVERIFY2(mgr.importRecipesFromFile(csvPath, &err, &importedCsvCount), qPrintable(err));
+        QCOMPARE(importedCsvCount, 1);
+        QCOMPARE(mgr.recipes().size(), 2);
+        const RecipeManager::Recipe csvLoaded = mgr.recipes().at(1);
+        QCOMPARE(csvLoaded.items.size(), 5);
+        QCOMPARE(csvLoaded.items.at(0).pointName, QStringLiteral("kp"));
+        QCOMPARE(csvLoaded.items.at(0).targetValue, QStringLiteral("1.53"));
+        QCOMPARE(csvLoaded.items.at(0).selected, true);
+        QCOMPARE(csvLoaded.items.at(1).pointName, QStringLiteral("enabled"));
+        QCOMPARE(csvLoaded.items.at(1).selected, false);
+        QCOMPARE(csvLoaded.items.at(2).pointName, QStringLiteral("setpoint"));
+        QCOMPARE(csvLoaded.items.at(2).targetValue, QStringLiteral("102.5"));
+    }
+
+    void recipeManagerSelectiveApplyReadbackFailStopAndIsolation()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeHrPoint = [](const QString &name, int reg) {
+            return QJsonObject{
+                {"name", name},
+                {"binding", QJsonObject{{"parseMode", "Modbus"},
+                                        {"sourceCardId", "plc"},
+                                        {"mbArea", "保持寄存器"}, // i18n: ignore
+                                        {"mbRegIndex", reg},
+                                        {"mbDataType", "uint16"},
+                                        {"mbAccess", "RW"},
+                                        {"mbWriteFunc", 6}}}};
+        };
+
+        const QJsonObject logic{
+            {"points", QJsonArray{parameter(QStringLiteral("p_param"), 1.0), makeHrPoint(QStringLiteral("dev_a"), 0),
+                                  makeHrPoint(QStringLiteral("dev_b"), 1), makeHrPoint(QStringLiteral("dev_skip"), 2)}}};
+
+        ProjectData data;
+        data.configure(logic);
+        const DataSource devSrc{QStringLiteral("plc"), 1, {}};
+        data.setSample(QStringLiteral("dev_a"), 0.0, devSrc, DataQuality::Current);
+        data.setSample(QStringLiteral("dev_b"), 0.0, devSrc, DataQuality::Current);
+        data.setSample(QStringLiteral("dev_skip"), 0.0, devSrc, DataQuality::Current);
+        data.evaluate();
+
+        RecipeManager mgr(&data);
+        qint64 clockMs = 1710400000000LL;
+        mgr.setClock([&] { return clockMs; });
+        mgr.setStorageFilePathForTest(dir.filePath(QStringLiteral("exec_recipes.json")));
+        mgr.configureProject(logic, QStringLiteral("ExecProj"), QStringLiteral("exec_test_key"));
+
+        RecipeManager::Recipe recipe;
+        recipe.name = QStringLiteral("ProdRun");
+        const auto addItem = [&](const QString &pt, const QString &val) {
+            RecipeManager::RecipeItem item;
+            item.pointName = pt;
+            item.targetValue = val;
+            item.selected = true;
+            recipe.items.append(std::move(item));
+        };
+        addItem(QStringLiteral("p_param"), QStringLiteral("5.5"));
+        addItem(QStringLiteral("dev_a"), QStringLiteral("10.0"));
+        addItem(QStringLiteral("dev_b"), QStringLiteral("20.0"));
+        addItem(QStringLiteral("dev_skip"), QStringLiteral("99.0"));
+        QString err;
+        QVERIFY2(mgr.saveRecipe(recipe, &err), qPrintable(err));
+        const QString recipeId = mgr.recipes().first().id;
+
+        QStringList writeOrder;
+        bool isolated = false;
+        mgr.setIsolationCheck([&] { return isolated; });
+        mgr.setWriteHandler([&](const QString &pointName, const QVariant &value, QString *) {
+            writeOrder.append(pointName);
+            if (pointName == QLatin1String("p_param")) {
+                return data.setParameter(pointName, QString::number(value.toDouble(), 'g', 15));
+            }
+            // Device points stay pending until a fresh ProjectData sample arrives.
+            return true;
+        });
+
+        QSignalSpy finishedSpy(&mgr, &RecipeManager::executionFinished);
+        const QStringList selected{QStringLiteral("p_param"), QStringLiteral("dev_a"), QStringLiteral("dev_b")};
+
+        RecipeManager::ExecutionOptions opts;
+        opts.stepIntervalMs = 50;
+        opts.verifyReadback = true;
+        opts.verifyTimeoutMs = 1000;
+        opts.tolerance = 0.01;
+        opts.stopOnError = true;
+
+        // Case A: All pass (synchronous param verified immediately, device points verified on fresh sample within 0.01).
+        QVERIFY2(mgr.startApply(recipeId, selected, opts, &err), qPrintable(err));
+        QVERIFY(mgr.isApplying());
+        QCOMPARE(writeOrder, (QStringList{QStringLiteral("p_param")}));
+        QCOMPARE(mgr.executionSummary().items.at(0).state, RecipeManager::ItemExecState::Verified);
+        QCOMPARE(mgr.executionSummary().items.at(1).state, RecipeManager::ItemExecState::Pending);
+
+        clockMs += 50;
+        mgr.stepExecution();
+        QCOMPARE(writeOrder, (QStringList{QStringLiteral("p_param"), QStringLiteral("dev_a")}));
+        QCOMPARE(mgr.executionSummary().items.at(1).state, RecipeManager::ItemExecState::WaitingReadback);
+
+        // Fresh readback sample within tolerance 0.01 (10.005 vs 10.0) -> Verified.
+        clockMs += 100;
+        data.setSample(QStringLiteral("dev_a"), 10.005, devSrc, DataQuality::Current);
+        data.evaluate();
+        QCOMPARE(mgr.executionSummary().items.at(1).state, RecipeManager::ItemExecState::Verified);
+
+        clockMs += 50;
+        mgr.stepExecution();
+        QCOMPARE(writeOrder, (QStringList{QStringLiteral("p_param"), QStringLiteral("dev_a"), QStringLiteral("dev_b")}));
+        QCOMPARE(mgr.executionSummary().items.at(2).state, RecipeManager::ItemExecState::WaitingReadback);
+
+        clockMs += 100;
+        data.setSample(QStringLiteral("dev_b"), 19.995, devSrc, DataQuality::Current);
+        data.evaluate();
+        QVERIFY(!mgr.isApplying());
+        QCOMPARE(finishedSpy.size(), 1);
+        QCOMPARE(finishedSpy.at(0).at(0).toBool(), true);
+        {
+            const auto summary = mgr.executionSummary();
+            QCOMPARE(summary.verifiedCount, 3);
+            QCOMPARE(summary.failedCount, 0);
+            QCOMPARE(summary.skippedCount, 0);
+            QCOMPARE(summary.abortedByStopOnError, false);
+            QVERIFY(!writeOrder.contains(QStringLiteral("dev_skip")));
+        }
+
+        // Case B: Fail-stop on readback timeout/mismatch -> item 2 Failed, item 3 SkippedAborted, never written.
+        writeOrder.clear();
+        finishedSpy.clear();
+        QVERIFY(data.setParameter(QStringLiteral("p_param"), QStringLiteral("1.0")));
+        data.setSample(QStringLiteral("dev_a"), 0.0, devSrc, DataQuality::Current);
+        data.setSample(QStringLiteral("dev_b"), 0.0, devSrc, DataQuality::Current);
+        data.evaluate();
+
+        QVERIFY2(mgr.startApply(recipeId, selected, opts, &err), qPrintable(err));
+        QCOMPARE(mgr.executionSummary().items.at(0).state, RecipeManager::ItemExecState::Verified);
+
+        clockMs += 50;
+        mgr.stepExecution();
+        QCOMPARE(mgr.executionSummary().items.at(1).state, RecipeManager::ItemExecState::WaitingReadback);
+
+        // Mismatched readback outside tolerance keeps waiting until timeout.
+        clockMs += 200;
+        data.setSample(QStringLiteral("dev_a"), 12.0, devSrc, DataQuality::Current);
+        data.evaluate();
+        QCOMPARE(mgr.executionSummary().items.at(1).state, RecipeManager::ItemExecState::WaitingReadback);
+
+        // Advance past verifyTimeoutMs (1000ms) -> fail-stop aborts remaining item.
+        clockMs += 900;
+        mgr.stepExecution();
+        QVERIFY(!mgr.isApplying());
+        QCOMPARE(finishedSpy.size(), 1);
+        QCOMPARE(finishedSpy.at(0).at(0).toBool(), false);
+        {
+            const auto summary = mgr.executionSummary();
+            QCOMPARE(summary.items.at(0).state, RecipeManager::ItemExecState::Verified);
+            QCOMPARE(summary.items.at(1).state, RecipeManager::ItemExecState::Failed);
+            QCOMPARE(summary.items.at(2).state, RecipeManager::ItemExecState::SkippedAborted);
+            QCOMPARE(summary.abortedByStopOnError, true);
+            QCOMPARE(summary.verifiedCount, 1);
+            QCOMPARE(summary.failedCount, 1);
+            QCOMPARE(summary.skippedCount, 1);
+            QCOMPARE(writeOrder, (QStringList{QStringLiteral("p_param"), QStringLiteral("dev_a")}));
+            QVERIFY(!writeOrder.contains(QStringLiteral("dev_b")));
+        }
+
+        // Case C: Simulation isolation guard -> device point fails immediately while parameter write succeeds.
+        writeOrder.clear();
+        finishedSpy.clear();
+        isolated = true;
+        QVERIFY2(mgr.startApply(recipeId, selected, opts, &err), qPrintable(err));
+        QCOMPARE(mgr.executionSummary().items.at(0).state, RecipeManager::ItemExecState::Verified);
+        clockMs += 50;
+        mgr.stepExecution();
+        QVERIFY(!mgr.isApplying());
+        QCOMPARE(finishedSpy.size(), 1);
+        QCOMPARE(finishedSpy.at(0).at(0).toBool(), false);
+        {
+            const auto summary = mgr.executionSummary();
+            QCOMPARE(summary.items.at(0).state, RecipeManager::ItemExecState::Verified);
+            QCOMPARE(summary.items.at(1).state, RecipeManager::ItemExecState::Failed);
+            QVERIFY(!summary.items.at(1).message.isEmpty());
+            QCOMPARE(summary.items.at(2).state, RecipeManager::ItemExecState::SkippedAborted);
+            QCOMPARE(summary.abortedByStopOnError, true);
+            QCOMPARE(writeOrder, (QStringList{QStringLiteral("p_param")})); // Device write handler never invoked!
+        }
+
+        // Case D: RuntimeContext::writeDataPoint writes Parameter + local ModbusSlave HR/Coil and feeds FaultRecorder.
+        {
+            Project project;
+            project.appName = QStringLiteral("WriteDataPointProj");
+            project.widgets = {tcpCard("sim", 0,
+                                       {{"defaultParser", "modbus_tcp"},
+                                        {"modbusRole", "从站"}, // i18n: ignore
+                                        {"slaveHrCount", 8},
+                                        {"slaveCoCount", 4}})};
+            project.logic = {
+                {"points",
+                 QJsonArray{parameter(QStringLiteral("param_gain"), 1.0),
+                            modbusPoint(QStringLiteral("hr_sp"), QStringLiteral("sim"), 0),
+                            modbusPoint(QStringLiteral("coil_run"), QStringLiteral("sim"), 0,
+                                        QStringLiteral("线圈"))}}}; // i18n: ignore
+
+            RuntimeSurface surface;
+            surface.build(project);
+            auto *ctx = surface.context();
+            auto *frec = ctx->faultRecorder();
+            QVERIFY(ctx && frec);
+
+            qint64 fClock = 1710450000000LL;
+            frec->setClock([&] { return fClock; });
+            FaultRecorder::Config fCfg;
+            fCfg.preTriggerSec = 10;
+            fCfg.postTriggerSec = 5;
+            fCfg.outputDir = dir.filePath(QStringLiteral("ctx_write_faults"));
+            frec->setConfig(fCfg);
+            QVERIFY2(frec->setArmed(true, &err), qPrintable(err));
+
+            QSignalSpy opSpy(ctx, &RuntimeContext::operationPerformed);
+            QVERIFY2(ctx->writeDataPoint(QStringLiteral("param_gain"), 2.5, &err, QStringLiteral("RecipeTest")),
+                     qPrintable(err));
+            fClock += 100;
+            QVERIFY2(ctx->writeDataPoint(QStringLiteral("hr_sp"), 42, &err, QStringLiteral("RecipeTest")),
+                     qPrintable(err));
+            fClock += 100;
+            QVERIFY2(ctx->writeDataPoint(QStringLiteral("coil_run"), true, &err, QStringLiteral("RecipeTest")),
+                     qPrintable(err));
+
+            QCOMPARE(ctx->projectData()->sample(QStringLiteral("param_gain")).value.toDouble(), 2.5);
+            const auto slaves = ctx->hub()->modbusSlaves();
+            QCOMPARE(slaves.size(), 1);
+            QCOMPARE(slaves.first()->store().value(QStringLiteral("hr"), 0), quint16(42));
+            QCOMPARE(slaves.first()->store().value(QStringLiteral("co"), 0), quint16(1));
+            QCOMPARE(opSpy.size(), 3);
+
+            fClock += 100;
+            QVERIFY2(frec->triggerManual(QStringLiteral("verify_ops"), &err), qPrintable(err));
+            QVERIFY2(frec->finalizeActiveCapture(&err), qPrintable(err));
+            const qint64 fid = frec->status().lastFaultId;
+            QVERIFY(fid > 0);
+            const auto evs = HistoryStore::queryFaultEvents(frec->effectiveSqlitePath(), fid, &err);
+            QStringList opTargets;
+            for (const FaultEventRow &ev : evs) {
+                if (ev.kind == FaultEventKind::Operation)
+                    opTargets.append(ev.detail);
+            }
+            QVERIFY(opTargets.contains(QStringLiteral("param_gain")));
+            QVERIFY(opTargets.contains(QStringLiteral("hr_sp")));
+            QVERIFY(opTargets.contains(QStringLiteral("coil_run")));
+            frec->stop();
+            surface.clear();
+        }
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void codexReviewRegressions()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Codex #1: DataTable mixed numeric & text sort preserves strict weak ordering.
+        {
+            RuntimeContext context;
+            context.setActive(true);
+            std::unique_ptr<HmiWidget> widget(createHmiWidget(
+                QStringLiteral("DataTable"),
+                {{"recordMode", "逐行记录"}, // i18n: ignore
+                 {"maxRows", 50},
+                 {"recordColumns", QJsonArray{QJsonObject{{"field", "val"}, {"label", "Val"}}}}}));
+            auto *records = dynamic_cast<DataTableWidget *>(widget.get());
+            QVERIFY(records);
+            widget->resize(320, 220);
+            widget->attach(&context);
+            widget->show();
+
+            auto *table = widget->findChild<QTableWidget *>();
+            QVERIFY(table);
+            for (const QString &v : {QStringLiteral("2"), QStringLiteral("10"), QStringLiteral("1a"),
+                                     QStringLiteral("0.5"), QStringLiteral("beta")}) {
+                emit context.hub()->messageReceived({{QStringLiteral("val"), v}}, {});
+            }
+
+            // First click on header section 0 flushes pending rows synchronously and sorts ascending.
+            emit table->horizontalHeader()->sectionClicked(0);
+            QCOMPARE(table->rowCount(), 5);
+            const auto columnTexts = [&]() {
+                QStringList out;
+                for (int r = 0; r < table->rowCount(); ++r)
+                    out.append(table->item(r, 0)->text());
+                return out;
+            };
+            QCOMPARE(columnTexts(), (QStringList{QStringLiteral("0.5"), QStringLiteral("2"), QStringLiteral("10"),
+                                                 QStringLiteral("1a"), QStringLiteral("beta")}));
+
+            // Verify strict weak ordering directly across every pair of table items.
+            for (int i = 0; i < table->rowCount(); ++i) {
+                QVERIFY(!(*table->item(i, 0) < *table->item(i, 0)));
+                for (int j = i + 1; j < table->rowCount(); ++j) {
+                    QVERIFY(*table->item(i, 0) < *table->item(j, 0));
+                    QVERIFY(!(*table->item(j, 0) < *table->item(i, 0)));
+                }
+            }
+
+            // Second click sorts descending.
+            emit table->horizontalHeader()->sectionClicked(0);
+            QCOMPARE(columnTexts(), (QStringList{QStringLiteral("beta"), QStringLiteral("1a"), QStringLiteral("10"),
+                                                 QStringLiteral("2"), QStringLiteral("0.5")}));
+            widget->detach();
+        }
+
+        // Codex #2: PointSimulator synchronous automation loopback re-entrancy (no m_runtime dangling reference).
+        {
+            QJsonArray points;
+            points.append(modbusPoint(QStringLiteral("ptA"), QStringLiteral("plc"), 0));
+            QJsonArray actions;
+            for (int i = 0; i < 8; ++i) {
+                const QString ptName = QStringLiteral("ptB%1").arg(i);
+                auto pt = modbusPoint(ptName, QStringLiteral("plc"), i + 1);
+                auto b = pt.value(QStringLiteral("binding")).toObject();
+                b.insert(QStringLiteral("mbAccess"), QStringLiteral("RW"));
+                b.insert(QStringLiteral("mbWriteFunc"), 6);
+                pt.insert(QStringLiteral("binding"), b);
+                points.append(pt);
+                actions.append(writePoint(ptName, QString::number(70 + i)));
+            }
+
+            Project project;
+            project.appName = QStringLiteral("SimReentrancyProj");
+            project.widgets = {tcpCard("plc", 0, {{"defaultParser", "modbus_tcp"}, {"modbusSlave", 1}})};
+            project.logic = {
+                {"points", points},
+                {"rules", QJsonArray{rule(QStringLiteral("loopback_reentrant"), QStringLiteral("conditionRising"),
+                                          actions, QStringLiteral("T['ptA'] >= 50"))}}};
+
+            RuntimeSurface surface;
+            surface.build(project);
+            auto *ctx = surface.context();
+            auto *data = ctx->projectData();
+            auto *sim = ctx->pointSimulator();
+            QVERIFY(ctx && data && sim);
+            sim->configureProject(project.logic, {});
+            sim->setWriteIsolationEnabled(true);
+            sim->setLoopbackWritesToManualPoints(true);
+
+            qint64 simMs = 0;
+            sim->setClock([&] { return simMs; });
+            ctx->setClock([&] { return simMs; });
+
+            PointSimulator::ChannelConfig rampA;
+            rampA.mode = PointSimulator::Mode::Ramp;
+            rampA.minValue = 0.0;
+            rampA.maxValue = 100.0;
+            rampA.periodMs = 1000;
+            rampA.decimals = 1;
+            sim->setChannel(QStringLiteral("ptA"), rampA);
+
+            for (int i = 0; i < 8; ++i) {
+                PointSimulator::ChannelConfig manualB;
+                manualB.mode = PointSimulator::Mode::Manual;
+                manualB.manualValue = double(i);
+                sim->setChannel(QStringLiteral("ptB%1").arg(i), manualB);
+            }
+
+            sim->setRunning(true);
+            QCOMPARE(data->sample(QStringLiteral("ptA")).value.toDouble(), 0.0);
+            QCOMPARE(data->sample(QStringLiteral("ptB0")).value.toDouble(), 0.0);
+
+            // Step to t=600ms -> ptA=60.0 synchronously fires automation writing ptB0..ptB7 back into PointSimulator.
+            simMs = 600;
+            sim->stepSimulation();
+            QCOMPARE(data->sample(QStringLiteral("ptA")).value.toDouble(), 60.0);
+            for (int i = 0; i < 8; ++i) {
+                QCOMPARE(data->sample(QStringLiteral("ptB%1").arg(i)).value.toDouble(), double(70 + i));
+            }
+            surface.clear();
+        }
+
+        // Codex #3 & #4: CommDiagnostics unitReceived vs wireReceived + setPaused resume reset.
+        {
+            RuntimeContext ctx;
+            auto *diag = ctx.commDiagnostics();
+            QVERIFY(diag);
+            qint64 clockMs = 1000;
+            diag->setClock([&] { return clockMs; });
+
+            FakeLink lineLink;
+            ctx.hub()->addLink(&lineLink, QStringLiteral("line1"));
+
+            const auto findConn = [&](const QString &id) -> CommDiagnostics::ConnectionMetrics {
+                for (const auto &m : diag->snapshot()) {
+                    if (m.connectionId == id)
+                        return m;
+                }
+                return {};
+            };
+
+            // Coalesced chunk on line parser: 2 newline frames in 1 TCP read ("a=1\nb=2\n", 8 bytes).
+            lineLink.inject(QByteArrayLiteral("a=1\nb=2\n"));
+            {
+                const auto m = findConn(QStringLiteral("line1"));
+                QCOMPARE(m.rxTotalFrames, quint64(2));
+                QCOMPARE(m.rxTotalBytes, quint64(8));
+            }
+
+            // Framed HEX parser: 2 frames coalesced in 1 chunk, then 1 frame split across 2 chunks.
+            FakeLink hexLink;
+            QVERIFY(hexLink.setParser(QStringLiteral("hex"), {}));
+            ctx.hub()->addLink(&hexLink, QStringLiteral("hex1"));
+
+            hexLink.inject(QByteArray::fromHex("AA550155AAAA550255AA")); // 2 frames, 10 bytes
+            {
+                const auto m = findConn(QStringLiteral("hex1"));
+                QCOMPARE(m.rxTotalFrames, quint64(2));
+                QCOMPARE(m.rxTotalBytes, quint64(10));
+            }
+            hexLink.inject(QByteArray::fromHex("AA5503")); // partial frame, +3 bytes, +0 frames
+            {
+                const auto m = findConn(QStringLiteral("hex1"));
+                QCOMPARE(m.rxTotalFrames, quint64(2));
+                QCOMPARE(m.rxTotalBytes, quint64(13));
+            }
+            hexLink.inject(QByteArray::fromHex("55AA")); // completes frame, +2 bytes, +1 frame
+            {
+                const auto m = findConn(QStringLiteral("hex1"));
+                QCOMPARE(m.rxTotalFrames, quint64(3));
+                QCOMPARE(m.rxTotalBytes, quint64(15));
+            }
+
+            // Pause diagnostics for 60s, resume, and verify polled actualPeriodMs is NOT polluted by the 60s gap.
+            FakeLink mbLink;
+            QVERIFY(mbLink.setParser(QStringLiteral("modbus_tcp"), {}));
+            ctx.hub()->addLink(&mbLink, QStringLiteral("mb1"));
+
+            ModbusBlock blk{1, 3, 0, 4, 200};
+            const auto emitPoll = [&](qint64 atMs) {
+                clockMs = atMs;
+                ModbusPoller::BlockSample sample;
+                sample.connectionId = QStringLiteral("mb1");
+                sample.endpoint = QStringLiteral("127.0.0.1:502");
+                sample.block = blk;
+                sample.configuredPeriodMs = 200;
+                sample.rttMs = 10;
+                sample.ok = true;
+                emit ctx.modbusPoller()->blockSampled(sample);
+            };
+
+            emitPoll(1000);
+            emitPoll(1200);
+            QVERIFY(qFuzzyCompare(findConn(QStringLiteral("mb1")).actualPeriodMs, 200.0));
+            QCOMPARE(findConn(QStringLiteral("mb1")).health, CommDiagnostics::Health::Healthy);
+
+            diag->setPaused(true);
+            clockMs += 60000;
+            diag->setPaused(false);
+
+            // First sample after resume re-anchors lastSampleAtMs without adding the 60s gap.
+            emitPoll(clockMs + 200);
+            QVERIFY(qFuzzyCompare(findConn(QStringLiteral("mb1")).actualPeriodMs, 200.0));
+            QCOMPARE(findConn(QStringLiteral("mb1")).health, CommDiagnostics::Health::Healthy);
+
+            // Second sample after resume measures normal 200ms period.
+            emitPoll(clockMs + 200);
+            QVERIFY(qFuzzyCompare(findConn(QStringLiteral("mb1")).actualPeriodMs, 200.0));
+            QCOMPARE(findConn(QStringLiteral("mb1")).health, CommDiagnostics::Health::Healthy);
+        }
+
+        // Codex #5 & #6: RuntimeContext isolated loopback for S7 BOOL bit 3 & Modbus default slave filter.
+        {
+            QJsonObject mbRegPt = modbusPoint(QStringLiteral("mb_reg"), QStringLiteral("mbplc"), 0);
+            {
+                auto b = mbRegPt.value(QStringLiteral("binding")).toObject();
+                b.insert(QStringLiteral("mbAccess"), QStringLiteral("RW"));
+                b.insert(QStringLiteral("mbWriteFunc"), 6);
+                // mbSlaveFilter intentionally omitted (defaults to -1 -> inherits card modbusSlave = 1).
+                mbRegPt.insert(QStringLiteral("binding"), b);
+            }
+            const QJsonObject s7BitPt{
+                {"name", "s7_bit3"},
+                {"binding", QJsonObject{{"parseMode", "S7"},
+                                        {"sourceCardId", "s7plc"},
+                                        {"s7", QJsonObject{{"address", "DB1.DBX0.3"}, {"dataType", "BOOL"}}}}}};
+
+            Project project;
+            project.appName = QStringLiteral("IsolatedLoopbackProj");
+            project.widgets = {
+                QJsonObject{{"id", "s7plc"}, {"type", "S7ConfigCard"}},
+                tcpCard("mbplc", 0, {{"defaultParser", "modbus_tcp"}, {"modbusSlave", 1}})};
+            project.logic = {{"points", QJsonArray{s7BitPt, mbRegPt}}};
+
+            RuntimeSurface surface;
+            surface.build(project);
+            auto *ctx = surface.context();
+            auto *data = ctx->projectData();
+            auto *sim = ctx->pointSimulator();
+            QVERIFY(ctx && data && sim);
+            sim->configureProject(project.logic, {});
+            sim->setWriteIsolationEnabled(true);
+            sim->setLoopbackWritesToManualPoints(true);
+
+            PointSimulator::ChannelConfig bitCfg;
+            bitCfg.mode = PointSimulator::Mode::Manual;
+            bitCfg.manualValue = false;
+            sim->setChannel(QStringLiteral("s7_bit3"), bitCfg);
+
+            PointSimulator::ChannelConfig regCfg;
+            regCfg.mode = PointSimulator::Mode::Manual;
+            regCfg.manualValue = 10.0;
+            sim->setChannel(QStringLiteral("mb_reg"), regCfg);
+            sim->setRunning(true);
+
+            // Codex #5: S7 DB1.DBX0.3 isolated write true loops back as true (not false).
+            const CommandResult s7TrueCmd = CommandEncoder::s7FromProperties(
+                {{"commandTargetId", "s7plc"},
+                 {"s7Command", QJsonObject{{"address", "DB1.DBX0.3"}, {"dataType", "BOOL"}}}},
+                QStringLiteral("1"));
+            QVERIFY(s7TrueCmd.command);
+            QVERIFY(!ctx->send(s7TrueCmd)); // Isolated from real hardware, looped back to simulator.
+            QCOMPARE(data->sample(QStringLiteral("s7_bit3")).value.toBool(), true);
+
+            const CommandResult s7FalseCmd = CommandEncoder::s7FromProperties(
+                {{"commandTargetId", "s7plc"},
+                 {"s7Command", QJsonObject{{"address", "DB1.DBX0.3"}, {"dataType", "BOOL"}}}},
+                QStringLiteral("0"));
+            QVERIFY(s7FalseCmd.command);
+            QVERIFY(!ctx->send(s7FalseCmd));
+            QCOMPARE(data->sample(QStringLiteral("s7_bit3")).value.toBool(), false);
+
+            // Codex #6: Modbus card modbusSlave=1 -> default mbSlaveFilter=-1 ignores slave 2, accepts slave 1.
+            const CommandResult mbWrongSlave = CommandEncoder::modbusFromProperties(
+                {{"commandTargetId", "mbplc"},
+                 {"mbSlave", 2},
+                 {"mbFunc", "06 写单寄存器"}, // i18n: ignore
+                 {"mbAddress", 0},
+                 {"mbValue", "222"}});
+            QVERIFY(mbWrongSlave.command);
+            QVERIFY(!ctx->send(mbWrongSlave));
+            QCOMPARE(data->sample(QStringLiteral("mb_reg")).value.toDouble(), 10.0);
+
+            const CommandResult mbRightSlave = CommandEncoder::modbusFromProperties(
+                {{"commandTargetId", "mbplc"},
+                 {"mbSlave", 1},
+                 {"mbFunc", "06 写单寄存器"}, // i18n: ignore
+                 {"mbAddress", 0},
+                 {"mbValue", "111"}});
+            QVERIFY(mbRightSlave.command);
+            QVERIFY(!ctx->send(mbRightSlave));
+            QCOMPARE(data->sample(QStringLiteral("mb_reg")).value.toDouble(), 111.0);
+            surface.clear();
+        }
+
+        // Codex #7: HistoryStore WAL concurrent read + write integrity (0-sleep).
+        {
+            const QString walDbPath = dir.filePath(QStringLiteral("wal_concurrent.sqlite"));
+            HistoryStore store;
+            QString err;
+            QVERIFY2(store.openSession(walDbPath, QStringLiteral("WalProj"), QStringLiteral("Periodic"), 1000, {}, &err),
+                     qPrintable(err));
+            const qint64 sid = store.activeSessionId();
+            QVERIFY(sid > 0);
+
+            QList<HistorySample> b1;
+            {
+                HistorySample s;
+                s.timestampMs = 1000;
+                s.pointName = QStringLiteral("p1");
+                s.numValue = 1.5;
+                s.textValue = QStringLiteral("1.5");
+                s.quality = static_cast<int>(DataQuality::Current);
+                b1.append(std::move(s));
+            }
+            store.enqueueSamples(std::move(b1));
+            store.flush();
+
+            // Read concurrently while write session remains open in WAL mode.
+            const auto rowsMid = HistoryStore::queryTableRows(walDbPath, sid, {}, 0, 0, 100, 0, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(rowsMid.size(), 1);
+
+            QList<HistorySample> b2;
+            {
+                HistorySample s;
+                s.timestampMs = 2000;
+                s.pointName = QStringLiteral("p1");
+                s.numValue = 2.5;
+                s.textValue = QStringLiteral("2.5");
+                s.quality = static_cast<int>(DataQuality::Current);
+                b2.append(std::move(s));
+            }
+            store.enqueueSamples(std::move(b2));
+            store.flush();
+
+            const auto rowsEnd = HistoryStore::queryTableRows(walDbPath, sid, {}, 0, 0, 100, 0, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(rowsEnd.size(), 2);
+            QCOMPARE(store.writtenSamples(), quint64(2));
+            store.closeSession(3000);
+        }
+
+        // Codex #8 & #9: DataRecorder OnChange >2^53 int64 exact diff + CSV auto-flush on 1s window.
+        {
+            const QJsonObject logic{{"points", QJsonArray{QJsonObject{{"name", "counter"}}}}};
+            ProjectData data;
+            data.configure(logic);
+
+            DataRecorder recorder(&data);
+            qint64 recClock = 1710500000000LL;
+            recorder.setClock([&] { return recClock; });
+            recorder.configureProject(logic, QStringLiteral("Int64RecProj"), {});
+
+            const DataSource src{QStringLiteral("dev"), 1, {}};
+            const auto pushCounter = [&](qint64 val) {
+                data.setSample(QStringLiteral("counter"), QVariant(val), src, DataQuality::Current);
+                data.evaluate();
+            };
+
+            // Deadband 0.0: 2^53 (9007199254740992) -> 2^53 + 1 (9007199254740993) must NOT be suppressed.
+            {
+                DataRecorder::Config cfg;
+                cfg.recordAllPoints = true;
+                cfg.mode = DataRecorder::Mode::OnChange;
+                cfg.changeDeadband = 0.0;
+                cfg.enableSqlite = false;
+                cfg.enableCsv = true;
+                cfg.outputDir = dir.filePath(QStringLiteral("int64_db0"));
+                cfg.filePrefix = QStringLiteral("i64_zero");
+                recorder.setConfig(cfg);
+
+                QString err;
+                QVERIFY2(recorder.start(&err), qPrintable(err));
+                const QString csvPath = recorder.status().currentCsvPath;
+
+                pushCounter(9007199254740992LL);
+                QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+                // Advance clock by 1000ms so the second row also triggers automatic CSV flush without calling flush().
+                recClock += 1000;
+                pushCounter(9007199254740993LL);
+                QCOMPARE(recorder.status().recordedRows, quint64(2));
+
+                QFile csvFile(csvPath);
+                QVERIFY(csvFile.open(QIODevice::ReadOnly));
+                const QString csvContent = QString::fromUtf8(csvFile.readAll().mid(3));
+                QVERIFY(csvContent.contains(QStringLiteral("9007199254740992")));
+                QVERIFY(csvContent.contains(QStringLiteral("9007199254740993")));
+                recorder.stop();
+            }
+
+            // Deadband 5.0: +2 suppressed, +5 suppressed, +8 recorded.
+            {
+                DataRecorder::Config cfg;
+                cfg.recordAllPoints = true;
+                cfg.mode = DataRecorder::Mode::OnChange;
+                cfg.changeDeadband = 5.0;
+                cfg.enableSqlite = false;
+                cfg.enableCsv = true;
+                cfg.outputDir = dir.filePath(QStringLiteral("int64_db5"));
+                cfg.filePrefix = QStringLiteral("i64_five");
+                recorder.setConfig(cfg);
+
+                QString err;
+                QVERIFY2(recorder.start(&err), qPrintable(err));
+
+                recClock += 100;
+                pushCounter(9007199254740992LL);
+                QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+                recClock += 100;
+                pushCounter(9007199254740994LL); // |+2| <= 5 -> suppressed
+                QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+                recClock += 100;
+                pushCounter(9007199254740997LL); // |+5| <= 5 -> suppressed
+                QCOMPARE(recorder.status().recordedRows, quint64(1));
+
+                recClock += 100;
+                pushCounter(9007199254741000LL); // |+8| > 5 -> recorded
+                QCOMPARE(recorder.status().recordedRows, quint64(2));
+
+                recorder.stop();
+            }
+        }
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void playerWindowFaultRecorderAndRecipeButtons()
+    {
+        Project project;
+        project.appName = QStringLiteral("PlayerV013Test");
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("TargetSpeed")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 1200.0}}}}};
+
+        PlayerWindow player(project, nullptr, true);
+        auto *faultBtn = player.findChild<QPushButton *>(QStringLiteral("playerFaultRecorderButton"));
+        auto *recipeBtn = player.findChild<QPushButton *>(QStringLiteral("playerRecipeManagerButton"));
+        QVERIFY(faultBtn);
+        QVERIFY(recipeBtn);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto *fault = player.surface()->context()->faultRecorder();
+        auto *recipe = player.surface()->context()->recipeManager();
+        QVERIFY(fault);
+        QVERIFY(recipe);
+        FaultRecorder::Config fcfg = fault->config();
+        fcfg.outputDir = dir.path();
+        fault->setConfig(fcfg);
+        recipe->setStorageFilePathForTest(dir.filePath(QStringLiteral("recipes.json")));
+
+        QVERIFY(fault->setArmed(true));
+        QCOMPARE(faultBtn->text(), QStringLiteral("故障录波 (监测中)")); // i18n: ignore
+        fault->stop();
+        QCOMPARE(faultBtn->text(), QStringLiteral("故障录波")); // i18n: ignore
+
+        faultBtn->click();
+        recipeBtn->click();
+        QCoreApplication::processEvents();
+        QWidget *faultWin = nullptr;
+        QWidget *recipeWin = nullptr;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QLatin1String("faultRecorderWindow"))
+                faultWin = w;
+            else if (w->objectName() == QLatin1String("recipeManagerWindow"))
+                recipeWin = w;
+        }
+        QVERIFY(faultWin);
+        QVERIFY(recipeWin);
+        faultWin->close();
+        recipeWin->close();
+        QCoreApplication::processEvents();
     }
 };
 

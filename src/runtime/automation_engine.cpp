@@ -2,6 +2,7 @@
 
 #include "core/expression.h"
 #include "core/project_logic.h"
+#include "runtime/point_simulator.h"
 #include "runtime/runtime_context.h"
 #include "runtime/widgets/basic_widgets.h"
 #include "runtime/widgets/container_widgets.h"
@@ -207,30 +208,11 @@ void AutomationEngine::writePoint(const QString &target, const QVariant &value)
     const auto props = automationWriteProperties(findDataPoint(m_logic, target));
     if (props.isEmpty())
         return;
-    const bool s7 = props.contains(S7WritePoint);
     QString error;
-    auto resolved = m_context->pointWriteProperties(props, s7 ? u"LineEdit" : u"PushButton", &error);
-    if (!resolved) {
-        m_context->notify(tr("联动规则"), error, NotifyType::Warning);
-        return;
+    if (!m_context->writeDataPoint(target, value, &error, tr("联动规则")) && !error.isEmpty()) {
+        // When simulation write isolation is active, interceptWriteIfIsolated() already emits a throttled toast.
+        if (!m_context->pointSimulator() || !m_context->pointSimulator()->shouldIsolateHardwareWrites())
+            m_context->notify(tr("联动规则"), error, NotifyType::Warning);
     }
-    std::optional<QString> argument = dataPointCommandText(value);
-    if (s7) {
-        m_context->send(CommandEncoder::s7FromProperties(*resolved, argument));
-        return;
-    }
-    const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
-    if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
-        const auto truth = bindingBoolean(value);
-        if (!truth)
-            return;
-        if (bit) {
-            resolved->insert(QStringLiteral("mbBitAction"),
-                             *truth ? QStringLiteral("置位") : QStringLiteral("复位")); // i18n: value
-            argument.reset(); // The bit action controls the read/modify/write operation.
-        } else
-            argument = QString::number(*truth);
-    }
-    m_context->send(CommandEncoder::modbusFromProperties(*resolved, argument));
 }
 } // namespace fhmi

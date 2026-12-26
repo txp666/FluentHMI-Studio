@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.12.0
+    VERSION 0.13.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -36,8 +36,8 @@ endif()
 
 # Finds a Qt from the Qt installer or aqtinstall in ~/Qt or C:/Qt when CMAKE_PREFIX_PATH names none.
 include("${FLUENTQTWIDGETS_ROOT}/cmake/FqwLocateQt.cmake")
-fqw_locate_qt(6.12)
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets Svg Network SerialPort Sql)
+fqw_locate_qt(6.12.1)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS Core Gui Widgets Svg Network SerialPort Sql)
 include(cmake/Snap7.cmake)
 
 set(CMAKE_DISABLE_FIND_PACKAGE_Qt6Multimedia ON CACHE BOOL "" FORCE)
@@ -246,6 +246,14 @@ add_library(fhmi_runtime STATIC
     src/runtime/data_recorder.h
     src/runtime/data_recorder_view.cpp
     src/runtime/data_recorder_view.h
+    src/runtime/fault_recorder.cpp
+    src/runtime/fault_recorder.h
+    src/runtime/fault_recorder_view.cpp
+    src/runtime/fault_recorder_view.h
+    src/runtime/recipe_manager.cpp
+    src/runtime/recipe_manager.h
+    src/runtime/recipe_manager_view.cpp
+    src/runtime/recipe_manager_view.h
     src/runtime/can_recorder.cpp
     src/runtime/can_recorder.h
     src/runtime/project_data.cpp

@@ -53,7 +53,6 @@ int main(int argc, char *argv[])
     Q_INIT_RESOURCE(app);
     Q_INIT_RESOURCE(fluentqtwidgets);
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-    fhmi::installSpinBoxGeometryFix();
     QCoreApplication::setOrganizationName(QStringLiteral("FluentHMI"));
     QCoreApplication::setApplicationVersion(QStringLiteral(FHMI_VERSION));
 #ifdef FHMI_CAN_DIAGNOSTICS

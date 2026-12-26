@@ -1354,9 +1354,16 @@ class NumericSortTableItem : public QTableWidgetItem
     {
         const auto lhs = bindingFloat(text());
         const auto rhs = bindingFloat(other.text());
-        if (lhs && rhs)
+        const bool lhsNum = lhs.has_value() && std::isfinite(*lhs);
+        const bool rhsNum = rhs.has_value() && std::isfinite(*rhs);
+        if (lhsNum != rhsNum)
+            return lhsNum;
+        if (lhsNum && *lhs != *rhs)
             return *lhs < *rhs;
-        return QString::compare(text(), other.text(), Qt::CaseInsensitive) < 0;
+        const int cmp = QString::compare(text(), other.text(), Qt::CaseInsensitive);
+        if (cmp != 0)
+            return cmp < 0;
+        return text() < other.text();
     }
 };
 

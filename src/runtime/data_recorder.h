@@ -98,6 +98,7 @@ class DataRecorder : public QObject
   private:
     struct LastPointState
     {
+        QVariant rawValue;
         std::optional<double> numValue;
         QString textValue;
         DataQuality quality = DataQuality::Waiting;
@@ -113,11 +114,13 @@ class DataRecorder : public QObject
     bool openNextCsvVolume(qint64 timestampMs, QString *error);
     void closeCsvVolume();
     bool writeCsvRow(qint64 timestampMs, const QStringList &values, QString *error);
+    void flushPendingCsv();
     void reportError(const QString &message);
 
     QPointer<ProjectData> m_data;
     HistoryStore *m_store = nullptr;
     QTimer m_timer;
+    QTimer m_csvFlushTimer;
     std::function<qint64()> m_clock;
 
     QString m_projectName;
