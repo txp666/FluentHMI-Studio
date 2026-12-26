@@ -67,18 +67,19 @@ def main() -> int:
     patched_ua_util = patched_root / "src" / "ua_util.c"
     patched_ua_util.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_root / "src" / "ua_util.c", patched_ua_util)
-    run_checked([git_exe, "apply", "--unsafe-paths", str(patch_path)], cwd=patched_root)
+    run_checked([git_exe, "apply", "--unsafe-paths", patch_path.as_posix()], cwd=patched_root)
 
     py = sys.executable
 
-    # 2. Run open62541's pure-Python stdlib schema generators using short relative paths.
+    # 2. Run open62541's pure-Python stdlib schema generators using POSIX forward-slash paths.
+    #    (Upstream generate_datatypes.py and amalgamate.py split outfile on "/" to derive header guards.)
     run_checked(
         [
             py,
             "tools/generate_datatypes.py",
             "--type-bsd=tools/schema/Opc.Ua.Types.bsd",
             "--type-csv=tools/schema/NodeIds.csv",
-            str(gen_inc / "types"),
+            (gen_inc / "types").as_posix(),
         ],
         cwd=src_root,
     )
@@ -92,7 +93,7 @@ def main() -> int:
             "--type-csv=tools/schema/NodeIds.csv",
             "--no-builtin",
             "--internal",
-            str(gen_inc / "transport"),
+            (gen_inc / "transport").as_posix(),
         ],
         cwd=src_root,
     )
@@ -101,7 +102,7 @@ def main() -> int:
             py,
             "tools/generate_nodeid_header.py",
             "tools/schema/NodeIds.csv",
-            str(gen_inc / "nodeids"),
+            (gen_inc / "nodeids").as_posix(),
             "NS0",
         ],
         cwd=src_root,
@@ -111,20 +112,20 @@ def main() -> int:
             py,
             "tools/generate_statuscode_descriptions.py",
             "tools/schema/StatusCode.csv",
-            str(gen_inc / "statuscodes"),
+            (gen_inc / "statuscodes").as_posix(),
         ],
         cwd=src_root,
     )
 
     # 3. Amalgamate open62541.h (exact order from upstream open62541 v1.4.9 CMakeLists.txt).
     header_inputs = [
-        str(gen_inc / "config.h"),
-        str(gen_inc / "statuscodes.h"),
-        str(gen_inc / "nodeids.h"),
+        (gen_inc / "config.h").as_posix(),
+        (gen_inc / "statuscodes.h").as_posix(),
+        (gen_inc / "nodeids.h").as_posix(),
         "include/open62541/common.h",
         "include/open62541/types.h",
-        str(gen_inc / "types_generated.h"),
-        str(gen_inc / "types_generated_handling.h"),
+        (gen_inc / "types_generated.h").as_posix(),
+        (gen_inc / "types_generated_handling.h").as_posix(),
         "include/open62541/util.h",
         "include/open62541/plugin/log.h",
         "include/open62541/plugin/accesscontrol.h",
@@ -150,7 +151,7 @@ def main() -> int:
         "plugins/include/open62541/plugin/log_syslog.h",
         "plugins/include/open62541/plugin/create_certificate.h",
     ]
-    run_checked([py, "tools/amalgamate.py", OPEN62541_VERSION, str(out_h), *header_inputs], cwd=src_root)
+    run_checked([py, "tools/amalgamate.py", OPEN62541_VERSION, out_h.as_posix(), *header_inputs], cwd=src_root)
 
     # 4. Amalgamate open62541.c (exact order from upstream open62541 v1.4.9 CMakeLists.txt,
     #    substituting our patched build copy of src/ua_util.c).
@@ -168,8 +169,8 @@ def main() -> int:
         "deps/ziptree.h",
         "src/ua_types_encoding_binary.h",
         "src/ua_util_internal.h",
-        str(gen_inc / "transport_generated.h"),
-        str(gen_inc / "transport_generated_handling.h"),
+        (gen_inc / "transport_generated.h").as_posix(),
+        (gen_inc / "transport_generated_handling.h").as_posix(),
         "src/ua_securechannel.h",
         "src/server/ua_session.h",
         "src/server/ua_subscription.h",
@@ -188,10 +189,10 @@ def main() -> int:
         # lib_sources
         "src/ua_types.c",
         "src/ua_types_encoding_binary.c",
-        str(gen_inc / "types_generated.c"),
-        str(gen_inc / "transport_generated.c"),
-        str(gen_inc / "statuscodes.c"),
-        str(patched_ua_util),
+        (gen_inc / "types_generated.c").as_posix(),
+        (gen_inc / "transport_generated.c").as_posix(),
+        (gen_inc / "statuscodes.c").as_posix(),
+        patched_ua_util.as_posix(),
         "src/ua_securechannel.c",
         "src/ua_securechannel_crypto.c",
         "src/server/ua_session.c",
@@ -280,7 +281,21 @@ def main() -> int:
         "arch/eventloop_posix_interrupt.c",
         "arch/eventloop_posix_eth.c",
     ]
-    run_checked([py, "tools/amalgamate.py", OPEN62541_VERSION, str(out_c), *source_inputs], cwd=src_root)
+    run_checked([py, "tools/amalgamate.py", OPEN62541_VERSION, out_c.as_posix(), *source_inputs], cwd=src_root)
+
+    # 5. Defensive sanity check on generated header guards & #include (catches backslash path regressions on Windows).
+    types_gen_h = (gen_inc / "types_generated.h").read_text(encoding="utf-8", errors="replace")[:2048]
+    out_h_head = out_h.read_text(encoding="utf-8", errors="replace")[:2048]
+    out_c_head = out_c.read_text(encoding="utf-8", errors="replace")[:2048]
+    if "#ifndef TYPES_GENERATED_H_" not in types_gen_h:
+        sys.stderr.write("Generated types_generated.h is missing expected #ifndef TYPES_GENERATED_H_ guard\n")
+        return 1
+    if "\n#ifndef OPEN62541_H_\n#define OPEN62541_H_\n" not in out_h_head:
+        sys.stderr.write("Generated open62541.h is missing expected #ifndef OPEN62541_H_ guard\n")
+        return 1
+    if '\n#include "open62541.h"\n' not in out_c_head:
+        sys.stderr.write('Generated open62541.c is missing expected #include "open62541.h"\n')
+        return 1
 
     stamp_file.write_text(expected_stamp + "\n", encoding="utf-8")
     return 0
