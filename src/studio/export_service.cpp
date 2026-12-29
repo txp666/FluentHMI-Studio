@@ -1,6 +1,8 @@
 #include "studio/export_service.h"
 
+#include "core/binding.h"
 #include "core/runtime_policy.h"
+#include "core/sidecar_plugin.h"
 #include "core/widget_pack.h"
 #include "runtime/appearance.h"
 #include "runtime/endpoint_overrides.h"
@@ -78,6 +80,74 @@ bool copyTree(const QString &source, const QString &target, QString *error)
         return fail(error, QCoreApplication::translate("fhmi", "无法复制: %1").arg(QDir::toNativeSeparators(source)));
     }
     QFile::setPermissions(target, QFile::permissions(source));
+    return true;
+}
+
+bool isCanonicalInsideRoot(const QString &canonicalRoot, const QString &candidateCanonical)
+{
+    if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty()) {
+        return false;
+    }
+    if (candidateCanonical == canonicalRoot) {
+        return true;
+    }
+    const QString prefix =
+        canonicalRoot.endsWith(QLatin1Char('/')) ? canonicalRoot : (canonicalRoot + QLatin1Char('/'));
+    return candidateCanonical.startsWith(prefix);
+}
+
+// Copies a validated .fhmiplugin directory while preserving executable permissions and refusing
+// any symlink or path escaping the plugin root.
+bool copyValidatedPluginTree(const QString &sourceDir, const QString &targetDir, QString *error)
+{
+    const QFileInfo srcFi(sourceDir);
+    if (srcFi.isSymLink()) {
+        return fail(error, QCoreApplication::translate("fhmi", "协议插件目录不允许为符号链接: %1")
+                               .arg(QDir::toNativeSeparators(sourceDir)));
+    }
+    const QString canonicalRoot = srcFi.canonicalFilePath();
+    if (canonicalRoot.isEmpty() || !QFileInfo(canonicalRoot).isDir()) {
+        return fail(error,
+                    QCoreApplication::translate("fhmi", "协议插件目录不存在: %1").arg(QDir::toNativeSeparators(sourceDir)));
+    }
+    QDir dst(targetDir);
+    if (!dst.exists() && !dst.mkpath(QStringLiteral("."))) {
+        return fail(error,
+                    QCoreApplication::translate("fhmi", "无法创建目录: %1").arg(QDir::toNativeSeparators(targetDir)));
+    }
+    QDirIterator it(canonicalRoot, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo fi = it.fileInfo();
+        if (fi.isSymLink()) {
+            return fail(error, QCoreApplication::translate("fhmi", "协议插件不允许包含符号链接: %1").arg(fi.fileName()));
+        }
+        const QString entryCanonical = fi.canonicalFilePath();
+        if (entryCanonical.isEmpty() || !isCanonicalInsideRoot(canonicalRoot, entryCanonical)) {
+            return fail(error, QCoreApplication::translate("fhmi", "协议插件包含越界符号链接或非法路径: %1")
+                                   .arg(fi.fileName()));
+        }
+        const QString rel = QDir(canonicalRoot).relativeFilePath(fi.absoluteFilePath());
+        const QString targetPath = dst.filePath(rel);
+        if (fi.isDir()) {
+            if (!QDir().mkpath(targetPath)) {
+                return fail(error, QCoreApplication::translate("fhmi", "无法创建目录: %1")
+                                       .arg(QDir::toNativeSeparators(targetPath)));
+            }
+        } else if (fi.isFile()) {
+            const QString parent = QFileInfo(targetPath).absolutePath();
+            if (!QDir().mkpath(parent)) {
+                return fail(error, QCoreApplication::translate("fhmi", "无法创建目录: %1")
+                                       .arg(QDir::toNativeSeparators(parent)));
+            }
+            if (!QFile::copy(entryCanonical, targetPath)) {
+                return fail(error, QCoreApplication::translate("fhmi", "无法复制: %1")
+                                       .arg(QDir::toNativeSeparators(entryCanonical)));
+            }
+            QFile::setPermissions(targetPath, fi.permissions());
+        }
+    }
     return true;
 }
 
@@ -1167,6 +1237,137 @@ QString ExportService::exportApplication(const Project &project, const QString &
             }
         }
     }
+
+    // Collect and validate every .fhmiplugin directory referenced by PluginConfigCard widgets,
+    // ParseMode::Plugin bindings/curves/points, and pluginCommand properties (read-only snapshot,
+    // zero global registry mutation on worker thread).
+    QSet<QString> requiredPluginSet;
+    const auto collectPluginId = [&requiredPluginSet](const QString &raw) {
+        const QString trimmed = raw.trimmed();
+        if (!trimmed.isEmpty()) {
+            requiredPluginSet.insert(trimmed);
+        }
+    };
+    visitWidgets(project.widgets, [&](const QJsonObject &widget) {
+        const QString type = widget.value(QStringLiteral("type")).toString();
+        const QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
+        if (type == QLatin1String("PluginConfigCard")) {
+            collectPluginId(props.value(QStringLiteral("pluginId")).toString());
+        }
+        const QJsonObject binding = widget.value(QStringLiteral("binding")).toObject();
+        if (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Plugin) {
+            collectPluginId(binding.value(QStringLiteral("plugin")).toObject().value(QStringLiteral("pluginId")).toString());
+        }
+        if (props.value(QStringLiteral("commandMode")).toString() == ParseMode::Plugin) {
+            collectPluginId(
+                props.value(QStringLiteral("pluginCommand")).toObject().value(QStringLiteral("pluginId")).toString());
+        }
+        if (usesChartSeries(type, props)) {
+            const int count = chartCurveCount(type, props);
+            for (int i = 0; i < count; ++i) {
+                const auto curve = chartCurveBinding(props, i);
+                if (curve.value(QStringLiteral("parseMode")).toString() == ParseMode::Plugin) {
+                    collectPluginId(
+                        curve.value(QStringLiteral("plugin")).toObject().value(QStringLiteral("pluginId")).toString());
+                }
+            }
+        }
+        return true;
+    });
+    for (const QJsonValue &entry : project.logic.value(QStringLiteral("points")).toArray()) {
+        const QJsonObject binding = entry.toObject().value(QStringLiteral("binding")).toObject();
+        if (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Plugin) {
+            collectPluginId(binding.value(QStringLiteral("plugin")).toObject().value(QStringLiteral("pluginId")).toString());
+        }
+    }
+    QStringList requiredPluginIds(requiredPluginSet.cbegin(), requiredPluginSet.cend());
+    requiredPluginIds.sort();
+    QHash<QString, SidecarPluginInfo> requiredPluginInfos;
+    if (!requiredPluginSet.isEmpty()) {
+        const auto &pluginRegistry = SidecarPluginRegistry::instance();
+        const auto scanPluginDir = [&](const QString &dirPath, const QString &tier) {
+            if (dirPath.isEmpty()) {
+                return;
+            }
+            const QDir dir(dirPath);
+            if (!dir.exists()) {
+                return;
+            }
+            const QFileInfoList entries =
+                dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+            for (const QFileInfo &entry : entries) {
+                if (!QFileInfo::exists(QDir(entry.absoluteFilePath()).filePath(QStringLiteral("plugin.json")))) {
+                    continue;
+                }
+                SidecarPluginInfo info;
+                if (SidecarPluginRegistry::validatePluginDir(entry.absoluteFilePath(), tier, &info, nullptr) &&
+                    requiredPluginSet.contains(info.pluginId)) {
+                    requiredPluginInfos.insert(info.pluginId, std::move(info));
+                }
+            }
+        };
+
+        // Precedence: user < bundled < project (so project-local plugins override bundled/user).
+        scanPluginDir(pluginRegistry.userPluginDir(), QStringLiteral("user"));
+        for (const QString &bundledDir : pluginRegistry.bundledPluginDirs()) {
+            scanPluginDir(bundledDir, QStringLiteral("bundled"));
+        }
+        if (!project.filePath.trimmed().isEmpty()) {
+            const QString projectPluginsDir = pluginRegistry.projectPluginDir(project.filePath);
+            if (QFileInfo(projectPluginsDir).isSymLink()) {
+                fail(error, QCoreApplication::translate("fhmi", "导出失败：工程协议插件目录不允许为符号链接: %1")
+                                .arg(QDir::toNativeSeparators(projectPluginsDir)));
+                return QString();
+            }
+            scanPluginDir(projectPluginsDir, QStringLiteral("project"));
+            for (const QString &pluginId : std::as_const(requiredPluginIds)) {
+                const QString candidate = QDir(projectPluginsDir).filePath(pluginId + QStringLiteral(".fhmiplugin"));
+                const QFileInfo candidateFi(candidate);
+                if (candidateFi.exists() || candidateFi.isSymLink()) {
+                    SidecarPluginInfo projInfo;
+                    QString valErr;
+                    if (candidateFi.isSymLink() ||
+                        !SidecarPluginRegistry::validatePluginDir(candidate, QStringLiteral("project"), &projInfo,
+                                                                  &valErr) ||
+                        projInfo.pluginId != pluginId) {
+                        fail(error, QCoreApplication::translate("fhmi", "导出失败：工程内协议插件 %1 校验失败：%2")
+                                        .arg(pluginId, valErr.isEmpty()
+                                                           ? QCoreApplication::translate("fhmi", "目录无效或包含符号链接")
+                                                           : valErr));
+                        return QString();
+                    }
+                    requiredPluginInfos.insert(pluginId, std::move(projInfo));
+                }
+            }
+        }
+        for (const QString &pluginId : std::as_const(requiredPluginIds)) {
+            if (requiredPluginInfos.contains(pluginId)) {
+                continue;
+            }
+            const auto found = pluginRegistry.findPlugin(pluginId);
+            if (found && !found->pluginDir.isEmpty()) {
+                if (found->sourceTier == QLatin1String("project") && !project.filePath.trimmed().isEmpty()) {
+                    continue;
+                }
+                SidecarPluginInfo validatedInfo;
+                if (SidecarPluginRegistry::validatePluginDir(found->pluginDir, found->sourceTier, &validatedInfo,
+                                                             nullptr) &&
+                    validatedInfo.pluginId == pluginId) {
+                    requiredPluginInfos.insert(pluginId, std::move(validatedInfo));
+                }
+            }
+        }
+
+        // Fail Closed Gate: refuse export if ANY required plugin is missing or invalid.
+        for (const QString &pluginId : std::as_const(requiredPluginIds)) {
+            if (!requiredPluginInfos.contains(pluginId)) {
+                fail(error,
+                     QCoreApplication::translate("fhmi", "导出失败：缺少工程所需的协议插件 %1，请先在「协议插件管理」中安装")
+                         .arg(pluginId));
+                return QString();
+            }
+        }
+    }
     // Validate the project schema, icon, and every referenced asset before copying the runtime.
     Project validated;
     if (!Project::fromJson(project.toJson(), &validated, error)) {
@@ -1352,6 +1553,13 @@ QString ExportService::exportApplication(const Project &project, const QString &
         const QString destPath =
             QDir(stagedResources).filePath(QStringLiteral("widget-packs/") + packId + QStringLiteral(".fhmipack"));
         if (!writeJsonAtomic(destPath, requiredPackPayloads.value(packId), error)) {
+            return abort(QString());
+        }
+    }
+    for (const QString &pluginId : std::as_const(requiredPluginIds)) {
+        const QString destPluginDir =
+            QDir(stagedResources).filePath(QStringLiteral("plugins/") + pluginId + QStringLiteral(".fhmiplugin"));
+        if (!copyValidatedPluginTree(requiredPluginInfos.value(pluginId).pluginDir, destPluginDir, error)) {
             return abort(QString());
         }
     }

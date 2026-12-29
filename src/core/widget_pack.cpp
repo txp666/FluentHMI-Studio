@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace fhmi {
 
@@ -643,6 +644,15 @@ bool SvgWidgetPackRegistry::parsePackJson(const QJsonObject &root, const QString
         }
         if (!def.contains(QStringLiteral("clearLabelEn")) && def.contains(QStringLiteral("clearLabel"))) {
             def.insert(QStringLiteral("clearLabelEn"), def.value(QStringLiteral("clearLabel")));
+        }
+        if (mode == QLatin1String("flags")) {
+            const QJsonValue maxVal = def.value(QStringLiteral("maximum"));
+            const qsizetype flagCount = def.value(QStringLiteral("flags")).toArray().size();
+            if ((maxVal.isUndefined() || maxVal.isNull()) && flagCount >= 1 && flagCount <= 31) {
+                const int n = int(flagCount);
+                const int derivedMax = (n == 31) ? std::numeric_limits<int>::max() : ((1 << n) - 1);
+                def.insert(QStringLiteral("maximum"), derivedMax);
+            }
         }
 
         WidgetMeta meta = buildIndustrialWidgetMeta(def);

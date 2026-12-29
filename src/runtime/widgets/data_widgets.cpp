@@ -2837,6 +2837,60 @@ void RealtimeChartWidget::onAttached()
         }
     }));
 
+    QList<PointNeed> mcNeeds;
+    QList<PointNeed> scpiNeeds;
+    QList<PointNeed> pluginNeeds;
+    for (const Curve &curve : m_curves) {
+        if (!curve.binding)
+            continue;
+        if (curve.binding->mc) {
+            mcNeeds.append(PointNeed{QStringLiteral("mc"), curve.binding->sourceCardId,
+                                     curve.binding->mc->address.canonical, curve.binding->mc->dataType,
+                                     curve.binding->mc->periodMs, Mc::pointJson(*curve.binding->mc)});
+        } else if (curve.binding->scpi && curve.binding->scpi->isReadable()) {
+            scpiNeeds.append(PointNeed{QStringLiteral("scpi"), curve.binding->sourceCardId,
+                                       curve.binding->scpi->command, curve.binding->scpi->dataType,
+                                       curve.binding->scpi->periodMs, Scpi::pointJson(*curve.binding->scpi)});
+        } else if (curve.binding->plugin && curve.binding->plugin->access != QLatin1String("W")) {
+            pluginNeeds.append(PointNeed{QStringLiteral("plugin"), curve.binding->sourceCardId,
+                                         curve.binding->plugin->address, curve.binding->plugin->dataType,
+                                         curve.binding->plugin->periodMs, SidecarPlugin::pointJson(*curve.binding->plugin)});
+        }
+    }
+    context()->setSessionCurveNeeds(QStringLiteral("mc"), this, mcNeeds);
+    context()->setSessionCurveNeeds(QStringLiteral("scpi"), this, scpiNeeds);
+    context()->setSessionCurveNeeds(QStringLiteral("plugin"), this, pluginNeeds);
+    live(connect(context(), &RuntimeContext::sessionSampleReceived, this, [this](const PointSample &sample) {
+        const QString key = sample.matchKey();
+        for (size_t i = 0; i < m_curves.size(); ++i) {
+            const auto &binding = m_curves[i].binding;
+            if (!binding)
+                continue;
+            QString curveKey;
+            if (binding->mc)
+                curveKey = pointSessionMatchKey(u"mc", binding->sourceCardId, binding->mc->sampleAddress(),
+                                                binding->mc->dataType);
+            else if (binding->scpi)
+                curveKey = pointSessionMatchKey(u"scpi", binding->sourceCardId, binding->scpi->sampleAddress(),
+                                                binding->scpi->dataType);
+            else if (binding->plugin)
+                curveKey = pointSessionMatchKey(u"plugin", binding->sourceCardId, binding->plugin->address,
+                                                binding->plugin->dataType);
+            else
+                continue;
+            if (curveKey != key)
+                continue;
+            if (sample.quality == QLatin1String("good")) {
+                receiveCurve(int(i), sample.value, {sample.sourceCardId, 0, {}});
+            } else {
+                const DataQuality q = sample.quality == QLatin1String("invalid")      ? DataQuality::Invalid
+                                      : sample.quality == QLatin1String("config_error") ? DataQuality::ConfigurationError
+                                                                                      : DataQuality::Old;
+                updateCurve(int(i), {{}, {}, {}, q, sample.detail});
+            }
+        }
+    }));
+
     // Curve bindings participate in the same automatic read plan as the other Modbus consumers.
     QList<ModbusNeed> needs;
     for (const Curve &curve : m_curves) {
@@ -2922,6 +2976,9 @@ void RealtimeChartWidget::onDetached()
     context()->setCurveNeeds(this, {});
     context()->setS7CurveNeeds(this, {});
     context()->setOpcUaCurveNeeds(this, {});
+    context()->setSessionCurveNeeds(QStringLiteral("mc"), this, {});
+    context()->setSessionCurveNeeds(QStringLiteral("scpi"), this, {});
+    context()->setSessionCurveNeeds(QStringLiteral("plugin"), this, {});
     for (const auto &history : m_histories) {
         history->clear();
     }

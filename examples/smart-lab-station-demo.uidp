@@ -1,0 +1,652 @@
+{
+  "version": "1.6",
+  "requiredFeatures": [
+    "comm.mitsubishiMc.v1",
+    "comm.scpi.v1",
+    "comm.sidecarPlugin.v1"
+  ],
+  "appName": "智能实验工位综合监控 (v0.17.0)",
+  "canvas": {
+    "width": 1280,
+    "height": 820,
+    "gridSize": 10
+  },
+  "serial": {
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "mcPlc",
+      "type": "McConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 20,
+        "w": 400,
+        "h": 210
+      },
+      "properties": {
+        "title": "三菱 iQ-R PLC",
+        "host": "127.0.0.1",
+        "port": 5000,
+        "frameType": "3E Binary",
+        "plcSeries": "iQ-R / Q / L",
+        "networkNo": 0,
+        "pcNo": 255,
+        "ioNo": 1023,
+        "stationNo": 0,
+        "periodMs": 250,
+        "timeoutMs": 1000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "scpiInst",
+      "type": "ScpiConfigCard",
+      "geometry": {
+        "x": 440,
+        "y": 20,
+        "w": 400,
+        "h": 210
+      },
+      "properties": {
+        "title": "SCPI 示波器/电源",
+        "transport": "TCP Raw",
+        "host": "127.0.0.1",
+        "port": 5025,
+        "terminator": "LF (\\n)",
+        "queryIdnOnConnect": true,
+        "checkSystErr": false,
+        "periodMs": 500,
+        "timeoutMs": 1500,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "chamberPlugin",
+      "type": "PluginConfigCard",
+      "geometry": {
+        "x": 860,
+        "y": 20,
+        "w": 400,
+        "h": 210
+      },
+      "properties": {
+        "title": "高低温湿热试验箱",
+        "pluginId": "demo.thermo.chamber",
+        "endpoint": "127.0.0.1:9100",
+        "optionsJson": "{}",
+        "periodMs": 250,
+        "timeoutMs": 2000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "chamberTempGauge",
+      "type": "GaugeMeter",
+      "geometry": {
+        "x": 20,
+        "y": 250,
+        "w": 230,
+        "h": 220
+      },
+      "properties": {
+        "title": "温箱当前温度",
+        "minimum": -40,
+        "maximum": 150,
+        "unit": "°C"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "温箱_当前温度"
+      }
+    },
+    {
+      "id": "spindleGauge",
+      "type": "GaugeMeter",
+      "geometry": {
+        "x": 270,
+        "y": 250,
+        "w": 230,
+        "h": 220
+      },
+      "properties": {
+        "title": "PLC 主轴转速",
+        "minimum": 0,
+        "maximum": 6000,
+        "unit": "RPM"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "PLC_主轴转速"
+      }
+    },
+    {
+      "id": "psuVoltDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 520,
+        "y": 250,
+        "w": 220,
+        "h": 100
+      },
+      "properties": {
+        "title": "电源输出电压",
+        "decimals": "2",
+        "unit": "V"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "电源_输出电压"
+      }
+    },
+    {
+      "id": "rippleDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 760,
+        "y": 250,
+        "w": 220,
+        "h": 100
+      },
+      "properties": {
+        "title": "示波器纹波峰峰值",
+        "decimals": "2",
+        "unit": "mVpp"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "示波器_纹波峰峰值"
+      }
+    },
+    {
+      "id": "humidityDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 520,
+        "y": 370,
+        "w": 220,
+        "h": 100
+      },
+      "properties": {
+        "title": "温箱当前湿度",
+        "decimals": "1",
+        "unit": "%RH"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "温箱_当前湿度"
+      }
+    },
+    {
+      "id": "countDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 760,
+        "y": 370,
+        "w": 220,
+        "h": 100
+      },
+      "properties": {
+        "title": "PLC 产量计数",
+        "decimals": "0",
+        "unit": "件"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "PLC_产量计数"
+      }
+    },
+    {
+      "id": "tempDeltaDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 1000,
+        "y": 250,
+        "w": 260,
+        "h": 100
+      },
+      "properties": {
+        "title": "温箱温差 (PV-SV)",
+        "decimals": "2",
+        "unit": "°C"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "温箱_温差"
+      }
+    },
+    {
+      "id": "servoLed",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1000,
+        "y": 370,
+        "w": 260,
+        "h": 42
+      },
+      "properties": {
+        "label": "PLC 伺服使能 (M0)",
+        "color": "green"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "PLC_伺服使能"
+      }
+    },
+    {
+      "id": "faultLed",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1000,
+        "y": 428,
+        "w": 260,
+        "h": 42
+      },
+      "properties": {
+        "label": "PLC 故障位 (D110.3)",
+        "color": "red"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "PLC_故障位"
+      }
+    },
+    {
+      "id": "servoSwitch",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 20,
+        "y": 496,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "label": "PLC 伺服使能",
+        "commandMode": "三菱 MC",
+        "commandTargetId": "mcPlc",
+        "mcCommand": {
+          "address": "M0",
+          "dataType": "bool",
+          "wordOrder": "低字在前(CD AB)",
+          "value": "1",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "mcWritePoint": "PLC_伺服使能"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "PLC_伺服使能"
+      }
+    },
+    {
+      "id": "chamberRunSwitch",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 230,
+        "y": 496,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "label": "温箱运行使能",
+        "commandMode": "协议插件",
+        "commandTargetId": "chamberPlugin",
+        "pluginCommand": {
+          "address": "chamber.run",
+          "dataType": "bool",
+          "value": "true",
+          "onValue": "true",
+          "offValue": "false"
+        },
+        "pluginWritePoint": "温箱_运行使能"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "温箱_运行使能"
+      }
+    },
+    {
+      "id": "chamberTempSpin",
+      "type": "SpinBox",
+      "geometry": {
+        "x": 440,
+        "y": 496,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "numberMode": "小数",
+        "decimals": 1,
+        "minimum": -40,
+        "maximum": 150,
+        "value": 60,
+        "singleStep": 1,
+        "suffix": " °C",
+        "sendOnChange": true,
+        "commandMode": "协议插件",
+        "commandTargetId": "chamberPlugin",
+        "pluginCommand": {
+          "address": "chamber.temp_sv",
+          "dataType": "float64",
+          "value": "60.0",
+          "onValue": "60.0",
+          "offValue": "25.0"
+        },
+        "pluginWritePoint": "温箱_目标温度"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "温箱_目标温度"
+      }
+    },
+    {
+      "id": "psuVoltSpin",
+      "type": "SpinBox",
+      "geometry": {
+        "x": 650,
+        "y": 496,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "numberMode": "小数",
+        "decimals": 2,
+        "minimum": 0,
+        "maximum": 30,
+        "value": 5,
+        "singleStep": 0.5,
+        "suffix": " V",
+        "sendOnChange": true,
+        "commandMode": "SCPI",
+        "commandTargetId": "scpiInst",
+        "scpiCommand": {
+          "command": ":SOUR:VOLT {value}",
+          "writeTemplate": ":SOUR:VOLT {value}",
+          "dataType": "float64",
+          "value": "5.0",
+          "onValue": "5.0",
+          "offValue": "0.0"
+        },
+        "scpiWritePoint": "电源_输出电压"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "电源_输出电压"
+      }
+    },
+    {
+      "id": "spindlePresetBtn",
+      "type": "PushButton",
+      "geometry": {
+        "x": 860,
+        "y": 496,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "text": "主轴设 1800 RPM",
+        "commandMode": "三菱 MC",
+        "commandTargetId": "mcPlc",
+        "mcCommand": {
+          "address": "D102",
+          "dataType": "float32",
+          "wordOrder": "低字在前(CD AB)",
+          "value": "1800",
+          "onValue": "1800",
+          "offValue": "0"
+        },
+        "mcWritePoint": "PLC_主轴转速"
+      }
+    },
+    {
+      "id": "chamberHeatBtn",
+      "type": "PushButton",
+      "geometry": {
+        "x": 1070,
+        "y": 496,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "text": "温箱设 65.0 °C",
+        "commandMode": "协议插件",
+        "commandTargetId": "chamberPlugin",
+        "pluginCommand": {
+          "address": "chamber.temp_sv",
+          "dataType": "float64",
+          "value": "65.0",
+          "onValue": "65.0",
+          "offValue": "25.0"
+        },
+        "pluginWritePoint": "温箱_目标温度"
+      }
+    },
+    {
+      "id": "labTrendChart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 20,
+        "y": 556,
+        "w": 1240,
+        "h": 244
+      },
+      "properties": {
+        "title": "智能实验工位实时曲线",
+        "xAxisMode": "真实时间",
+        "displayPoints": 200,
+        "curveCount": 3,
+        "_curve_0_name": "温箱当前温度 (°C)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "温箱_当前温度",
+        "_curve_1_name": "温箱目标温度 (°C)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "温箱_目标温度",
+        "_curve_2_name": "电源输出电压 (V)",
+        "_curve_2_parseMode": "工程数据点",
+        "_curve_2_key": "电源_输出电压"
+      }
+    }
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "三菱 PLC",
+      "SCPI 仪器",
+      "高低温试验箱",
+      "计算点"
+    ],
+    "points": [
+      {
+        "name": "PLC_产量计数",
+        "group": "三菱 PLC",
+        "unit": "件",
+        "decimals": 0,
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mcPlc",
+          "mc": {
+            "address": "D100",
+            "dataType": "uint16",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "PLC_主轴转速",
+        "group": "三菱 PLC",
+        "unit": "RPM",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mcPlc",
+          "mc": {
+            "address": "D102",
+            "dataType": "float32",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "PLC_伺服使能",
+        "group": "三菱 PLC",
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mcPlc",
+          "mc": {
+            "address": "M0",
+            "dataType": "bool",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "PLC_故障位",
+        "group": "三菱 PLC",
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mcPlc",
+          "mc": {
+            "address": "D110.3",
+            "dataType": "bool",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "电源_输出电压",
+        "group": "SCPI 仪器",
+        "unit": "V",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "scpiInst",
+          "scpi": {
+            "command": ":MEAS:VOLT:DC?",
+            "writeTemplate": ":SOUR:VOLT {value}",
+            "dataType": "float64",
+            "periodMs": 500,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "示波器_纹波峰峰值",
+        "group": "SCPI 仪器",
+        "unit": "mVpp",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "scpiInst",
+          "scpi": {
+            "command": ":WAV:DATA?",
+            "dataType": "ieee488_block",
+            "blockElement": "float32_le",
+            "blockMetric": "peak_to_peak",
+            "scale": 1000.0,
+            "offset": 0.0,
+            "periodMs": 500,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "温箱_当前温度",
+        "group": "高低温试验箱",
+        "unit": "°C",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "chamberPlugin",
+          "plugin": {
+            "address": "chamber.temp_pv",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "温箱_目标温度",
+        "group": "高低温试验箱",
+        "unit": "°C",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "chamberPlugin",
+          "plugin": {
+            "address": "chamber.temp_sv",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "温箱_当前湿度",
+        "group": "高低温试验箱",
+        "unit": "%RH",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "chamberPlugin",
+          "plugin": {
+            "address": "chamber.humidity_pv",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "温箱_运行使能",
+        "group": "高低温试验箱",
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "chamberPlugin",
+          "plugin": {
+            "address": "chamber.run",
+            "dataType": "bool",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "温箱_温差",
+        "group": "计算点",
+        "unit": "°C",
+        "decimals": 2,
+        "expression": "T[\"温箱_当前温度\"] - T[\"温箱_目标温度\"]"
+      }
+    ],
+    "alarms": [
+      {
+        "id": "ChamberOverTemp",
+        "text": "高低温试验箱温度过高（> 85 °C）",
+        "condition": "T[\"温箱_当前温度\"] > 85",
+        "clearCondition": "T[\"温箱_当前温度\"] <= 80",
+        "raiseDelayMs": 2000,
+        "clearDelayMs": 3000,
+        "level": 3,
+        "ackRequired": true
+      }
+    ]
+  }
+}

@@ -45,6 +45,7 @@
 | Modbus 设备 | 串口 RTU 通常选 `modbus`，Modbus TCP 选 `modbus_tcp`。主站填写默认从站号及轮询周期，再在读数控件选择表区和从 0 开始的地址 | [17.6 读写寄存器](tutorials/17-frame-io.zh.md#176-modbus-混合寄存器) |
 | CAN / CAN FD | 选择适配器、通道和标称速率，单卡可设双通道或最多 8 个子通道（`CAN0`–`CAN7`）。FD 核对数据域速率，也可开启 J1939、GB/T 27930 或 ISO-TP 多帧传输 | [CAN 信号位图](tutorials/can-bit-map.zh.md) · [18 多帧与 UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [CAN 多通道](uidp/can.md#can-multichannel) |
 | 经典 S7 PLC | 配置 PLC 地址、端口、机架和插槽，再为读数选绝对地址和数据类型 | [13 S7 模拟器实训](tutorials/13-s7-plc.zh.md) |
+| 三菱 MC 3E / SCPI / 协议插件 | 使用 `McConfigCard`（3E Binary/ASCII）、`ScpiConfigCard`（TCP Raw/串口 + IEEE 488.2 二进制块）或 `PluginConfigCard`（`.fhmiplugin` 外置进程插件）接入 PLC、仪表与私有协议 | [MC 3E、SCPI 与协议插件参考](uidp/protocols-and-plugins.md) · [智能实验工位示例](../examples/smart-lab-station-demo.uidp) |
 
 串口配置卡的「默认波特率」可从下拉列表选择，也可输入自定义正整数，如 `250000`（bps）。该值随工程保存。预览和导出应用里也可在连接前临时修改。实际可用速率取决于串口适配器及其驱动。
 

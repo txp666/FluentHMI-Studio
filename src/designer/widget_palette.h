@@ -24,6 +24,7 @@ class WidgetPalette : public QWidget
   signals:
     void widgetActivated(const QString &typeName);
     void managePacksRequested();
+    void managePluginsRequested();
 
   private:
     void populateTree();

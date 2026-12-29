@@ -2,12 +2,14 @@
 #include "runtime/send_frame_fields.h"
 #include "comm/can/can_initial_state.h"
 
+#include "core/binding.h"
 #include "core/can_frame.h"
 #include "core/command_encoder.h"
 #include "core/i18n.h"
 #include "core/manual_command.h"
 #include "core/project.h"
 #include "core/project_logic.h"
+#include "core/scpi.h"
 #include "designer/canvas_item.h"
 #include "runtime/app_dialog.h"
 
@@ -171,8 +173,29 @@ CommandTargetPreview previewCommandTarget(const QJsonObject &properties, const Q
         if (!matches)
             return true;
         QString name = id;
-        if (mode == QLatin1String("Modbus"))
+        const auto cardProps = card.value(QStringLiteral("properties")).toObject();
+        if (mode == QLatin1String("Modbus")) {
             name += QStringLiteral(" · ") + modbusRouteDescription(card, project);
+        } else if (mode == ParseMode::Mc) {
+            const QString host = cardProps.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+            const int port = cardProps.value(QStringLiteral("port")).toInt(5000);
+            name += QStringLiteral(" · %1:%2").arg(host).arg(port);
+        } else if (mode == ParseMode::Scpi) {
+            const QString transport = cardProps.value(QStringLiteral("transport")).toString(Scpi::TransportTcpRaw);
+            if (transport == Scpi::TransportSerial) {
+                const QString portName = cardProps.value(QStringLiteral("portName")).toString().trimmed();
+                if (!portName.isEmpty())
+                    name += QStringLiteral(" · ") + portName;
+            } else {
+                const QString host = cardProps.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+                const int port = cardProps.value(QStringLiteral("port")).toInt(5025);
+                name += QStringLiteral(" · %1:%2").arg(host).arg(port);
+            }
+        } else if (mode == ParseMode::Plugin) {
+            const QString pluginId = cardProps.value(QStringLiteral("pluginId")).toString().trimmed();
+            if (!pluginId.isEmpty())
+                name += QStringLiteral(" · ") + pluginId;
+        }
         names.append(name);
         return true;
     });

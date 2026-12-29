@@ -657,10 +657,15 @@ void DataPointsPage::addPoint(const QString &missing, const QString &slot)
         const auto kind = m_node.value(0);
         QJsonObject binding;
         if (!missing.isEmpty()) {
-            if (slot == S7WritePoint || slot == OpcUaWritePoint || slot == ModbusWritePoint) {
-                binding.insert("parseMode", slot == S7WritePoint
-                                                ? ParseMode::S7
-                                                : slot == OpcUaWritePoint ? ParseMode::OpcUa : ParseMode::Modbus);
+            if (slot == S7WritePoint || slot == OpcUaWritePoint || slot == McWritePoint || slot == ScpiWritePoint ||
+                slot == PluginWritePoint || slot == ModbusWritePoint) {
+                const QString mode = slot == S7WritePoint       ? ParseMode::S7
+                                     : slot == OpcUaWritePoint  ? ParseMode::OpcUa
+                                     : slot == McWritePoint     ? ParseMode::Mc
+                                     : slot == ScpiWritePoint   ? ParseMode::Scpi
+                                     : slot == PluginWritePoint ? ParseMode::Plugin
+                                                                : ParseMode::Modbus;
+                binding.insert("parseMode", mode);
                 point.insert("binding", binding);
             } else {
                 point.insert("initialValue", 0);
@@ -677,12 +682,19 @@ void DataPointsPage::addPoint(const QString &missing, const QString &slot)
                 visitWidgets(p.widgets, [&](const QJsonObject &w) {
                     if (w.value("id").toString() != m_node.value(1))
                         return true;
-                    if (w.value("type").toString() == u"CanConfigCard")
+                    const QString type = w.value("type").toString();
+                    if (type == u"CanConfigCard")
                         binding.insert("parseMode", ParseMode::CanField);
-                    if (w.value("type").toString() == u"S7ConfigCard")
+                    else if (type == u"S7ConfigCard")
                         binding.insert("parseMode", ParseMode::S7);
-                    if (w.value("type").toString() == u"OpcUaConfigCard")
+                    else if (type == u"OpcUaConfigCard")
                         binding.insert("parseMode", ParseMode::OpcUa);
+                    else if (type == u"McConfigCard")
+                        binding.insert("parseMode", ParseMode::Mc);
+                    else if (type == u"ScpiConfigCard")
+                        binding.insert("parseMode", ParseMode::Scpi);
+                    else if (type == u"PluginConfigCard")
+                        binding.insert("parseMode", ParseMode::Plugin);
                     return false;
                 });
             }

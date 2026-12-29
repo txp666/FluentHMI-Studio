@@ -117,6 +117,17 @@ QString formatDecimal(double value, int decimals = 1)
     return QString::number(value, 'f', decimals);
 }
 
+QString pointSessionProtocolLabel(const QString &protocolId)
+{
+    if (protocolId == QLatin1String("mc"))
+        return QStringLiteral("MC 3E");
+    if (protocolId == QLatin1String("scpi"))
+        return QStringLiteral("SCPI");
+    if (protocolId == QLatin1String("plugin"))
+        return QStringLiteral("Plugin");
+    return protocolId;
+}
+
 } // namespace
 
 CommDiagnostics::CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s7, QObject *parent, OpcUaClient *opcua)
@@ -393,6 +404,58 @@ CommDiagnostics::CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s
     syncLiveConnections();
 }
 
+void CommDiagnostics::registerPointSession(IPointSession *session)
+{
+    if (!session)
+        return;
+    const QString proto = session->protocolId();
+    if (proto.isEmpty() || m_pointSessions.value(proto) == session)
+        return;
+    m_pointSessions.insert(proto, session);
+    const QString label = pointSessionProtocolLabel(proto);
+
+    connect(session, &IPointSession::statusChanged, this,
+            [this, proto, label](const QString &id, bool connected, const QString &) {
+                auto &entry = ensureEntry(id);
+                entry.pointSessionProtocol = proto;
+                entry.metrics.isPolled = true;
+                if (entry.metrics.protocol.isEmpty())
+                    entry.metrics.protocol = label;
+                entry.metrics.connected = connected;
+                if (connected && !m_paused) {
+                    entry.metrics.consecutiveFailures = 0;
+                    entry.metrics.lastError.clear();
+                }
+                entry.metrics.health = classifyHealth(entry.metrics);
+                if (!m_paused)
+                    emit updated();
+            });
+
+    connect(session, &IPointSession::errorOccurred, this,
+            [this, proto, label](const QString &id, const QString &message) {
+                if (m_paused || message.isEmpty())
+                    return;
+                auto &entry = ensureEntry(id);
+                entry.pointSessionProtocol = proto;
+                entry.metrics.isPolled = true;
+                if (entry.metrics.protocol.isEmpty())
+                    entry.metrics.protocol = label;
+                entry.metrics.lastError = message;
+                entry.metrics.health = classifyHealth(entry.metrics);
+                emit updated();
+            });
+
+    connect(session, &IPointSession::readSampled, this,
+            [this, proto, label](const PointReadTelemetry &sample) {
+                auto &entry = ensureEntry(sample.connectionId);
+                entry.pointSessionProtocol = proto;
+                recordPolledSample(sample.connectionId, label, sample.endpoint, sample.blockKey,
+                                   sample.configuredPeriodMs, sample.rttMs, sample.ok, sample.error);
+            });
+
+    syncLiveConnections();
+}
+
 qint64 CommDiagnostics::nowMs() const
 {
     return m_clock ? m_clock() : m_steady.elapsed();
@@ -500,6 +563,39 @@ void CommDiagnostics::setConfiguredCards(const QJsonArray &connectionCards, cons
                 std::max(0, props.value(QStringLiteral("publishingIntervalMs")).toInt(250));
             entry.metrics.endpoint =
                 props.value(QStringLiteral("endpointUrl")).toString(QStringLiteral("opc.tcp://127.0.0.1:4840"));
+        } else if (type == QLatin1String("McConfigCard")) {
+            entry.pointSessionProtocol = QStringLiteral("mc");
+            entry.metrics.protocol = QStringLiteral("MC 3E");
+            entry.metrics.isPolled = true;
+            entry.metrics.configuredPeriodMs = std::max(0, props.value(QStringLiteral("periodMs")).toInt(250));
+            const QString host = props.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+            const quint16 port = quint16(std::clamp(props.value(QStringLiteral("port")).toInt(5000), 1, 65535));
+            const QString frame = props.value(QStringLiteral("frameType")).toString(QStringLiteral("3E Binary"));
+            entry.metrics.endpoint = QStringLiteral("%1 (%2)").arg(networkEndpoint(host, port), frame);
+        } else if (type == QLatin1String("ScpiConfigCard")) {
+            entry.pointSessionProtocol = QStringLiteral("scpi");
+            entry.metrics.protocol = QStringLiteral("SCPI");
+            entry.metrics.isPolled = true;
+            entry.metrics.configuredPeriodMs = std::max(0, props.value(QStringLiteral("periodMs")).toInt(500));
+            const QString transport = props.value(QStringLiteral("transport")).toString(QStringLiteral("TCP Raw"));
+            if (transport == QLatin1String("Serial")) {
+                const QString portName = props.value(QStringLiteral("portName")).toString().trimmed();
+                const int baud = props.value(QStringLiteral("baudRate")).toInt(115200);
+                entry.metrics.endpoint =
+                    portName.isEmpty() ? QString::number(baud) : (portName + QStringLiteral(" @ ") + QString::number(baud));
+            } else {
+                const QString host = props.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+                const quint16 port = quint16(std::clamp(props.value(QStringLiteral("port")).toInt(5025), 1, 65535));
+                entry.metrics.endpoint = networkEndpoint(host, port);
+            }
+        } else if (type == QLatin1String("PluginConfigCard")) {
+            entry.pointSessionProtocol = QStringLiteral("plugin");
+            entry.metrics.protocol = QStringLiteral("Plugin");
+            entry.metrics.isPolled = true;
+            entry.metrics.configuredPeriodMs = std::max(0, props.value(QStringLiteral("periodMs")).toInt(250));
+            const QString pluginId = props.value(QStringLiteral("pluginId")).toString().trimmed();
+            const QString ep = props.value(QStringLiteral("endpoint")).toString().trimmed();
+            entry.metrics.endpoint = ep.isEmpty() ? pluginId : (pluginId + QStringLiteral(" · ") + ep);
         } else {
             entry.metrics.protocol = type;
         }
@@ -541,6 +637,10 @@ void CommDiagnostics::syncLiveConnections()
                 entry.metrics.connected = true;
         } else if (entry.isOpcUa && m_opcua) {
             if (m_opcua->connected(it.key()))
+                entry.metrics.connected = true;
+        } else if (!entry.pointSessionProtocol.isEmpty()) {
+            if (auto *session = m_pointSessions.value(entry.pointSessionProtocol).data();
+                session && session->connected(it.key()))
                 entry.metrics.connected = true;
         } else if (entry.fromHubLink && !connectedHubIds.contains(it.key())) {
             entry.metrics.connected = false;

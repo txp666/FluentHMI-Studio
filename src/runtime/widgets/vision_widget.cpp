@@ -562,6 +562,7 @@ void VisionViewWidget::onAttached()
     m_hasAuxPointWarning = false;
     m_auxWarningStatus.clear();
     m_auxWarningDetail.clear();
+    m_hasLiveRuntimeFrame = false;
     m_lastFaultPushMs = 0;
     m_fpsTimestamps.clear();
 
@@ -578,10 +579,8 @@ void VisionViewWidget::onAttached()
         if (context()->faultRecorder()) {
             live(connect(context()->faultRecorder(), &FaultRecorder::stateChanged, this, [this]() {
                 if (context() && context()->faultRecorder() && context()->faultRecorder()->isArmed() &&
-                    !m_currentFrame.isNull()) {
-                    const qint64 tsMs =
-                        m_currentFrameTsMs > 0 ? m_currentFrameTsMs : QDateTime::currentMSecsSinceEpoch();
-                    pushFrameToFaultRecorder(m_currentFrame, tsMs);
+                    m_hasLiveRuntimeFrame && !m_currentFrame.isNull() && m_currentFrameTsMs > 0) {
+                    pushFrameToFaultRecorder(m_currentFrame, m_currentFrameTsMs);
                 }
             }));
         }
@@ -594,6 +593,7 @@ void VisionViewWidget::onAttached()
 void VisionViewWidget::onDetached()
 {
     m_stream->stop();
+    m_hasLiveRuntimeFrame = false;
     m_hasBoundVerdict = false;
     m_boundVerdict = Verdict::Wait;
     m_hasResultPointVerdict = false;
@@ -695,6 +695,7 @@ void VisionViewWidget::refreshStaticPreview()
     }
     m_currentFrame = preview;
     m_currentFrameTsMs = 0;
+    m_hasLiveRuntimeFrame = false;
     if (isSelfCheck) {
         m_streamStatus = tr("自检静态预览");
         m_streamConnected = true;
@@ -828,6 +829,7 @@ void VisionViewWidget::onFrameReceived(const QImage &frame, qint64 timestampMs)
     }
     m_currentFrame = frame;
     m_currentFrameTsMs = timestampMs;
+    m_hasLiveRuntimeFrame = true;
 
     m_fpsTimestamps.push_back(timestampMs);
     while (!m_fpsTimestamps.empty() && (timestampMs - m_fpsTimestamps.front() > 1500 || m_fpsTimestamps.size() > 60)) {

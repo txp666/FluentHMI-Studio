@@ -96,6 +96,9 @@ QString commandSummary(const EncodedCommand &command, const QString &mode)
     case EncodedCommand::Kind::Modbus:
     case EncodedCommand::Kind::S7:
     case EncodedCommand::Kind::OpcUa:
+    case EncodedCommand::Kind::Mc:
+    case EncodedCommand::Kind::Scpi:
+    case EncodedCommand::Kind::Plugin:
         return CommandEncoder::describe(command, mode).simplified();
     }
     return {};
@@ -133,6 +136,64 @@ QString commandDetails(const EncodedCommand &command, const QString &mode, const
 }
 
 QWidget *commandDialogHost(HmiWidget *sender) { return visibleWindow(sender); }
+
+QString s7BindingKey(const QString &sourceCardId, const QString &canonical, const QString &typeName)
+{
+    return sourceCardId + QLatin1Char('|') + canonical + QLatin1Char('|') + typeName;
+}
+
+QString opcuaBindingKey(const QString &sourceCardId, const QString &canonicalNodeId)
+{
+    return sourceCardId + QLatin1Char('|') + canonicalNodeId;
+}
+
+QString sessionAuditKey(const QString &protocolId, const QString &connectionId)
+{
+    return protocolId + QLatin1Char('|') + connectionId;
+}
+
+QString protocolIdForCommandKind(EncodedCommand::Kind kind)
+{
+    switch (kind) {
+    case EncodedCommand::Kind::Mc: return QStringLiteral("mc");
+    case EncodedCommand::Kind::Scpi: return QStringLiteral("scpi");
+    case EncodedCommand::Kind::Plugin: return QStringLiteral("plugin");
+    default: return {};
+    }
+}
+
+QString protocolDisplayTitle(const QString &protocolId)
+{
+    if (protocolId == QLatin1String("mc"))
+        return QCoreApplication::translate("fhmi", "三菱 MC 写入");
+    if (protocolId == QLatin1String("scpi"))
+        return QCoreApplication::translate("fhmi", "SCPI 写入");
+    if (protocolId == QLatin1String("plugin"))
+        return QCoreApplication::translate("fhmi", "协议插件写入");
+    return protocolId;
+}
+
+QString bindingSessionKey(const BindingEntry &binding)
+{
+    if (binding.mc)
+        return pointSessionMatchKey(u"mc", binding.sourceCardId, binding.mc->sampleAddress(), binding.mc->dataType);
+    if (binding.scpi)
+        return pointSessionMatchKey(u"scpi", binding.sourceCardId, binding.scpi->sampleAddress(), binding.scpi->dataType);
+    if (binding.plugin)
+        return pointSessionMatchKey(u"plugin", binding.sourceCardId, binding.plugin->address, binding.plugin->dataType);
+    return {};
+}
+
+DataQuality mapPointSampleQuality(const QString &quality)
+{
+    if (quality == QLatin1String("good"))
+        return DataQuality::Current;
+    if (quality == QLatin1String("invalid"))
+        return DataQuality::Invalid;
+    if (quality == QLatin1String("config_error"))
+        return DataQuality::ConfigurationError;
+    return DataQuality::Old;
+}
 
 QString widgetActionSummary(const HmiWidget *widget, const QString &fallback)
 {
@@ -174,18 +235,22 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     connect(m_data, &ProjectData::storageError, this,
             [this](const QString &error) { notify(tr("报警历史"), error, NotifyType::Error); });
     connect(m_data, &ProjectData::valuesChanged, this, [this](const Message &values) {
-        for (const auto &binding : m_bindings) {
-            if (binding.parseMode != ParseMode::DataPoint || !values.contains(binding.key))
+        for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+            const auto boundIt = m_dataPointBindings.constFind(it.key());
+            if (boundIt == m_dataPointBindings.constEnd())
                 continue;
-            const auto widget = m_widgets.value(binding.widgetId);
-            const auto sample = m_data->sample(binding.key);
-            if (widget) {
-                const bool fault = sample.quality != DataQuality::Current && sample.quality != DataQuality::Waiting;
-                widget->setBindingProblem(fault ? dataQualityText(sample.quality) : QString(), sample.detail);
-                if (fault)
-                    widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
+            const auto sample = m_data->sample(it.key());
+            const bool fault = sample.quality != DataQuality::Current && sample.quality != DataQuality::Waiting;
+            const QString problemText = fault ? dataQualityText(sample.quality) : QString();
+            for (const size_t idx : *boundIt) {
+                const auto &binding = m_bindings[idx];
+                if (const auto widget = m_widgets.value(binding.widgetId)) {
+                    widget->setBindingProblem(problemText, sample.detail);
+                    if (fault)
+                        widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
+                }
+                push(binding, it.value());
             }
-            push(binding, values.value(binding.key));
         }
         refreshMultiPointWidgets(&values);
     });
@@ -205,7 +270,15 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     });
     m_s7 = new S7Client(this);
     m_opcua = new OpcUaClient(this);
+    m_mc = new McClient(this);
+    m_scpi = new ScpiClient(this);
+    m_providerHost = new ProviderHost(this);
+    m_pointSessions.insert(m_mc->protocolId(), m_mc);
+    m_pointSessions.insert(m_scpi->protocolId(), m_scpi);
+    m_pointSessions.insert(m_providerHost->protocolId(), m_providerHost);
     m_diagnostics = new CommDiagnostics(m_hub, m_poller, m_s7, this, m_opcua);
+    for (IPointSession *session : std::as_const(m_pointSessions))
+        m_diagnostics->registerPointSession(session);
     m_simulator = new PointSimulator(m_data, this);
     connect(m_simulator, &PointSimulator::stateChanged, this, [this] {
         if (m_simulator->shouldIsolateHardwareWrites() && m_periodic->count() > 0)
@@ -305,29 +378,31 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     });
     connect(m_s7,&S7Client::sampleReceived,this,[this](const S7::Sample &sample) {
         if(!m_active)return;
-        for(const auto &binding:m_bindings) {
-            if(!binding.s7 || binding.sourceCardId!=sample.sourceCardId || binding.s7->address.canonical!=sample.address
-                || binding.s7->type.name!=sample.dataType)continue;
-            if (!binding.projectPoint.isEmpty()) {
-                const DataSource source{sample.sourceCardId, 0, {}};
-                if (sample.quality == QLatin1String("good")) {
-                    const auto value = binding.evaluateStrict(sample.value);
-                    m_data->setSample(binding.projectPoint, value, source,
-                                      value.isValid() ? DataQuality::Current : DataQuality::ConversionFailed,
-                                      sample.timestamp, value.isValid() ? QString() : binding.expression);
-                } else {
-                    m_data->setSample(binding.projectPoint, {}, source, DataQuality::Old, sample.timestamp);
-                }
-            } else if (auto widget = m_widgets.value(binding.widgetId)) {
-                widget->setProperty("s7Quality",sample.quality);
-                widget->setProperty("s7Timestamp",sample.timestamp);
-                if (sample.quality != QLatin1String("good")) {
-                    if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
-                        widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
-                    widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
-                } else {
-                    widget->setToolTip(QString());
-                    push(binding, sample.value);
+        const auto boundIt = m_s7Bindings.constFind(s7BindingKey(sample.sourceCardId, sample.address, sample.dataType));
+        if (boundIt != m_s7Bindings.constEnd()) {
+            for (const size_t idx : *boundIt) {
+                const auto &binding = m_bindings[idx];
+                if (!binding.projectPoint.isEmpty()) {
+                    const DataSource source{sample.sourceCardId, 0, {}};
+                    if (sample.quality == QLatin1String("good")) {
+                        const auto value = binding.evaluateStrict(sample.value);
+                        m_data->setSample(binding.projectPoint, value, source,
+                                          value.isValid() ? DataQuality::Current : DataQuality::ConversionFailed,
+                                          sample.timestamp, value.isValid() ? QString() : binding.expression);
+                    } else {
+                        m_data->setSample(binding.projectPoint, {}, source, DataQuality::Old, sample.timestamp);
+                    }
+                } else if (auto widget = m_widgets.value(binding.widgetId)) {
+                    widget->setProperty("s7Quality",sample.quality);
+                    widget->setProperty("s7Timestamp",sample.timestamp);
+                    if (sample.quality != QLatin1String("good")) {
+                        if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
+                            widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
+                        widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
+                    } else {
+                        widget->setToolTip(QString());
+                        push(binding, sample.value);
+                    }
                 }
             }
         }
@@ -345,17 +420,28 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     });
     connect(m_s7,&S7Client::writeFinished,this,[this](const QString &id,bool success,const QString &error) {
         WriteTransaction tx;
-        const quint64 currentSession = m_s7->sendSession(id);
-        if (auto it = m_pendingS7Audits.find(id); it != m_pendingS7Audits.end() && !it->isEmpty()) {
-            while (it->size() > 1 && currentSession != 0 && it->first().sendSession != 0 &&
-                   it->first().sendSession != currentSession) {
-                recordAudit(it->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+        bool matched = false;
+        const quint64 finishedSession = m_s7->sendSession(id);
+        if (auto auditIt = m_pendingS7Audits.find(id); auditIt != m_pendingS7Audits.end() && !auditIt->isEmpty()) {
+            while (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
+                   auditIt->first().sendSession < finishedSession) {
+                recordAudit(auditIt->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
             }
-            tx = it->takeFirst();
-            if (it->isEmpty()) {
-                m_pendingS7Audits.erase(it);
+            if (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
+                auditIt->first().sendSession > finishedSession) {
+                return;
             }
-        } else {
+            if (!auditIt->isEmpty() &&
+                (finishedSession == 0 || auditIt->first().sendSession == 0 ||
+                 auditIt->first().sendSession == finishedSession)) {
+                tx = auditIt->takeFirst();
+                matched = true;
+            }
+            if (auditIt->isEmpty()) {
+                m_pendingS7Audits.erase(auditIt);
+            }
+        }
+        if (!matched) {
             tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
             tx.actorRole = currentActorRole();
             tx.actorSource = QStringLiteral("UI");
@@ -390,30 +476,31 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     connect(m_opcua, &OpcUaClient::sampleReceived, this, [this](const OpcUa::Sample &sample) {
         if (!m_active)
             return;
-        for (const auto &binding : m_bindings) {
-            if (!binding.opcua || binding.sourceCardId != sample.sourceCardId ||
-                binding.opcua->nodeId.canonical != sample.nodeId)
-                continue;
-            if (!binding.projectPoint.isEmpty()) {
-                const DataSource source{sample.sourceCardId, 0, {}};
-                if (sample.quality == QLatin1String("good")) {
-                    const auto value = binding.evaluateStrict(sample.value);
-                    m_data->setSample(binding.projectPoint, value, source,
-                                      value.isValid() ? DataQuality::Current : DataQuality::ConversionFailed,
-                                      sample.timestamp, value.isValid() ? QString() : binding.expression);
-                } else {
-                    m_data->setSample(binding.projectPoint, {}, source, DataQuality::Old, sample.timestamp);
-                }
-            } else if (auto widget = m_widgets.value(binding.widgetId)) {
-                widget->setProperty("opcuaQuality", sample.quality);
-                widget->setProperty("opcuaTimestamp", sample.timestamp);
-                if (sample.quality != QLatin1String("good")) {
-                    if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
-                        widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
-                    widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
-                } else {
-                    widget->setToolTip(QString());
-                    push(binding, sample.value);
+        const auto boundIt = m_opcuaBindings.constFind(opcuaBindingKey(sample.sourceCardId, sample.nodeId));
+        if (boundIt != m_opcuaBindings.constEnd()) {
+            for (const size_t idx : *boundIt) {
+                const auto &binding = m_bindings[idx];
+                if (!binding.projectPoint.isEmpty()) {
+                    const DataSource source{sample.sourceCardId, 0, {}};
+                    if (sample.quality == QLatin1String("good")) {
+                        const auto value = binding.evaluateStrict(sample.value);
+                        m_data->setSample(binding.projectPoint, value, source,
+                                          value.isValid() ? DataQuality::Current : DataQuality::ConversionFailed,
+                                          sample.timestamp, value.isValid() ? QString() : binding.expression);
+                    } else {
+                        m_data->setSample(binding.projectPoint, {}, source, DataQuality::Old, sample.timestamp);
+                    }
+                } else if (auto widget = m_widgets.value(binding.widgetId)) {
+                    widget->setProperty("opcuaQuality", sample.quality);
+                    widget->setProperty("opcuaTimestamp", sample.timestamp);
+                    if (sample.quality != QLatin1String("good")) {
+                        if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
+                            widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
+                        widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
+                    } else {
+                        widget->setToolTip(QString());
+                        push(binding, sample.value);
+                    }
                 }
             }
         }
@@ -424,14 +511,17 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             [this](const QString &id, const QStringList &nodeIds) {
                 if (!m_active || nodeIds.isEmpty())
                     return;
-                const QSet<QString> alive(nodeIds.cbegin(), nodeIds.cend());
                 const DataSource source{id, 0, {}};
                 const QDateTime now = QDateTime::currentDateTimeUtc();
-                for (const auto &binding : m_bindings) {
-                    if (!binding.opcua || binding.sourceCardId != id || binding.projectPoint.isEmpty())
+                for (const QString &nodeId : nodeIds) {
+                    const auto boundIt = m_opcuaBindings.constFind(opcuaBindingKey(id, nodeId));
+                    if (boundIt == m_opcuaBindings.constEnd())
                         continue;
-                    if (alive.contains(binding.opcua->nodeId.canonical))
-                        m_data->refreshSampleFreshness(binding.projectPoint, source, now);
+                    for (const size_t idx : *boundIt) {
+                        const auto &binding = m_bindings[idx];
+                        if (!binding.projectPoint.isEmpty())
+                            m_data->refreshSampleFreshness(binding.projectPoint, source, now);
+                    }
                 }
             });
     connect(m_opcua, &OpcUaClient::statusChanged, this,
@@ -446,17 +536,29 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     });
     connect(m_opcua, &OpcUaClient::writeFinished, this, [this](const QString &id, bool success, const QString &error) {
         WriteTransaction tx;
-        const quint64 currentSession = m_opcua->sendSession(id);
-        if (auto it = m_pendingOpcUaAudits.find(id); it != m_pendingOpcUaAudits.end() && !it->isEmpty()) {
-            while (it->size() > 1 && currentSession != 0 && it->first().sendSession != 0 &&
-                   it->first().sendSession != currentSession) {
-                recordAudit(it->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+        bool matched = false;
+        const quint64 finishedSession = m_opcua->sendSession(id);
+        if (auto auditIt = m_pendingOpcUaAudits.find(id);
+            auditIt != m_pendingOpcUaAudits.end() && !auditIt->isEmpty()) {
+            while (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
+                   auditIt->first().sendSession < finishedSession) {
+                recordAudit(auditIt->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
             }
-            tx = it->takeFirst();
-            if (it->isEmpty()) {
-                m_pendingOpcUaAudits.erase(it);
+            if (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
+                auditIt->first().sendSession > finishedSession) {
+                return;
             }
-        } else {
+            if (!auditIt->isEmpty() &&
+                (finishedSession == 0 || auditIt->first().sendSession == 0 ||
+                 auditIt->first().sendSession == finishedSession)) {
+                tx = auditIt->takeFirst();
+                matched = true;
+            }
+            if (auditIt->isEmpty()) {
+                m_pendingOpcUaAudits.erase(auditIt);
+            }
+        }
+        if (!matched) {
             tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
             tx.actorRole = currentActorRole();
             tx.actorSource = QStringLiteral("UI");
@@ -475,6 +577,147 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             notify(tr("OPC UA 写入"), error, NotifyType::Error);
         }
     });
+    m_sessionTimer = new QTimer(this);
+    m_sessionTimer->setInterval(100);
+    connect(m_sessionTimer, &QTimer::timeout, this, [this] {
+        QHash<QString, QList<PointNeed>> needsByProto;
+        for (const auto &binding : m_bindings) {
+            const auto widget = m_widgets.value(binding.widgetId);
+            const bool activeNeed = !binding.projectPoint.isEmpty() || (widget && widget->isVisible());
+            if (!activeNeed)
+                continue;
+            if (binding.mc) {
+                needsByProto[QStringLiteral("mc")].append(
+                    PointNeed{QStringLiteral("mc"), binding.sourceCardId, binding.mc->address.canonical,
+                              binding.mc->dataType, binding.mc->periodMs, Mc::pointJson(*binding.mc)});
+            } else if (binding.scpi && binding.scpi->isReadable()) {
+                needsByProto[QStringLiteral("scpi")].append(
+                    PointNeed{QStringLiteral("scpi"), binding.sourceCardId, binding.scpi->command,
+                              binding.scpi->dataType, binding.scpi->periodMs, Scpi::pointJson(*binding.scpi)});
+            } else if (binding.plugin && binding.plugin->access != QLatin1String("W")) {
+                needsByProto[QStringLiteral("plugin")].append(
+                    PointNeed{QStringLiteral("plugin"), binding.sourceCardId, binding.plugin->address,
+                              binding.plugin->dataType, binding.plugin->periodMs,
+                              SidecarPlugin::pointJson(*binding.plugin)});
+            }
+        }
+        for (auto protoIt = m_sessionCurves.constBegin(); protoIt != m_sessionCurves.constEnd(); ++protoIt) {
+            auto &targetList = needsByProto[protoIt.key()];
+            for (const auto &curves : protoIt.value())
+                targetList.append(curves);
+        }
+        for (auto it = m_pointSessions.constBegin(); it != m_pointSessions.constEnd(); ++it) {
+            if (it.value())
+                it.value()->setNeeds(needsByProto.value(it.key()));
+        }
+    });
+    for (auto it = m_pointSessions.constBegin(); it != m_pointSessions.constEnd(); ++it) {
+        const QString proto = it.key();
+        IPointSession *session = it.value();
+        connect(session, &IPointSession::samplesReceived, this, [this](const QList<PointSample> &samples) {
+            if (!m_active || samples.isEmpty())
+                return;
+            for (const PointSample &sample : samples) {
+                const DataQuality quality = mapPointSampleQuality(sample.quality);
+                const auto boundIt = m_sessionBindings.constFind(sample.matchKey());
+                if (boundIt != m_sessionBindings.constEnd()) {
+                    for (const size_t idx : *boundIt) {
+                        const auto &binding = m_bindings[idx];
+                        if (!binding.projectPoint.isEmpty()) {
+                            const DataSource source{sample.sourceCardId, 0, {}};
+                            if (quality == DataQuality::Current) {
+                                const auto value = binding.evaluateStrict(sample.value);
+                                m_data->setSample(binding.projectPoint, value, source,
+                                                  value.isValid() ? DataQuality::Current
+                                                                  : DataQuality::ConversionFailed,
+                                                  sample.timestamp, value.isValid() ? QString() : binding.expression);
+                            } else {
+                                m_data->setSample(binding.projectPoint, {}, source, quality, sample.timestamp,
+                                                  sample.detail);
+                            }
+                        } else if (auto widget = m_widgets.value(binding.widgetId)) {
+                            widget->setProperty("pointQuality", sample.quality);
+                            widget->setProperty("pointTimestamp", sample.timestamp);
+                            if (quality != DataQuality::Current) {
+                                if (quality == DataQuality::Invalid) {
+                                    widget->setBindingStatus(HmiWidget::BindingStatus::Live);
+                                    widget->setBindingProblem(dataQualityText(quality),
+                                                              sample.detail.isEmpty() ? sample.quality : sample.detail);
+                                    widget->applyBoundValue({}, binding);
+                                } else {
+                                    if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
+                                        widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
+                                    widget->setBindingProblem(dataQualityText(quality),
+                                                              sample.detail.isEmpty() ? sample.quality : sample.detail);
+                                }
+                            } else {
+                                widget->setToolTip(QString());
+                                push(binding, sample.value);
+                            }
+                        }
+                    }
+                }
+                emit sessionSampleReceived(sample);
+            }
+            m_data->evaluate();
+        });
+        connect(session, &IPointSession::statusChanged, this,
+                [this, proto](const QString &id, bool connected, const QString &message) {
+                    if (!connected) {
+                        settlePendingProtocolAudits(m_pendingSessionAudits, sessionAuditKey(proto, id),
+                                                    tr("连接已断开，写入结果未知"));
+                    }
+                    emit m_hub->linkInfo(message, DataSource{id, 0, {}});
+                });
+        connect(session, &IPointSession::errorOccurred, this, [this](const QString &id, const QString &message) {
+            emit m_hub->linkError(message, DataSource{id, 0, {}});
+        });
+        connect(session, &IPointSession::writeFinished, this,
+                [this, proto](const QString &id, quint64 finishedSession, bool success, const QString &error) {
+                    const QString auditKey = sessionAuditKey(proto, id);
+                    WriteTransaction tx;
+                    bool matched = false;
+                    if (auto auditIt = m_pendingSessionAudits.find(auditKey);
+                        auditIt != m_pendingSessionAudits.end() && !auditIt->isEmpty()) {
+                        while (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
+                               auditIt->first().sendSession < finishedSession) {
+                            recordAudit(auditIt->takeFirst(), WriteOutcome::TimeoutUnknown,
+                                        tr("连接已重建，写入结果未知"));
+                        }
+                        if (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
+                            auditIt->first().sendSession > finishedSession) {
+                            return;
+                        }
+                        if (!auditIt->isEmpty() &&
+                            (finishedSession == 0 || auditIt->first().sendSession == 0 ||
+                             auditIt->first().sendSession == finishedSession)) {
+                            tx = auditIt->takeFirst();
+                            matched = true;
+                        }
+                        if (auditIt->isEmpty())
+                            m_pendingSessionAudits.erase(auditIt);
+                    }
+                    if (!matched) {
+                        tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+                        tx.actorRole = currentActorRole();
+                        tx.actorSource = QStringLiteral("UI");
+                        tx.actionKind = proto + QStringLiteral("_write");
+                        tx.target = id;
+                        tx.active = true;
+                    }
+                    const QString ackText = tr("%1已收到设备应答").arg(protocolDisplayTitle(proto));
+                    recordAudit(tx, success ? WriteOutcome::Acknowledged : WriteOutcome::Failed,
+                                success ? ackText : error);
+                    DataSource source;
+                    source.connectionId = id;
+                    if (success)
+                        emit m_hub->linkInfo(ackText, source);
+                    else {
+                        emit m_hub->linkError(error, source);
+                        notify(protocolDisplayTitle(proto), error, NotifyType::Error);
+                    }
+                });
+    }
     m_steady.start();
     connect(m_hub, &CommHub::unitReceived, this, &RuntimeContext::onUnit);
     connect(m_hub, &CommHub::canFrameDecoded, this, &RuntimeContext::onCanFrame);
@@ -549,7 +792,40 @@ std::optional<CommandEncoder::InputValue> RuntimeContext::inputValue(const QStri
 bool RuntimeContext::CommandTargets::operator==(const CommandTargets &other) const
 {
     return links == other.links && slaves == other.slaves && s7Session == other.s7Session &&
-           opcuaSession == other.opcuaSession;
+           opcuaSession == other.opcuaSession && sessionProtocol == other.sessionProtocol &&
+           sessionToken == other.sessionToken;
+}
+
+void RuntimeContext::indexBinding(size_t idx)
+{
+    if (idx >= m_bindings.size())
+        return;
+    const BindingEntry &binding = m_bindings[idx];
+    if (binding.parseMode == ParseMode::CanSignal)
+        m_canBindings[binding.canId.key()].append(idx);
+    if (binding.parseMode == ParseMode::DataPoint && !binding.key.isEmpty())
+        m_dataPointBindings[binding.key].append(idx);
+    if (binding.s7)
+        m_s7Bindings[s7BindingKey(binding.sourceCardId, binding.s7->address.canonical, binding.s7->type.name)].append(
+            idx);
+    if (binding.opcua)
+        m_opcuaBindings[opcuaBindingKey(binding.sourceCardId, binding.opcua->nodeId.canonical)].append(idx);
+    if (const QString sk = bindingSessionKey(binding); !sk.isEmpty())
+        m_sessionBindings[sk].append(idx);
+    if (!binding.projectPoint.isEmpty() && binding.usesParsedData())
+        m_parsedProjectBindings.append(idx);
+}
+
+void RuntimeContext::rebuildBindingIndices()
+{
+    m_canBindings.clear();
+    m_dataPointBindings.clear();
+    m_s7Bindings.clear();
+    m_opcuaBindings.clear();
+    m_sessionBindings.clear();
+    m_parsedProjectBindings.clear();
+    for (size_t i = 0; i < m_bindings.size(); ++i)
+        indexBinding(i);
 }
 
 void RuntimeContext::addBinding(BindingEntry binding)
@@ -564,16 +840,12 @@ void RuntimeContext::addBinding(BindingEntry binding)
             widget->setBindingProblem(tr("请选择来源连接"), error);
         return;
     }
-    if (binding.parseMode == ParseMode::CanSignal) {
-        m_canBindings[binding.canId.key()].append(m_bindings.size());
-    }
     if (binding.parseMode == ParseMode::DataPoint && binding.typeName == u"NumericDisplay")
         binding.pointDecimals = dataPointDecimals(findDataPoint(m_projectLogic, binding.key));
     binding.displayBits = resolveBindingDisplayBits(binding);
-    if (!binding.projectPoint.isEmpty() && binding.usesParsedData()) {
-        m_parsedProjectBindings.append(m_bindings.size());
-    }
+    const size_t idx = m_bindings.size();
     m_bindings.push_back(std::move(binding));
+    indexBinding(idx);
 }
 
 void RuntimeContext::addMultiPointWidget(const QString &widgetId, HmiWidget *widget)
@@ -805,6 +1077,7 @@ bool RuntimeContext::acceptsMessage(const BindingEntry &binding, const Message &
 void RuntimeContext::configureData(const Project &project)
 {
     m_projectBaseDir = project.assetBaseDir();
+    SidecarPluginRegistry::instance().discoverPluginsForProjectPath(project.filePath);
     const QString path = QFileInfo(project.filePath).canonicalFilePath();
     m_projectPreferencesGroup.clear();
     if (!path.isEmpty()) {
@@ -870,6 +1143,7 @@ void RuntimeContext::configureData(const Project &project)
     m_auditStore->configureProject(project.appName, auditStorageKey, auditOverride);
     m_pendingS7Audits.clear();
     m_pendingOpcUaAudits.clear();
+    m_pendingSessionAudits.clear();
     m_automation->configure(project);
     m_alarmSound->setProperty("enabled", !isSelfCheck() && project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
@@ -884,6 +1158,7 @@ void RuntimeContext::configureData(const Project &project)
             addBinding(*binding);
         }
     }
+    rebuildBindingIndices();
 }
 
 void RuntimeContext::clear()
@@ -895,6 +1170,7 @@ void RuntimeContext::clear()
     m_pendingLinks.clear();
     m_pendingS7Sessions.clear();
     m_pendingOpcUaSessions.clear();
+    m_pendingSessionWrites.clear();
     clearReplyWaits();
     m_periodic->stopAll();
     m_simulator->setRunning(false);
@@ -928,12 +1204,21 @@ void RuntimeContext::clear()
     m_bindings.clear();
     m_multiPointWidgets.clear();
     m_canBindings.clear();
+    m_dataPointBindings.clear();
+    m_s7Bindings.clear();
+    m_opcuaBindings.clear();
+    m_sessionBindings.clear();
     m_parsedProjectBindings.clear();
     m_curveNeeds.clear();
     m_s7Curves.clear();
     m_s7->clear();
     m_opcuaCurves.clear();
     m_opcua->clear();
+    m_sessionCurves.clear();
+    for (IPointSession *session : std::as_const(m_pointSessions)) {
+        if (session)
+            session->clear();
+    }
     m_poller->reset();
 }
 
@@ -1020,6 +1305,23 @@ void RuntimeContext::setOpcUaCurveNeeds(const QObject *chart, const QList<OpcUa:
         m_opcuaCurves.insert(chart, needs);
 }
 
+void RuntimeContext::setSessionCurveNeeds(const QString &protocolId, const QObject *chart,
+                                          const QList<PointNeed> &needs)
+{
+    if (protocolId.isEmpty() || !chart)
+        return;
+    if (needs.isEmpty()) {
+        auto it = m_sessionCurves.find(protocolId);
+        if (it != m_sessionCurves.end()) {
+            it->remove(chart);
+            if (it->isEmpty())
+                m_sessionCurves.erase(it);
+        }
+    } else {
+        m_sessionCurves[protocolId].insert(chart, needs);
+    }
+}
+
 void RuntimeContext::setActive(bool active)
 {
     if (!active) {
@@ -1049,6 +1351,7 @@ void RuntimeContext::setActive(bool active)
         if (m_auditStore)
             m_auditStore->flush();
     } else {
+        rebuildBindingIndices();
         m_data->evaluate();
         refreshMultiPointWidgets();
     }
@@ -1066,6 +1369,15 @@ void RuntimeContext::setActive(bool active)
     } else {
         m_opcuaTimer->stop();
         m_opcua->setNeeds({});
+    }
+    if (active) {
+        m_sessionTimer->start();
+    } else {
+        m_sessionTimer->stop();
+        for (IPointSession *session : std::as_const(m_pointSessions)) {
+            if (session)
+                session->setNeeds({});
+        }
     }
     if (active) {
         if (m_faultRecorder && m_faultRecorder->config().autoArmOnStart)
@@ -1143,6 +1455,11 @@ RuntimeContext::CommandTargets RuntimeContext::commandTargets(const EncodedComma
         targets.s7Session = m_s7->sendSession(command.route.connectionId);
     if (command.kind == EncodedCommand::Kind::OpcUa)
         targets.opcuaSession = m_opcua->sendSession(command.route.connectionId);
+    if (const QString proto = protocolIdForCommandKind(command.kind); !proto.isEmpty()) {
+        targets.sessionProtocol = proto;
+        if (auto *session = pointSession(proto))
+            targets.sessionToken = session->sendSession(command.route.connectionId);
+    }
     if (command.kind == EncodedCommand::Kind::Modbus) {
         for (auto *slave : m_hub->modbusSlaves(command.route))
             if (slave->acceptsCommand(command.modbus))
@@ -1161,7 +1478,7 @@ QStringList RuntimeContext::commandTargetLabels(const EncodedCommand &command, c
         const auto label = tr("本地 Modbus 从站 %1").arg(command.modbus.slave);
         names.append(id.isEmpty() ? label : id + QStringLiteral(" · ") + label);
     }
-    if (targets.s7Session || targets.opcuaSession)
+    if (targets.s7Session || targets.opcuaSession || targets.sessionToken)
         names.append(command.route.connectionId);
     return names;
 }
@@ -1188,7 +1505,12 @@ QString RuntimeContext::commandTargetText(EncodedCommand::Kind kind, const DataR
 void RuntimeContext::setRuntimeMode(RuntimeMode mode)
 {
     m_runtimeMode = mode;
-    if (isSelfCheck()) {
+    const bool isolated = isSelfCheck();
+    for (IPointSession *session : std::as_const(m_pointSessions)) {
+        if (session)
+            session->setIsolatedMode(isolated);
+    }
+    if (isolated) {
         if (m_alarmSound) {
             m_alarmSound->stop();
             m_alarmSound->setProperty("enabled", false);
@@ -1293,7 +1615,8 @@ QString RuntimeContext::linkedWritePointName(const HmiWidget *widget) const
         return {};
     }
     const auto props = widget->properties();
-    for (const QString &key : {ModbusWritePoint, S7WritePoint, OpcUaWritePoint, QStringLiteral("parameterName")}) {
+    for (const QString &key : {ModbusWritePoint, S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint,
+                               PluginWritePoint, QStringLiteral("parameterName")}) {
         const QString point = props.value(key).toString().trimmed();
         if (!point.isEmpty()) {
             return point;
@@ -1382,6 +1705,10 @@ void RuntimeContext::settleAllPendingProtocolAudits(const QString &reason)
     const auto opcuaKeys = m_pendingOpcUaAudits.keys();
     for (const QString &id : opcuaKeys) {
         settlePendingProtocolAudits(m_pendingOpcUaAudits, id, reason);
+    }
+    const auto sessionKeys = m_pendingSessionAudits.keys();
+    for (const QString &id : sessionKeys) {
+        settlePendingProtocolAudits(m_pendingSessionAudits, id, reason);
     }
 }
 
@@ -1869,6 +2196,9 @@ bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *se
             m_pendingS7Sessions.insert(target->connectionId, targets.s7Session);
         if (targets.opcuaSession)
             m_pendingOpcUaSessions.insert(target->connectionId, targets.opcuaSession);
+        if (targets.sessionToken)
+            m_pendingSessionWrites.insert(sessionAuditKey(targets.sessionProtocol, target->connectionId),
+                                          targets.sessionToken);
     }
     const bool accepted = sendResolved(command, targets, sent);
     if (trackPendingWrite && hasPendingWrites() && !m_writeDrainTimer->isActive())
@@ -1886,7 +2216,17 @@ bool RuntimeContext::hasPendingWrites()
     });
     m_pendingS7Sessions.removeIf([this](auto entry) { return !m_s7->hasPendingWrites(entry.key(), entry.value()); });
     m_pendingOpcUaSessions.removeIf([this](auto entry) { return !m_opcua->hasPendingWrites(entry.key(), entry.value()); });
-    return !m_pendingLinks.isEmpty() || !m_pendingS7Sessions.isEmpty() || !m_pendingOpcUaSessions.isEmpty();
+    m_pendingSessionWrites.removeIf([this](auto entry) {
+        const qsizetype sep = entry.key().indexOf(QLatin1Char('|'));
+        if (sep <= 0)
+            return true;
+        const QString proto = entry.key().left(sep);
+        const QString id = entry.key().mid(sep + 1);
+        IPointSession *session = pointSession(proto);
+        return !session || !session->hasPendingWrites(id, entry.value());
+    });
+    return !m_pendingLinks.isEmpty() || !m_pendingS7Sessions.isEmpty() || !m_pendingOpcUaSessions.isEmpty() ||
+           !m_pendingSessionWrites.isEmpty();
 }
 
 void RuntimeContext::flushPendingWrites()
@@ -1989,6 +2329,34 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
                 binding.sourceCardId != command.route.connectionId)
                 continue;
             if (binding.opcua->nodeId.canonical == point.nodeId.canonical) {
+                const QVariant value = binding.evaluateStrict(decoded);
+                if (value.isValid())
+                    m_simulator->handleIsolatedPointWrite(binding.projectPoint, value);
+            }
+        }
+        return;
+    }
+    if (const QString proto = protocolIdForCommandKind(command.kind); !proto.isEmpty()) {
+        const QVariant &decoded = command.pointWrite.value;
+        if (!decoded.isValid())
+            return;
+        const QString targetId =
+            command.route.connectionId.isEmpty() ? command.pointWrite.targetId : command.route.connectionId;
+        QString matchAddress = command.pointWrite.address;
+        if (command.kind == EncodedCommand::Kind::Mc) {
+            if (const auto mcPoint = Mc::point(command.pointWrite.extra))
+                matchAddress = mcPoint->sampleAddress();
+        } else if (command.kind == EncodedCommand::Kind::Scpi) {
+            if (const auto scpiPoint = Scpi::point(command.pointWrite.extra))
+                matchAddress = scpiPoint->sampleAddress();
+        }
+        const QString exactKey =
+            pointSessionMatchKey(proto, targetId, matchAddress, command.pointWrite.dataType);
+        if (const auto boundIt = m_sessionBindings.constFind(exactKey); boundIt != m_sessionBindings.constEnd()) {
+            for (const size_t idx : *boundIt) {
+                const auto &binding = m_bindings[idx];
+                if (binding.projectPoint.isEmpty())
+                    continue;
                 const QVariant value = binding.evaluateStrict(decoded);
                 if (value.isValid())
                     m_simulator->handleIsolatedPointWrite(binding.projectPoint, value);
@@ -2152,8 +2520,12 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
 
     const bool s7 = props.contains(S7WritePoint);
     const bool opcua = props.contains(OpcUaWritePoint);
+    const bool mc = props.contains(McWritePoint);
+    const bool scpi = props.contains(ScpiWritePoint);
+    const bool plugin = props.contains(PluginWritePoint);
     QString resolveErr;
-    auto resolved = pointWriteProperties(props, (s7 || opcua) ? u"LineEdit" : u"PushButton", &resolveErr);
+    auto resolved =
+        pointWriteProperties(props, (s7 || opcua || mc || scpi || plugin) ? u"LineEdit" : u"PushButton", &resolveErr);
     if (!resolved) {
         const QString msg = resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr;
         recordAudit(tx, WriteOutcome::Failed, msg);
@@ -2168,6 +2540,18 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
         if (value.typeId() == QMetaType::Bool)
             argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
         result = CommandEncoder::opcuaFromProperties(*resolved, argument);
+    } else if (mc) {
+        if (value.typeId() == QMetaType::Bool)
+            argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        result = CommandEncoder::mcFromProperties(*resolved, argument);
+    } else if (scpi) {
+        if (value.typeId() == QMetaType::Bool)
+            argument = value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+        result = CommandEncoder::scpiFromProperties(*resolved, argument);
+    } else if (plugin) {
+        if (value.typeId() == QMetaType::Bool)
+            argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        result = CommandEncoder::pluginFromProperties(*resolved, argument);
     } else {
         const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
         if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
@@ -2213,6 +2597,9 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
             m_pendingS7Sessions.insert(target->connectionId, targets.s7Session);
         if (targets.opcuaSession)
             m_pendingOpcUaSessions.insert(target->connectionId, targets.opcuaSession);
+        if (targets.sessionToken)
+            m_pendingSessionWrites.insert(sessionAuditKey(targets.sessionProtocol, target->connectionId),
+                                          targets.sessionToken);
     }
     QString sendErr;
     bool accepted = false;
@@ -2276,6 +2663,30 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
         }
         recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
         m_pendingOpcUaAudits[write.targetId].append(tx);
+        if (!errorOut) {
+            const QStringList labels = commandTargetLabels(command, targets);
+            emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
+        }
+        return true;
+    }
+    if (const QString proto = protocolIdForCommandKind(command.kind); !proto.isEmpty()) {
+        IPointSession *session = pointSession(proto);
+        auto write = command.pointWrite;
+        write.protocolId = proto;
+        write.targetId = command.route.connectionId;
+        tx.sendSession = targets.sessionToken ? targets.sessionToken : (session ? session->sendSession(write.targetId) : 0);
+        if (!session || !session->write(write, &error)) {
+            if (error.isEmpty())
+                error = tr("%1连接不可用").arg(protocolDisplayTitle(proto));
+            recordAudit(tx, WriteOutcome::Failed, error);
+            if (errorOut)
+                *errorOut = error;
+            else
+                notify(protocolDisplayTitle(proto), error, NotifyType::Warning);
+            return false;
+        }
+        recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
+        m_pendingSessionAudits[sessionAuditKey(proto, write.targetId)].append(tx);
         if (!errorOut) {
             const QStringList labels = commandTargetLabels(command, targets);
             emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
@@ -2620,7 +3031,8 @@ void RuntimeContext::push(const BindingEntry &binding, const QVariant &raw, cons
     if (!m_widgets.value(binding.widgetId))
         return;
     if (binding.parseMode == ParseMode::DataPoint || binding.parseMode == ParseMode::S7 ||
-        binding.parseMode == ParseMode::OpcUa) {
+        binding.parseMode == ParseMode::OpcUa || binding.parseMode == ParseMode::Mc ||
+        binding.parseMode == ParseMode::Scpi || binding.parseMode == ParseMode::Plugin) {
         if (present)
             applyWidgetSample(binding, {raw, source, {}, DataQuality::Current, {}});
         return;

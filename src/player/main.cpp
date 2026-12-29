@@ -3,6 +3,7 @@
 // program with a project.uidp beside it, and the studio's appearance.json.
 #include "comm/can/can_diagnostics.h"
 #include "core/runtime_policy.h"
+#include "core/sidecar_plugin.h"
 #include "core/widget_pack.h"
 #include "player/player_window.h"
 #include "runtime/appearance.h"
@@ -227,8 +228,12 @@ int main(int argc, char *argv[])
         fhmi::SvgWidgetPackRegistry::instance().clearDynamicPacksForTest();
         fhmi::SvgWidgetPackRegistry::instance().setUserPackDirForTest(
             selfCheckDir->filePath(QStringLiteral("widget-packs")));
+        fhmi::SidecarPluginRegistry::instance().clearDynamicPluginsForTest();
+        fhmi::SidecarPluginRegistry::instance().setUserPluginDirForTest(
+            selfCheckDir->filePath(QStringLiteral("plugins")));
     } else {
         fhmi::SvgWidgetPackRegistry::instance().discoverDefaultPacks();
+        fhmi::SidecarPluginRegistry::instance().discoverDefaultPlugins();
     }
 
     fhmi::Project project;

@@ -311,6 +311,12 @@ bool isBooleanDeviceBinding(const QJsonObject &bindingObj)
         return binding->s7->type.isBool();
     if (binding->opcua)
         return binding->opcua->dataType == QLatin1String("Boolean");
+    if (binding->mc)
+        return binding->mc->isBitAccess() || binding->mc->dataType == QLatin1String("bool");
+    if (binding->scpi)
+        return binding->scpi->dataType == QLatin1String("bool");
+    if (binding->plugin)
+        return binding->plugin->dataType == QLatin1String("bool");
     if (binding->parseMode == ParseMode::Modbus) {
         const QString area = ModbusArea::prefix(binding->mbArea);
         if (area == QLatin1String("co"))
@@ -327,7 +333,15 @@ bool isTextDeviceBinding(const QJsonObject &bindingObj)
         {{QStringLiteral("type"), QStringLiteral("NumericDisplay")}, {QStringLiteral("binding"), bindingObj}});
     if (!binding)
         return false;
-    return binding->opcua && binding->opcua->dataType == QLatin1String("String");
+    if (binding->opcua && binding->opcua->dataType == QLatin1String("String"))
+        return true;
+    if (binding->mc && binding->mc->dataType == QLatin1String("string"))
+        return true;
+    if (binding->scpi && binding->scpi->dataType == QLatin1String("string"))
+        return true;
+    if (binding->plugin && binding->plugin->dataType == QLatin1String("string"))
+        return true;
+    return false;
 }
 
 } // namespace

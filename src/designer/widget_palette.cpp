@@ -76,9 +76,15 @@ WidgetPalette::WidgetPalette(QWidget *parent) : QWidget(parent)
     packBtn->setObjectName(QStringLiteral("manageWidgetPacksButton"));
     connect(packBtn, &QPushButton::clicked, this, &WidgetPalette::managePacksRequested);
 
+    auto *pluginBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::DeveloperTools),
+                                                          tr("协议插件..."), this);
+    pluginBtn->setObjectName(QStringLiteral("manageSidecarPluginsButton"));
+    connect(pluginBtn, &QPushButton::clicked, this, &WidgetPalette::managePluginsRequested);
+
     layout->addWidget(m_search);
     layout->addWidget(m_tree, 1);
     layout->addWidget(packBtn);
+    layout->addWidget(pluginBtn);
 
     connect(m_search, &QLineEdit::textChanged, this, &WidgetPalette::filter);
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {

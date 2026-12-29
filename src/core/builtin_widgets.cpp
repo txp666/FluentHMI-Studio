@@ -8,6 +8,9 @@
 #include "core/command_encoder.h"
 #include "core/isotp.h"
 #include "core/manual_command.h"
+#include "core/mc_protocol.h"
+#include "core/scpi.h"
+#include "core/sidecar_plugin.h"
 
 #include <algorithm>
 
@@ -105,7 +108,8 @@ const QStringList &kCommandModes()
 {
     static const QStringList list = {QStringLiteral("文本"), // i18n: value
                                      QStringLiteral("HEX"), QStringLiteral("JSON"), QStringLiteral("Modbus"),
-                                     QStringLiteral("CAN"), QStringLiteral("S7"), ParseMode::OpcUa};
+                                     QStringLiteral("CAN"), QStringLiteral("S7"), ParseMode::OpcUa,
+                                     ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin};
     return list;
 }
 const QStringList &kHexTypes()
@@ -275,6 +279,29 @@ QList<PropDef> s7Command()
             PropDef{QStringLiteral("opcuaCommand"), QT_TR_NOOP("OPC UA 写入"), PropType::Object,
                     QJsonObject{{QStringLiteral("nodeId"), QStringLiteral("ns=2;s=Demo.Setpoint")},
                                 {QStringLiteral("dataType"), QStringLiteral("Auto")},
+                                {QStringLiteral("value"), QStringLiteral("1")},
+                                {QStringLiteral("onValue"), QStringLiteral("true")},
+                                {QStringLiteral("offValue"), QStringLiteral("false")}},
+                    {}, std::nullopt, std::nullopt, false, {}},
+            PropDef{QStringLiteral("mcCommand"), QT_TR_NOOP("三菱 MC 写入"), PropType::Object,
+                    QJsonObject{{QStringLiteral("address"), QStringLiteral("D100")},
+                                {QStringLiteral("dataType"), QStringLiteral("uint16")},
+                                {QStringLiteral("wordOrder"), Mc::WordOrderLowFirst},
+                                {QStringLiteral("value"), QStringLiteral("1")},
+                                {QStringLiteral("onValue"), QStringLiteral("1")},
+                                {QStringLiteral("offValue"), QStringLiteral("0")}},
+                    {}, std::nullopt, std::nullopt, false, {}},
+            PropDef{QStringLiteral("scpiCommand"), QT_TR_NOOP("SCPI 写入"), PropType::Object,
+                    QJsonObject{{QStringLiteral("command"), QStringLiteral(":SOUR:VOLT {value}")},
+                                {QStringLiteral("writeTemplate"), QStringLiteral(":SOUR:VOLT {value}")},
+                                {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                {QStringLiteral("value"), QStringLiteral("5.0")},
+                                {QStringLiteral("onValue"), QStringLiteral("ON")},
+                                {QStringLiteral("offValue"), QStringLiteral("OFF")}},
+                    {}, std::nullopt, std::nullopt, false, {}},
+            PropDef{QStringLiteral("pluginCommand"), QT_TR_NOOP("协议插件写入"), PropType::Object,
+                    QJsonObject{{QStringLiteral("address"), QStringLiteral("setpoint.ch1")},
+                                {QStringLiteral("dataType"), QStringLiteral("float64")},
                                 {QStringLiteral("value"), QStringLiteral("1")},
                                 {QStringLiteral("onValue"), QStringLiteral("true")},
                                 {QStringLiteral("offValue"), QStringLiteral("false")}},
@@ -667,7 +694,7 @@ QList<PropDef> chartSeriesProperties(bool timing)
         ? QStringList{ParseMode::None, ParseMode::CanField, ParseMode::CanSignal, ParseMode::DataPoint}
         : QStringList{ParseMode::None, ParseMode::DataPoint, ParseMode::KeyValue, ParseMode::JsonPath,
                       ParseMode::HexBytes, ParseMode::Modbus, ParseMode::CanField, ParseMode::CanSignal,
-                      ParseMode::S7, ParseMode::OpcUa};
+                      ParseMode::S7, ParseMode::OpcUa, ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin};
     QList<PropDef> properties{
         integer(QStringLiteral("curveCount"), timing ? QT_TR_NOOP("通道数量") : QT_TR_NOOP("曲线数量"), 1, 1, limit),
         integer(QStringLiteral("currentCurve"), timing ? QT_TR_NOOP("当前编辑通道") : QT_TR_NOOP("当前编辑曲线"), 0, 0, limit - 1),
@@ -688,6 +715,22 @@ QList<PropDef> chartSeriesProperties(bool timing)
                                         {QStringLiteral("dataType"), QStringLiteral("Auto")},
                                         {QStringLiteral("samplingMs"), 0}};
         properties.append({QStringLiteral("curveOpcUa"), QT_TR_NOOP("OPC UA 采集"), PropType::Object, opcuaDefaults,
+                           {}, std::nullopt, std::nullopt, false, {}});
+        const QJsonObject mcDefaults{{QStringLiteral("address"), QStringLiteral("D100")},
+                                     {QStringLiteral("dataType"), QStringLiteral("uint16")},
+                                     {QStringLiteral("wordOrder"), Mc::WordOrderLowFirst},
+                                     {QStringLiteral("periodMs"), 0}};
+        properties.append({QStringLiteral("curveMc"), QT_TR_NOOP("三菱 MC 采集"), PropType::Object, mcDefaults,
+                           {}, std::nullopt, std::nullopt, false, {}});
+        const QJsonObject scpiDefaults{{QStringLiteral("command"), QStringLiteral(":MEAS:VOLT:DC?")},
+                                       {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                       {QStringLiteral("periodMs"), 0}};
+        properties.append({QStringLiteral("curveScpi"), QT_TR_NOOP("SCPI 采集"), PropType::Object, scpiDefaults,
+                           {}, std::nullopt, std::nullopt, false, {}});
+        const QJsonObject pluginDefaults{{QStringLiteral("address"), QStringLiteral("ch1")},
+                                         {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                         {QStringLiteral("periodMs"), 0}};
+        properties.append({QStringLiteral("curvePlugin"), QT_TR_NOOP("协议插件采集"), PropType::Object, pluginDefaults,
                            {}, std::nullopt, std::nullopt, false, {}});
     }
     properties.append(str(QStringLiteral("curveKey"), timing ? QT_TR_NOOP("绑定字段") : QT_TR_NOOP("匹配键"), QString()));
@@ -795,6 +838,73 @@ QList<WidgetMeta> chartWidgets()
 QList<WidgetMeta> commWidgets()
 {
     return {
+        meta(QStringLiteral("McConfigCard"), QT_TR_NOOP("三菱 MC 连接卡片"), WidgetCategory::Comm,
+             QStringLiteral("globe"), 440, 250,
+             {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("三菱 MC")),
+              str(QStringLiteral("host"), QT_TR_NOOP("地址"), QStringLiteral("127.0.0.1")),
+              integer(QStringLiteral("port"), QT_TR_NOOP("端口"), 5000, 1, 65535),
+              choice(QStringLiteral("frameType"), QT_TR_NOOP("帧格式"), Mc::Frame3EBinary, Mc::frameTypes()),
+              choice(QStringLiteral("plcSeries"), QT_TR_NOOP("PLC 系列"), QStringLiteral("iQ-R / Q / L"),
+                     Mc::plcSeriesList()),
+              integer(QStringLiteral("networkNo"), QT_TR_NOOP("网络号"), 0, 0, 239),
+              integer(QStringLiteral("pcNo"), QT_TR_NOOP("PC 号"), 255, 0, 255),
+              integer(QStringLiteral("ioNo"), QT_TR_NOOP("目标模块 I/O 号"), 0x03FF, 0, 65535),
+              integer(QStringLiteral("stationNo"), QT_TR_NOOP("站号"), 0, 0, 31),
+              integer(QStringLiteral("periodMs"), QT_TR_NOOP("默认轮询(ms)"), 250, 10, 60000),
+              integer(QStringLiteral("timeoutMs"), QT_TR_NOOP("响应超时(ms)"), 1000, 50, 60000),
+              boolean(QStringLiteral("autoConnect"), QT_TR_NOOP("自动连接"), false),
+              boolean(QStringLiteral("autoReconnect"), QT_TR_NOOP("自动重连"), true),
+              integer(QStringLiteral("reconnectIntervalMs"), QT_TR_NOOP("重连间隔(ms)"), 2000, 200, 60000)
+                  .visibleWhen("autoReconnect", {true})},
+             380, 50),
+        meta(QStringLiteral("ScpiConfigCard"), QT_TR_NOOP("SCPI 仪器连接卡片"), WidgetCategory::Comm,
+             QStringLiteral("globe"), 440, 260,
+             {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QStringLiteral("SCPI")),
+              choice(QStringLiteral("transport"), QT_TR_NOOP("传输方式"), Scpi::TransportTcpRaw, Scpi::transports()),
+              str(QStringLiteral("host"), QT_TR_NOOP("地址"), QStringLiteral("127.0.0.1"))
+                  .visibleWhen("transport", {Scpi::TransportTcpRaw}),
+              integer(QStringLiteral("port"), QT_TR_NOOP("端口"), 5025, 1, 65535)
+                  .visibleWhen("transport", {Scpi::TransportTcpRaw}),
+              str(QStringLiteral("portName"), QT_TR_NOOP("串口名"), QString())
+                  .visibleWhen("transport", {Scpi::TransportSerial}),
+              integer(QStringLiteral("baudRate"), QT_TR_NOOP("波特率"), 115200, 300, 4000000)
+                  .visibleWhen("transport", {Scpi::TransportSerial}),
+              integer(QStringLiteral("dataBits"), QT_TR_NOOP("数据位"), 8, 5, 8)
+                  .visibleWhen("transport", {Scpi::TransportSerial}),
+              choice(QStringLiteral("parity"), QT_TR_NOOP("校验位"), QStringLiteral("None"),
+                     {QStringLiteral("None"), QStringLiteral("Even"), QStringLiteral("Odd"), QStringLiteral("Mark"),
+                      QStringLiteral("Space")})
+                  .visibleWhen("transport", {Scpi::TransportSerial}),
+              choice(QStringLiteral("stopBits"), QT_TR_NOOP("停止位"), QStringLiteral("1"),
+                     {QStringLiteral("1"), QStringLiteral("1.5"), QStringLiteral("2")})
+                  .visibleWhen("transport", {Scpi::TransportSerial}),
+              choice(QStringLiteral("flowControl"), QT_TR_NOOP("流控制"), QStringLiteral("无"), // i18n: value
+                     {QStringLiteral("无"), QStringLiteral("RTS/CTS"), QStringLiteral("XON/XOFF"), // i18n: value
+                      QStringLiteral("DTR/DSR")})
+                  .visibleWhen("transport", {Scpi::TransportSerial}),
+              choice(QStringLiteral("terminator"), QT_TR_NOOP("终止符"), Scpi::TerminatorLf, Scpi::terminators()),
+              boolean(QStringLiteral("queryIdnOnConnect"), QT_TR_NOOP("连接时查询 *IDN?"), true),
+              boolean(QStringLiteral("checkSystErr"), QT_TR_NOOP("轮询后检查 SYST:ERR?"), false),
+              integer(QStringLiteral("periodMs"), QT_TR_NOOP("默认轮询(ms)"), 500, 10, 60000),
+              integer(QStringLiteral("timeoutMs"), QT_TR_NOOP("响应超时(ms)"), 1500, 50, 60000),
+              boolean(QStringLiteral("autoConnect"), QT_TR_NOOP("自动连接"), false),
+              boolean(QStringLiteral("autoReconnect"), QT_TR_NOOP("自动重连"), true),
+              integer(QStringLiteral("reconnectIntervalMs"), QT_TR_NOOP("重连间隔(ms)"), 2000, 200, 60000)
+                  .visibleWhen("autoReconnect", {true})},
+             380, 50),
+        meta(QStringLiteral("PluginConfigCard"), QT_TR_NOOP("协议插件连接卡片"), WidgetCategory::Comm,
+             QStringLiteral("globe"), 440, 250,
+             {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("协议插件")),
+              str(QStringLiteral("pluginId"), QT_TR_NOOP("插件 ID"), QString()),
+              str(QStringLiteral("endpoint"), QT_TR_NOOP("设备端点"), QString()),
+              str(QStringLiteral("optionsJson"), QT_TR_NOOP("附加参数(JSON)"), QStringLiteral("{}")),
+              integer(QStringLiteral("periodMs"), QT_TR_NOOP("默认轮询(ms)"), 250, 10, 60000),
+              integer(QStringLiteral("timeoutMs"), QT_TR_NOOP("响应超时(ms)"), 2000, 100, 60000),
+              boolean(QStringLiteral("autoConnect"), QT_TR_NOOP("自动连接"), false),
+              boolean(QStringLiteral("autoReconnect"), QT_TR_NOOP("自动重连"), true),
+              integer(QStringLiteral("reconnectIntervalMs"), QT_TR_NOOP("重连间隔(ms)"), 2000, 200, 60000)
+                  .visibleWhen("autoReconnect", {true})},
+             380, 50),
         meta(QStringLiteral("OpcUaConfigCard"), QT_TR_NOOP("OPC UA 连接卡片"), WidgetCategory::Comm,
              QStringLiteral("globe"), 440, 250,
              {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QStringLiteral("OPC UA")),

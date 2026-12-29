@@ -127,7 +127,8 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
             props.insert(QStringLiteral("parameterName"), current);
         if (type == QLatin1String("PushButton"))
             CommandEncoder::mapInputIds(props, [&](const QString &id) { return renamesInput(id) ? pointInputId(current) : id; });
-        for (const auto &key : {S7WritePoint, OpcUaWritePoint, ModbusWritePoint})
+        for (const auto &key : {S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint, PluginWritePoint,
+                                ModbusWritePoint})
             if (props.value(key).toString() == previous)
                 props.insert(key, current);
         if (type == QLatin1String("DcPowerSupply")) {
@@ -391,6 +392,12 @@ QString writePointKey(QStringView mode)
         return S7WritePoint;
     if (mode == ParseMode::OpcUa)
         return OpcUaWritePoint;
+    if (mode == ParseMode::Mc)
+        return McWritePoint;
+    if (mode == ParseMode::Scpi)
+        return ScpiWritePoint;
+    if (mode == ParseMode::Plugin)
+        return PluginWritePoint;
     if (mode == QLatin1String("Modbus"))
         return ModbusWritePoint;
     return {};
@@ -420,6 +427,12 @@ QJsonObject automationWriteProperties(const QJsonObject &point)
         return {{QStringLiteral("commandMode"), ParseMode::S7}, {S7WritePoint, name}};
     if (binding->opcua && binding->opcua->isWritable())
         return {{QStringLiteral("commandMode"), ParseMode::OpcUa}, {OpcUaWritePoint, name}};
+    if (binding->mc && binding->mc->isWritable())
+        return {{QStringLiteral("commandMode"), ParseMode::Mc}, {McWritePoint, name}};
+    if (binding->scpi && binding->scpi->isWritable())
+        return {{QStringLiteral("commandMode"), ParseMode::Scpi}, {ScpiWritePoint, name}};
+    if (binding->plugin && binding->plugin->isWritable())
+        return {{QStringLiteral("commandMode"), ParseMode::Plugin}, {PluginWritePoint, name}};
     if (binding->parseMode != ParseMode::Modbus || binding->mbAccess == u"R")
         return {};
     const auto function = modbusPointWriteFunction(*binding);
@@ -477,6 +490,48 @@ std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, cons
         command.insert(QStringLiteral("dataType"), binding->opcua->dataType);
         command.insert(QStringLiteral("access"), binding->opcua->access);
         output.insert(QStringLiteral("opcuaCommand"), command);
+        return output;
+    }
+    if (mode == ParseMode::Mc) {
+        if (!binding->mc || !binding->mc->isWritable())
+            return fail(tr("该数据点为只读"));
+        auto command = output.value(QStringLiteral("mcCommand")).toObject();
+        command.insert(QStringLiteral("address"), binding->mc->address.canonical);
+        command.insert(QStringLiteral("dataType"), binding->mc->dataType);
+        command.insert(QStringLiteral("wordOrder"), binding->mc->wordOrder);
+        if (binding->mc->dataType == QLatin1String("string"))
+            command.insert(QStringLiteral("stringLen"), binding->mc->stringLen);
+        command.insert(QStringLiteral("access"), binding->mc->access);
+        output.insert(QStringLiteral("mcCommand"), command);
+        return output;
+    }
+    if (mode == ParseMode::Scpi) {
+        if (!binding->scpi || !binding->scpi->isWritable())
+            return fail(tr("该数据点为只读"));
+        auto command = output.value(QStringLiteral("scpiCommand")).toObject();
+        command.insert(QStringLiteral("command"), binding->scpi->command);
+        command.insert(QStringLiteral("writeTemplate"),
+                       binding->scpi->writeTemplate.isEmpty() ? binding->scpi->command : binding->scpi->writeTemplate);
+        command.insert(QStringLiteral("dataType"), binding->scpi->dataType);
+        command.insert(QStringLiteral("fieldIndex"), binding->scpi->fieldIndex);
+        command.insert(QStringLiteral("blockElement"), binding->scpi->blockElement);
+        command.insert(QStringLiteral("blockMetric"), binding->scpi->blockMetric);
+        command.insert(QStringLiteral("scale"), binding->scpi->scale);
+        command.insert(QStringLiteral("offset"), binding->scpi->offset);
+        command.insert(QStringLiteral("access"), binding->scpi->access);
+        output.insert(QStringLiteral("scpiCommand"), command);
+        return output;
+    }
+    if (mode == ParseMode::Plugin) {
+        if (!binding->plugin || !binding->plugin->isWritable())
+            return fail(tr("该数据点为只读"));
+        auto command = output.value(QStringLiteral("pluginCommand")).toObject();
+        if (!binding->plugin->pluginId.isEmpty())
+            command.insert(QStringLiteral("pluginId"), binding->plugin->pluginId);
+        command.insert(QStringLiteral("address"), binding->plugin->address);
+        command.insert(QStringLiteral("dataType"), binding->plugin->dataType);
+        command.insert(QStringLiteral("access"), binding->plugin->access);
+        output.insert(QStringLiteral("pluginCommand"), command);
         return output;
     }
 
@@ -660,6 +715,18 @@ QString dataPointSourceText(const QJsonObject &binding)
         parts.append(QStringLiteral("OPC UA"));
         parts.append(entry->opcua->nodeId.canonical);
         parts.append(entry->opcua->dataType);
+    } else if (entry->mc) {
+        parts.append(QStringLiteral("MC"));
+        parts.append(entry->mc->address.canonical);
+        parts.append(entry->mc->dataType);
+    } else if (entry->scpi) {
+        parts.append(QStringLiteral("SCPI"));
+        parts.append(entry->scpi->command);
+        parts.append(entry->scpi->dataType);
+    } else if (entry->plugin) {
+        parts.append(QStringLiteral("Plugin"));
+        parts.append(entry->plugin->address);
+        parts.append(entry->plugin->dataType);
     } else if (entry->parseMode == ParseMode::HexBytes) {
         parts.append(tr("字节 %1").arg(entry->byteOffset));
         parts.append(entry->dataType);

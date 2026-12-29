@@ -1,9 +1,13 @@
 #pragma once
 #include "core/can_frame.h"
 #include "core/hex_utils.h"
+#include "core/mc_protocol.h"
 #include "core/opcua.h"
+#include "core/point_session.h"
 #include "core/runtime_policy.h"
 #include "core/s7.h"
+#include "core/scpi.h"
+#include "core/sidecar_plugin.h"
 #include "core/data_source.h"
 
 #include <QtCore/QByteArray>
@@ -87,6 +91,9 @@ struct EncodedCommand
     {
         S7,
         OpcUa,
+        Mc,
+        Scpi,
+        Plugin,
         Bytes,
         Modbus,
         Can, // goes to CAN links only, as Bytes and Modbus go to the others
@@ -95,6 +102,7 @@ struct EncodedCommand
     Kind kind = Kind::Bytes;
     fhmi::S7::Command s7;
     fhmi::OpcUa::Command opcua;
+    fhmi::PointWriteCommand pointWrite;
     QByteArray bytes;
     QString textEncoding;
     QString framingNotice;
@@ -132,7 +140,7 @@ inline QStringList options() { return {Click, Momentary, Press}; }
 
 namespace CommandEncoder {
 
-enum class Mode { Text, Json, Hex, Can, Modbus, S7, OpcUa, Unknown };
+enum class Mode { Text, Json, Hex, Can, Modbus, S7, OpcUa, Mc, Scpi, Plugin, Unknown };
 Mode commandMode(QStringView value);
 // For an active sender, include interactive values as well as stored commands and explicit destinations.
 bool hasConfiguredSendRoute(const QJsonObject &properties, QStringView widgetType);
@@ -236,6 +244,9 @@ int nextTransaction();
 
 CommandResult s7FromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 CommandResult opcuaFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
+CommandResult mcFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
+CommandResult scpiFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
+CommandResult pluginFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 
 // A Modbus request from widget properties (mbSlave, mbFunc, mbAddress, mbValue, mbDataType,
 // mbRegOrder). `value` overrides mbValue. With FC 06 and an mbBit of 0–15 it writes that bit of the register:
@@ -243,7 +254,21 @@ CommandResult opcuaFromProperties(const QJsonObject &props, const std::optional<
 CommandResult modbusFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 CommandResult modbusSwitchFromProperties(const QJsonObject &props, bool checked);
 
-enum class InputListMode { None, Text, Json, Hex, Can, Registers, ModbusValue, S7Value, OpcUaValue };
+enum class InputListMode
+{
+    None,
+    Text,
+    Json,
+    Hex,
+    Can,
+    Registers,
+    ModbusValue,
+    S7Value,
+    OpcUaValue,
+    McValue,
+    ScpiValue,
+    PluginValue
+};
 
 inline const QString SendValueExpression = QStringLiteral("sendValueExpression");
 inline const QString ValueExpression = QStringLiteral("valueExpression");

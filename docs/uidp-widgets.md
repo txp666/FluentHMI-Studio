@@ -14,7 +14,7 @@
 
 适用于 `PushButton`、`LineEdit`、`ComboBox`、`ToggleSwitch`、`Slider`、`SpinBox`。
 
-- `commandMode`（发送模式，选项）默认 `"文本"`，可选 `"文本"` `"HEX"` `"JSON"` `"Modbus"` `"CAN"` `"S7"` `"OPC UA"`
+- `commandMode`（发送模式，选项）默认 `"文本"`，可选 `"文本"` `"HEX"` `"JSON"` `"Modbus"` `"CAN"` `"S7"` `"OPC UA"` `"三菱 MC"` `"SCPI"` `"协议插件"`
 - `commandTemplate`（发送模板，文本）默认 `"{value}"`
 - `commandJsonNewline`（换行符，选项）默认 `"无"`，可选 `"无"` `"\\r\\n"` `"\\n"` `"\\r"`
 - `frameHeader`（帧头(HEX)，文本）默认 `""`
@@ -29,6 +29,9 @@
 - `commandEndpoint`（发送子通道，文本）默认 `""`
 - `s7Command`（S7 写入，对象）默认 `{"address":"DB1.DBD4","dataType":"REAL","offValue":"0","onValue":"1","value":"1"}`
 - `opcuaCommand`（OPC UA 写入，对象）默认 `{"dataType":"Auto","nodeId":"ns=2;s=Demo.Setpoint","offValue":"false","onValue":"true","value":"1"}`
+- `mcCommand`（三菱 MC 写入，对象）默认 `{"address":"D100","dataType":"uint16","offValue":"0","onValue":"1","value":"1","wordOrder":"低字在前(CD AB)"}`
+- `scpiCommand`（SCPI 写入，对象）默认 `{"command":":SOUR:VOLT {value}","dataType":"float64","offValue":"OFF","onValue":"ON","value":"5.0","writeTemplate":":SOUR:VOLT {value}"}`
+- `pluginCommand`（协议插件写入，对象）默认 `{"address":"setpoint.ch1","dataType":"float64","offValue":"false","onValue":"true","value":"1"}`
 - `confirmBeforeSend`（下发前确认，true/false）默认 `false`
 - `showSendConfirmationDetails`（确认时显示详情，true/false）默认 `false`
 - `requiredRole`（操作权限，选项）默认 `""`，可选 `""` `"operator"` `"engineer"` `"admin"`
@@ -377,11 +380,14 @@
 - `curveCount`（曲线数量，整数）默认 `1`，范围 1–8
 - `currentCurve`（当前编辑曲线，整数）默认 `0`，范围 0–7
 - `curveName`（曲线名称，文本）默认 `"曲线1"`
-- `curveParseMode`（解析模式，选项）默认 `"键值匹配"`，可选 `"未绑定"` `"工程数据点"` `"键值匹配"` `"JSON路径"` `"HEX字节提取"` `"Modbus"` `"CAN 信号名称"` `"CAN信号"` `"S7"` `"OPC UA"`
+- `curveParseMode`（解析模式，选项）默认 `"键值匹配"`，可选 `"未绑定"` `"工程数据点"` `"键值匹配"` `"JSON路径"` `"HEX字节提取"` `"Modbus"` `"CAN 信号名称"` `"CAN信号"` `"S7"` `"OPC UA"` `"三菱 MC"` `"SCPI"` `"协议插件"`
 - `curveSourceCardId`（来源连接，文本）默认 `""`
 - `curveSourceEndpoint`（来源子通道，文本）默认 `""`
 - `curveS7`（S7 采集，对象）默认 `{"address":"DB1.DBD4","dataType":"REAL","period":0}`
 - `curveOpcUa`（OPC UA 采集，对象）默认 `{"dataType":"Auto","nodeId":"ns=2;s=Demo.Value","samplingMs":0}`
+- `curveMc`（三菱 MC 采集，对象）默认 `{"address":"D100","dataType":"uint16","periodMs":0,"wordOrder":"低字在前(CD AB)"}`
+- `curveScpi`（SCPI 采集，对象）默认 `{"command":":MEAS:VOLT:DC?","dataType":"float64","periodMs":0}`
+- `curvePlugin`（协议插件采集，对象）默认 `{"address":"ch1","dataType":"float64","periodMs":0}`
 - `curveKey`（匹配键，文本）默认 `""`
 - `curveJsonPath`（JSON路径，文本）默认 `""`
 - `curveByteOffset`（字节偏移，整数）默认 `0`，范围 0–9999
@@ -436,6 +442,62 @@
 - `maxRows`（最大行数，整数）默认 `500`，范围 10–50000
 
 ### 通信控件
+
+#### `McConfigCard` 三菱 MC 连接卡片
+
+默认尺寸 440×250，最小 380×50
+
+- `title`（标题，文本）默认 `"三菱 MC"`
+- `host`（地址，文本）默认 `"127.0.0.1"`
+- `port`（端口，整数）默认 `5000`，范围 1–65535
+- `frameType`（帧格式，选项）默认 `"3E Binary"`，可选 `"3E Binary"` `"3E ASCII"`
+- `plcSeries`（PLC 系列，选项）默认 `"iQ-R / Q / L"`，可选 `"iQ-R / Q / L"` `"iQ-F (FX5U)"`
+- `networkNo`（网络号，整数）默认 `0`，范围 0–239
+- `pcNo`（PC 号，整数）默认 `255`，范围 0–255
+- `ioNo`（目标模块 I/O 号，整数）默认 `1023`，范围 0–65535
+- `stationNo`（站号，整数）默认 `0`，范围 0–31
+- `periodMs`（默认轮询(ms)，整数）默认 `250`，范围 10–60000
+- `timeoutMs`（响应超时(ms)，整数）默认 `1000`，范围 50–60000
+- `autoConnect`（自动连接，true/false）默认 `false`
+- `autoReconnect`（自动重连，true/false）默认 `true`
+- `reconnectIntervalMs`（重连间隔(ms)，整数）默认 `2000`，范围 200–60000
+
+#### `ScpiConfigCard` SCPI 仪器连接卡片
+
+默认尺寸 440×260，最小 380×50
+
+- `title`（标题，文本）默认 `"SCPI"`
+- `transport`（传输方式，选项）默认 `"TCP Raw"`，可选 `"TCP Raw"` `"Serial"`
+- `host`（地址，文本）默认 `"127.0.0.1"`
+- `port`（端口，整数）默认 `5025`，范围 1–65535
+- `portName`（串口名，文本）默认 `""`
+- `baudRate`（波特率，整数）默认 `115200`，范围 300–4000000
+- `dataBits`（数据位，整数）默认 `8`，范围 5–8
+- `parity`（校验位，选项）默认 `"None"`，可选 `"None"` `"Even"` `"Odd"` `"Mark"` `"Space"`
+- `stopBits`（停止位，选项）默认 `"1"`，可选 `"1"` `"1.5"` `"2"`
+- `flowControl`（流控制，选项）默认 `"无"`，可选 `"无"` `"RTS/CTS"` `"XON/XOFF"` `"DTR/DSR"`
+- `terminator`（终止符，选项）默认 `"LF (\\n)"`，可选 `"LF (\\n)"` `"CRLF (\\r\\n)"` `"CR (\\r)"`
+- `queryIdnOnConnect`（连接时查询 *IDN?，true/false）默认 `true`
+- `checkSystErr`（轮询后检查 SYST:ERR?，true/false）默认 `false`
+- `periodMs`（默认轮询(ms)，整数）默认 `500`，范围 10–60000
+- `timeoutMs`（响应超时(ms)，整数）默认 `1500`，范围 50–60000
+- `autoConnect`（自动连接，true/false）默认 `false`
+- `autoReconnect`（自动重连，true/false）默认 `true`
+- `reconnectIntervalMs`（重连间隔(ms)，整数）默认 `2000`，范围 200–60000
+
+#### `PluginConfigCard` 协议插件连接卡片
+
+默认尺寸 440×250，最小 380×50
+
+- `title`（标题，文本）默认 `"协议插件"`
+- `pluginId`（插件 ID，文本）默认 `""`
+- `endpoint`（设备端点，文本）默认 `""`
+- `optionsJson`（附加参数(JSON)，文本）默认 `"{}"`
+- `periodMs`（默认轮询(ms)，整数）默认 `250`，范围 10–60000
+- `timeoutMs`（响应超时(ms)，整数）默认 `2000`，范围 100–60000
+- `autoConnect`（自动连接，true/false）默认 `false`
+- `autoReconnect`（自动重连，true/false）默认 `true`
+- `reconnectIntervalMs`（重连间隔(ms)，整数）默认 `2000`，范围 200–60000
 
 #### `OpcUaConfigCard` OPC UA 连接卡片
 
