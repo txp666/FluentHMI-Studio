@@ -474,16 +474,36 @@ QJsonObject VisionViewWidget::buildOverlayJson(qint64 timestampMs) const
 
 QImage VisionViewWidget::renderAnnotatedImage(const QImage &rawFrame, const QJsonObject &overlay)
 {
-    QImage canvas = rawFrame.isNull()
-                        ? VisionStreamClient::renderSyntheticInspectionFrame(
-                              0, overlay.value(QStringLiteral("timestampMs")).toVariant().toLongLong(),
-                              parseVerdict(overlay.value(QStringLiteral("verdict")).toString()) == Verdict::Ng)
-                        : rawFrame.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    if (canvas.format() != QImage::Format_ARGB32_Premultiplied) {
-        canvas = canvas.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage canvas;
+    QJsonObject effectiveOverlay = overlay;
+    if (rawFrame.isNull()) {
+        const QString corruptMsg = QCoreApplication::translate("fhmi", "关键帧图像已损坏或无法解码");
+        canvas = QImage(640, 400, QImage::Format_ARGB32_Premultiplied);
+        canvas.fill(QColor(0x18, 0x1A, 0x1F));
+        QPainter errPainter(&canvas);
+        errPainter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+        const QRectF slateRect(20.0, 46.0, qreal(canvas.width()) - 40.0, qreal(canvas.height()) - 86.0);
+        errPainter.setPen(QPen(QColor(0xEF, 0x44, 0x44, 220), 2.0, Qt::DashLine));
+        errPainter.setBrush(QColor(0xEF, 0x44, 0x44, 20));
+        errPainter.drawRoundedRect(slateRect, 8.0, 8.0);
+        QFont errFont = errPainter.font();
+        errFont.setPixelSize(16);
+        errFont.setBold(true);
+        errPainter.setFont(errFont);
+        errPainter.setPen(QColor(0xFC, 0xA5, 0xA5));
+        errPainter.drawText(slateRect.adjusted(20.0, 12.0, -20.0, -12.0), Qt::AlignCenter | Qt::TextWordWrap,
+                            corruptMsg);
+        effectiveOverlay.insert(QStringLiteral("showCrosshair"), false);
+        effectiveOverlay.insert(QStringLiteral("roiEnabled"), false);
+        effectiveOverlay.insert(QStringLiteral("connected"), false);
+        effectiveOverlay.insert(QStringLiteral("error"), corruptMsg);
+    } else {
+        canvas = rawFrame.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        if (canvas.format() != QImage::Format_ARGB32_Premultiplied) {
+            canvas = canvas.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        }
     }
 
-    QJsonObject effectiveOverlay = overlay;
     if (effectiveOverlay.value(QStringLiteral("width")).toInt(0) <= 0) {
         effectiveOverlay.insert(QStringLiteral("width"), canvas.width());
     }
@@ -526,8 +546,22 @@ void VisionViewWidget::apply()
 
 void VisionViewWidget::onAttached()
 {
-    m_hasBoundVerdict = false;
+    // RuntimeSurface registers widget bindings (setting Waiting status) before attach();
+    // preserve m_hasBoundVerdict when already bound so Waiting direct bindings never fall back to static "OK".
+    if (isBound()) {
+        if (bindingStatus() != BindingStatus::Live) {
+            m_hasBoundVerdict = true;
+            m_boundVerdict = Verdict::Wait;
+        }
+    } else {
+        m_hasBoundVerdict = false;
+        m_boundVerdict = Verdict::Wait;
+    }
     m_hasResultPointVerdict = false;
+    m_resultPointVerdict = Verdict::Wait;
+    m_hasAuxPointWarning = false;
+    m_auxWarningStatus.clear();
+    m_auxWarningDetail.clear();
     m_lastFaultPushMs = 0;
     m_fpsTimestamps.clear();
 
@@ -561,23 +595,61 @@ void VisionViewWidget::onDetached()
 {
     m_stream->stop();
     m_hasBoundVerdict = false;
+    m_boundVerdict = Verdict::Wait;
     m_hasResultPointVerdict = false;
+    m_resultPointVerdict = Verdict::Wait;
     m_snText.clear();
     m_scoreValue.reset();
     m_scoreText.clear();
     m_fpsTimestamps.clear();
     m_lastFaultPushMs = 0;
+    if (!isBound() || m_hasAuxPointWarning) {
+        setBindingProblem({});
+    }
+    m_hasAuxPointWarning = false;
+    m_auxWarningStatus.clear();
+    m_auxWarningDetail.clear();
 }
 
-void VisionViewWidget::bindingStatusChanged(BindingStatus)
+void VisionViewWidget::bindingStatusChanged(BindingStatus status)
 {
+    if (status == BindingStatus::Unbound) {
+        m_hasBoundVerdict = false;
+        m_boundVerdict = Verdict::Wait;
+    } else if (status != BindingStatus::Live) {
+        // Non-live primary bindings (Waiting / Stale) must never stay frozen on OK or fall back to static "OK".
+        m_boundVerdict = Verdict::Wait;
+        m_hasBoundVerdict = true;
+        m_hasAuxPointWarning = false;
+    }
+    if (m_stream) {
+        m_stream->setSyntheticDefect(effectiveVerdict() == Verdict::Ng);
+    }
+    if (!isLive() || (context() && context()->isSelfCheck())) {
+        refreshStaticPreview();
+    }
     update();
 }
 
 void VisionViewWidget::applyBoundValue(const QVariant &value, const BindingEntry &)
 {
-    m_boundVerdict = parseVerdict(value);
-    m_hasBoundVerdict = value.isValid() && !value.isNull();
+    if (value.isValid() && !value.isNull()) {
+        m_boundVerdict = parseVerdict(value);
+        m_hasBoundVerdict = true;
+        // RuntimeContext clears the primary binding badge before delivering a live value;
+        // restore any active auxiliary point quality warning if present.
+        if (bindingStatus() == BindingStatus::Live && !m_auxWarningStatus.isEmpty()) {
+            setBindingProblem(m_auxWarningStatus, m_auxWarningDetail);
+            m_hasAuxPointWarning = true;
+        }
+    } else if (isBound()) {
+        m_boundVerdict = Verdict::Wait;
+        m_hasBoundVerdict = true;
+        m_hasAuxPointWarning = false;
+    } else {
+        m_boundVerdict = Verdict::Wait;
+        m_hasBoundVerdict = false;
+    }
     const bool isNg = (effectiveVerdict() == Verdict::Ng);
     m_stream->setSyntheticDefect(isNg);
     if (!isLive() || (context() && context()->isSelfCheck())) {
@@ -641,23 +713,41 @@ void VisionViewWidget::refreshPointBindings()
     }
     ProjectData *data = context()->projectData();
 
+    QString qualityWarningStatus;
+    QString qualityWarningDetail;
+    const auto noteQuality = [&](const QString &ptName, const DataPointSample &sample) {
+        if (qualityWarningStatus.isEmpty() && sample.quality != DataQuality::Current &&
+            sample.quality != DataQuality::Waiting) {
+            qualityWarningStatus = dataQualityText(sample.quality);
+            qualityWarningDetail =
+                sample.detail.isEmpty() ? ptName : QStringLiteral("%1 · %2").arg(ptName, sample.detail);
+        }
+    };
+
     const QString resultPt = text("resultPoint").trimmed();
     if (!resultPt.isEmpty()) {
         const DataPointSample sample = data->sample(resultPt);
-        if (sample.value.isValid() && !sample.value.isNull()) {
+        if (sample.quality == DataQuality::Current && sample.value.isValid() && !sample.value.isNull()) {
             m_resultPointVerdict = parseVerdict(sample.value);
-            m_hasResultPointVerdict = true;
         } else {
-            m_hasResultPointVerdict = false;
+            m_resultPointVerdict = Verdict::Wait;
+            noteQuality(resultPt, sample);
         }
+        m_hasResultPointVerdict = true;
     } else {
         m_hasResultPointVerdict = false;
+        m_resultPointVerdict = Verdict::Wait;
     }
 
     const QString snPt = text("snPoint").trimmed();
     if (!snPt.isEmpty()) {
         const DataPointSample sample = data->sample(snPt);
-        m_snText = (sample.value.isValid() && !sample.value.isNull()) ? displayString(sample.value) : QString();
+        if (sample.quality == DataQuality::Current && sample.value.isValid() && !sample.value.isNull()) {
+            m_snText = displayString(sample.value);
+        } else {
+            m_snText.clear();
+            noteQuality(snPt, sample);
+        }
     } else {
         m_snText.clear();
     }
@@ -665,13 +755,19 @@ void VisionViewWidget::refreshPointBindings()
     const QString scorePt = text("scorePoint").trimmed();
     if (!scorePt.isEmpty()) {
         const DataPointSample sample = data->sample(scorePt);
-        const auto val = (sample.value.isValid() && !sample.value.isNull()) ? bindingFloat(sample.value) : std::nullopt;
-        if (val.has_value() && std::isfinite(*val)) {
-            m_scoreValue = *val;
-            m_scoreText = formatScoreText(*val);
+        if (sample.quality == DataQuality::Current && sample.value.isValid() && !sample.value.isNull()) {
+            const auto val = bindingFloat(sample.value);
+            if (val.has_value() && std::isfinite(*val)) {
+                m_scoreValue = *val;
+                m_scoreText = formatScoreText(*val);
+            } else {
+                m_scoreValue.reset();
+                m_scoreText.clear();
+            }
         } else {
             m_scoreValue.reset();
             m_scoreText.clear();
+            noteQuality(scorePt, sample);
         }
     } else {
         m_scoreValue.reset();
@@ -689,7 +785,8 @@ void VisionViewWidget::refreshPointBindings()
             return;
         }
         const DataPointSample sample = data->sample(pt);
-        if (!sample.value.isValid() || sample.value.isNull()) {
+        if (sample.quality != DataQuality::Current || !sample.value.isValid() || sample.value.isNull()) {
+            noteQuality(pt, sample);
             return;
         }
         if (const auto val = bindingFloat(sample.value); val.has_value() && std::isfinite(*val)) {
@@ -700,6 +797,21 @@ void VisionViewWidget::refreshPointBindings()
     applyRoiPoint("roiYPoint", m_roiY);
     applyRoiPoint("roiWPoint", m_roiW);
     applyRoiPoint("roiHPoint", m_roiH);
+
+    m_auxWarningStatus = qualityWarningStatus;
+    m_auxWarningDetail = qualityWarningDetail;
+    if (!isBound()) {
+        setBindingProblem(qualityWarningStatus, qualityWarningDetail);
+        m_hasAuxPointWarning = !qualityWarningStatus.isEmpty();
+    } else if (bindingStatus() == BindingStatus::Live) {
+        if (!qualityWarningStatus.isEmpty()) {
+            setBindingProblem(qualityWarningStatus, qualityWarningDetail);
+            m_hasAuxPointWarning = true;
+        } else if (m_hasAuxPointWarning) {
+            setBindingProblem({});
+            m_hasAuxPointWarning = false;
+        }
+    }
 
     const bool isNg = (effectiveVerdict() == Verdict::Ng);
     m_stream->setSyntheticDefect(isNg);

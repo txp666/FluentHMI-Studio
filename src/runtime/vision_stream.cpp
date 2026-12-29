@@ -1256,7 +1256,14 @@ void VisionStreamClient::handleWsMessage(quint8 opcode, const QByteArray &payloa
         if (!doc.isObject()) {
             return;
         }
-        QString b64 = doc.object().value(QStringLiteral("image")).toString().trimmed();
+        const QJsonObject obj = doc.object();
+        QString b64 = obj.value(QStringLiteral("image")).toString().trimmed();
+        if (b64.isEmpty()) {
+            b64 = obj.value(QStringLiteral("frame")).toString().trimmed();
+        }
+        if (b64.isEmpty()) {
+            b64 = obj.value(QStringLiteral("data")).toString().trimmed();
+        }
         if (b64.isEmpty()) {
             return;
         }

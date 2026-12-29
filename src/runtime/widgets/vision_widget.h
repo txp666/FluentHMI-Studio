@@ -75,6 +75,9 @@ class VisionViewWidget : public HmiWidget
     bool m_hasResultPointVerdict = false;
     Verdict m_resultPointVerdict = Verdict::Wait;
     Verdict m_propVerdict = Verdict::Wait;
+    bool m_hasAuxPointWarning = false;
+    QString m_auxWarningStatus;
+    QString m_auxWarningDetail;
 
     QString m_snText;
     std::optional<double> m_scoreValue;

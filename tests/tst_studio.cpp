@@ -4469,6 +4469,177 @@ class TestStudio : public QObject
             QVERIFY2(out.contains(QStringLiteral("ok-runtime:")), qPrintable(out));
         }
     }
+
+    void v016SaveAsPreservesProjectLocalWidgetPacks()
+    {
+        auto &packs = SvgWidgetPackRegistry::instance();
+        QTemporaryDir isolatedUserDir;
+        QTemporaryDir srcDir;
+        QTemporaryDir dstDir;
+        QVERIFY(isolatedUserDir.isValid() && srcDir.isValid() && dstDir.isValid());
+
+        const auto cleanupPacks = qScopeGuard([&packs] {
+            packs.clearDynamicPacksForTest();
+            packs.clearUserPackDirForTest();
+            packs.discoverPacksForProjectDir({});
+        });
+        packs.clearDynamicPacksForTest();
+        packs.setUserPackDirForTest(isolatedUserDir.path());
+        packs.discoverDefaultPacks();
+
+        // 1. Create a project-local widget pack in <srcDir>/widget-packs/acme.localpack.fhmipack.
+        const QString srcPackDir = srcDir.filePath(QStringLiteral("widget-packs"));
+        QVERIFY(QDir().mkpath(srcPackDir));
+        const QJsonObject packManifest{
+            {QStringLiteral("formatVersion"), 1},
+            {QStringLiteral("packId"), QStringLiteral("acme.localpack")},
+            {QStringLiteral("name"), QStringLiteral("Local SaveAs Pack")},
+            {QStringLiteral("version"), QStringLiteral("1.0.0")},
+            {QStringLiteral("widgets"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("type"), QStringLiteral("CustomValve")},
+                 {QStringLiteral("name"), QStringLiteral("Custom Valve")},
+                 {QStringLiteral("group"), QStringLiteral("equipment")},
+                 {QStringLiteral("mode"), QStringLiteral("number")},
+                 {QStringLiteral("svg"),
+                  QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 80 80\">"
+                                 "<rect x=\"8\" y=\"8\" width=\"64\" height=\"64\" fill=\"{{body}}\" stroke=\"{{edge}}\"/>"
+                                 "</svg>")}}}}};
+        const QByteArray packBytes = QJsonDocument(packManifest).toJson(QJsonDocument::Indented);
+        const QString srcPackPath = QDir(srcPackDir).filePath(QStringLiteral("acme.localpack.fhmipack"));
+        {
+            QFile pf(srcPackPath);
+            QVERIFY(pf.open(QIODevice::WriteOnly));
+            QCOMPARE(pf.write(packBytes), packBytes.size());
+        }
+
+        // 2. Create and save <srcDir>/source.uidp referencing acme.localpack.CustomValve.
+        const QString srcProjectPath = srcDir.filePath(QStringLiteral("source.uidp"));
+        {
+            packs.discoverPacksForProjectDir(srcDir.path());
+            Project srcProject;
+            srcProject.appName = QStringLiteral("LocalPackSaveAsTest");
+            srcProject.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("valve1")},
+                            {QStringLiteral("type"), QStringLiteral("acme.localpack.CustomValve")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 20},
+                                                                     {QStringLiteral("y"), 20},
+                                                                     {QStringLiteral("w"), 120},
+                                                                     {QStringLiteral("h"), 100}}},
+                            {QStringLiteral("properties"), QJsonObject{{QStringLiteral("title"), QStringLiteral("V1")}}}}};
+            QString err;
+            QVERIFY2(srcProject.save(srcProjectPath, &err), qPrintable(err));
+        }
+
+        // 3. Open in MainWindow, verify custom widget is live, then Save As to brand-new folder dstDir.
+        MainWindow window;
+        window.openProject(srcProjectPath);
+        QCoreApplication::processEvents();
+
+        auto *scene = window.designer()->findChild<DesignScene *>();
+        QVERIFY(scene);
+        CanvasItem *beforeItem = scene->findItem(QStringLiteral("valve1"));
+        QVERIFY(beforeItem);
+        QVERIFY2(!beforeItem->meta().missingPackPlaceholder,
+                 "Custom widget should be live after opening source project");
+
+        const QString dstProjectPath = dstDir.filePath(QStringLiteral("moved_copy.uidp"));
+        QVERIFY(window.designer()->saveTo(dstProjectPath));
+        QCoreApplication::processEvents();
+
+        // 4. Verify <dstDir>/widget-packs/acme.localpack.fhmipack was copied and is valid.
+        const QString dstPackPath = dstDir.filePath(QStringLiteral("widget-packs/acme.localpack.fhmipack"));
+        QVERIFY2(QFileInfo::exists(dstPackPath), qPrintable(dstPackPath));
+        {
+            QFile pf(dstPackPath);
+            QVERIFY(pf.open(QIODevice::ReadOnly));
+            const QByteArray copiedBytes = pf.readAll();
+            WidgetPackInfo info;
+            QString parseErr;
+            QVERIFY2(SvgWidgetPackRegistry::validatePackBytes(copiedBytes, dstPackPath, QStringLiteral("project"),
+                                                              &info, &parseErr),
+                     qPrintable(parseErr));
+            QCOMPARE(info.packId, QStringLiteral("acme.localpack"));
+        }
+
+        // 5. Verify canvas item remains live (not downgraded to a missing-pack placeholder).
+        CanvasItem *afterItem = scene->findItem(QStringLiteral("valve1"));
+        QVERIFY(afterItem);
+        QVERIFY2(!afterItem->meta().missingPackPlaceholder,
+                 "Custom widget must remain live after Save As to another folder");
+
+        // 6. Verify pre-existing unrelated file at <conflictDir>/widget-packs/acme.localpack.fhmipack causes saveTo()
+        //    to fail cleanly WITHOUT overwriting or deleting the pre-existing file.
+        {
+            QTemporaryDir conflictDir;
+            QVERIFY(conflictDir.isValid());
+            const QString conflictPackDir = conflictDir.filePath(QStringLiteral("widget-packs"));
+            QVERIFY(QDir().mkpath(conflictPackDir));
+            const QString existingFile = QDir(conflictPackDir).filePath(QStringLiteral("acme.localpack.fhmipack"));
+            const QByteArray sentinel("UNRELATED PRE-EXISTING PACK FILE");
+            {
+                QFile f(existingFile);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                QCOMPARE(f.write(sentinel), sentinel.size());
+            }
+            const QString conflictProjPath = conflictDir.filePath(QStringLiteral("conflict_save.uidp"));
+            QVERIFY(!window.designer()->saveTo(conflictProjPath));
+            QVERIFY(!QFileInfo::exists(conflictProjPath));
+            QVERIFY2(QFileInfo::exists(existingFile), "Pre-existing file must not be deleted on rollback");
+            QFile checkF(existingFile);
+            QVERIFY(checkF.open(QIODevice::ReadOnly));
+            QCOMPARE(checkF.readAll(), sentinel);
+        }
+
+        // 7. Verify an older incompatible destination pack matching packId but missing CustomValve causes saveTo()
+        //    to fail cleanly without overwriting or deleting the destination pack.
+        {
+            QTemporaryDir incompatDir;
+            QVERIFY(incompatDir.isValid());
+            const QString incompatPackDir = incompatDir.filePath(QStringLiteral("widget-packs"));
+            QVERIFY(QDir().mkpath(incompatPackDir));
+            const QJsonObject olderManifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("packId"), QStringLiteral("acme.localpack")},
+                {QStringLiteral("name"), QStringLiteral("Older Local Pack")},
+                {QStringLiteral("version"), QStringLiteral("0.9.0")},
+                {QStringLiteral("widgets"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("type"), QStringLiteral("OtherWidget")},
+                     {QStringLiteral("name"), QStringLiteral("Other Widget")},
+                     {QStringLiteral("group"), QStringLiteral("equipment")},
+                     {QStringLiteral("mode"), QStringLiteral("number")},
+                     {QStringLiteral("svg"),
+                      QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 80 80\">"
+                                     "<circle cx=\"40\" cy=\"40\" r=\"30\" fill=\"{{body}}\" stroke=\"{{edge}}\"/>"
+                                     "</svg>")}}}}};
+            const QByteArray olderBytes = QJsonDocument(olderManifest).toJson(QJsonDocument::Indented);
+            const QString olderPackPath = QDir(incompatPackDir).filePath(QStringLiteral("acme.localpack.fhmipack"));
+            {
+                QFile f(olderPackPath);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                QCOMPARE(f.write(olderBytes), olderBytes.size());
+            }
+            const QString incompatProjPath = incompatDir.filePath(QStringLiteral("incompat_save.uidp"));
+            QVERIFY(!window.designer()->saveTo(incompatProjPath));
+            QVERIFY(!QFileInfo::exists(incompatProjPath));
+            QVERIFY(QFileInfo::exists(olderPackPath));
+            QFile checkF(olderPackPath);
+            QVERIFY(checkF.open(QIODevice::ReadOnly));
+            QCOMPARE(checkF.readAll(), olderBytes);
+        }
+
+        // 8. Simulate a clean restart and verify strict Project::load(dstProjectPath) passes.
+        packs.clearDynamicPacksForTest();
+        packs.discoverPacksForProjectDir({});
+        Project reloaded;
+        QString loadErr;
+        QVERIFY2(Project::load(dstProjectPath, &reloaded, &loadErr), qPrintable(loadErr));
+        QCOMPARE(reloaded.appName, QStringLiteral("LocalPackSaveAsTest"));
+        QCOMPARE(reloaded.widgets.size(), 1);
+        QCOMPARE(reloaded.widgets.first().toObject().value(QStringLiteral("type")).toString(),
+                 QStringLiteral("acme.localpack.CustomValve"));
+    }
 };
 
 QTEST_MAIN(TestStudio)

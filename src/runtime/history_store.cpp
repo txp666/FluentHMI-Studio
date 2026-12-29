@@ -2408,6 +2408,14 @@ bool HistoryStore::exportFaultEvidenceBundle(const QString &dbPath, qint64 fault
         }
         return false;
     }
+    if (keyframes.size() != rec->keyframeCount) {
+        if (error) {
+            *error = tr("关键帧数据不完整或已损坏（预期 %1 帧，实际可读 %2 帧）")
+                         .arg(rec->keyframeCount)
+                         .arg(keyframes.size());
+        }
+        return false;
+    }
 
     // Stage the entire bundle inside a fresh sibling temporary directory so partial failures never
     // leave stale or half-written files in the target directory.
@@ -2556,6 +2564,12 @@ bool HistoryStore::exportFaultEvidenceBundle(const QString &dbPath, qint64 fault
                 overlayObj.insert(QStringLiteral("timestampMs"), kf.timestampMs);
             }
             const QImage rawImg = decodeSafeRasterImage(kf.jpegBytes, QByteArrayLiteral("jpeg"));
+            if (rawImg.isNull()) {
+                if (error) {
+                    *error = tr("关键帧图像已损坏或无法解码（%1 · %2）").arg(kf.cameraId, kf.roleTag);
+                }
+                return false;
+            }
             const QImage annotatedImg = VisionViewWidget::renderAnnotatedImage(rawImg, overlayObj);
             {
                 QSaveFile annFile(rootDir.filePath(annRel));

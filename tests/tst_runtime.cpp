@@ -18533,6 +18533,425 @@ class TestRuntime : public QObject
         surface.clear();
         QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
     }
+
+    void v016VisionViewPointQualityAndStaleSafety()
+    {
+        Project project;
+        project.appName = QStringLiteral("VisionPointQualitySafetyTest");
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("VerdictPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("SnPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("ScorePt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("RoiXPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("DirectVerdictPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("cam1")},
+                        {QStringLiteral("type"), QStringLiteral("VisionView")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 420},
+                                                                 {QStringLiteral("h"), 280}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("title"), QStringLiteral("AOI Quality Cam")},
+                                     {QStringLiteral("verdict"), QStringLiteral("OK")},
+                                     {QStringLiteral("roiX"), 0.22},
+                                     {QStringLiteral("sourceMode"), QStringLiteral("本地图像/测试源")},
+                                     {QStringLiteral("sourceUrl"), QStringLiteral("sim://inspection")},
+                                     {QStringLiteral("resultPoint"), QStringLiteral("VerdictPt")},
+                                     {QStringLiteral("snPoint"), QStringLiteral("SnPt")},
+                                     {QStringLiteral("scorePoint"), QStringLiteral("ScorePt")},
+                                     {QStringLiteral("roiXPoint"), QStringLiteral("RoiXPt")}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("camDirect")},
+                        {QStringLiteral("type"), QStringLiteral("VisionView")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 440},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 300},
+                                                                 {QStringLiteral("h"), 220}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("title"), QStringLiteral("Direct Bound Cam")},
+                                     {QStringLiteral("verdict"), QStringLiteral("OK")},
+                                     {QStringLiteral("snPoint"), QStringLiteral("SnPt")},
+                                     {QStringLiteral("sourceMode"), QStringLiteral("本地图像/测试源")},
+                                     {QStringLiteral("sourceUrl"), QStringLiteral("sim://inspection")}}},
+                        {QStringLiteral("binding"),
+                         QJsonObject{{QStringLiteral("parseMode"), ParseMode::DataPoint},
+                                     {QStringLiteral("key"), QStringLiteral("DirectVerdictPt")}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        surface.show();
+        QCoreApplication::processEvents();
+
+        auto *vision = dynamic_cast<VisionViewWidget *>(surface.context()->registeredWidget(QStringLiteral("cam1")));
+        auto *directCam =
+            dynamic_cast<VisionViewWidget *>(surface.context()->registeredWidget(QStringLiteral("camDirect")));
+        auto *pd = surface.context()->projectData();
+        QVERIFY(vision && directCam && pd);
+
+        // 1. Immediately after build (while points are Waiting), BOTH resultPoint and direct-bound VisionView
+        //    must report WAIT and NEVER fall back to static "OK".
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+        QVERIFY(vision->currentSn().isEmpty());
+        QVERIFY(!vision->currentScore().has_value());
+        QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.22) < 1e-4);
+
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(directCam->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+
+        // 2. Feed DataQuality::Current samples -> OK verdict, live SN/score, dynamic ROI X.
+        const DataSource src{QStringLiteral("plc"), 1, {}, {}};
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        pd->setSample(QStringLiteral("VerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("SnPt"), QStringLiteral("SN-FRESH-01"), src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("ScorePt"), 0.965, src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("RoiXPt"), 0.41, src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, now);
+        pd->evaluate();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Ok);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("OK"));
+        QCOMPARE(vision->currentSn(), QStringLiteral("SN-FRESH-01"));
+        QVERIFY(vision->currentScore().has_value() && qAbs(*vision->currentScore() - 0.965) < 1e-4);
+        QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.41) < 1e-4);
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Ok);
+
+        // 3. Deterministically expire point samples (backdated past staleAfterMs=1500ms) -> next 100ms expiry tick
+        //    transitions them to DataQuality::Old: resets OK -> WAIT, clears SN/score, reverts ROI X.
+        const QDateTime expiredTs = QDateTime::currentDateTimeUtc().addMSecs(-2000);
+        pd->setSample(QStringLiteral("VerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, expiredTs);
+        pd->setSample(QStringLiteral("SnPt"), QStringLiteral("SN-FRESH-01"), src, DataQuality::Current, expiredTs);
+        pd->setSample(QStringLiteral("ScorePt"), 0.965, src, DataQuality::Current, expiredTs);
+        pd->setSample(QStringLiteral("RoiXPt"), 0.41, src, DataQuality::Current, expiredTs);
+        pd->evaluate();
+
+        QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("VerdictPt")).quality, DataQuality::Old, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("SnPt")).quality, DataQuality::Old, 2000);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+        QVERIFY(vision->currentSn().isEmpty());
+        QVERIFY(!vision->currentScore().has_value());
+        QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.22) < 1e-4);
+        auto *qualityBadge = vision->findChild<QWidget *>(QStringLiteral("bindingQualityBadge"));
+        QVERIFY(qualityBadge && qualityBadge->isVisible());
+
+        // Direct-bound cam still has a healthy Live primary binding, but its auxiliary SnPt is Old ->
+        // badge must surface the auxiliary point quality warning without losing Live verdict.
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current,
+                      QDateTime::currentDateTimeUtc());
+        pd->evaluate();
+        QCoreApplication::processEvents();
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Ok);
+        auto *directBadge = directCam->findChild<QWidget *>(QStringLiteral("bindingQualityBadge"));
+        QVERIFY(directBadge && directBadge->isVisible());
+
+        // 4. Refresh all points back to Current -> restores OK and clears both warning badges.
+        const QDateTime refreshed = QDateTime::currentDateTimeUtc();
+        pd->setSample(QStringLiteral("VerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("SnPt"), QStringLiteral("SN-FRESH-02"), src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("ScorePt"), 0.99, src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("RoiXPt"), 0.35, src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, refreshed);
+        pd->evaluate();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Ok);
+        QCOMPARE(vision->currentSn(), QStringLiteral("SN-FRESH-02"));
+        QVERIFY(!qualityBadge->isVisible());
+        QVERIFY(!directBadge->isVisible());
+
+        // 5. Transition to DataQuality::Invalid -> resets OK -> WAIT and never stamps stale OK in overlay JSON.
+        pd->setProblem(QStringLiteral("VerdictPt"), DataQuality::Invalid, QStringLiteral("sensor fault"));
+        pd->evaluate();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+        QVERIFY(qualityBadge->isVisible());
+
+        // 6. Direct widget binding expiring to Old/Stale must reset verdict from OK -> WAIT (never static OK).
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current,
+                      QDateTime::currentDateTimeUtc().addMSecs(-2000));
+        pd->evaluate();
+        QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("DirectVerdictPt")).quality, DataQuality::Old, 2000);
+        QCoreApplication::processEvents();
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(directCam->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+
+        surface.clear();
+    }
+
+    void v016FaultEvidenceRejectsCorruptKeyframeAndErrorSlate()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const auto makeJpeg = [](const QColor &color) -> QByteArray {
+            QImage img(48, 32, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            QImageWriter writer(&buf, "jpg");
+            writer.setQuality(85);
+            writer.write(img);
+            return bytes;
+        };
+
+        const QJsonObject logic{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Temp")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 60.0}}}}};
+
+        ProjectData data;
+        CommHub hub;
+        data.configure(logic);
+
+        FaultRecorder recorder(&data, &hub);
+        recorder.configureProject(logic, QStringLiteral("CorruptKeyframeTest"), QStringLiteral("corrupt-kf-key"));
+        FaultRecorder::Config cfg;
+        cfg.captureVision = true;
+        cfg.preTriggerSec = 3;
+        cfg.postTriggerSec = 2;
+        cfg.sampleIntervalMs = 200;
+        cfg.outputDir = dir.filePath(QStringLiteral("fault_corrupt_db"));
+        recorder.setConfig(cfg);
+
+        const qint64 t0 = 1700000200000LL;
+        qint64 fakeNow = t0;
+        recorder.setClock([&fakeNow]() { return fakeNow; });
+
+        QString err;
+        QVERIFY2(recorder.setArmed(true, &err), qPrintable(err));
+        recorder.sampleNow();
+        recorder.pushVisionFrame(QStringLiteral("camCorrupt"), QStringLiteral("AOI Corrupt Cam"), t0,
+                                 makeJpeg(QColor(220, 40, 40)), 48, 32,
+                                 QStringLiteral("{\"verdict\":\"NG\",\"sn\":\"SN-CORRUPT-1\"}"));
+        QVERIFY2(recorder.triggerManual(QStringLiteral("Corrupt Frame Test"), &err), qPrintable(err));
+        fakeNow = t0 + 2100;
+        QVERIFY2(recorder.finalizeActiveCapture(&err), qPrintable(err));
+        recorder.flush();
+        QCoreApplication::processEvents();
+
+        const QString dbPath = recorder.effectiveSqlitePath();
+        const auto records = HistoryStore::listFaultRecords(dbPath, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(records.size(), 1);
+        const qint64 faultId = records.first().id;
+
+        // Corrupt stored fault_keyframes.jpeg_blob directly in SQLite.
+        {
+            const QString connName = QStringLiteral("tst_v016_corrupt_kf_blob");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(dbPath);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                q.prepare(QStringLiteral("UPDATE fault_keyframes SET jpeg_blob = ? WHERE fault_id = ?"));
+                q.addBindValue(QByteArray::fromHex("deadbeef0011223344556677"));
+                q.addBindValue(faultId);
+                QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+                QVERIFY(q.numRowsAffected() >= 1);
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        // 1. exportFaultEvidenceBundle must fail cleanly and leave target dir + staging dirs completely clean.
+        const QString bundleDir = dir.filePath(QStringLiteral("corrupt_bundle"));
+        QString exportErr;
+        QVERIFY(!HistoryStore::exportFaultEvidenceBundle(dbPath, faultId, bundleDir, &exportErr));
+        QVERIFY2(!exportErr.isEmpty(), "Expected error message when keyframe is undecodable");
+        QVERIFY2(exportErr.contains(QStringLiteral("camCorrupt")), qPrintable(exportErr));
+        QVERIFY2(!QFileInfo::exists(bundleDir), "Target bundle directory must remain clean on corrupt keyframe abort");
+        const QStringList leftoverStageDirs =
+            QDir(dir.path()).entryList({QStringLiteral(".tmp_fhmi_bundle_*")},
+                                       QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+        QVERIFY2(leftoverStageDirs.isEmpty(), qPrintable(leftoverStageDirs.join(QStringLiteral(", "))));
+
+        // 1b. Truncated/0-byte keyframe blob (causing queryFaultKeyframes count mismatch with rec->keyframeCount) must also fail.
+        {
+            const QString connName = QStringLiteral("tst_v016_zero_kf_blob");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(dbPath);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                q.prepare(QStringLiteral("UPDATE fault_keyframes SET jpeg_blob = X'' WHERE fault_id = ?"));
+                q.addBindValue(faultId);
+                QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+        QString countErr;
+        QVERIFY(!HistoryStore::exportFaultEvidenceBundle(dbPath, faultId, bundleDir, &countErr));
+        QVERIFY2(!countErr.isEmpty(), "Expected error when keyframe count does not match fault record");
+        QVERIFY2(!QFileInfo::exists(bundleDir), "Target bundle directory must remain clean on truncated keyframes");
+        QVERIFY(QDir(dir.path())
+                    .entryList({QStringLiteral(".tmp_fhmi_bundle_*")}, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)
+                    .isEmpty());
+
+        // 2. renderAnnotatedImage(QImage(), overlay) must render a 640x400 dark forensic error slate, NOT a synthetic PCB scene,
+        //    and top-left HUD status dot must be red (error/disconnected), not green.
+        const QJsonObject overlay{
+            {QStringLiteral("title"), QStringLiteral("AOI Corrupt Cam")},
+            {QStringLiteral("verdict"), QStringLiteral("NG")},
+            {QStringLiteral("sn"), QStringLiteral("SN-CORRUPT-1")},
+            {QStringLiteral("timestampMs"), t0},
+            {QStringLiteral("connected"), true},
+            {QStringLiteral("showHud"), true},
+            {QStringLiteral("showCrosshair"), true},
+            {QStringLiteral("roiEnabled"), true},
+        };
+        const QImage errorSlate = VisionViewWidget::renderAnnotatedImage(QImage(), overlay);
+        QVERIFY(!errorSlate.isNull());
+        QCOMPARE(errorSlate.size(), QSize(640, 400));
+        // Background outside the HUD and dashed border must be #181A1F (dark forensic slate).
+        QCOMPARE(errorSlate.pixelColor(4, 4), QColor(0x18, 0x1A, 0x1F));
+        // Top-left HUD status dot center is at (10 + 11, 10 + 12) = (21, 22) and must be red (error), not green.
+        const QColor hudDot = errorSlate.pixelColor(21, 22);
+        QVERIFY2(hudDot.red() > hudDot.green() + 100,
+                 qPrintable(QStringLiteral("Expected red error HUD dot, got rgb(%1,%2,%3)")
+                                .arg(hudDot.red())
+                                .arg(hudDot.green())
+                                .arg(hudDot.blue())));
+        const QImage synthetic = VisionStreamClient::renderSyntheticInspectionFrame(0, t0, true)
+                                     .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QVERIFY(errorSlate != synthetic);
+
+        recorder.stop();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void v016VisionStreamWebSocketFrameAndDataAliases()
+    {
+        const auto makeTinyJpeg = [](const QColor &color) -> QByteArray {
+            QImage img(24, 16, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            QImageWriter writer(&buf, "jpg");
+            writer.setQuality(90);
+            writer.write(img);
+            return bytes;
+        };
+
+        const QByteArray redJpeg = makeTinyJpeg(QColor(220, 30, 30));
+        const QByteArray greenJpeg = makeTinyJpeg(QColor(30, 210, 60));
+        QVERIFY(!redJpeg.isEmpty() && !greenJpeg.isEmpty());
+
+        const auto buildServerWsFrame = [](quint8 opcode, const QByteArray &payload) -> QByteArray {
+            QByteArray frame;
+            frame.append(char(0x80 | (opcode & 0x0F)));
+            const quint64 len = quint64(payload.size());
+            if (len <= 125) {
+                frame.append(char(len));
+            } else if (len <= 65535) {
+                frame.append(char(126));
+                frame.append(char((len >> 8) & 0xFF));
+                frame.append(char(len & 0xFF));
+            } else {
+                frame.append(char(127));
+                for (int shift = 56; shift >= 0; shift -= 8) {
+                    frame.append(char((len >> shift) & 0xFF));
+                }
+            }
+            frame.append(payload);
+            return frame;
+        };
+
+        const auto wsHandshakeResponse = [](const QByteArray &req) -> QByteArray {
+            QByteArray clientKey;
+            for (const QByteArray &line : req.split('\n')) {
+                const QByteArray trimmed = line.trimmed();
+                const int colon = trimmed.indexOf(':');
+                if (colon > 0 && trimmed.left(colon).trimmed().toLower() == "sec-websocket-key") {
+                    clientKey = trimmed.mid(colon + 1).trimmed();
+                    break;
+                }
+            }
+            const QByteArray accept =
+                QCryptographicHash::hash(clientKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                                         QCryptographicHash::Sha1)
+                    .toBase64();
+            return "HTTP/1.1 101 Switching Protocols\r\n"
+                   "Upgrade: websocket\r\n"
+                   "Connection: Upgrade\r\n"
+                   "Sec-WebSocket-Accept: " +
+                   accept + "\r\n\r\n";
+        };
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server,
+                [&server, &redJpeg, &greenJpeg, &buildServerWsFrame, &wsHandshakeResponse]() {
+                    while (QTcpSocket *sock = server.nextPendingConnection()) {
+                        connect(sock, &QTcpSocket::readyRead, sock,
+                                [sock, redJpeg, greenJpeg, buildServerWsFrame, wsHandshakeResponse]() {
+                                    if (sock->property("upgraded").toBool()) {
+                                        sock->readAll();
+                                        return;
+                                    }
+                                    QByteArray req = sock->property("reqBuf").toByteArray();
+                                    req.append(sock->readAll());
+                                    sock->setProperty("reqBuf", req);
+                                    if (!req.contains("\r\n\r\n")) {
+                                        return;
+                                    }
+                                    sock->setProperty("upgraded", true);
+                                    sock->write(wsHandshakeResponse(req));
+                                    // Frame 1: documented "frame" JSON alias (raw base64)
+                                    const QByteArray frameAliasPayload =
+                                        QByteArray("{\"frame\":\"") + redJpeg.toBase64() + "\"}";
+                                    sock->write(buildServerWsFrame(0x1, frameAliasPayload));
+                                    // Frame 2: documented "data" JSON alias (data-URI base64)
+                                    const QByteArray dataAliasPayload =
+                                        QByteArray("{\"data\":\"data:image/jpeg;base64,") + greenJpeg.toBase64() +
+                                        "\"}";
+                                    sock->write(buildServerWsFrame(0x1, dataAliasPayload));
+                                    sock->flush();
+                                });
+                        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+
+        VisionStreamClient client;
+        QList<QImage> frames;
+        connect(&client, &VisionStreamClient::frameReady, &client,
+                [&frames](const QImage &img, qint64) { frames.append(img); });
+        VisionStreamClient::Config cfg;
+        cfg.sourceMode = QStringLiteral("WebSocket 帧流");
+        cfg.sourceUrl = QStringLiteral("ws://127.0.0.1:%1/aliases").arg(server.serverPort());
+        client.configure(cfg);
+        client.start();
+
+        QTRY_VERIFY_WITH_TIMEOUT(frames.size() >= 2, 3000);
+        QCOMPARE(frames.at(0).size(), QSize(24, 16));
+        QCOMPARE(frames.at(1).size(), QSize(24, 16));
+        const QColor c0 = frames.at(0).pixelColor(12, 8);
+        const QColor c1 = frames.at(1).pixelColor(12, 8);
+        QVERIFY(c0.red() > c0.green() + 80);
+        QVERIFY(c1.green() > c1.red() + 80);
+        client.stop();
+    }
 };
 
 QTEST_MAIN(TestRuntime)

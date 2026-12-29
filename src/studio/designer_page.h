@@ -51,6 +51,7 @@ class DesignerPage : public QWidget
     void showRecentProjectsMenu(const QPoint &globalPos = QPoint());
     bool save();
     bool saveAs();
+    bool saveTo(const QString &path);
 
     void setRecoveryDirectory(const QString &directory);
     void setRecoveryIntervals(int debounceMs, int maxWaitMs);
@@ -87,7 +88,6 @@ class DesignerPage : public QWidget
   private:
     void buildUi();
     bool load(const Project &project);
-    bool saveTo(const QString &path);
     void setModified(bool modified);
     void scheduleRecoverySnapshot();
     // Makes the design as it is now an undo step, or folds it into the last one when `mergeKey` (not empty)
