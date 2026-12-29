@@ -5,6 +5,7 @@
 #include "core/project.h"
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
+#include "core/runtime_policy.h"
 #include "core/tcp_targets.h"
 #include "designer/can_signal_editor.h"
 #include "designer/canvas_item.h"
@@ -14,8 +15,10 @@
 #include "designer/project_logic_workspace.h"
 #include "designer/property_editor.h"
 #include "designer/widget_palette.h"
+#include "player/player_window.h"
 #include "runtime/app_dialog.h"
 #include "runtime/data_recorder.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/fault_recorder_view.h"
 #include "runtime/history_store.h"
@@ -26,6 +29,7 @@
 #include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
 #include "studio/ai_assistant_panel.h"
+#include "studio/ai_service.h"
 #include "studio/designer_page.h"
 #include "studio/export_service.h"
 #include "studio/main_window.h"
@@ -41,7 +45,9 @@
 #include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/RealtimePlotWidget.h>
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
+#include <QtCore/QDirIterator>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
@@ -54,6 +60,7 @@
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
+#include <QtCore/QUuid>
 #include <QtGui/QClipboard>
 #include <QtGui/QDropEvent>
 #include <QtTest/QAbstractItemModelTester>
@@ -62,6 +69,7 @@
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDoubleSpinBox>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
@@ -160,6 +168,7 @@ class TestStudio : public QObject
         QVERIFY(m_settings.isValid());
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+        EndpointOverrides::setBaseDirForTest(m_settings.path());
         QStandardPaths::setTestModeEnabled(true);
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         UpdateController::setCheckAtStartup(false);
@@ -3455,6 +3464,931 @@ class TestStudio : public QObject
         win->close();
         QTRY_VERIFY(win.isNull());
         QCoreApplication::processEvents();
+    }
+
+    void exportBundlesDeploymentSeedsAndRuntimeSelfCheck()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        QTemporaryDir source;
+        QTemporaryDir output;
+        QVERIFY(source.isValid() && output.isValid());
+
+        RuntimePolicy policy;
+        policy.deployment.deploymentId = QStringLiteral("plant-line-01");
+        policy.deployment.persistLocalEndpoints = true;
+        policy.deployment.autoStartDataRecorder = false;
+        policy.deployment.autoArmFaultRecorder = false;
+
+        Project project;
+        project.appName = QStringLiteral("PlantRuntimeCheck");
+        project.runtimePolicy = policy.toJson();
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("TargetSpeed")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 1200.0}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                        {QStringLiteral("type"), QStringLiteral("Label")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                 {QStringLiteral("y"), 16},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 32}}},
+                        {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+
+        const QString projectPath = source.filePath(QStringLiteral("plant.uidp"));
+        project.filePath = projectPath;
+        QString error;
+        QVERIFY2(project.save(projectPath, &error), qPrintable(error));
+
+        // Seed recipes file beside the project (<stem>.recipes.json) using the real RecipeManager items schema.
+        const QJsonObject seedRecipes{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("recipes"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("id"), QStringLiteral("seed-1")},
+                 {QStringLiteral("name"), QStringLiteral("LineStandard")},
+                 {QStringLiteral("items"),
+                  QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("TargetSpeed")},
+                                         {QStringLiteral("targetValue"), QStringLiteral("1500")}}}}}}}};
+        QVERIFY(writeFixture(source.filePath(QStringLiteral("plant.recipes.json")),
+                             QJsonDocument(seedRecipes).toJson(QJsonDocument::Indented)));
+
+        const QString exportedPath = ExportService::exportApplication(project, output.path(), &error);
+        QVERIFY2(!exportedPath.isEmpty(), qPrintable(error));
+
+#ifdef Q_OS_MACOS
+        const QDir resources(exportedPath + QStringLiteral("/Contents/Resources"));
+        const QString runtimeExe = exportedPath + QStringLiteral("/Contents/MacOS/FluentHMIRuntime");
+#elif defined(Q_OS_LINUX)
+        QProcess tar;
+        tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedPath, QStringLiteral("-C"), output.path()});
+        QVERIFY(tar.waitForFinished(60000) && tar.exitCode() == 0);
+        const QDir resources(exportedPath.chopped(7));
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName));
+#else
+        const QDir resources(exportedPath);
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName) + QStringLiteral(".exe"));
+#endif
+
+        // 1. Verify deployment.json manifest.
+        const QString deploymentJsonPath = resources.filePath(QStringLiteral("deployment.json"));
+        QVERIFY2(QFileInfo::exists(deploymentJsonPath), qPrintable(deploymentJsonPath));
+        QFile depFile(deploymentJsonPath);
+        QVERIFY(depFile.open(QIODevice::ReadOnly));
+        const QJsonObject depRoot = QJsonDocument::fromJson(depFile.readAll()).object();
+        QCOMPARE(depRoot.value(QStringLiteral("deploymentId")).toString(), QStringLiteral("plant-line-01"));
+        QCOMPARE(depRoot.value(QStringLiteral("deployment")).toObject().value(QStringLiteral("persistLocalEndpoints")).toBool(),
+                 true);
+
+        // 2. Verify defaults/recipes.json seed was bundled.
+        const QString bundledRecipesPath = resources.filePath(QStringLiteral("defaults/recipes.json"));
+        QVERIFY2(QFileInfo::exists(bundledRecipesPath), qPrintable(bundledRecipesPath));
+        QFile recFile(bundledRecipesPath);
+        QVERIFY(recFile.open(QIODevice::ReadOnly));
+        const QJsonObject bundledRecipes = QJsonDocument::fromJson(recFile.readAll()).object();
+        QCOMPARE(bundledRecipes.value(QStringLiteral("recipes")).toArray().size(), 1);
+        QCOMPARE(bundledRecipes.value(QStringLiteral("recipes"))
+                     .toArray()
+                     .first()
+                     .toObject()
+                     .value(QStringLiteral("name"))
+                     .toString(),
+                 QStringLiteral("LineStandard"));
+
+        // 3. Verify exported FluentHMIRuntime exits 0 for both --check and --check-runtime.
+        QVERIFY2(QFileInfo::exists(runtimeExe), qPrintable(runtimeExe));
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+
+        {
+            QProcess proc;
+            proc.setProcessEnvironment(env);
+            proc.start(runtimeExe, {QStringLiteral("--check")});
+            QVERIFY(proc.waitForFinished(30000));
+            const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+            const QString errOut = QString::fromUtf8(proc.readAllStandardError());
+            QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+                     qPrintable(QStringLiteral("exit=%1 stdout=%2 stderr=%3").arg(proc.exitCode()).arg(out, errOut)));
+            QVERIFY2(out.contains(QStringLiteral("ok:")), qPrintable(out));
+        }
+
+        {
+            QProcess proc;
+            proc.setProcessEnvironment(env);
+            proc.start(runtimeExe, {QStringLiteral("--check-runtime")});
+            QVERIFY(proc.waitForFinished(30000));
+            const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+            const QString errOut = QString::fromUtf8(proc.readAllStandardError());
+            QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+                     qPrintable(QStringLiteral("exit=%1 stdout=%2 stderr=%3").arg(proc.exitCode()).arg(out, errOut)));
+            QVERIFY2(out.contains(QStringLiteral("ok-runtime:")), qPrintable(out));
+        }
+
+        // 4. P0-08 / P2-09: Verify --check-runtime left ZERO audit.sqlite or seed_state.json files
+        //    inside the exported bundle or source project directory.
+        const auto assertNoRuntimeSideEffects = [](const QString &rootDir) {
+            QDirIterator it(rootDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString path = it.next();
+                const QString name = QFileInfo(path).fileName();
+                QVERIFY2(name != QLatin1String("audit.sqlite") && name != QLatin1String("seed_state.json"),
+                         qPrintable(QStringLiteral("Unexpected runtime side-effect file: %1").arg(path)));
+            }
+        };
+        assertNoRuntimeSideEffects(exportedPath);
+        assertNoRuntimeSideEffects(source.path());
+    }
+
+    void v015StudioAdversarialRegressionSuite()
+    {
+        // 1. P0-01: Editing runtimePolicy through DesignerPage::applyProjectEdit persists in m_project.runtimePolicy,
+        //    marks dirty, survives Undo/Redo, and round-trips through save/load.
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+
+            Project initial;
+            initial.appName = QStringLiteral("PolicyUndoTest");
+            initial.widgets = QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("lbl")},
+                {QStringLiteral("type"), QStringLiteral("Label")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 20},
+                                                         {QStringLiteral("y"), 20},
+                                                         {QStringLiteral("w"), 120},
+                                                         {QStringLiteral("h"), 30}}}}};
+            const QString filePath = dir.filePath(QStringLiteral("policy_roundtrip.uidp"));
+            QString error;
+            QVERIFY2(initial.save(filePath, &error), qPrintable(error));
+
+            DesignerPage designer;
+            QVERIFY(designer.openProject(filePath));
+            QVERIFY(!designer.isModified());
+            QVERIFY(RuntimePolicy::fromJson(designer.snapshot().runtimePolicy).isDefault());
+
+            RuntimePolicy updated;
+            updated.accessControl.enabled = true;
+            updated.accessControl.defaultRole = AccessRole::Observer;
+            updated.accessControl.autoLockMinutes = 12;
+            updated.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321"), 10000));
+            updated.kiosk.fullscreen = true;
+            updated.kiosk.requirePinToExit = true;
+            updated.deployment.deploymentId = QStringLiteral("bay-7");
+            const QJsonObject updatedJson = updated.toJson();
+
+            designer.applyProjectEdit([updatedJson](Project &p) { p.runtimePolicy = updatedJson; });
+            QVERIFY(designer.isModified());
+            QCOMPARE(RuntimePolicy::fromJson(designer.snapshot().runtimePolicy), updated);
+            QVERIFY(designer.canUndo());
+
+            // Undo restores default policy and clears dirty state.
+            designer.undo();
+            QVERIFY(RuntimePolicy::fromJson(designer.snapshot().runtimePolicy).isDefault());
+            QVERIFY(!designer.isModified());
+            QVERIFY(designer.canRedo());
+
+            // Redo reapplies updated policy and marks dirty again.
+            designer.redo();
+            QCOMPARE(RuntimePolicy::fromJson(designer.snapshot().runtimePolicy), updated);
+            QVERIFY(designer.isModified());
+
+            // Save and reload via both Project::load and DesignerPage::openProject.
+            QVERIFY(designer.save());
+            QVERIFY(!designer.isModified());
+
+            Project diskLoaded;
+            QVERIFY2(Project::load(filePath, &diskLoaded, &error), qPrintable(error));
+            QCOMPARE(RuntimePolicy::fromJson(diskLoaded.runtimePolicy), updated);
+
+            DesignerPage reloaded;
+            QVERIFY(reloaded.openProject(filePath));
+            QCOMPARE(RuntimePolicy::fromJson(reloaded.snapshot().runtimePolicy), updated);
+        }
+
+        // 2. P0-02 / P2-05: PropertyEditor writes RealtimeChart curve 1 curveYAxis = "右轴" to _curve_1_yAxis
+        //    (NOT top-level curveYAxis and NOT legacy _curve_1_curveYAxis).
+        {
+            Project project;
+            const QJsonObject chartJson{
+                {QStringLiteral("id"), QStringLiteral("chart1")},
+                {QStringLiteral("type"), QStringLiteral("RealtimeChart")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                         {QStringLiteral("y"), 10},
+                                                         {QStringLiteral("w"), 420},
+                                                         {QStringLiteral("h"), 260}}},
+                {QStringLiteral("properties"),
+                 QJsonObject{{QStringLiteral("yAxisLayout"), QStringLiteral("左右双轴")}, // i18n: ignore
+                             {QStringLiteral("curveCount"), 2},
+                             {QStringLiteral("currentCurve"), 1},
+                             {QStringLiteral("_curve_0_name"), QStringLiteral("Voltage")},
+                             {QStringLiteral("_curve_1_name"), QStringLiteral("Current")}}}};
+            std::unique_ptr<CanvasItem> item(CanvasItem::fromJson(chartJson, QString()));
+            QVERIFY(item);
+
+            PropertyEditor editor;
+            editor.setProject(&project);
+            editor.resize(520, 720);
+            editor.show();
+            editor.showItem(item.get());
+            QCoreApplication::processEvents();
+
+            auto findFieldByLabel = [&editor](const QString &labelText) -> QWidget * {
+                for (QFormLayout *form : editor.findChildren<QFormLayout *>()) {
+                    for (int row = 0; row < form->rowCount(); ++row) {
+                        QLayoutItem *labelItem = form->itemAt(row, QFormLayout::LabelRole);
+                        QLayoutItem *fieldItem = form->itemAt(row, QFormLayout::FieldRole);
+                        if (!labelItem || !fieldItem || !labelItem->widget() || !fieldItem->widget()) {
+                            continue;
+                        }
+                        QWidget *lw = labelItem->widget();
+                        if (auto *lbl = qobject_cast<QLabel *>(lw); lbl && lbl->text() == labelText) {
+                            return fieldItem->widget();
+                        }
+                        for (QLabel *childLbl : lw->findChildren<QLabel *>()) {
+                            if (childLbl->text() == labelText) {
+                                return fieldItem->widget();
+                            }
+                        }
+                    }
+                }
+                return nullptr;
+            };
+
+            auto *axisCombo = qobject_cast<FluentQt::ComboBox *>(findFieldByLabel(QStringLiteral("所属纵轴"))); // i18n: ignore
+            QVERIFY(axisCombo);
+            const int rightIdx = axisCombo->findData(QStringLiteral("右轴")); // i18n: ignore
+            QVERIFY(rightIdx >= 0);
+            axisCombo->setCurrentIndex(rightIdx);
+            QCoreApplication::processEvents();
+
+            const QJsonObject props = item->properties();
+            QCOMPARE(props.value(QStringLiteral("_curve_1_yAxis")).toString(), QStringLiteral("右轴")); // i18n: ignore
+            QVERIFY(!props.contains(QStringLiteral("curveYAxis")));
+            QVERIFY(!props.contains(QStringLiteral("_curve_1_curveYAxis")));
+        }
+
+        // 3. P0-10: AiService::buildSystemPrompt redacts rolePins AND OPC UA password / MQTT defaultPassword.
+        {
+            RuntimePolicy policy;
+            policy.accessControl.enabled = true;
+            policy.accessControl.defaultRole = AccessRole::Observer;
+            const PinCredential engPin = hashPin(QStringLiteral("8642"), 10000);
+            policy.accessControl.rolePins.insert(AccessRole::Engineer, engPin);
+
+            Project project;
+            project.appName = QStringLiteral("AiRedactTest");
+            project.runtimePolicy = policy.toJson();
+            project.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("mqtt1")},
+                            {QStringLiteral("type"), QStringLiteral("MqttConfigCard")},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("defaultHost"), QStringLiteral("broker.local")},
+                                         {QStringLiteral("defaultUsername"), QStringLiteral("mqttUser")},
+                                         {QStringLiteral("defaultPassword"), QStringLiteral("SuperSecretMqtt!88")}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("group1")},
+                            {QStringLiteral("type"), QStringLiteral("GroupBox")},
+                            {QStringLiteral("children"),
+                             QJsonArray{QJsonObject{
+                                 {QStringLiteral("id"), QStringLiteral("opc1")},
+                                 {QStringLiteral("type"), QStringLiteral("OpcUaConfigCard")},
+                                 {QStringLiteral("properties"),
+                                  QJsonObject{{QStringLiteral("endpointUrl"), QStringLiteral("opc.tcp://127.0.0.1:4840")},
+                                              {QStringLiteral("username"), QStringLiteral("opcUser")},
+                                              {QStringLiteral("password"), QStringLiteral("SuperSecretOpcUa!99")}}}}}}}};
+
+            const QString prompt = AiService::buildSystemPrompt(project, {});
+            const qsizetype projectJsonPos = prompt.indexOf(QStringLiteral("## 当前工程 JSON")); // i18n: ignore
+            QVERIFY(projectJsonPos >= 0);
+            const QString projectJsonSection = prompt.mid(projectJsonPos);
+
+            QVERIFY(projectJsonSection.contains(QStringLiteral("AiRedactTest")));
+            QVERIFY(projectJsonSection.contains(QStringLiteral("mqtt1")));
+            QVERIFY(projectJsonSection.contains(QStringLiteral("opc1")));
+            QVERIFY(projectJsonSection.contains(QStringLiteral("accessControl")));
+
+            QVERIFY(!prompt.contains(QStringLiteral("rolePins")));
+            QVERIFY(!prompt.contains(engPin.saltHex));
+            QVERIFY(!prompt.contains(engPin.hashHex));
+            QVERIFY(!prompt.contains(QStringLiteral("SuperSecretMqtt!88")));
+            QVERIFY(!prompt.contains(QStringLiteral("SuperSecretOpcUa!99")));
+            QVERIFY(!projectJsonSection.contains(QStringLiteral("defaultPassword")));
+            QVERIFY(!projectJsonSection.contains(QStringLiteral("\"password\"")));
+        }
+    }
+
+    void checkRuntimeWriteIsolationDoesNotPersistToSettings()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        QTemporaryDir source;
+        QTemporaryDir output;
+        QVERIFY(source.isValid() && output.isValid());
+
+        const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        RuntimePolicy policy;
+        policy.deployment.deploymentId = QStringLiteral("iso-check-") + suffix;
+
+        Project project;
+        project.appName = QStringLiteral("IsoCheckApp_") + suffix;
+        project.runtimePolicy = policy.toJson();
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("TargetSpeed")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 1200.0}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                        {QStringLiteral("type"), QStringLiteral("Label")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                 {QStringLiteral("y"), 16},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 32}}},
+                        {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+
+        const QString projectPath = source.filePath(QStringLiteral("iso.uidp"));
+        project.filePath = projectPath;
+        QString error;
+        QVERIFY2(project.save(projectPath, &error), qPrintable(error));
+
+        const QString exportedPath = ExportService::exportApplication(project, output.path(), &error);
+        QVERIFY2(!exportedPath.isEmpty(), qPrintable(error));
+
+#ifdef Q_OS_MACOS
+        const QDir resources(exportedPath + QStringLiteral("/Contents/Resources"));
+        const QString runtimeExe = exportedPath + QStringLiteral("/Contents/MacOS/FluentHMIRuntime");
+#elif defined(Q_OS_LINUX)
+        QProcess tar;
+        tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedPath, QStringLiteral("-C"), output.path()});
+        QVERIFY(tar.waitForFinished(60000) && tar.exitCode() == 0);
+        const QDir resources(exportedPath.chopped(7));
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName));
+#else
+        const QDir resources(exportedPath);
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName) + QStringLiteral(".exe"));
+#endif
+
+        Project exportedProject;
+        QVERIFY2(Project::load(resources.filePath(QStringLiteral("project.uidp")), &exportedProject, &error),
+                 qPrintable(error));
+
+        const QString simKey = EndpointOverrides::storageIdentityKey(exportedProject, resources.absolutePath());
+        QVERIFY(!simKey.isEmpty());
+        const QString settingsKey =
+            QStringLiteral("pointSimulator/") +
+            QString::fromLatin1(QCryptographicHash::hash(simKey.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const QString payload = QString::fromUtf8(
+            QJsonDocument(QJsonObject{{QStringLiteral("writeIsolation"), false},
+                                      {QStringLiteral("loopbackWrites"), true},
+                                      {QStringLiteral("channels"), QJsonObject{}}})
+                .toJson(QJsonDocument::Compact));
+
+        // 1. In-process PlayerWindow with forceWriteIsolation / SelfCheck must isolate transiently without writing QSettings.
+        {
+            QSettings testSettings;
+            testSettings.setValue(settingsKey, payload);
+            testSettings.sync();
+
+            PlayerWindow win(exportedProject, nullptr, true, false, true, RuntimeContext::RuntimeMode::SelfCheck);
+            QVERIFY(win.surface() && win.surface()->context() && win.surface()->context()->pointSimulator());
+            QVERIFY(win.surface()->context()->pointSimulator()->isWriteIsolationEnabled());
+
+            QSettings afterInProc;
+            afterInProc.sync();
+            const QJsonObject savedObj = QJsonDocument::fromJson(afterInProc.value(settingsKey).toString().toUtf8()).object();
+            QVERIFY(savedObj.contains(QStringLiteral("writeIsolation")));
+            QCOMPARE(savedObj.value(QStringLiteral("writeIsolation")).toBool(true), false);
+        }
+
+        // 2. Out-of-process FluentHMIRuntime --check-runtime must leave persisted QSettings untouched.
+        const auto cleanupNative = qScopeGuard([&]() {
+            QSettings s(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("FluentHMI"),
+                        exportedProject.appName);
+            s.remove(settingsKey);
+            s.clear();
+            s.sync();
+        });
+        {
+            QSettings nativeSettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("FluentHMI"),
+                                     exportedProject.appName);
+            nativeSettings.setValue(settingsKey, payload);
+            nativeSettings.sync();
+        }
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        proc.setProcessEnvironment(env);
+        proc.start(runtimeExe, {QStringLiteral("--check-runtime")});
+        QVERIFY(proc.waitForFinished(30000));
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        const QString errOut = QString::fromUtf8(proc.readAllStandardError());
+        QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+                 qPrintable(QStringLiteral("exit=%1 stdout=%2 stderr=%3").arg(proc.exitCode()).arg(out, errOut)));
+        QVERIFY2(out.contains(QStringLiteral("ok-runtime:")), qPrintable(out));
+
+        QSettings verifySettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("FluentHMI"),
+                                 exportedProject.appName);
+        verifySettings.sync();
+        const QJsonObject persistedObj =
+            QJsonDocument::fromJson(verifySettings.value(settingsKey).toString().toUtf8()).object();
+        QVERIFY(persistedObj.contains(QStringLiteral("writeIsolation")));
+        QCOMPARE(persistedObj.value(QStringLiteral("writeIsolation")).toBool(true), false);
+    }
+
+    void movedExportedBundleWithoutLogicIdPreservesSeededRecipes()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        QTemporaryDir source;
+        QTemporaryDir parentOut;
+        QVERIFY(source.isValid() && parentOut.isValid());
+        const QString dirA = parentOut.filePath(QStringLiteral("dirA"));
+        const QString dirB = parentOut.filePath(QStringLiteral("dirB"));
+        QVERIFY(QDir().mkpath(dirA));
+
+        const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        Project project;
+        project.appName = QStringLiteral("MovedBundleSeed_") + suffix;
+        // Intentionally omit logic.id and explicit policy.deployment.deploymentId so deployment.json carries the stable identity.
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("TargetSpeed")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 1000.0}}}}};
+        QVERIFY(!project.logic.contains(QStringLiteral("id")));
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                        {QStringLiteral("type"), QStringLiteral("Label")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                 {QStringLiteral("y"), 16},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 32}}},
+                        {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+
+        const QString projectPath = source.filePath(QStringLiteral("moved.uidp"));
+        project.filePath = projectPath;
+        QString error;
+        QVERIFY2(project.save(projectPath, &error), qPrintable(error));
+
+        const QJsonObject seedRecipes{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("recipes"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("id"), QStringLiteral("seed-moved-1")},
+                 {QStringLiteral("name"), QStringLiteral("MovedLinePreset")},
+                 {QStringLiteral("items"),
+                  QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("TargetSpeed")},
+                                         {QStringLiteral("targetValue"), QStringLiteral("1850")}}}}}}}};
+        QVERIFY(writeFixture(source.filePath(QStringLiteral("moved.recipes.json")),
+                             QJsonDocument(seedRecipes).toJson(QJsonDocument::Indented)));
+
+        const QString exportedA = ExportService::exportApplication(project, dirA, &error);
+        QVERIFY2(!exportedA.isEmpty(), qPrintable(error));
+
+#ifdef Q_OS_MACOS
+        const QString resourcesRel = QFileInfo(exportedA).fileName() + QStringLiteral("/Contents/Resources");
+#elif defined(Q_OS_LINUX)
+        QProcess tar;
+        tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedA, QStringLiteral("-C"), dirA});
+        QVERIFY(tar.waitForFinished(60000) && tar.exitCode() == 0);
+        const QString resourcesRel = QFileInfo(exportedA.chopped(7)).fileName();
+#else
+        const QString resourcesRel = QFileInfo(exportedA).fileName();
+#endif
+
+        QString localStoreA;
+        const auto cleanupStore = qScopeGuard([&localStoreA]() {
+            if (!localStoreA.isEmpty()) {
+                QFile::remove(localStoreA);
+            }
+        });
+
+        // 1. Hydrate seeds in dirA.
+        {
+            Project projectA;
+            const QString uidpA = QDir(dirA).filePath(resourcesRel + QStringLiteral("/project.uidp"));
+            QVERIFY2(Project::load(uidpA, &projectA, &error), qPrintable(error));
+            QVERIFY(!projectA.logic.contains(QStringLiteral("id")));
+
+            PlayerWindow winA(projectA, nullptr, true, false, false);
+            auto *rmA = winA.surface()->context()->recipeManager();
+            QVERIFY(rmA);
+            localStoreA = rmA->storageFilePath();
+            QVERIFY(!localStoreA.isEmpty());
+            QVERIFY(QFileInfo::exists(localStoreA));
+            QCOMPARE(rmA->recipes().size(), 1);
+            QCOMPARE(rmA->recipes().first().name, QStringLiteral("MovedLinePreset"));
+        }
+
+        // 2. Rename/move dirA -> dirB and open PlayerWindow on dirB: seeded recipe MUST still be present!
+        QVERIFY(QDir().rename(dirA, dirB));
+        {
+            Project projectB;
+            const QString uidpB = QDir(dirB).filePath(resourcesRel + QStringLiteral("/project.uidp"));
+            QVERIFY2(Project::load(uidpB, &projectB, &error), qPrintable(error));
+            QVERIFY(!projectB.logic.contains(QStringLiteral("id")));
+
+            PlayerWindow winB(projectB, nullptr, true, false, false);
+            auto *rmB = winB.surface()->context()->recipeManager();
+            QVERIFY(rmB);
+            QCOMPARE(rmB->storageFilePath(), localStoreA);
+            QCOMPARE(rmB->recipes().size(), 1);
+            QCOMPARE(rmB->recipes().first().name, QStringLiteral("MovedLinePreset"));
+            QCOMPARE(rmB->recipes().first().items.size(), 1);
+            QCOMPARE(rmB->recipes().first().items.first().targetValue, QStringLiteral("1850"));
+        }
+    }
+
+    void checkRuntimeDoesNotWriteAlarmHistoryOrSound()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        QTemporaryDir source;
+        QTemporaryDir output;
+        QVERIFY(source.isValid() && output.isValid());
+
+        const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        Project project;
+        project.appName = QStringLiteral("AlarmCheck_") + suffix;
+        project.logic = QJsonObject{
+            {QStringLiteral("soundEnabled"), true},
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Temp")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 100.0}}}},
+            {QStringLiteral("alarms"),
+             QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("overTemp")},
+                                    {QStringLiteral("text"), QStringLiteral("OverTemp")},
+                                    {QStringLiteral("condition"), QStringLiteral("T['Temp'] > 50")},
+                                    {QStringLiteral("raiseDelayMs"), 0},
+                                    {QStringLiteral("clearDelayMs"), 0},
+                                    {QStringLiteral("level"), 3}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                        {QStringLiteral("type"), QStringLiteral("Label")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                 {QStringLiteral("y"), 16},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 32}}},
+                        {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+
+        const QString projectPath = source.filePath(QStringLiteral("alarm_check.uidp"));
+        project.filePath = projectPath;
+        QString error;
+        QVERIFY2(project.save(projectPath, &error), qPrintable(error));
+
+        const QString exportedPath = ExportService::exportApplication(project, output.path(), &error);
+        QVERIFY2(!exportedPath.isEmpty(), qPrintable(error));
+
+#ifdef Q_OS_MACOS
+        const QString runtimeExe = exportedPath + QStringLiteral("/Contents/MacOS/FluentHMIRuntime");
+#elif defined(Q_OS_LINUX)
+        QProcess tar;
+        tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedPath, QStringLiteral("-C"), output.path()});
+        QVERIFY(tar.waitForFinished(60000) && tar.exitCode() == 0);
+        const QDir resources(exportedPath.chopped(7));
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName));
+#else
+        const QDir resources(exportedPath);
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName) + QStringLiteral(".exe"));
+#endif
+
+        QString childAppDataDir;
+        {
+            const bool prevTestMode = QStandardPaths::isTestModeEnabled();
+            const QString prevOrg = QCoreApplication::organizationName();
+            const QString prevApp = QCoreApplication::applicationName();
+            const auto restoreIdentity = qScopeGuard([&]() {
+                QCoreApplication::setOrganizationName(prevOrg);
+                QCoreApplication::setApplicationName(prevApp);
+                QStandardPaths::setTestModeEnabled(prevTestMode);
+            });
+            QStandardPaths::setTestModeEnabled(false);
+            QCoreApplication::setOrganizationName(QStringLiteral("FluentHMI"));
+            QCoreApplication::setApplicationName(project.appName);
+            childAppDataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        }
+        QVERIFY(!childAppDataDir.isEmpty());
+        const QString alarmsDir = QDir(childAppDataDir).filePath(QStringLiteral("alarms"));
+        const auto cleanupChildData = qScopeGuard([&]() {
+            if (!childAppDataDir.isEmpty() && childAppDataDir.contains(project.appName)) {
+                QDir(childAppDataDir).removeRecursively();
+            }
+        });
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        proc.setProcessEnvironment(env);
+        proc.start(runtimeExe, {QStringLiteral("--check-runtime")});
+        QVERIFY(proc.waitForFinished(30000));
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        const QString errOut = QString::fromUtf8(proc.readAllStandardError());
+        QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+                 qPrintable(QStringLiteral("exit=%1 stdout=%2 stderr=%3").arg(proc.exitCode()).arg(out, errOut)));
+        QVERIFY2(out.contains(QStringLiteral("ok-runtime:")), qPrintable(out));
+
+        QStringList alarmFiles;
+        if (QDir(alarmsDir).exists()) {
+            QDirIterator it(alarmsDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                alarmFiles.append(it.next());
+            }
+        }
+        QVERIFY2(alarmFiles.isEmpty(),
+                 qPrintable(QStringLiteral("Unexpected alarm history files created by --check-runtime: %1")
+                                .arg(alarmFiles.join(QStringLiteral(", ")))));
+    }
+
+    void exportBundlesSeedsForDeploymentIdAndCanonicalPathFallback()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        QString localBase = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (localBase.isEmpty()) {
+            localBase = QDir::tempPath() + QStringLiteral("/FluentHMIStudio");
+        }
+
+        const auto recipePathForSeed = [&localBase](const QString &seed) {
+            const QString hashDir = QString::fromLatin1(
+                QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+            return QDir(localBase).filePath(QStringLiteral("recipes/") + hashDir + QStringLiteral("/recipes.json"));
+        };
+        const auto settingsKeyForSeed = [](const QString &prefix, const QString &seed) {
+            const QString digest = QString::fromLatin1(
+                QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex());
+            return prefix + digest;
+        };
+        const auto exportedResourcesDir = [](const QString &exportedPath, const QString &outRoot) -> QDir {
+#ifdef Q_OS_MACOS
+            Q_UNUSED(outRoot);
+            return QDir(exportedPath + QStringLiteral("/Contents/Resources"));
+#elif defined(Q_OS_LINUX)
+            QProcess tar;
+            tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedPath, QStringLiteral("-C"), outRoot});
+            if (!tar.waitForFinished(60000) || tar.exitCode() != 0) {
+                return QDir();
+            }
+            return QDir(exportedPath.chopped(7));
+#else
+            Q_UNUSED(outRoot);
+            return QDir(exportedPath);
+#endif
+        };
+
+        QStringList filesToRemove;
+        QStringList settingsKeysToRemove;
+        const auto cleanupSeeds = qScopeGuard([&]() {
+            for (const QString &path : std::as_const(filesToRemove)) {
+                QFile::remove(path);
+            }
+            QSettings s;
+            for (const QString &key : std::as_const(settingsKeysToRemove)) {
+                s.remove(key);
+            }
+            s.sync();
+        });
+
+        const auto makeBaseProject = [](const QString &appName) {
+            Project p;
+            p.appName = appName;
+            p.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Speed")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 1000.0}}}}};
+            p.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                            {QStringLiteral("type"), QStringLiteral("Label")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                     {QStringLiteral("y"), 16},
+                                                                     {QStringLiteral("w"), 180},
+                                                                     {QStringLiteral("h"), 32}}},
+                            {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+            return p;
+        };
+
+        // Workflow (a): Studio Preview stored seeds under runtimePolicy.deployment.deploymentId (storageIdentityKey),
+        // AND older seeds also exist under canonicalFilePath -> deploymentId MUST take precedence.
+        {
+            QTemporaryDir sourceA;
+            QTemporaryDir outA;
+            QVERIFY(sourceA.isValid() && outA.isValid());
+
+            const QString depIdA = QStringLiteral("seed-dep-a-") + suffix;
+            RuntimePolicy policyA;
+            policyA.deployment.deploymentId = depIdA;
+
+            Project projectA = makeBaseProject(QStringLiteral("SeedDepA_") + suffix);
+            projectA.runtimePolicy = policyA.toJson();
+            const QString pathA = sourceA.filePath(QStringLiteral("proj_a.uidp"));
+            projectA.filePath = pathA;
+            QString error;
+            QVERIFY2(projectA.save(pathA, &error), qPrintable(error));
+            const QString canonicalPathA = QFileInfo(pathA).canonicalFilePath();
+            QVERIFY(!canonicalPathA.isEmpty());
+
+            const QString recipeStoreA = recipePathForSeed(depIdA);
+            const QString staleCanonRecipeStoreA = recipePathForSeed(canonicalPathA);
+            filesToRemove << recipeStoreA << staleCanonRecipeStoreA;
+            QVERIFY(QDir().mkpath(QFileInfo(recipeStoreA).absolutePath()));
+            QVERIFY(QDir().mkpath(QFileInfo(staleCanonRecipeStoreA).absolutePath()));
+            const QJsonObject recipesDocA{
+                {QStringLiteral("version"), 1},
+                {QStringLiteral("recipes"),
+                 QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("rec-a-1")},
+                                        {QStringLiteral("name"), QStringLiteral("FromDeploymentId")},
+                                        {QStringLiteral("items"),
+                                         QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("Speed")},
+                                                                {QStringLiteral("targetValue"), QStringLiteral("1500")}}}}}}}};
+            const QJsonObject staleCanonRecipesDocA{
+                {QStringLiteral("version"), 1},
+                {QStringLiteral("recipes"),
+                 QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("rec-a-stale")},
+                                        {QStringLiteral("name"), QStringLiteral("StaleCanonicalRecipe")},
+                                        {QStringLiteral("items"),
+                                         QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("Speed")},
+                                                                {QStringLiteral("targetValue"), QStringLiteral("999")}}}}}}}};
+            QVERIFY(writeFixture(recipeStoreA, QJsonDocument(recipesDocA).toJson(QJsonDocument::Indented)));
+            QVERIFY(writeFixture(staleCanonRecipeStoreA,
+                                 QJsonDocument(staleCanonRecipesDocA).toJson(QJsonDocument::Indented)));
+
+            const QString recKeyA = settingsKeyForSeed(QStringLiteral("dataRecorder/"), depIdA);
+            const QString fltKeyA = settingsKeyForSeed(QStringLiteral("faultRecorder/"), depIdA);
+            const QString staleRecKeyA = settingsKeyForSeed(QStringLiteral("dataRecorder/"), canonicalPathA);
+            const QString staleFltKeyA = settingsKeyForSeed(QStringLiteral("faultRecorder/"), canonicalPathA);
+            settingsKeysToRemove << recKeyA << fltKeyA << staleRecKeyA << staleFltKeyA;
+            QSettings settings;
+            settings.setValue(recKeyA,
+                              QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("filePrefix"), QStringLiteral("dep_a_rec")},
+                                                                          {QStringLiteral("outputDir"), QStringLiteral("/dev/local/rec_a")}})
+                                                    .toJson(QJsonDocument::Compact)));
+            settings.setValue(fltKeyA,
+                              QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("preTriggerSec"), 25},
+                                                                          {QStringLiteral("outputDir"), QStringLiteral("/dev/local/flt_a")}})
+                                                    .toJson(QJsonDocument::Compact)));
+            settings.setValue(staleRecKeyA,
+                              QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("filePrefix"), QStringLiteral("stale_canon_rec")},
+                                                                          {QStringLiteral("outputDir"), QStringLiteral("/dev/local/stale_rec")}})
+                                                    .toJson(QJsonDocument::Compact)));
+            settings.setValue(staleFltKeyA,
+                              QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("preTriggerSec"), 9},
+                                                                          {QStringLiteral("outputDir"), QStringLiteral("/dev/local/stale_flt")}})
+                                                    .toJson(QJsonDocument::Compact)));
+            settings.sync();
+
+            const QString exportedA = ExportService::exportApplication(projectA, outA.path(), &error);
+            QVERIFY2(!exportedA.isEmpty(), qPrintable(error));
+            const QDir resA = exportedResourcesDir(exportedA, outA.path());
+            QVERIFY(resA.exists());
+
+            QFile rfA(resA.filePath(QStringLiteral("defaults/recipes.json")));
+            QVERIFY2(rfA.open(QIODevice::ReadOnly), qPrintable(rfA.fileName()));
+            const QJsonObject bundledRecipesA = QJsonDocument::fromJson(rfA.readAll()).object();
+            QCOMPARE(bundledRecipesA.value(QStringLiteral("recipes")).toArray().first().toObject().value(QStringLiteral("name")).toString(),
+                     QStringLiteral("FromDeploymentId"));
+
+            QFile drecA(resA.filePath(QStringLiteral("defaults/recorder.json")));
+            QVERIFY2(drecA.open(QIODevice::ReadOnly), qPrintable(drecA.fileName()));
+            const QJsonObject bundledRecA = QJsonDocument::fromJson(drecA.readAll()).object();
+            QCOMPARE(bundledRecA.value(QStringLiteral("filePrefix")).toString(), QStringLiteral("dep_a_rec"));
+            QCOMPARE(bundledRecA.value(QStringLiteral("outputDir")).toString(), QString());
+
+            QFile frecA(resA.filePath(QStringLiteral("defaults/fault-recorder.json")));
+            QVERIFY2(frecA.open(QIODevice::ReadOnly), qPrintable(frecA.fileName()));
+            const QJsonObject bundledFltA = QJsonDocument::fromJson(frecA.readAll()).object();
+            QCOMPARE(bundledFltA.value(QStringLiteral("preTriggerSec")).toInt(), 25);
+            QCOMPARE(bundledFltA.value(QStringLiteral("outputDir")).toString(), QString());
+        }
+
+        // Workflow (b): Studio Preview stored seeds under canonicalFilePath first, and deploymentId was added right before export.
+        {
+            QTemporaryDir sourceB;
+            QTemporaryDir outB;
+            QVERIFY(sourceB.isValid() && outB.isValid());
+
+            Project projectB = makeBaseProject(QStringLiteral("SeedCanonB_") + suffix);
+            const QString pathB = sourceB.filePath(QStringLiteral("proj_b.uidp"));
+            projectB.filePath = pathB;
+            QString error;
+            QVERIFY2(projectB.save(pathB, &error), qPrintable(error));
+
+            const QString canonicalPathB = QFileInfo(pathB).canonicalFilePath();
+            QVERIFY(!canonicalPathB.isEmpty());
+
+            const QString recipeStoreB = recipePathForSeed(canonicalPathB);
+            filesToRemove.append(recipeStoreB);
+            QVERIFY(QDir().mkpath(QFileInfo(recipeStoreB).absolutePath()));
+            const QJsonObject recipesDocB{
+                {QStringLiteral("version"), 1},
+                {QStringLiteral("recipes"),
+                 QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("rec-b-1")},
+                                        {QStringLiteral("name"), QStringLiteral("FromCanonicalFallback")},
+                                        {QStringLiteral("items"),
+                                         QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("Speed")},
+                                                                {QStringLiteral("targetValue"), QStringLiteral("2200")}}}}}}}};
+            QVERIFY(writeFixture(recipeStoreB, QJsonDocument(recipesDocB).toJson(QJsonDocument::Indented)));
+
+            const QString recKeyB = settingsKeyForSeed(QStringLiteral("dataRecorder/"), canonicalPathB);
+            const QString fltKeyB = settingsKeyForSeed(QStringLiteral("faultRecorder/"), canonicalPathB);
+            settingsKeysToRemove << recKeyB << fltKeyB;
+            QSettings settings;
+            settings.setValue(recKeyB,
+                              QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("filePrefix"), QStringLiteral("canon_rec")},
+                                                                          {QStringLiteral("outputDir"), QStringLiteral("/dev/local/rec_b")}})
+                                                    .toJson(QJsonDocument::Compact)));
+            settings.setValue(fltKeyB,
+                              QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("preTriggerSec"), 17},
+                                                                          {QStringLiteral("outputDir"), QStringLiteral("/dev/local/flt_b")}})
+                                                    .toJson(QJsonDocument::Compact)));
+            settings.sync();
+
+            // Add deploymentId right before exporting (no seeds stored under this new deploymentId).
+            RuntimePolicy policyB;
+            policyB.deployment.deploymentId = QStringLiteral("seed-dep-b-") + suffix;
+            projectB.runtimePolicy = policyB.toJson();
+
+            const QString exportedB = ExportService::exportApplication(projectB, outB.path(), &error);
+            QVERIFY2(!exportedB.isEmpty(), qPrintable(error));
+            const QDir resB = exportedResourcesDir(exportedB, outB.path());
+            QVERIFY(resB.exists());
+
+            QFile rfB(resB.filePath(QStringLiteral("defaults/recipes.json")));
+            QVERIFY2(rfB.open(QIODevice::ReadOnly), qPrintable(rfB.fileName()));
+            const QJsonObject bundledRecipesB = QJsonDocument::fromJson(rfB.readAll()).object();
+            QCOMPARE(bundledRecipesB.value(QStringLiteral("recipes")).toArray().first().toObject().value(QStringLiteral("name")).toString(),
+                     QStringLiteral("FromCanonicalFallback"));
+
+            QFile drecB(resB.filePath(QStringLiteral("defaults/recorder.json")));
+            QVERIFY2(drecB.open(QIODevice::ReadOnly), qPrintable(drecB.fileName()));
+            const QJsonObject bundledRecB = QJsonDocument::fromJson(drecB.readAll()).object();
+            QCOMPARE(bundledRecB.value(QStringLiteral("filePrefix")).toString(), QStringLiteral("canon_rec"));
+            QCOMPARE(bundledRecB.value(QStringLiteral("outputDir")).toString(), QString());
+
+            QFile frecB(resB.filePath(QStringLiteral("defaults/fault-recorder.json")));
+            QVERIFY2(frecB.open(QIODevice::ReadOnly), qPrintable(frecB.fileName()));
+            const QJsonObject bundledFltB = QJsonDocument::fromJson(frecB.readAll()).object();
+            QCOMPARE(bundledFltB.value(QStringLiteral("preTriggerSec")).toInt(), 17);
+            QCOMPARE(bundledFltB.value(QStringLiteral("outputDir")).toString(), QString());
+        }
+
+        // Workflow (c): Explicitly empty deploymentId recipe store (recipes: []) MUST NOT resurrect an old canonicalPath recipe.
+        {
+            QTemporaryDir sourceC;
+            QTemporaryDir outC;
+            QVERIFY(sourceC.isValid() && outC.isValid());
+
+            const QString depIdC = QStringLiteral("seed-dep-c-") + suffix;
+            RuntimePolicy policyC;
+            policyC.deployment.deploymentId = depIdC;
+
+            Project projectC = makeBaseProject(QStringLiteral("SeedEmptyC_") + suffix);
+            projectC.runtimePolicy = policyC.toJson();
+            const QString pathC = sourceC.filePath(QStringLiteral("proj_c.uidp"));
+            projectC.filePath = pathC;
+            QString error;
+            QVERIFY2(projectC.save(pathC, &error), qPrintable(error));
+
+            const QString canonicalPathC = QFileInfo(pathC).canonicalFilePath();
+            QVERIFY(!canonicalPathC.isEmpty());
+
+            const QString emptyDepRecipeStoreC = recipePathForSeed(depIdC);
+            const QString oldCanonRecipeStoreC = recipePathForSeed(canonicalPathC);
+            filesToRemove << emptyDepRecipeStoreC << oldCanonRecipeStoreC;
+            QVERIFY(QDir().mkpath(QFileInfo(emptyDepRecipeStoreC).absolutePath()));
+            QVERIFY(QDir().mkpath(QFileInfo(oldCanonRecipeStoreC).absolutePath()));
+
+            const QJsonObject emptyDocC{{QStringLiteral("version"), 1}, {QStringLiteral("recipes"), QJsonArray{}}};
+            const QJsonObject oldDocC{
+                {QStringLiteral("version"), 1},
+                {QStringLiteral("recipes"),
+                 QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("rec-c-old")},
+                                        {QStringLiteral("name"), QStringLiteral("OldCanonicalRecipe")},
+                                        {QStringLiteral("items"),
+                                         QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("Speed")},
+                                                                {QStringLiteral("targetValue"), QStringLiteral("777")}}}}}}}};
+            QVERIFY(writeFixture(emptyDepRecipeStoreC, QJsonDocument(emptyDocC).toJson(QJsonDocument::Indented)));
+            QVERIFY(writeFixture(oldCanonRecipeStoreC, QJsonDocument(oldDocC).toJson(QJsonDocument::Indented)));
+
+            const QString exportedC = ExportService::exportApplication(projectC, outC.path(), &error);
+            QVERIFY2(!exportedC.isEmpty(), qPrintable(error));
+            const QDir resC = exportedResourcesDir(exportedC, outC.path());
+            QVERIFY(resC.exists());
+            QVERIFY2(!QFileInfo::exists(resC.filePath(QStringLiteral("defaults/recipes.json"))),
+                     "Empty deploymentId recipe store must not fall back and resurrect older canonicalPath recipes");
+        }
     }
 };
 

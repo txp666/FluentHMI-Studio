@@ -45,7 +45,7 @@ MqttLink::MqttLink(QObject *parent) : Link(parent)
         m_socket.blockSignals(true);
         m_socket.abort();
         m_socket.blockSignals(false);
-        if (m_everUp) {
+        if (m_everUp && m_autoReconnect) {
             scheduleReconnect();
         } else {
             giveUp(tr("MQTT 连接超时"));
@@ -107,9 +107,21 @@ bool MqttLink::connectTo(const MqttSettings &requested, QString *error)
     m_settings = settings;
     m_wanted = true;
     m_everUp = false;
-    m_reconnectDelayMs = 1000;
+    m_reconnectDelayMs = m_baseReconnectDelayMs;
     openSocket();
     return true;
+}
+
+void MqttLink::setAutoReconnectEnabled(bool enabled, int intervalMs)
+{
+    m_autoReconnect = enabled;
+    m_baseReconnectDelayMs = std::clamp(intervalMs > 0 ? intervalMs : 1000, 200, 60000);
+    if (!m_autoReconnect && m_reconnectTimer.isActive()) {
+        m_reconnectTimer.stop();
+        if (!m_up && m_wanted) {
+            m_wanted = false;
+        }
+    }
 }
 
 void MqttLink::openSocket()
@@ -278,7 +290,7 @@ void MqttLink::handlePacket(const Mqtt::Packet &packet)
         }
         m_up = true;
         m_everUp = true;
-        m_reconnectDelayMs = 1000;
+        m_reconnectDelayMs = m_baseReconnectDelayMs;
         dropParsers();
         if (!m_settings.topics.isEmpty()) {
             const quint16 id = nextPacketId();
@@ -386,7 +398,11 @@ void MqttLink::onSocketError(QAbstractSocket::SocketError error)
     }
     if (m_everUp) {
         if (!m_up) {
-            scheduleReconnect(); // a reconnect attempt failed; keep trying
+            if (m_autoReconnect) {
+                scheduleReconnect(); // a reconnect attempt failed; keep trying
+            } else {
+                giveUp(tr("MQTT 连接失败: %1").arg(m_socket.errorString()));
+            }
         } else if (error != QAbstractSocket::RemoteHostClosedError) {
             connectionLost(m_socket.errorString());
         }
@@ -407,7 +423,7 @@ void MqttLink::onSocketDisconnected()
     }
     if (m_up) {
         connectionLost(QString());
-    } else if (m_everUp) {
+    } else if (m_everUp && m_autoReconnect) {
         scheduleReconnect();
     } else {
         giveUp(tr("MQTT 连接失败: 服务器关闭了连接"));
@@ -430,6 +446,12 @@ void MqttLink::connectionLost(const QString &reason)
     m_socket.blockSignals(true);
     m_socket.abort();
     m_socket.blockSignals(false);
+    if (!m_autoReconnect) {
+        m_wanted = false;
+        emit errorOccurred(tr("MQTT 连接失败: %1").arg(reason.isEmpty() ? tr("远端已断开") : reason));
+        emit connectedChanged(false);
+        return;
+    }
     emit errorOccurred(tr("MQTT 连接断开，正在重连") + (reason.isEmpty() ? QString() : QStringLiteral(": ") + reason));
     emit connectedChanged(false);
     scheduleReconnect();
@@ -471,11 +493,11 @@ void MqttLink::giveUp(const QString &message)
 
 void MqttLink::scheduleReconnect()
 {
-    if (!m_wanted || m_reconnectTimer.isActive()) {
+    if (!m_wanted || !m_autoReconnect || m_reconnectTimer.isActive()) {
         return;
     }
     m_reconnectTimer.start(m_reconnectDelayMs);
-    m_reconnectDelayMs = std::min(m_reconnectDelayMs * 2, kMaxReconnectDelayMs);
+    m_reconnectDelayMs = std::min(m_reconnectDelayMs * 2, std::max(kMaxReconnectDelayMs, m_baseReconnectDelayMs));
 }
 
 } // namespace fhmi

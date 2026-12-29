@@ -31,6 +31,7 @@
 - `opcuaCommand`（OPC UA 写入，对象）默认 `{"dataType":"Auto","nodeId":"ns=2;s=Demo.Setpoint","offValue":"false","onValue":"true","value":"1"}`
 - `confirmBeforeSend`（下发前确认，true/false）默认 `false`
 - `showSendConfirmationDetails`（确认时显示详情，true/false）默认 `false`
+- `requiredRole`（操作权限，选项）默认 `""`，可选 `""` `"operator"` `"engineer"` `"admin"`
 - `waitForReply`（等待设备回复，true/false）默认 `false`
 - `replyTimeoutMs`（回复超时(ms)，整数）默认 `1000`，范围 10–60000
 - `replyCanId`（回复报文 ID，文本）默认 `""`，期望接收回复的十六进制 CAN ID（如 7E8）；ISO-TP 配对通道留空时自动匹配响应 ID
@@ -51,6 +52,9 @@
 - `modbusTimeout`（响应超时(ms)，整数）默认 `1000`，范围 10–60000
 - `modbusSlave`（默认从站，整数）默认 `1`，范围 1–247
 - `parserConfig`（帧格式，对象）默认 `{}`，帧格式设置，键同工程的 serial.parserConfig；默认解析模式不是「项目设置」时生效，空对象表示沿用工程设置（模式相同时）或默认值
+- `autoConnect`（自动连接，true/false）默认 `false`
+- `autoReconnect`（自动重连，true/false）默认 `false`
+- `reconnectIntervalMs`（重连间隔(ms)，整数）默认 `2000`，范围 200–60000
 
 ### 基础控件
 
@@ -336,6 +340,13 @@
 - `title`（标题，文本）默认 `"实时曲线"`
 - `displayPoints`（显示点数，整数）默认 `200`，范围 10–10000
 - `xAxisMode`（时间轴模式，选项）默认 `"采样序号"`，可选 `"采样序号"` `"相对时间"` `"真实时间"`
+- `plotMode`（绘图模式，选项）默认 `"时序曲线"`，可选 `"时序曲线"` `"X-Y 轨迹"`
+- `yAxisLayout`（纵轴布局，选项）默认 `"单轴"`，可选 `"单轴"` `"左右双轴"` `"独立分栏"`
+- `xyEnvelopeEnabled`（启用合格包络框，true/false）默认 `false`
+- `xyEnvelopeXMin`（包络 X 下限，小数）默认 `0`
+- `xyEnvelopeXMax`（包络 X 上限，小数）默认 `100`
+- `xyEnvelopeYMin`（包络 Y 下限，小数）默认 `0`
+- `xyEnvelopeYMax`（包络 Y 上限，小数）默认 `100`
 - `curveCount`（曲线数量，整数）默认 `1`，范围 1–8
 - `currentCurve`（当前编辑曲线，整数）默认 `0`，范围 0–7
 - `curveName`（曲线名称，文本）默认 `"曲线1"`
@@ -371,6 +382,7 @@
 - `curveCanFactor`（因子，小数）默认 `1`
 - `curveCanOffset`（偏移，小数）默认 `0`
 - `curveExpression`（转换表达式，文本）默认 `""`
+- `curveYAxis`（所属纵轴，选项）默认 `"左轴"`，可选 `"左轴"` `"右轴"`
 
 #### `GaugeMeter` 仪表盘
 
@@ -560,6 +572,9 @@
 - `canFilter`（接收过滤，文本）默认 `""`，留空收全部；否则只收这些 ID，如 `100-1FF, 18FF50E5`
 - `canTxInitialState`（发送初值映射，多行文本）默认 `""`，每行 `目标报文=反馈报文` 按同名信号匹配，或 `控制报文.信号=状态报文.信号`。未收到新鲜完整反馈则拒发；留空使用原有 DBC 初值。重连清空缓存
 - `canTxInitialMaxAge`（初值反馈最大间隔(ms)，整数）默认 `2000`，范围 1–60000，只在目标报文首次发送前检查反馈新鲜度；后续保留本连接已发送的控制状态
+- `autoConnect`（自动连接，true/false）默认 `false`
+- `autoReconnect`（自动重连，true/false）默认 `false`
+- `reconnectIntervalMs`（重连间隔(ms)，整数）默认 `2000`，范围 200–60000
 
 #### `DataSendCard` 数据发送卡片
 
@@ -574,6 +589,7 @@
 - `sendIntervalMs`（发送间隔，整数）默认 `0`，范围 0–60000
 - `confirmBeforeSend`（下发前确认，true/false）默认 `false`
 - `showSendConfirmationDetails`（确认时显示详情，true/false）默认 `false`
+- `requiredRole`（操作权限，选项）默认 `""`，可选 `""` `"operator"` `"engineer"` `"admin"`
 
 #### `DataRecvCard` 数据接收卡片
 

@@ -3,7 +3,10 @@
 #include "designer/automation_rule_editor.h"
 #include "designer/data_points_page.h"
 #include "designer/project_frame_templates.h"
+#include "designer/runtime_policy_dialog.h"
 #include "runtime/field_help.h"
+#include "runtime/ui_helpers.h"
+#include <FluentQtWidgets/FluentIcon.h>
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
 #include <FluentQtWidgets/Widgets/Button.h>
 #include <QtWidgets/QApplication>
@@ -29,6 +32,9 @@ ProjectLogicWorkspace::ProjectLogicWorkspace(ProjectEdits edits, QWidget *parent
     bar->addWidget(m_tabs);
     bar->addStretch();
     bar->addWidget(createFieldHelpButton(FieldHelpTopic::ProjectLogic, this));
+    m_policy = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Certificate), tr("交付与权限"), this);
+    m_policy->setObjectName(QStringLiteral("openRuntimePolicyDialog"));
+    bar->addWidget(m_policy);
     m_float = new FluentQt::PushButton(this);
     m_float->setObjectName("toggleProjectLogicWindow");
     setFloating(false);
@@ -44,6 +50,7 @@ ProjectLogicWorkspace::ProjectLogicWorkspace(ProjectEdits edits, QWidget *parent
     m_stack->addWidget(m_frames);
     m_stack->addWidget(m_rules);
     box->addWidget(m_stack, 1);
+    connect(m_policy, &QPushButton::clicked, this, &ProjectLogicWorkspace::openRuntimePolicyDialog);
     connect(m_float, &QPushButton::clicked, this, &ProjectLogicWorkspace::floatRequested);
     connect(m_points, &DataPointsPage::navigate, this, &ProjectLogicWorkspace::navigate);
     connect(m_points, &DataPointsPage::workspaceRequested, this, &ProjectLogicWorkspace::open);
@@ -126,6 +133,17 @@ void ProjectLogicWorkspace::open(const QString &tab, const QString &key)
 void ProjectLogicWorkspace::setFloating(bool floating)
 {
     m_float->setText(floating ? tr("收回主窗口") : tr("独立窗口打开"));
+}
+void ProjectLogicWorkspace::openRuntimePolicyDialog()
+{
+    commitPendingField();
+    const RuntimePolicy current = RuntimePolicy::fromJson(m_edits.read().runtimePolicy);
+    RuntimePolicyDialog dialog(current, visibleWindow(this));
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const RuntimePolicy edited = dialog.policy();
+    const QJsonObject json = edited.isDefault() ? QJsonObject{} : edited.toJson();
+    m_edits.change([json](Project &project) { project.runtimePolicy = json; });
 }
 void ProjectLogicWorkspace::commitPendingField()
 {

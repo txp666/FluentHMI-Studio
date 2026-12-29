@@ -8,6 +8,7 @@
 #include "core/industrial_catalog.h"
 #include "core/project.h"
 #include "core/project_logic.h"
+#include "core/runtime_policy.h"
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
 #include "core/widget_meta.h"
@@ -37,7 +38,8 @@ class Inspector
   public:
     Inspector(const Project &project, bool collectDiagnostics, bool collectReferences, const QString &filter = {})
         : project(project), collectDiagnostics(collectDiagnostics), collectReferences(collectReferences), filter(filter),
-          parser(project.parserType())
+          parser(project.parserType()),
+          accessControlEnabled(RuntimePolicy::fromJson(project.runtimePolicy).accessControl.enabled)
     {
         const auto definitions = project.logic.value("points").toArray();
         for (const auto &entry : definitions)
@@ -397,6 +399,11 @@ class Inspector
         key = widget.value("id").toString();
         const auto type = widget.value("type").toString();
         const auto props = widget.value("properties").toObject();
+        const QString requiredRole = props.value(QStringLiteral("requiredRole")).toString().trimmed();
+        if (!requiredRole.isEmpty() && !accessControlEnabled) {
+            issue(QStringLiteral("widget.requiredRoleInactive"), QStringLiteral("requiredRole"), requiredRole,
+                  tr("已设置操作权限（%1），但工程尚未启用运行时角色权限控制，运行时不会生效").arg(requiredRole));
+        }
         if (type == u"ToggleSwitch" && !widgetSendsCommands(type, props)) {
             inspectControlParameter(QStringLiteral("parameterName"), props.value("parameterName").toString(), key);
             return;
@@ -509,6 +516,7 @@ class Inspector
     bool suppressDiagnostics = false;
     QString filter;
     QString parser;
+    bool accessControlEnabled = false;
     Owner owner = Owner::DataPoint;
     QString key;
     QHash<QString, QJsonObject> points, widgets;

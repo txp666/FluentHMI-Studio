@@ -39,7 +39,7 @@ PeriodicSender::PeriodicSender(CommHub *hub, QObject *parent) : QObject(parent),
 
 bool PeriodicSender::start(const QString &id, const QString &title, const EncodedCommand &command, const QString &mode,
                            const QList<SendTarget> &targets, int intervalMs, std::function<void()> onFirstSend,
-                           QString *error, CommandReader readInputs)
+                           QString *error, CommandReader readInputs, AccessRole requiredRole, quint64 authGeneration)
 {
     if (targets.isEmpty() || targets != m_hub->sendTargets(command)) {
         *error = tr("发送目标已变化，请重新下发");
@@ -64,9 +64,10 @@ bool PeriodicSender::start(const QString &id, const QString &title, const Encode
     }
     const auto content = taskContent(command, mode);
     const auto token = nextDataStream();
-    const auto job = std::make_shared<Job>(Job{{id, title, names.join(u'\n'), content, intervalMs, 0, 0, token, false, {}},
-                                              command, targets, token, nullptr, std::move(onFirstSend),
-                                              std::move(readInputs), mode});
+    PeriodicTask display{id, title, names.join(u'\n'), content, intervalMs, 0, 0, token, false, {},
+                         requiredRole, authGeneration};
+    const auto job = std::make_shared<Job>(Job{std::move(display), command, targets, token, nullptr,
+                                               std::move(onFirstSend), std::move(readInputs), mode});
     m_jobs.insert(id, job);
     for (const auto &target : std::as_const(canTargets)) {
         auto *link = target.first;
@@ -126,6 +127,29 @@ void PeriodicSender::stopAll()
         link->stopLegacyCycles();
 }
 
+QList<PeriodicTask> PeriodicSender::stopUnauthorizedTasks(AccessRole currentRole)
+{
+    QList<PeriodicTask> stopped;
+    for (const auto &job : m_jobs.values()) {
+        if (roleRank(currentRole) < roleRank(job->display.requiredRole)) {
+            PeriodicTask snapshot = job->display;
+            if (stop(snapshot.id)) {
+                stopped.append(std::move(snapshot));
+            }
+        }
+    }
+    for (auto *link : m_hub->connectedCanLinks()) {
+        for (const auto &cycle : link->stopUnauthorizedLegacyCycles(currentRole)) {
+            const auto id = Can::idText({cycle.frame.id, cycle.frame.extended});
+            stopped.append(PeriodicTask{id, tr("CAN 报文 %1 周期").arg(id),
+                                        link->connectionId() + QStringLiteral(" · ") + id,
+                                        Can::frameLine(cycle.frame), cycle.intervalMs, cycle.submitted, cycle.skipped,
+                                        cycle.task, cycle.paused, {}, cycle.requiredRole, 0});
+        }
+    }
+    return stopped;
+}
+
 void PeriodicSender::stopTask(quint64 token)
 {
     for (const auto &job : m_jobs.values()) {
@@ -164,7 +188,7 @@ QList<PeriodicTask> PeriodicSender::tasks() const
             const auto id = Can::idText({cycle.frame.id, cycle.frame.extended});
             items.append({id, tr("CAN 报文 %1 周期").arg(id), link->connectionId() + QStringLiteral(" · ") + id,
                           Can::frameLine(cycle.frame), cycle.intervalMs, cycle.submitted, cycle.skipped, cycle.task,
-                          cycle.paused, {}});
+                          cycle.paused, {}, cycle.requiredRole, 0});
         }
     }
     std::sort(items.begin(), items.end(), [](const PeriodicTask &a, const PeriodicTask &b) { return a.token < b.token; });

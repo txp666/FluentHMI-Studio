@@ -29,7 +29,7 @@ struct Format;
 class Project
 {
   public:
-    static constexpr const char *FormatVersion = "1.5";
+    static constexpr const char *FormatVersion = "1.6";
     static constexpr const char *FileSuffix = "uidp";
 
     Project();
@@ -47,12 +47,16 @@ class Project
     QJsonObject logic;
     QJsonObject frameTemplates;
     QJsonObject enumTables;
+    QJsonObject runtimePolicy;
     QString filePath; // empty until saved or loaded
     QHash<QString, QStringList> recentEndpoints; // Runtime preview suggestions for this open project.
     QHash<QString, Message> recentTextSamples;
 
+    static QStringList requiredFeatures(const QJsonArray &widgets, const QJsonObject &logic = {},
+                                        const QJsonObject &runtimePolicy = {});
     static QString formatVersion(const QJsonArray &widgets, const QJsonObject &logic = {},
-                                 const QJsonObject &frameTemplates = {}, const QJsonObject &enumTables = {});
+                                 const QJsonObject &frameTemplates = {}, const QJsonObject &enumTables = {},
+                                 const QJsonObject &runtimePolicy = {});
     QJsonObject toJson() const;
 
     // Rejects invalid documents before anything replaces the current project.

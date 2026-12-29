@@ -6,7 +6,9 @@
 #include "comm/serial_link.h"
 #include "comm/tcp_link.h"
 #include "comm/udp_link.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/runtime_context.h"
 #include "runtime/tcp_connections_view.h"
 #include "runtime/ui_helpers.h"
@@ -22,6 +24,9 @@
 #include <FluentQtWidgets/Widgets/Selection.h>
 #include <FluentQtWidgets/Widgets/SpinBox.h>
 
+#include <QtCore/QJsonArray>
+#include <QtCore/QPointer>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtGui/QPainter>
@@ -95,7 +100,133 @@ LinkCardBase::LinkCardBase(const WidgetMeta &meta, QWidget *parent) : HmiWidget(
     layout->addLayout(header);
     layout->addLayout(m_grid);
     layout->addStretch();
+    m_reconnectTimer = new QTimer(this);
+    m_reconnectTimer->setSingleShot(true);
+    connect(m_reconnectTimer, &QTimer::timeout, this, &LinkCardBase::onReconnectTimeout);
     setConnectedUi(false, tr("未连接"));
+}
+
+LinkCardBase::~LinkCardBase()
+{
+    m_attached = false;
+    if (m_reconnectTimer) {
+        m_reconnectTimer->stop();
+    }
+}
+
+bool LinkCardBase::isConfigLocked() const
+{
+    return context() && context()->accessController() && context()->accessController()->isConnectionConfigLocked();
+}
+
+bool LinkCardBase::shouldPersistLocalEndpoints() const
+{
+    return context() && context()->runtimePolicy().deployment.persistLocalEndpoints;
+}
+
+QString LinkCardBase::endpointDeploymentKey() const
+{
+    return EndpointOverrides::deploymentKey(context());
+}
+
+QJsonObject LinkCardBase::loadLocalEndpointOverride() const
+{
+    if (!shouldPersistLocalEndpoints()) {
+        return {};
+    }
+    const QString cardId = property("fhmiWidgetId").toString();
+    return EndpointOverrides::loadCardOverride(endpointDeploymentKey(), cardId);
+}
+
+void LinkCardBase::saveLocalEndpointOverride(const QJsonObject &overrideObj) const
+{
+    if (m_applyingOverride || !context() || !context()->isActive() || context()->isSelfCheck() ||
+        !shouldPersistLocalEndpoints()) {
+        return;
+    }
+    const QString key = endpointDeploymentKey();
+    const QString cardId = property("fhmiWidgetId").toString();
+    if (overrideObj.isEmpty() && EndpointOverrides::loadCardOverride(key, cardId).isEmpty()) {
+        return;
+    }
+    EndpointOverrides::saveCardOverride(key, cardId, overrideObj);
+}
+
+QJsonObject LinkCardBase::diffEndpointOverrides(const QJsonObject &current, const QJsonObject &defaults)
+{
+    QJsonObject diff;
+    for (auto it = current.constBegin(); it != current.constEnd(); ++it) {
+        if (defaults.value(it.key()) != it.value()) {
+            diff.insert(it.key(), it.value());
+        }
+    }
+    return diff;
+}
+
+QString LinkCardBase::defaultParserChoice() const
+{
+    if (!FrameTemplates::receiveIds(properties()).isEmpty() && m_parser && m_parser->findData(kTemplateChoice) >= 0) {
+        return kTemplateChoice;
+    }
+    return text("defaultParser");
+}
+
+void LinkCardBase::syncAutoConnectProperties()
+{
+    m_autoConnect = flag("autoConnect");
+    m_autoReconnect = flag("autoReconnect");
+    const int rawInterval = integer("reconnectIntervalMs");
+    m_reconnectIntervalMs = std::clamp(rawInterval > 0 ? rawInterval : 2000, 200, 60000);
+}
+
+void LinkCardBase::scheduleAutoConnect()
+{
+    if (!m_attached || !m_autoConnect || m_manualDisconnect || !context() || !context()->isActive() ||
+        context()->isSelfCheck()) {
+        return;
+    }
+    QPointer<LinkCardBase> self(this);
+    QTimer::singleShot(0, this, [self]() {
+        if (!self || !self->m_attached || !self->m_autoConnect || self->m_manualDisconnect || !self->context() ||
+            !self->context()->isActive() || self->context()->isSelfCheck()) {
+            return;
+        }
+        self->attemptAutoConnect();
+    });
+}
+
+void LinkCardBase::scheduleReconnect()
+{
+    if (!m_attached || !m_autoReconnect || m_manualDisconnect || !context() || !context()->isActive() ||
+        context()->isSelfCheck()) {
+        return;
+    }
+    if (!m_reconnectTimer->isActive()) {
+        m_reconnectTimer->start(m_reconnectIntervalMs);
+        onReconnectStateChanged();
+    }
+}
+
+void LinkCardBase::cancelReconnect()
+{
+    if (m_reconnectTimer && m_reconnectTimer->isActive()) {
+        m_reconnectTimer->stop();
+        onReconnectStateChanged();
+    }
+}
+
+bool LinkCardBase::isReconnectPending() const
+{
+    return m_reconnectTimer && m_reconnectTimer->isActive();
+}
+
+void LinkCardBase::onReconnectTimeout()
+{
+    if (!m_attached || !m_autoReconnect || m_manualDisconnect || !context() || !context()->isActive() ||
+        context()->isSelfCheck()) {
+        return;
+    }
+    attemptReconnect();
 }
 
 void LinkCardBase::paintEvent(QPaintEvent *)
@@ -136,10 +267,31 @@ void LinkCardBase::onAttached()
     }
     live(connect(context()->modbusPoller(), &ModbusPoller::statusChanged, this, [this]() { showStatus(); }));
     updatePolling();
+
+    m_attached = true;
+    m_manualDisconnect = false;
+    syncAutoConnectProperties();
+    if (auto *ac = context()->accessController()) {
+        live(connect(ac, &AccessController::roleChanged, this, [this](AccessRole) { onConfigLockChanged(); }));
+        live(connect(ac, &AccessController::policyChanged, this, [this]() { onConfigLockChanged(); }));
+    }
+    live(connect(context(), &RuntimeContext::activeChanged, this, [this](bool active) {
+        if (active) {
+            scheduleAutoConnect();
+        } else {
+            cancelReconnect();
+        }
+    }));
+    onConfigLockChanged();
+    if (context()->isActive()) {
+        scheduleAutoConnect();
+    }
 }
 
 void LinkCardBase::onDetached()
 {
+    m_attached = false;
+    cancelReconnect();
     const int index = m_parser->findData(kTemplateChoice);
     if (index >= 0)
         m_parser->removeItem(index);
@@ -367,12 +519,14 @@ SerialConfigCardWidget::~SerialConfigCardWidget()
 
 void SerialConfigCardWidget::apply()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    syncAutoConnectProperties();
     m_title->setText(text("title"));
+    m_preferredPort = text("defaultPortName").trimmed();
     if (!m_link) {
         m_port->clear();
-        const auto port = text("defaultPortName");
-        if (!port.isEmpty()) {
-            m_port->addItem(SerialLink::portLabel(port), {}, port);
+        if (!m_preferredPort.isEmpty()) {
+            m_port->addItem(SerialLink::portLabel(m_preferredPort), {}, m_preferredPort);
             m_port->setCurrentIndex(0);
         }
     }
@@ -427,24 +581,101 @@ void SerialConfigCardWidget::apply()
 
 void SerialConfigCardWidget::refreshPorts()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
     QString port = selectedValue(m_port);
     if (port.isEmpty())
-        port = text("defaultPortName");
+        port = !m_preferredPort.isEmpty() ? m_preferredPort : text("defaultPortName").trimmed();
     m_port->clear();
     for (const auto &name : SerialLink::selectablePorts())
         m_port->addItem(SerialLink::portLabel(name), {}, name);
-    if (!selectValue(m_port, port))
+    if (!port.isEmpty()) {
+        if (!selectValue(m_port, port)) {
+            m_port->addItem(SerialLink::portLabel(port), {}, port);
+            selectValue(m_port, port);
+        }
+    } else {
         m_port->setCurrentIndex(-1);
+    }
     setFieldsEnabled(!m_link || !m_link->isConnected());
+}
+
+void SerialConfigCardWidget::loadEndpointOverride()
+{
+    const QJsonObject ov = loadLocalEndpointOverride();
+    if (ov.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    const QString port = ov.value(QStringLiteral("portName")).toString().trimmed();
+    if (!port.isEmpty()) {
+        m_preferredPort = port;
+        if (!selectValue(m_port, port)) {
+            m_port->addItem(SerialLink::portLabel(port), {}, port);
+            selectValue(m_port, port);
+        }
+    }
+    const QString baud = ov.value(QStringLiteral("baudRate")).toString().trimmed();
+    if (!baud.isEmpty()) {
+        m_baud->setCurrentText(baud);
+    }
+    if (const QString v = ov.value(QStringLiteral("dataBits")).toString(); !v.isEmpty()) {
+        selectValue(m_dataBits, v);
+    }
+    if (const QString v = ov.value(QStringLiteral("parity")).toString(); !v.isEmpty()) {
+        selectValue(m_parity, v);
+    }
+    if (const QString v = ov.value(QStringLiteral("stopBits")).toString(); !v.isEmpty()) {
+        selectValue(m_stopBits, v);
+    }
+    if (const QString v = ov.value(QStringLiteral("flowControl")).toString(); !v.isEmpty()) {
+        selectValue(m_flow, v);
+    }
+    if (const QString v = ov.value(QStringLiteral("parser")).toString(); !v.isEmpty()) {
+        selectValue(m_parser, v);
+    }
+}
+
+void SerialConfigCardWidget::saveEndpointOverride()
+{
+    if (m_applyingOverride || isConfigLocked()) {
+        return;
+    }
+    const QString port = selectedValue(m_port).trimmed();
+    if (!port.isEmpty()) {
+        m_preferredPort = port;
+    }
+    const QJsonObject current{
+        {QStringLiteral("portName"), port},
+        {QStringLiteral("baudRate"), m_baud->currentText().trimmed()},
+        {QStringLiteral("dataBits"), selectedValue(m_dataBits)},
+        {QStringLiteral("parity"), selectedValue(m_parity)},
+        {QStringLiteral("stopBits"), selectedValue(m_stopBits)},
+        {QStringLiteral("flowControl"), selectedValue(m_flow)},
+        {QStringLiteral("parser"), selectedValue(m_parser)},
+    };
+    const QJsonObject defaults{
+        {QStringLiteral("portName"), text("defaultPortName").trimmed()},
+        {QStringLiteral("baudRate"), text("defaultBaud").trimmed()},
+        {QStringLiteral("dataBits"), text("defaultDatabits")},
+        {QStringLiteral("parity"), text("defaultParity")},
+        {QStringLiteral("stopBits"), text("defaultStopbits")},
+        {QStringLiteral("flowControl"), text("defaultFlow")},
+        {QStringLiteral("parser"), defaultParserChoice()},
+    };
+    saveLocalEndpointOverride(diffEndpointOverrides(current, defaults));
 }
 
 void SerialConfigCardWidget::refreshConnection()
 {
     const bool connected = m_link && m_link->isConnected();
-    QString status = tr("未连接");
-    if (connected)
-        status = m_link->canSend() ? m_link->description() : tr("等待另一端");
-    setConnectedUi(connected, status);
+    if (connected) {
+        setConnectedUi(true, m_link->canSend() ? m_link->description() : tr("等待另一端"));
+    } else if (isReconnectPending()) {
+        setConnectedUi(false, tr("重连中..."));
+        m_connect->setText(tr("取消"));
+    } else {
+        setConnectedUi(false, tr("未连接"));
+    }
     setFieldsEnabled(!connected);
 }
 
@@ -454,12 +685,37 @@ void SerialConfigCardWidget::onAttached()
     context()->hub()->addLink(m_link, property("fhmiWidgetId").toString());
     refreshPorts();
     live(connect(m_connect, &QPushButton::clicked, this, &SerialConfigCardWidget::toggleConnection));
-    live(connect(m_link, &Link::connectedChanged, this, &SerialConfigCardWidget::refreshConnection));
+    live(connect(m_link, &Link::connectedChanged, this, [this](bool connected) {
+        if (connected) {
+            cancelReconnect();
+        } else if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+            scheduleReconnect();
+        }
+        refreshConnection();
+    }));
     live(connect(m_link, &Link::canSendChanged, this, &SerialConfigCardWidget::refreshConnection));
     live(connect(m_link, &Link::errorOccurred, this, [this](const QString &message) {
         notifyError(tr("串口错误"), message);
+        if (m_link && !m_link->isConnected() && m_attached && !m_manualDisconnect && m_autoReconnect && context() &&
+            context()->isActive()) {
+            scheduleReconnect();
+        }
     }));
+    live(connect(m_port, &FluentQt::ComboBox::currentIndexChanged, this, &SerialConfigCardWidget::saveEndpointOverride));
+    live(connect(m_baud, &FluentQt::EditableComboBox::currentTextChanged, this,
+                 &SerialConfigCardWidget::saveEndpointOverride));
+    live(connect(m_dataBits, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &SerialConfigCardWidget::saveEndpointOverride));
+    live(connect(m_parity, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &SerialConfigCardWidget::saveEndpointOverride));
+    live(connect(m_stopBits, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &SerialConfigCardWidget::saveEndpointOverride));
+    live(connect(m_flow, &FluentQt::ComboBox::currentIndexChanged, this, &SerialConfigCardWidget::saveEndpointOverride));
+    live(connect(m_parser, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &SerialConfigCardWidget::saveEndpointOverride));
     LinkCardBase::onAttached();
+    loadEndpointOverride();
+    refreshConnection();
 }
 
 Link *SerialConfigCardWidget::currentLink() const
@@ -467,13 +723,41 @@ Link *SerialConfigCardWidget::currentLink() const
     return m_link;
 }
 
+void SerialConfigCardWidget::attemptAutoConnect()
+{
+    if (!m_link || m_link->isConnected() || !context() || context()->isSelfCheck()) {
+        return;
+    }
+    openConnection(true);
+}
+
+void SerialConfigCardWidget::attemptReconnect()
+{
+    if (!m_link || m_link->isConnected() || !context() || context()->isSelfCheck()) {
+        return;
+    }
+    refreshPorts();
+    openConnection(true);
+}
+
+void SerialConfigCardWidget::onConfigLockChanged()
+{
+    setFieldsEnabled(!m_link || !m_link->isConnected());
+}
+
+void SerialConfigCardWidget::onReconnectStateChanged()
+{
+    refreshConnection();
+}
+
 void SerialConfigCardWidget::setFieldsEnabled(bool enabled)
 {
+    const bool effective = enabled && !isConfigLocked();
     for (QWidget *w : {static_cast<QWidget *>(m_port), static_cast<QWidget *>(m_refresh),
                        static_cast<QWidget *>(m_parser)}) {
-        w->setEnabled(enabled);
+        w->setEnabled(effective);
     }
-    const bool hardware = enabled && !SerialLink::isVirtualPort(selectedValue(m_port));
+    const bool hardware = effective && !SerialLink::isVirtualPort(selectedValue(m_port));
     m_baud->setEnabled(hardware);
     m_paramsRow->setEnabled(hardware);
     m_flow->setEnabled(hardware);
@@ -481,6 +765,8 @@ void SerialConfigCardWidget::setFieldsEnabled(bool enabled)
 
 void SerialConfigCardWidget::onDetached()
 {
+    m_attached = false;
+    cancelReconnect();
     if (m_link) {
         m_link->close();
         context()->hub()->removeLink(m_link);
@@ -493,20 +779,41 @@ void SerialConfigCardWidget::onDetached()
 
 void SerialConfigCardWidget::toggleConnection()
 {
-    if (m_link->isConnected()) {
-        m_link->close();
+    if ((m_link && m_link->isConnected()) || isReconnectPending()) {
+        m_manualDisconnect = true;
+        cancelReconnect();
+        if (m_link && m_link->isConnected()) {
+            m_link->close();
+        }
+        refreshConnection();
+        return;
+    }
+    m_manualDisconnect = false;
+    cancelReconnect();
+    openConnection(false);
+}
+
+void SerialConfigCardWidget::openConnection(bool automatic)
+{
+    if (!m_link || m_link->isConnected() || !context() || context()->isSelfCheck()) {
         return;
     }
     SerialSettings settings;
     settings.portName = selectedValue(m_port);
     if (settings.portName.isEmpty()) {
-        context()->notify(tr("提示"), tr("请先选择串口"), NotifyType::Warning);
+        if (!automatic) {
+            context()->notify(tr("提示"), tr("请先选择串口"), NotifyType::Warning);
+        } else if (m_autoReconnect && !m_manualDisconnect) {
+            scheduleReconnect();
+        }
         return;
     }
     if (!SerialLink::isVirtualPort(settings.portName)) {
         if (!m_baud->hasAcceptableInput()) {
-            context()->notify(tr("提示"), tr("请输入有效的波特率（bps），例如 250000"), NotifyType::Warning);
-            m_baud->setFocus();
+            if (!automatic) {
+                context()->notify(tr("提示"), tr("请输入有效的波特率（bps），例如 250000"), NotifyType::Warning);
+                m_baud->setFocus();
+            }
             return;
         }
         settings.baudRate = m_baud->currentText().toInt();
@@ -518,9 +825,13 @@ void SerialConfigCardWidget::toggleConnection()
     if (!configureParser(m_link)) {
         return;
     }
+    saveEndpointOverride();
     QString error;
     if (!m_link->open(settings, &error)) {
         notifyError(tr("打开串口失败"), error);
+        if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+            scheduleReconnect();
+        }
     }
 }
 
@@ -550,6 +861,8 @@ TcpConfigCardWidget::~TcpConfigCardWidget()
 
 void TcpConfigCardWidget::apply()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    syncAutoConnectProperties();
     const auto targets = clientTcpTargets(properties());
     if (targets != m_configuredTargets) {
         closeManager();
@@ -591,10 +904,114 @@ void TcpConfigCardWidget::apply()
     }
 }
 
+void TcpConfigCardWidget::loadEndpointOverride()
+{
+    const QJsonObject ov = loadLocalEndpointOverride();
+    if (ov.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    if (const QString parser = ov.value(QStringLiteral("parser")).toString(); !parser.isEmpty()) {
+        selectValue(m_parser, parser);
+    }
+    if (isGroup()) {
+        const QJsonArray arr = ov.value(QStringLiteral("targets")).toArray();
+        if (!arr.isEmpty()) {
+            auto edited = m_targets;
+            for (qsizetype idx = 0; idx < arr.size(); ++idx) {
+                const QJsonObject item = arr.at(idx).toObject();
+                const QString name = item.value(QStringLiteral("name")).toString();
+                TcpTarget *matched = nullptr;
+                if (!name.isEmpty()) {
+                    for (auto &target : edited) {
+                        if (target.name == name) {
+                            matched = &target;
+                            break;
+                        }
+                    }
+                } else if (idx < edited.size()) {
+                    matched = &edited[idx];
+                }
+                if (matched) {
+                    if (item.contains(QStringLiteral("host"))) {
+                        matched->host = item.value(QStringLiteral("host")).toString().trimmed();
+                    }
+                    if (item.contains(QStringLiteral("port"))) {
+                        const int p = item.value(QStringLiteral("port")).toInt(matched->port);
+                        if (p >= 1 && p <= 65535) {
+                            matched->port = p;
+                        }
+                    }
+                }
+            }
+            if (normalizeTcpTargets(edited).isEmpty()) {
+                m_targets = std::move(edited);
+            }
+        }
+        return;
+    }
+    if (const QString mode = ov.value(QStringLiteral("mode")).toString(); !mode.isEmpty()) {
+        selectValue(m_mode, mode);
+    }
+    if (ov.contains(QStringLiteral("host"))) {
+        m_host->setText(ov.value(QStringLiteral("host")).toString().trimmed());
+    }
+    if (ov.contains(QStringLiteral("port"))) {
+        const int port = ov.value(QStringLiteral("port")).toInt(m_port->value());
+        if (port >= 1 && port <= 65535) {
+            m_port->setValue(port);
+        }
+    }
+}
+
+void TcpConfigCardWidget::saveEndpointOverride()
+{
+    if (m_applyingOverride || isConfigLocked()) {
+        return;
+    }
+    QJsonObject current;
+    QJsonObject defaults;
+    current.insert(QStringLiteral("parser"), selectedValue(m_parser));
+    defaults.insert(QStringLiteral("parser"), defaultParserChoice());
+    if (isGroup()) {
+        QJsonArray curArr;
+        for (const auto &target : std::as_const(m_targets)) {
+            curArr.append(QJsonObject{
+                {QStringLiteral("name"), target.name},
+                {QStringLiteral("host"), target.host},
+                {QStringLiteral("port"), target.port},
+            });
+        }
+        QJsonArray defArr;
+        for (const auto &target : std::as_const(m_configuredTargets)) {
+            defArr.append(QJsonObject{
+                {QStringLiteral("name"), target.name},
+                {QStringLiteral("host"), target.host},
+                {QStringLiteral("port"), target.port},
+            });
+        }
+        current.insert(QStringLiteral("targets"), curArr);
+        defaults.insert(QStringLiteral("targets"), defArr);
+    } else {
+        current.insert(QStringLiteral("mode"), selectedValue(m_mode));
+        current.insert(QStringLiteral("host"), m_host->text().trimmed());
+        current.insert(QStringLiteral("port"), m_port->value());
+        defaults.insert(QStringLiteral("mode"), text("defaultMode"));
+        defaults.insert(QStringLiteral("host"), text("defaultHost").trimmed());
+        defaults.insert(QStringLiteral("port"), integer("defaultPort"));
+    }
+    saveLocalEndpointOverride(diffEndpointOverrides(current, defaults));
+}
+
 void TcpConfigCardWidget::onAttached()
 {
     live(connect(m_connect, &QPushButton::clicked, this, &TcpConfigCardWidget::toggleConnection));
+    live(connect(m_mode, &FluentQt::ComboBox::currentIndexChanged, this, &TcpConfigCardWidget::saveEndpointOverride));
+    live(connect(m_host, &QLineEdit::textChanged, this, &TcpConfigCardWidget::saveEndpointOverride));
+    live(connect(m_port, qOverload<int>(&QSpinBox::valueChanged), this, &TcpConfigCardWidget::saveEndpointOverride));
+    live(connect(m_parser, &FluentQt::ComboBox::currentIndexChanged, this, &TcpConfigCardWidget::saveEndpointOverride));
     LinkCardBase::onAttached();
+    loadEndpointOverride();
     refreshConnectionUi(0);
 }
 
@@ -603,12 +1020,62 @@ Link *TcpConfigCardWidget::currentLink() const
     return isGroup() ? nullptr : m_sessions.first().link;
 }
 
+void TcpConfigCardWidget::attemptAutoConnect()
+{
+    if (!context() || context()->isSelfCheck()) {
+        return;
+    }
+    if (isGroup()) {
+        for (int row = 0; row < m_targets.size() && row < m_sessions.size(); ++row) {
+            if (!m_sessions.at(row).manualDisconnect) {
+                m_sessions[row].desiredConnected = true;
+            }
+        }
+    } else if (!m_manualDisconnect && !m_sessions.first().manualDisconnect) {
+        m_sessions[0].desiredConnected = true;
+    }
+    attemptReconnect();
+}
+
+void TcpConfigCardWidget::attemptReconnect()
+{
+    if (!context() || context()->isSelfCheck()) {
+        return;
+    }
+    if (isGroup()) {
+        for (int row = 0; row < m_targets.size() && row < m_sessions.size(); ++row) {
+            if (!m_sessions.at(row).link && m_sessions.at(row).desiredConnected && !m_sessions.at(row).manualDisconnect) {
+                connectEndpoint(row);
+            }
+        }
+        return;
+    }
+    if (!m_sessions.first().link && m_sessions.first().desiredConnected && !m_manualDisconnect &&
+        !m_sessions.first().manualDisconnect) {
+        connectEndpoint(0);
+    }
+}
+
+void TcpConfigCardWidget::onConfigLockChanged()
+{
+    refreshConnectionUi(0);
+}
+
+void TcpConfigCardWidget::onReconnectStateChanged()
+{
+    refreshConnectionUi(0);
+}
+
 void TcpConfigCardWidget::onDetached()
 {
+    m_attached = false;
+    cancelReconnect();
     closeManager();
     for (int row = 0; row < m_sessions.size(); ++row) {
         dropLink(row);
         m_sessions[row].error.clear();
+        m_sessions[row].manualDisconnect = false;
+        m_sessions[row].desiredConnected = false;
     }
     m_targets = m_configuredTargets;
     LinkCardBase::onDetached();
@@ -637,6 +1104,8 @@ TcpConfigCardWidget::State TcpConfigCardWidget::connectionState(int row) const
 
 QString TcpConfigCardWidget::setTargetAddresses(const QMap<int, TcpTarget> &edits)
 {
+    if (isConfigLocked())
+        return tr("当前角色无权修改连接配置");
     auto targets = m_targets;
     for (auto edit = edits.cbegin(); edit != edits.cend(); ++edit) {
         const int row = edit.key();
@@ -657,6 +1126,7 @@ QString TcpConfigCardWidget::setTargetAddresses(const QMap<int, TcpTarget> &edit
             refreshConnectionUi(row);
         }
     }
+    saveEndpointOverride();
     return {};
 }
 
@@ -669,7 +1139,8 @@ void TcpConfigCardWidget::refreshConnectionUi(int row)
                                              [](const Session &session) { return session.link && session.link->isConnected(); });
         setConnectedUi(connected > 0, tr("已连接 %1/%2").arg(connected).arg(m_targets.size()));
         m_connect->setText(tr("连接管理…"));
-        m_parser->setEnabled(std::none_of(m_sessions.cbegin(), m_sessions.cend(),
+        m_parser->setEnabled(!isConfigLocked() &&
+                             std::none_of(m_sessions.cbegin(), m_sessions.cend(),
                                           [](const Session &session) { return session.link; }));
     } else {
         const auto &session = m_sessions.first();
@@ -678,6 +1149,9 @@ void TcpConfigCardWidget::refreshConnectionUi(int row)
             setConnectedUi(true, session.link->description());
         } else if (state == State::Connecting) {
             setConnectedUi(false, tr("连接中..."));
+            m_connect->setText(tr("取消"));
+        } else if (isReconnectPending()) {
+            setConnectedUi(false, tr("重连中..."), session.error);
             m_connect->setText(tr("取消"));
         } else {
             setConnectedUi(false, state == State::Failed ? tr("连接失败") : tr("未连接"), session.error);
@@ -697,9 +1171,10 @@ void TcpConfigCardWidget::endpointChanged()
 
 void TcpConfigCardWidget::setFieldsEnabled(bool enabled)
 {
+    const bool effective = enabled && !isConfigLocked();
     for (QWidget *w : {static_cast<QWidget *>(m_mode), static_cast<QWidget *>(m_host), static_cast<QWidget *>(m_port),
                        static_cast<QWidget *>(m_parser)}) {
-        w->setEnabled(enabled);
+        w->setEnabled(effective);
     }
 }
 
@@ -725,29 +1200,55 @@ void TcpConfigCardWidget::toggleConnection()
     if (isGroup()) {
         if (!m_manager)
             m_manager = openTcpConnectionsDialog(this);
-    } else if (currentLink())
+    } else if (currentLink() || isReconnectPending()) {
+        m_manualDisconnect = true;
+        cancelReconnect();
         disconnectEndpoint(0);
-    else
+        refreshConnectionUi(0);
+    } else {
+        m_manualDisconnect = false;
+        cancelReconnect();
         connectEndpoint(0);
+    }
 }
 
 void TcpConfigCardWidget::disconnectEndpoint(int row)
 {
+    if (row < 0 || row >= m_sessions.size())
+        return;
+    m_sessions[row].manualDisconnect = true;
+    m_sessions[row].desiredConnected = false;
     if (m_sessions.at(row).link)
-        finishDisconnect(row, {});
+        finishDisconnect(row, {}, true);
 }
 
-void TcpConfigCardWidget::finishDisconnect(int row, const QString &error)
+void TcpConfigCardWidget::finishDisconnect(int row, const QString &error, bool manual)
 {
+    if (row < 0 || row >= m_sessions.size())
+        return;
     dropLink(row);
     m_sessions[row].error = error;
+    if (manual) {
+        m_sessions[row].desiredConnected = false;
+    }
+    if (!manual && m_attached && context() && context()->isActive() && !context()->isSelfCheck() && m_autoReconnect &&
+        !m_manualDisconnect && m_sessions.at(row).desiredConnected && !m_sessions.at(row).manualDisconnect) {
+        scheduleReconnect();
+    }
     refreshConnectionUi(row);
 }
 
 void TcpConfigCardWidget::connectEndpoint(int row)
 {
-    if (!isLive() || m_sessions.at(row).link)
+    if (!isLive() || !context() || context()->isSelfCheck() || row < 0 || row >= m_sessions.size() ||
+        m_sessions.at(row).link)
         return;
+
+    m_sessions[row].manualDisconnect = false;
+    m_sessions[row].desiredConnected = true;
+    if (!isGroup()) {
+        saveEndpointOverride();
+    }
 
     const bool reportError = !isGroup();
     const bool server = isServer();
@@ -755,7 +1256,7 @@ void TcpConfigCardWidget::connectEndpoint(int row)
     if (!server && target.host.isEmpty()) {
         const auto problem = tr("TCP 参数无效: 请填写服务器地址");
         notifyError(tr("TCP 错误"), problem);
-        finishDisconnect(row, problem);
+        finishDisconnect(row, problem, true);
         return;
     }
     // Bindings and commands keep using the project's endpoint after an operator edits the address.
@@ -766,11 +1267,11 @@ void TcpConfigCardWidget::connectEndpoint(int row)
         delete link;
         if (reportError)
             notifyError(tr("解析模式无效"), problem);
-        finishDisconnect(row, problem);
+        finishDisconnect(row, problem, true);
         return;
     }
 
-    m_sessions[row] = Session{link, {}};
+    m_sessions[row] = Session{link, {}, false, true};
     context()->hub()->addLink(link, property("fhmiWidgetId").toString());
     if (isGroup())
         context()->modbusPoller()->setLinkCard(link, link, pollingSettings(effectiveTcpTargetMap(properties(), target)));
@@ -781,24 +1282,28 @@ void TcpConfigCardWidget::connectEndpoint(int row)
             return;
         // QTcpSocket may still be handling the error or about to emit disconnected().
         QTimer::singleShot(0, this, [this, row, client] {
-            if (client && m_sessions.at(row).link == client && !client->isConnecting() && !client->isConnected()) {
+            if (client && row >= 0 && row < m_sessions.size() && m_sessions.at(row).link == client &&
+                !client->isConnecting() && !client->isConnected()) {
                 const auto error = connectionError(row);
-                finishDisconnect(row, error.isEmpty() ? tr("远端已断开") : error);
+                finishDisconnect(row, error.isEmpty() ? tr("远端已断开") : error, false);
             }
         });
     };
     connect(link, &Link::connectedChanged, this, [this, row, link, finishClient](bool connected) {
-        if (m_sessions.at(row).link != link)
+        if (row < 0 || row >= m_sessions.size() || m_sessions.at(row).link != link)
             return;
         if (!connected) {
             finishClient();
             return;
         }
         m_sessions[row].error.clear();
+        if (!isGroup()) {
+            cancelReconnect();
+        }
         refreshConnectionUi(row);
     });
     connect(link, &Link::errorOccurred, this, [this, row, link, reportError, finishClient](const QString &message) {
-        if (m_sessions.at(row).link != link)
+        if (row < 0 || row >= m_sessions.size() || m_sessions.at(row).link != link)
             return;
         if (reportError || link->isConnected())
             notifyError(tr("TCP 错误"), message);
@@ -816,7 +1321,7 @@ void TcpConfigCardWidget::connectEndpoint(int row)
         });
         if (!serverLink->listen(target.host, quint16(target.port), &problem)) {
             notifyError(tr("监听失败"), problem);
-            finishDisconnect(row, problem);
+            finishDisconnect(row, problem, true);
         }
     } else {
         static_cast<TcpClientLink *>(link)->connectTo(target.host, quint16(target.port));
@@ -872,6 +1377,11 @@ QWidget *MqttConfigCardWidget::row(std::initializer_list<QPair<QWidget *, int>> 
 
 void MqttConfigCardWidget::apply()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    syncAutoConnectProperties();
+    if (m_link) {
+        m_link->setAutoReconnectEnabled(m_autoReconnect, m_reconnectIntervalMs);
+    }
     m_title->setText(text("title"));
     m_host->setText(text("defaultHost"));
     m_port->setValue(integer("defaultPort"));
@@ -904,25 +1414,131 @@ void MqttConfigCardWidget::apply()
     finishFields();
 }
 
+void MqttConfigCardWidget::loadEndpointOverride()
+{
+    const QJsonObject ov = loadLocalEndpointOverride();
+    if (ov.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    if (ov.contains(QStringLiteral("host"))) {
+        m_host->setText(ov.value(QStringLiteral("host")).toString().trimmed());
+    }
+    if (ov.contains(QStringLiteral("port"))) {
+        const int port = ov.value(QStringLiteral("port")).toInt(m_port->value());
+        if (port >= 1 && port <= 65535) {
+            m_port->setValue(port);
+        }
+    }
+    if (ov.contains(QStringLiteral("clientId"))) {
+        m_clientId->setText(ov.value(QStringLiteral("clientId")).toString());
+    }
+    if (ov.contains(QStringLiteral("username"))) {
+        m_username->setText(ov.value(QStringLiteral("username")).toString());
+    }
+    if (ov.contains(QStringLiteral("subscribe"))) {
+        m_subscribe->setText(ov.value(QStringLiteral("subscribe")).toString());
+    }
+    if (ov.contains(QStringLiteral("publish"))) {
+        m_publish->setText(ov.value(QStringLiteral("publish")).toString());
+    }
+    if (const QString qos = ov.value(QStringLiteral("qos")).toString(); !qos.isEmpty()) {
+        selectValue(m_qos, qos);
+    }
+    if (ov.contains(QStringLiteral("tls"))) {
+        m_tls->setChecked(ov.value(QStringLiteral("tls")).toBool(m_tls->isChecked()));
+    }
+    if (const QString parser = ov.value(QStringLiteral("parser")).toString(); !parser.isEmpty()) {
+        selectValue(m_parser, parser);
+    }
+}
+
+void MqttConfigCardWidget::saveEndpointOverride()
+{
+    if (m_applyingOverride || isConfigLocked()) {
+        return;
+    }
+    const QString session = context() ? context()->hub()->mqttTopicSession() : QString();
+    auto subTopics = Mqtt::topics(m_subscribe->text());
+    for (auto &t : subTopics) {
+        t = Mqtt::restoreTopicSession(t, session);
+    }
+    const QString restoredSubscribe = subTopics.join(QStringLiteral(", "));
+    const QString restoredPublish = Mqtt::restoreTopicSession(m_publish->text().trimmed(), session);
+    const QString defaultSubscribe = Mqtt::topics(text("defaultSubscribe")).join(QStringLiteral(", "));
+    // Never persist password!
+    const QJsonObject current{
+        {QStringLiteral("host"), m_host->text().trimmed()},
+        {QStringLiteral("port"), m_port->value()},
+        {QStringLiteral("clientId"), m_clientId->text()},
+        {QStringLiteral("username"), m_username->text()},
+        {QStringLiteral("subscribe"), restoredSubscribe},
+        {QStringLiteral("publish"), restoredPublish},
+        {QStringLiteral("qos"), selectedValue(m_qos)},
+        {QStringLiteral("tls"), m_tls->isChecked()},
+        {QStringLiteral("parser"), selectedValue(m_parser)},
+    };
+    const QJsonObject defaults{
+        {QStringLiteral("host"), text("defaultHost").trimmed()},
+        {QStringLiteral("port"), integer("defaultPort")},
+        {QStringLiteral("clientId"), text("defaultClientId")},
+        {QStringLiteral("username"), text("defaultUsername")},
+        {QStringLiteral("subscribe"), defaultSubscribe},
+        {QStringLiteral("publish"), text("defaultPublish").trimmed()},
+        {QStringLiteral("qos"), text("defaultQos")},
+        {QStringLiteral("tls"), flag("defaultTls")},
+        {QStringLiteral("parser"), defaultParserChoice()},
+    };
+    saveLocalEndpointOverride(diffEndpointOverrides(current, defaults));
+}
+
 void MqttConfigCardWidget::onAttached()
 {
     m_link = new MqttLink(this);
     context()->hub()->addLink(m_link, property("fhmiWidgetId").toString());
+    live(connect(m_connect, &QPushButton::clicked, this, &MqttConfigCardWidget::toggleConnection));
+    live(connect(m_link, &Link::connectedChanged, this, [this](bool connected) {
+        if (connected) {
+            cancelReconnect();
+        } else if (m_link && !m_link->isActive() && m_attached && !m_manualDisconnect && m_autoReconnect &&
+                   context() && context()->isActive()) {
+            scheduleReconnect();
+        }
+        refreshState();
+    }));
+    live(connect(m_link, &Link::errorOccurred, this, [this](const QString &message) {
+        notifyError(tr("MQTT"), message);
+        if (m_link && !m_link->isActive() && m_attached && !m_manualDisconnect && m_autoReconnect && context() &&
+            context()->isActive()) {
+            scheduleReconnect();
+        }
+        refreshState();
+    }));
+    live(connect(m_host, &QLineEdit::textChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_port, qOverload<int>(&QSpinBox::valueChanged), this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_clientId, &QLineEdit::textChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_username, &QLineEdit::textChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_subscribe, &QLineEdit::textChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_publish, &QLineEdit::textChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_qos, &FluentQt::ComboBox::currentIndexChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_tls, &QCheckBox::toggled, this, &MqttConfigCardWidget::saveEndpointOverride));
+    live(connect(m_parser, &FluentQt::ComboBox::currentIndexChanged, this, &MqttConfigCardWidget::saveEndpointOverride));
+    LinkCardBase::onAttached();
+    m_link->setAutoReconnectEnabled(m_autoReconnect, m_reconnectIntervalMs);
+    loadEndpointOverride();
     const auto session = context()->hub()->mqttTopicSession();
     if (m_subscribe->text().contains(Mqtt::SessionTopicLevel)) {
         auto filters = Mqtt::topics(m_subscribe->text());
         for (auto &filter : filters)
             filter = Mqtt::expandTopicSession(filter, session);
+        const QScopedValueRollback<bool> guard(m_applyingOverride, true);
         m_subscribe->setText(filters.join(QStringLiteral(", ")));
     }
-    m_publish->setText(Mqtt::expandTopicSession(m_publish->text(), session));
-    live(connect(m_connect, &QPushButton::clicked, this, &MqttConfigCardWidget::toggleConnection));
-    live(connect(m_link, &Link::connectedChanged, this, &MqttConfigCardWidget::refreshState));
-    live(connect(m_link, &Link::errorOccurred, this, [this](const QString &message) {
-        notifyError(tr("MQTT"), message);
-        refreshState();
-    }));
-    LinkCardBase::onAttached();
+    {
+        const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+        m_publish->setText(Mqtt::expandTopicSession(m_publish->text(), session));
+    }
+    refreshState();
 }
 
 Link *MqttConfigCardWidget::currentLink() const
@@ -930,8 +1546,28 @@ Link *MqttConfigCardWidget::currentLink() const
     return m_link;
 }
 
+void MqttConfigCardWidget::attemptAutoConnect()
+{
+    if (!m_link || m_link->isActive()) {
+        return;
+    }
+    openConnection(true);
+}
+
+void MqttConfigCardWidget::onConfigLockChanged()
+{
+    refreshState();
+}
+
+void MqttConfigCardWidget::onReconnectStateChanged()
+{
+    refreshState();
+}
+
 void MqttConfigCardWidget::onDetached()
 {
+    m_attached = false;
+    cancelReconnect();
     if (m_link) {
         m_link->close();
         context()->hub()->removeLink(m_link);
@@ -944,15 +1580,31 @@ void MqttConfigCardWidget::onDetached()
 
 void MqttConfigCardWidget::toggleConnection()
 {
-    if (m_link->isActive()) {
+    if ((m_link && m_link->isActive()) || isReconnectPending()) {
         // Disconnect, or cancel connecting / reconnecting.
-        m_link->close();
+        m_manualDisconnect = true;
+        cancelReconnect();
+        if (m_link && m_link->isActive()) {
+            m_link->close();
+        }
         refreshState();
+        return;
+    }
+    m_manualDisconnect = false;
+    cancelReconnect();
+    openConnection(false);
+}
+
+void MqttConfigCardWidget::openConnection(bool)
+{
+    if (!m_link || m_link->isActive() || !context() || context()->isSelfCheck()) {
         return;
     }
     if (!configureParser(m_link)) {
         return;
     }
+    m_link->setAutoReconnectEnabled(m_autoReconnect, m_reconnectIntervalMs);
+    saveEndpointOverride();
     MqttSettings settings;
     settings.host = m_host->text();
     settings.port = m_port->value();
@@ -967,6 +1619,9 @@ void MqttConfigCardWidget::toggleConnection()
     QString error;
     if (!m_link->connectTo(settings, &error)) {
         notifyError(tr("MQTT"), error);
+        if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+            scheduleReconnect();
+        }
     }
     refreshState();
 }
@@ -975,18 +1630,24 @@ void MqttConfigCardWidget::refreshState()
 {
     const bool active = m_link && m_link->isActive();
     const bool connected = m_link && m_link->isConnected();
-    m_subscribe->setReadOnly(active);
-    m_publish->setReadOnly(active);
+    const bool locked = isConfigLocked();
+    m_subscribe->setReadOnly(active || locked);
+    m_publish->setReadOnly(active || locked);
+    m_subscribe->setEnabled(!locked);
+    m_publish->setEnabled(!locked);
     for (QWidget *w : {static_cast<QWidget *>(m_host), static_cast<QWidget *>(m_port),
                        static_cast<QWidget *>(m_clientId), static_cast<QWidget *>(m_username),
                        static_cast<QWidget *>(m_password), static_cast<QWidget *>(m_qos),
                        static_cast<QWidget *>(m_tls), static_cast<QWidget *>(m_parser)}) {
-        w->setEnabled(!active);
+        w->setEnabled(!active && !locked);
     }
     if (connected) {
         setConnectedUi(true, m_link->description());
     } else if (active) {
         setConnectedUi(false, m_link->isReconnecting() ? tr("重连中...") : tr("连接中..."));
+        m_connect->setText(tr("取消"));
+    } else if (isReconnectPending()) {
+        setConnectedUi(false, tr("重连中..."));
         m_connect->setText(tr("取消"));
     } else {
         setConnectedUi(false, tr("未连接"));
@@ -1026,6 +1687,8 @@ UdpConfigCardWidget::~UdpConfigCardWidget()
 
 void UdpConfigCardWidget::apply()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    syncAutoConnectProperties();
     m_title->setText(text("title"));
     m_localPort->setValue(integer("defaultLocalPort"));
     m_host->setText(text("defaultHost"));
@@ -1042,18 +1705,83 @@ void UdpConfigCardWidget::apply()
     finishFields();
 }
 
+void UdpConfigCardWidget::loadEndpointOverride()
+{
+    const QJsonObject ov = loadLocalEndpointOverride();
+    if (ov.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    if (ov.contains(QStringLiteral("localPort"))) {
+        const int lp = ov.value(QStringLiteral("localPort")).toInt(m_localPort->value());
+        if (lp >= 0 && lp <= 65535) {
+            m_localPort->setValue(lp);
+        }
+    }
+    if (ov.contains(QStringLiteral("host"))) {
+        m_host->setText(ov.value(QStringLiteral("host")).toString().trimmed());
+    }
+    if (ov.contains(QStringLiteral("port"))) {
+        const int p = ov.value(QStringLiteral("port")).toInt(m_port->value());
+        if (p >= 1 && p <= 65535) {
+            m_port->setValue(p);
+        }
+    }
+    if (const QString parser = ov.value(QStringLiteral("parser")).toString(); !parser.isEmpty()) {
+        selectValue(m_parser, parser);
+    }
+}
+
+void UdpConfigCardWidget::saveEndpointOverride()
+{
+    if (m_applyingOverride || isConfigLocked()) {
+        return;
+    }
+    const QJsonObject current{
+        {QStringLiteral("localPort"), m_localPort->value()},
+        {QStringLiteral("host"), m_host->text().trimmed()},
+        {QStringLiteral("port"), m_port->value()},
+        {QStringLiteral("parser"), selectedValue(m_parser)},
+    };
+    const QJsonObject defaults{
+        {QStringLiteral("localPort"), integer("defaultLocalPort")},
+        {QStringLiteral("host"), text("defaultHost").trimmed()},
+        {QStringLiteral("port"), integer("defaultPort")},
+        {QStringLiteral("parser"), defaultParserChoice()},
+    };
+    saveLocalEndpointOverride(diffEndpointOverrides(current, defaults));
+}
+
 void UdpConfigCardWidget::onAttached()
 {
     m_link = new UdpLink(this);
     context()->hub()->addLink(m_link, property("fhmiWidgetId").toString());
     live(connect(m_connect, &QPushButton::clicked, this, &UdpConfigCardWidget::toggleConnection));
-    live(connect(m_link, &Link::connectedChanged, this, &UdpConfigCardWidget::refreshState));
+    live(connect(m_link, &Link::connectedChanged, this, [this](bool connected) {
+        if (connected) {
+            cancelReconnect();
+        } else if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+            scheduleReconnect();
+        }
+        refreshState();
+    }));
     // The first datagram of a link without a remote gives it someone to send to: the poller may start.
     live(connect(m_link, &Link::canSendChanged, this, &UdpConfigCardWidget::refreshState));
     live(connect(m_link, &Link::errorOccurred, this, [this](const QString &message) {
         notifyError(QStringLiteral("UDP"), message);
+        if (m_link && !m_link->isConnected() && m_attached && !m_manualDisconnect && m_autoReconnect && context() &&
+            context()->isActive()) {
+            scheduleReconnect();
+        }
     }));
+    live(connect(m_localPort, qOverload<int>(&QSpinBox::valueChanged), this,
+                 &UdpConfigCardWidget::saveEndpointOverride));
+    live(connect(m_host, &QLineEdit::textChanged, this, &UdpConfigCardWidget::saveEndpointOverride));
+    live(connect(m_port, qOverload<int>(&QSpinBox::valueChanged), this, &UdpConfigCardWidget::saveEndpointOverride));
+    live(connect(m_parser, &FluentQt::ComboBox::currentIndexChanged, this, &UdpConfigCardWidget::saveEndpointOverride));
     LinkCardBase::onAttached();
+    loadEndpointOverride();
+    refreshState();
 }
 
 Link *UdpConfigCardWidget::currentLink() const
@@ -1061,8 +1789,28 @@ Link *UdpConfigCardWidget::currentLink() const
     return m_link;
 }
 
+void UdpConfigCardWidget::attemptAutoConnect()
+{
+    if (!m_link || m_link->isConnected()) {
+        return;
+    }
+    openConnection(true);
+}
+
+void UdpConfigCardWidget::onConfigLockChanged()
+{
+    refreshState();
+}
+
+void UdpConfigCardWidget::onReconnectStateChanged()
+{
+    refreshState();
+}
+
 void UdpConfigCardWidget::onDetached()
 {
+    m_attached = false;
+    cancelReconnect();
     if (m_link) {
         m_link->close();
         context()->hub()->removeLink(m_link);
@@ -1075,28 +1823,56 @@ void UdpConfigCardWidget::onDetached()
 
 void UdpConfigCardWidget::toggleConnection()
 {
-    if (m_link->isConnected()) {
-        m_link->close();
+    if ((m_link && m_link->isConnected()) || isReconnectPending()) {
+        m_manualDisconnect = true;
+        cancelReconnect();
+        if (m_link && m_link->isConnected()) {
+            m_link->close();
+        }
+        refreshState();
+        return;
+    }
+    m_manualDisconnect = false;
+    cancelReconnect();
+    openConnection(false);
+}
+
+void UdpConfigCardWidget::openConnection(bool)
+{
+    if (!m_link || m_link->isConnected() || !context() || context()->isSelfCheck()) {
         return;
     }
     if (!configureParser(m_link)) {
         return;
     }
+    saveEndpointOverride();
     QString error;
     if (!m_link->open(quint16(m_localPort->value()), m_host->text(), m_port->value(), &error)) {
         notifyError(QStringLiteral("UDP"), error);
+        if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+            scheduleReconnect();
+        }
     }
+    refreshState();
 }
 
 void UdpConfigCardWidget::refreshState()
 {
     const bool open = m_link && m_link->isConnected();
+    const bool editable = !open && !isConfigLocked();
     for (QWidget *w : {static_cast<QWidget *>(m_localPort), static_cast<QWidget *>(m_host),
                        static_cast<QWidget *>(m_port), static_cast<QWidget *>(m_parser)}) {
-        w->setEnabled(!open);
+        w->setEnabled(editable);
     }
     // Like the other cards here, the status is the link's description.
-    setConnectedUi(open, open ? m_link->description() : tr("未连接"));
+    if (open) {
+        setConnectedUi(true, m_link->description());
+    } else if (isReconnectPending()) {
+        setConnectedUi(false, tr("重连中..."));
+        m_connect->setText(tr("取消"));
+    } else {
+        setConnectedUi(false, tr("未连接"));
+    }
 }
 
 } // namespace fhmi

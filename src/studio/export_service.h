@@ -41,6 +41,9 @@ class ExportService
 
     // A name every file system accepts, from the project's app name.
     static QString safeName(const QString &appName);
+
+    // Resolves a stable deploymentId (policy.deployment.deploymentId -> logic.id -> SHA-256 prefix of filePath + appName).
+    static QString resolveDeploymentId(const Project &project);
 };
 
 } // namespace fhmi

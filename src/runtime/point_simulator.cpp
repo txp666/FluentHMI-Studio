@@ -259,6 +259,18 @@ void PointSimulator::setWriteIsolationEnabled(bool enabled)
     emit stateChanged();
 }
 
+void PointSimulator::setTransientWriteIsolationOverride(std::optional<bool> overrideValue)
+{
+    if (m_transientWriteIsolationOverride == overrideValue) {
+        return;
+    }
+    const bool wasEffective = isWriteIsolationEnabled();
+    m_transientWriteIsolationOverride = overrideValue;
+    if (isWriteIsolationEnabled() != wasEffective) {
+        emit stateChanged();
+    }
+}
+
 void PointSimulator::setLoopbackWritesToManualPoints(bool enabled)
 {
     if (m_loopbackWrites == enabled) {

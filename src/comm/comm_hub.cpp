@@ -258,7 +258,9 @@ int CommHub::sendCanTo(const EncodedCommand &command, const QList<SendTarget> &t
             emit linkError(problem, link->eventSource());
             return 0;
         }
-        prepared.append(*frame);
+        auto p = *frame;
+        p.requiredRole = command.requiredRole;
+        prepared.append(std::move(p));
     }
 
     int accepted = 0;

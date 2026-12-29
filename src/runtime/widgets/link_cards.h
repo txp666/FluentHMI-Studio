@@ -8,6 +8,7 @@
 #include <QtCore/QMap>
 
 class QGridLayout;
+class QTimer;
 
 namespace FluentQt {
 class CaptionLabel;
@@ -47,6 +48,7 @@ class LinkCardBase : public HmiWidget
 {
   public:
     LinkCardBase(const WidgetMeta &meta, QWidget *parent);
+    ~LinkCardBase() override;
     bool fitsContentHeight() const override { return true; }
 
   protected:
@@ -57,6 +59,23 @@ class LinkCardBase : public HmiWidget
 
     // The link the card owns now; a TCP card has none while it is not connected.
     virtual Link *currentLink() const = 0;
+    virtual void attemptAutoConnect() {}
+    virtual void attemptReconnect() { attemptAutoConnect(); }
+    virtual void onConfigLockChanged() {}
+    virtual void onReconnectStateChanged() {}
+
+    bool isConfigLocked() const;
+    bool shouldPersistLocalEndpoints() const;
+    QString endpointDeploymentKey() const;
+    QJsonObject loadLocalEndpointOverride() const;
+    void saveLocalEndpointOverride(const QJsonObject &overrideObj) const;
+    static QJsonObject diffEndpointOverrides(const QJsonObject &current, const QJsonObject &defaults);
+    QString defaultParserChoice() const;
+    void syncAutoConnectProperties();
+    void scheduleAutoConnect();
+    void scheduleReconnect();
+    void cancelReconnect();
+    bool isReconnectPending() const;
     // The parser a connecting link uses: the card's own choice, or the project's.
     bool configureParser(Link *link, QString *problem = nullptr);
     void resetParserSelection();
@@ -85,10 +104,18 @@ class LinkCardBase : public HmiWidget
     FluentQt::PrimaryPushButton *m_connect = nullptr;
     QGridLayout *m_grid = nullptr;
     QList<QWidget *> m_fieldLabels;
+    bool m_attached = false;
+    bool m_autoConnect = false;
+    bool m_autoReconnect = false;
+    int m_reconnectIntervalMs = 2000;
+    bool m_manualDisconnect = false;
+    bool m_applyingOverride = false;
+    QTimer *m_reconnectTimer = nullptr;
 
   private:
     // The connection text, followed by the poller's status while the link is connected and parses Modbus.
     void showStatus();
+    void onReconnectTimeout();
 
     ModbusSlave *m_slave = nullptr; // modbusRole 从站 only
     QWidget *m_lastField = nullptr;
@@ -110,8 +137,15 @@ class SerialConfigCardWidget : public LinkCardBase
     void onAttached() override;
     void onDetached() override;
     Link *currentLink() const override;
+    void attemptAutoConnect() override;
+    void attemptReconnect() override;
+    void onConfigLockChanged() override;
+    void onReconnectStateChanged() override;
 
   private:
+    void loadEndpointOverride();
+    void saveEndpointOverride();
+    void openConnection(bool automatic);
     void refreshPorts();
     void refreshConnection();
     void toggleConnection();
@@ -128,6 +162,7 @@ class SerialConfigCardWidget : public LinkCardBase
     FluentQt::ComboBox *m_stopBits = nullptr;
     FluentQt::ComboBox *m_flow = nullptr;
     SerialLink *m_link = nullptr;
+    QString m_preferredPort;
 };
 
 class TcpConfigCardWidget : public LinkCardBase
@@ -157,21 +192,29 @@ class TcpConfigCardWidget : public LinkCardBase
     void onDetached() override;
     Link *currentLink() const override;
     void hideEvent(QHideEvent *event) override;
+    void attemptAutoConnect() override;
+    void attemptReconnect() override;
+    void onConfigLockChanged() override;
+    void onReconnectStateChanged() override;
 
   private:
     struct Session
     {
         Link *link = nullptr;
         QString error;
+        bool manualDisconnect = false;
+        bool desiredConnected = false;
     };
 
+    void loadEndpointOverride();
+    void saveEndpointOverride();
     bool isGroup() const { return !m_targets.isEmpty(); }
     bool isServer() const;
     void toggleConnection();
     void closeManager();
     void dropLink(int row);
     void endpointChanged();
-    void finishDisconnect(int row, const QString &error);
+    void finishDisconnect(int row, const QString &error, bool manual = false);
     void refreshConnectionUi(int row);
     // The settings can be changed only while there is no link (connecting, connected or listening).
     void setFieldsEnabled(bool enabled);
@@ -197,8 +240,14 @@ class MqttConfigCardWidget : public LinkCardBase
     void onAttached() override;
     void onDetached() override;
     Link *currentLink() const override;
+    void attemptAutoConnect() override;
+    void onConfigLockChanged() override;
+    void onReconnectStateChanged() override;
 
   private:
+    void loadEndpointOverride();
+    void saveEndpointOverride();
+    void openConnection(bool automatic);
     void toggleConnection();
     void refreshState();
     QWidget *row(std::initializer_list<QPair<QWidget *, int>> widgets);
@@ -229,8 +278,14 @@ class UdpConfigCardWidget : public LinkCardBase
     void onAttached() override;
     void onDetached() override;
     Link *currentLink() const override;
+    void attemptAutoConnect() override;
+    void onConfigLockChanged() override;
+    void onReconnectStateChanged() override;
 
   private:
+    void loadEndpointOverride();
+    void saveEndpointOverride();
+    void openConnection(bool automatic);
     void toggleConnection();
     void refreshState();
 

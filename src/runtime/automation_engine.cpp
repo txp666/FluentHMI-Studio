@@ -85,6 +85,11 @@ void AutomationEngine::stop()
     for (const auto &rule : std::as_const(m_rules))
         if (rule.timer)
             rule.timer->stop();
+    if (m_context && m_context->isSelfCheck()) {
+        m_pages.clear();
+        m_state = State::Stopped;
+        return;
+    }
     for (const auto &page : std::as_const(m_pages))
         fire(AutomationTrigger::PageLeave, page);
     m_pages.clear();
@@ -194,7 +199,7 @@ void AutomationEngine::execute(const Rule &rule)
         if (!value.isValid())
             continue;
         if (kind == AutomationActionKind::SetParameter) {
-            m_context->writeDataPoint(target, value, nullptr, tr("联动规则"));
+            m_context->writeDataPointFromAutomation(target, value, nullptr);
         } else if (kind == AutomationActionKind::WritePoint)
             writePoint(target, value);
     }
@@ -206,9 +211,10 @@ void AutomationEngine::writePoint(const QString &target, const QVariant &value)
     if (props.isEmpty())
         return;
     QString error;
-    if (!m_context->writeDataPoint(target, value, &error, tr("联动规则")) && !error.isEmpty()) {
+    if (!m_context->writeDataPointFromAutomation(target, value, &error) && !error.isEmpty()) {
         // When simulation write isolation is active, interceptWriteIfIsolated() already emits a throttled toast.
-        if (!m_context->pointSimulator() || !m_context->pointSimulator()->shouldIsolateHardwareWrites())
+        if (!m_context->isSelfCheck() &&
+            (!m_context->pointSimulator() || !m_context->pointSimulator()->shouldIsolateHardwareWrites()))
             m_context->notify(tr("联动规则"), error, NotifyType::Warning);
     }
 }

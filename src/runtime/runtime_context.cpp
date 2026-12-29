@@ -11,10 +11,13 @@
 
 #include "comm/can/can_link.h"
 #include "comm/modbus_slave.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
+#include "runtime/audit_store.h"
 #include "runtime/automation_engine.h"
 #include "runtime/comm_diagnostics.h"
 #include "runtime/data_recorder.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/hmi_widget.h"
 #include "runtime/modbus_poller.h"
@@ -22,6 +25,7 @@
 #include "runtime/point_simulator.h"
 #include "runtime/recipe_manager.h"
 #include "runtime/ui_helpers.h"
+#include "runtime/widgets/basic_widgets.h"
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <QtCore/QCryptographicHash>
@@ -130,6 +134,29 @@ QString commandDetails(const EncodedCommand &command, const QString &mode, const
 
 QWidget *commandDialogHost(HmiWidget *sender) { return visibleWindow(sender); }
 
+QString widgetActionSummary(const HmiWidget *widget, const QString &fallback)
+{
+    if (!widget) {
+        return fallback;
+    }
+    const auto props = widget->properties();
+    QString caption;
+    if (widget->typeName() == QLatin1String("PushButton")) {
+        caption = props.value(QStringLiteral("text")).toString().trimmed();
+    } else if (widget->typeName() == QLatin1String("ToggleSwitch")) {
+        caption = props.value(QStringLiteral("label")).toString().trimmed();
+    } else {
+        caption = props.value(QStringLiteral("title")).toString().trimmed();
+    }
+    if (caption.isEmpty()) {
+        caption = widget->property("fhmiWidgetId").toString().trimmed();
+    }
+    if (!caption.isEmpty() && !fallback.isEmpty()) {
+        return caption + QStringLiteral(" · ") + fallback;
+    }
+    return !caption.isEmpty() ? caption : (!fallback.isEmpty() ? fallback : widget->typeName());
+}
+
 } // namespace
 
 RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new CommHub(this))
@@ -141,7 +168,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_alarmSound = new QTimer(this);
     m_alarmSound->setInterval(5000);
     connect(m_alarmSound, &QTimer::timeout, this, [this] {
-        if (m_active && m_data->audible())
+        if (m_active && !isSelfCheck() && m_data->audible())
             QApplication::beep();
     });
     connect(m_data, &ProjectData::storageError, this,
@@ -165,7 +192,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     connect(m_data, &ProjectData::alarmRaised, this, [this](const AlarmState &alarm) {
         notify(tr("%1 级报警 · %2").arg(alarm.level).arg(alarm.id), alarm.text,
                alarm.level >= 3 ? NotifyType::Error : NotifyType::Warning, 5000);
-        if (m_alarmSound->property("enabled").toBool() && m_data->audible())
+        if (!isSelfCheck() && m_alarmSound->property("enabled").toBool() && m_data->audible())
             QApplication::beep();
     });
     m_automation = new AutomationEngine(this);
@@ -204,10 +231,65 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     });
     m_recipeManager = new RecipeManager(m_data, this);
     m_recipeManager->setWriteHandler([this](const QString &pointName, const QVariant &value, QString *error) {
-        return writeDataPoint(pointName, value, error, tr("参数配方"));
+        return writeDataPointInternal(pointName, value, error, tr("参数配方"), WriteActor::Recipe);
     });
     m_recipeManager->setIsolationCheck([this]() {
-        return m_simulator && m_simulator->shouldIsolateHardwareWrites();
+        return isSelfCheck() || (m_simulator && m_simulator->shouldIsolateHardwareWrites());
+    });
+    m_accessControl = new AccessController(this);
+    m_auditStore = new AuditStore(this);
+    connect(m_auditStore, &AuditStore::storageError, this,
+            [this](const QString &error) { notify(tr("审计日志"), error, NotifyType::Error); });
+    connect(m_accessControl, &AccessController::loginFailed, this, [this](AccessRole attemptedRole, const QString &reason) {
+        if (!m_auditStore) {
+            return;
+        }
+        AuditLogEntry entry;
+        entry.operationId = m_auditStore->nextOperationId();
+        entry.actorRole = currentActorRole();
+        entry.actorSource = QStringLiteral("Access");
+        entry.actionKind = QStringLiteral("login_failed");
+        entry.target = roleToId(attemptedRole);
+        entry.outcome = WriteOutcome::Denied;
+        entry.detail = reason;
+        m_auditStore->record(entry);
+    });
+    connect(m_accessControl, &AccessController::roleChanged, this, [this](AccessRole role) {
+        const AccessRole previous = m_lastLoggedRole;
+        m_lastLoggedRole = role;
+        if (m_sendConfirmation && m_accessControl && m_accessControl->isEnabled() &&
+            !m_accessControl->isAuthorized(m_sendConfirmationRequiredRole)) {
+            m_sendConfirmation->reject();
+        }
+        if (!m_configuringPolicy && m_auditStore) {
+            AuditLogEntry entry;
+            entry.operationId = m_auditStore->nextOperationId();
+            entry.actorRole = roleToId(role);
+            entry.actorSource = QStringLiteral("Access");
+            entry.actionKind = QStringLiteral("role_change");
+            entry.target = QStringLiteral("access_control");
+            entry.oldValue = roleToId(previous);
+            entry.newValue = roleToId(role);
+            entry.outcome = WriteOutcome::Acknowledged;
+            entry.detail = tr("角色切换：%1 -> %2").arg(roleDisplayName(previous), roleDisplayName(role));
+            m_auditStore->record(entry);
+        }
+        if (m_accessControl && m_accessControl->isEnabled() && m_periodic) {
+            const auto stopped = m_periodic->stopUnauthorizedTasks(role);
+            for (const auto &task : stopped) {
+                if (m_auditStore) {
+                    AuditLogEntry stopEntry;
+                    stopEntry.operationId = m_auditStore->nextOperationId();
+                    stopEntry.actorRole = roleToId(role);
+                    stopEntry.actorSource = QStringLiteral("Access");
+                    stopEntry.actionKind = QStringLiteral("periodic_auto_stop");
+                    stopEntry.target = task.title;
+                    stopEntry.outcome = WriteOutcome::Acknowledged;
+                    stopEntry.detail = tr("角色权限降级，自动停止周期任务");
+                    m_auditStore->record(stopEntry);
+                }
+            }
+        }
     });
     m_s7Timer = new QTimer(this);
     m_s7Timer->setInterval(100);
@@ -252,13 +334,37 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         m_data->evaluate();
         emit s7Sample(sample);
     });
-    connect(m_s7, &S7Client::statusChanged, this, [this](const QString &id, bool, const QString &message) {
+    connect(m_s7, &S7Client::statusChanged, this, [this](const QString &id, bool connected, const QString &message) {
+        if (!connected) {
+            settlePendingProtocolAudits(m_pendingS7Audits, id, tr("连接已断开，写入结果未知"));
+        }
         emit m_hub->linkInfo(message, DataSource{id, 0, {}});
     });
     connect(m_s7, &S7Client::errorOccurred, this, [this](const QString &id, const QString &message) {
         emit m_hub->linkError(message, DataSource{id, 0, {}});
     });
     connect(m_s7,&S7Client::writeFinished,this,[this](const QString &id,bool success,const QString &error) {
+        WriteTransaction tx;
+        const quint64 currentSession = m_s7->sendSession(id);
+        if (auto it = m_pendingS7Audits.find(id); it != m_pendingS7Audits.end() && !it->isEmpty()) {
+            while (it->size() > 1 && currentSession != 0 && it->first().sendSession != 0 &&
+                   it->first().sendSession != currentSession) {
+                recordAudit(it->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+            }
+            tx = it->takeFirst();
+            if (it->isEmpty()) {
+                m_pendingS7Audits.erase(it);
+            }
+        } else {
+            tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            tx.actorRole = currentActorRole();
+            tx.actorSource = QStringLiteral("UI");
+            tx.actionKind = QStringLiteral("s7_write");
+            tx.target = id;
+            tx.active = true;
+        }
+        recordAudit(tx, success ? WriteOutcome::Acknowledged : WriteOutcome::Failed,
+                    success ? tr("S7 写入已收到设备应答") : error);
         DataSource source;
         source.connectionId = id;
         if (success)
@@ -328,13 +434,38 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                         m_data->refreshSampleFreshness(binding.projectPoint, source, now);
                 }
             });
-    connect(m_opcua, &OpcUaClient::statusChanged, this, [this](const QString &id, bool, const QString &message) {
-        emit m_hub->linkInfo(message, DataSource{id, 0, {}});
-    });
+    connect(m_opcua, &OpcUaClient::statusChanged, this,
+            [this](const QString &id, bool connected, const QString &message) {
+                if (!connected) {
+                    settlePendingProtocolAudits(m_pendingOpcUaAudits, id, tr("连接已断开，写入结果未知"));
+                }
+                emit m_hub->linkInfo(message, DataSource{id, 0, {}});
+            });
     connect(m_opcua, &OpcUaClient::errorOccurred, this, [this](const QString &id, const QString &message) {
         emit m_hub->linkError(message, DataSource{id, 0, {}});
     });
     connect(m_opcua, &OpcUaClient::writeFinished, this, [this](const QString &id, bool success, const QString &error) {
+        WriteTransaction tx;
+        const quint64 currentSession = m_opcua->sendSession(id);
+        if (auto it = m_pendingOpcUaAudits.find(id); it != m_pendingOpcUaAudits.end() && !it->isEmpty()) {
+            while (it->size() > 1 && currentSession != 0 && it->first().sendSession != 0 &&
+                   it->first().sendSession != currentSession) {
+                recordAudit(it->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+            }
+            tx = it->takeFirst();
+            if (it->isEmpty()) {
+                m_pendingOpcUaAudits.erase(it);
+            }
+        } else {
+            tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            tx.actorRole = currentActorRole();
+            tx.actorSource = QStringLiteral("UI");
+            tx.actionKind = QStringLiteral("opcua_write");
+            tx.target = id;
+            tx.active = true;
+        }
+        recordAudit(tx, success ? WriteOutcome::Acknowledged : WriteOutcome::Failed,
+                    success ? tr("OPC UA 写入已收到设备应答") : error);
         DataSource source;
         source.connectionId = id;
         if (success)
@@ -384,7 +515,7 @@ QString RuntimeContext::widgetPreferencesGroup(const HmiWidget &widget) const
     return m_projectPreferencesGroup + u'/' + widget.typeName() + u'/' + QString::fromLatin1(id.toUtf8().toHex());
 }
 
-std::optional<CommandEncoder::InputValue> RuntimeContext::inputValue(const QString &id) const
+std::optional<CommandEncoder::InputValue> RuntimeContext::inputValue(const QString &id, bool forAutomation) const
 {
     if (const auto name = pointNameForInput(id); !name.isEmpty()) {
         if (isLegacyPointInput(id)) {
@@ -398,7 +529,18 @@ std::optional<CommandEncoder::InputValue> RuntimeContext::inputValue(const QStri
         return CommandEncoder::InputValue{sample.value, name};
     }
     const auto widget = m_widgets.value(widgetIdForInput(id));
-    const auto value = widget ? widget->inputValue() : std::nullopt;
+    if (!widget)
+        return std::nullopt;
+    std::optional<QVariant> value;
+    if (forAutomation) {
+        if (const auto *lineEdit = dynamic_cast<const LineEditWidget *>(widget.data())) {
+            value = lineEdit->committedInputValue();
+        } else {
+            value = widget->inputValue();
+        }
+    } else {
+        value = widget->inputValue();
+    }
     if (!value)
         return std::nullopt;
     return CommandEncoder::InputValue{*value, widget->properties().value(QStringLiteral("title")).toString().trimmed()};
@@ -669,6 +811,17 @@ void RuntimeContext::configureData(const Project &project)
         const auto hash = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex();
         m_projectPreferencesGroup = QStringLiteral("runtimeProjects/") + QString::fromLatin1(hash);
     }
+    const QString projectKeySeed =
+        !project.logic.value(QStringLiteral("id")).toString().trimmed().isEmpty()
+            ? project.logic.value(QStringLiteral("id")).toString().trimmed()
+            : (!path.isEmpty() ? path : project.filePath.trimmed());
+    if (!projectKeySeed.isEmpty()) {
+        setProperty("fhmiProjectDeploymentKey",
+                    QString::fromLatin1(
+                        QCryptographicHash::hash(projectKeySeed.toUtf8(), QCryptographicHash::Sha256).toHex().left(16)));
+    } else {
+        setProperty("fhmiProjectDeploymentKey", QString());
+    }
     m_connectionCards = {};
     m_projectLogic = project.logic;
     m_frameTemplates = project.frameTemplates;
@@ -682,21 +835,43 @@ void RuntimeContext::configureData(const Project &project)
     const QString key = project.logic.value(QStringLiteral("id"))
                             .toString(project.filePath.isEmpty() ? project.appName : project.filePath);
     const QString history =
-        project.logic.value(QStringLiteral("alarms")).toArray().isEmpty()
+        (isSelfCheck() || project.logic.value(QStringLiteral("alarms")).toArray().isEmpty())
             ? QString()
             : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/alarms/") +
                   QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex()) +
                   QStringLiteral(".json");
     m_data->configure(project.logic, history);
     m_diagnostics->setConfiguredCards(m_connectionCards, m_projectParser);
-    const QString explicitLogicId = project.logic.value(QStringLiteral("id")).toString().trimmed();
-    const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : path;
+    const QString simKey = EndpointOverrides::storageIdentityKey(project, m_deploymentDir);
     m_simulator->configureProject(project.logic, simKey);
     m_recorder->configureProject(project.logic, project.appName, simKey);
     m_faultRecorder->configureProject(project.logic, project.appName, simKey);
     m_recipeManager->configureProject(project.logic, project.appName, simKey, project.filePath);
+    m_runtimePolicy = RuntimePolicy::fromJson(project.runtimePolicy);
+    {
+        const QScopedValueRollback<bool> policyGuard(m_configuringPolicy, true);
+        m_accessControl->configure(m_runtimePolicy);
+        m_lastLoggedRole = m_accessControl->currentRole();
+    }
+    const QString auditStorageKey = !simKey.isEmpty() ? simKey : key;
+    m_selfCheckAuditDir.reset();
+    QString auditOverride;
+    if (isSelfCheck()) {
+        m_selfCheckAuditDir = std::make_unique<QTemporaryDir>();
+        if (m_selfCheckAuditDir->isValid()) {
+            auditOverride = m_selfCheckAuditDir->filePath(QStringLiteral("audit.sqlite"));
+        }
+    } else {
+        const QString deploymentKey = EndpointOverrides::deploymentKey(project, m_deploymentDir);
+        if (!deploymentKey.isEmpty()) {
+            auditOverride = QDir(EndpointOverrides::deploymentDataDir(deploymentKey)).filePath(QStringLiteral("audit.sqlite"));
+        }
+    }
+    m_auditStore->configureProject(project.appName, auditStorageKey, auditOverride);
+    m_pendingS7Audits.clear();
+    m_pendingOpcUaAudits.clear();
     m_automation->configure(project);
-    m_alarmSound->setProperty("enabled", project.logic.value(QStringLiteral("soundEnabled")).toBool());
+    m_alarmSound->setProperty("enabled", !isSelfCheck() && project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
         const auto point = p.toObject();
         if (!isDeviceDataPoint(point))
@@ -714,6 +889,7 @@ void RuntimeContext::configureData(const Project &project)
 void RuntimeContext::clear()
 {
     m_projectBaseDir.clear();
+    setProperty("fhmiProjectDeploymentKey", QString());
     m_automation->configure({});
     m_writeDrainTimer->stop();
     m_pendingLinks.clear();
@@ -729,6 +905,16 @@ void RuntimeContext::clear()
     m_faultRecorder->configureProject({}, {});
     m_recipeManager->cancelApply();
     m_recipeManager->configureProject({}, {});
+    settleAllPendingProtocolAudits(tr("运行已停止，写入结果未知"));
+    m_runtimePolicy = RuntimePolicy{};
+    {
+        const QScopedValueRollback<bool> policyGuard(m_configuringPolicy, true);
+        m_accessControl->configure(m_runtimePolicy);
+        m_lastLoggedRole = m_accessControl->currentRole();
+    }
+    m_auditStore->flush();
+    m_auditStore->configureProject({}, {});
+    m_selfCheckAuditDir.reset();
     m_diagnostics->reset();
     m_data->configure({});
     m_alarmSound->stop();
@@ -841,12 +1027,13 @@ void RuntimeContext::setActive(bool active)
         m_automation->stop();
     }
     m_active = active;
-    if (active && m_alarmSound->property("enabled").toBool())
+    if (active && !isSelfCheck() && m_alarmSound->property("enabled").toBool())
         m_alarmSound->start();
     else
         m_alarmSound->stop();
     if (!active) {
         clearReplyWaits();
+        settleAllPendingProtocolAudits(tr("运行已停止，写入结果未知"));
         m_periodic->stopAll();
         m_recorder->stop();
         m_faultRecorder->stop();
@@ -859,6 +1046,8 @@ void RuntimeContext::setActive(bool active)
         m_widgetSamples.clear();
         m_data->clearValues();
         m_data->flushHistory();
+        if (m_auditStore)
+            m_auditStore->flush();
     } else {
         m_data->evaluate();
         refreshMultiPointWidgets();
@@ -996,6 +1185,206 @@ QString RuntimeContext::commandTargetText(EncodedCommand::Kind kind, const DataR
     return tr("没有可发送的目标连接");
 }
 
+void RuntimeContext::setRuntimeMode(RuntimeMode mode)
+{
+    m_runtimeMode = mode;
+    if (isSelfCheck()) {
+        if (m_alarmSound) {
+            m_alarmSound->stop();
+            m_alarmSound->setProperty("enabled", false);
+        }
+        if (m_periodic && m_periodic->count() > 0) {
+            m_periodic->stopAll();
+        }
+    }
+}
+
+void RuntimeContext::setDeploymentDir(const QString &dir) { m_deploymentDir = dir.trimmed(); }
+
+QString RuntimeContext::deploymentDir() const { return m_deploymentDir; }
+
+AccessRole RuntimeContext::widgetRequiredRole(const HmiWidget *widget)
+{
+    if (widget) {
+        const QString roleId = widget->properties().value(QStringLiteral("requiredRole")).toString().trimmed();
+        if (!roleId.isEmpty()) {
+            if (const auto parsed = roleFromId(roleId)) {
+                return *parsed;
+            }
+        }
+    }
+    return AccessRole::Operator;
+}
+
+bool RuntimeContext::authorizeRoleAction(AccessRole minRole, const QString &actionKind, const QString &target,
+                                         const QString &actionSummary, QWidget *dialogParent)
+{
+    if (!m_accessControl || !m_accessControl->isEnabled()) {
+        return true;
+    }
+    QPointer<RuntimeContext> self(this);
+    if (m_accessControl->ensureAuthorized(minRole, actionSummary, dialogParent)) {
+        return !self.isNull();
+    }
+    if (!self) {
+        return false;
+    }
+    recordAuditEvent(actionKind, target, {}, {}, WriteOutcome::Denied, tr("权限不足：%1").arg(actionSummary));
+    notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+    return false;
+}
+
+void RuntimeContext::recordAuditEvent(const QString &actionKind, const QString &target, const QString &oldValue,
+                                      const QString &newValue, WriteOutcome outcome, const QString &detail)
+{
+    if (!m_auditStore) {
+        return;
+    }
+    AuditLogEntry entry;
+    entry.operationId = m_auditStore->nextOperationId();
+    entry.actorRole = currentActorRole();
+    if (actionKind.startsWith(QLatin1String("kiosk"), Qt::CaseInsensitive)) {
+        entry.actorSource = QStringLiteral("Kiosk");
+    } else if (actionKind.startsWith(QLatin1String("role_"), Qt::CaseInsensitive) ||
+               actionKind.startsWith(QLatin1String("login_"), Qt::CaseInsensitive)) {
+        entry.actorSource = QStringLiteral("Access");
+    } else {
+        entry.actorSource = QStringLiteral("UI");
+    }
+    entry.actionKind = actionKind;
+    entry.target = target;
+    entry.oldValue = oldValue;
+    entry.newValue = newValue;
+    entry.outcome = outcome;
+    entry.detail = detail;
+    m_auditStore->record(entry);
+}
+
+bool RuntimeContext::authorizeWidgetAction(const HmiWidget *widget, const QString &actionSummary, QWidget *dialogParent)
+{
+    if (!m_accessControl || !m_accessControl->isEnabled()) {
+        return true;
+    }
+    const AccessRole required = widgetRequiredRole(widget);
+    QWidget *host = dialogParent ? dialogParent : visibleWindow(const_cast<HmiWidget *>(widget));
+    return m_accessControl->ensureAuthorized(required, actionSummary, host);
+}
+
+bool RuntimeContext::sendFromAutomation(const CommandResult &result)
+{
+    WriteTransaction tx;
+    tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+    tx.actorRole = QStringLiteral("system");
+    tx.actorSource = QStringLiteral("Automation");
+    tx.actionKind = QStringLiteral("command_send");
+    tx.active = true;
+    const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
+    return send(result);
+}
+
+QString RuntimeContext::currentActorRole() const
+{
+    return m_accessControl ? roleToId(m_accessControl->currentRole()) : roleToId(AccessRole::Operator);
+}
+
+QString RuntimeContext::linkedWritePointName(const HmiWidget *widget) const
+{
+    if (!widget) {
+        return {};
+    }
+    const auto props = widget->properties();
+    for (const QString &key : {ModbusWritePoint, S7WritePoint, OpcUaWritePoint, QStringLiteral("parameterName")}) {
+        const QString point = props.value(key).toString().trimmed();
+        if (!point.isEmpty()) {
+            return point;
+        }
+    }
+    return {};
+}
+
+QString RuntimeContext::currentPointValueText(const QString &pointName) const
+{
+    if (!m_data || pointName.trimmed().isEmpty()) {
+        return {};
+    }
+    const auto sample = m_data->sample(pointName);
+    if (!sample.value.isValid() || sample.value.isNull()) {
+        return {};
+    }
+    return sample.value.typeId() == QMetaType::Bool
+               ? (sample.value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+               : dataPointCommandText(sample.value);
+}
+
+RuntimeContext::WriteTransaction RuntimeContext::makeCommandTransaction(const EncodedCommand &command,
+                                                                        const CommandTargets &targets,
+                                                                        const QString &mode) const
+{
+    WriteTransaction tx = m_activeWriteTx;
+    if (!tx.active) {
+        tx.active = true;
+        tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+        tx.actorRole = currentActorRole();
+        tx.actorSource = QStringLiteral("UI");
+        tx.actionKind = QStringLiteral("command_send");
+    } else if (tx.operationId.isEmpty() && m_auditStore) {
+        tx.operationId = m_auditStore->nextOperationId();
+    }
+    if (tx.target.isEmpty()) {
+        const QStringList labels = commandTargetLabels(command, targets);
+        tx.target = labels.isEmpty() ? commandTargetText(command.kind, command.route)
+                                     : labels.join(QStringLiteral(", "));
+    }
+    if (tx.newValue.isEmpty()) {
+        tx.newValue = commandSummary(command, mode);
+    }
+    return tx;
+}
+
+void RuntimeContext::recordAudit(const WriteTransaction &tx, WriteOutcome outcome, const QString &detail)
+{
+    if (!m_auditStore) {
+        return;
+    }
+    AuditLogEntry entry;
+    entry.operationId = tx.operationId.isEmpty() ? m_auditStore->nextOperationId() : tx.operationId;
+    entry.actorRole = tx.actorRole.isEmpty() ? currentActorRole() : tx.actorRole;
+    entry.actorSource = tx.actorSource.isEmpty() ? QStringLiteral("UI") : tx.actorSource;
+    entry.actionKind = tx.actionKind.isEmpty() ? QStringLiteral("command_send") : tx.actionKind;
+    entry.target = tx.target;
+    entry.oldValue = tx.oldValue;
+    entry.newValue = tx.newValue;
+    entry.outcome = outcome;
+    entry.detail = detail;
+    m_auditStore->record(entry);
+}
+
+void RuntimeContext::settlePendingProtocolAudits(QHash<QString, QList<WriteTransaction>> &pendingMap,
+                                                 const QString &id, const QString &reason)
+{
+    const auto it = pendingMap.find(id);
+    if (it == pendingMap.end()) {
+        return;
+    }
+    const QList<WriteTransaction> pending = std::move(*it);
+    pendingMap.erase(it);
+    for (const WriteTransaction &tx : pending) {
+        recordAudit(tx, WriteOutcome::TimeoutUnknown, reason);
+    }
+}
+
+void RuntimeContext::settleAllPendingProtocolAudits(const QString &reason)
+{
+    const auto s7Keys = m_pendingS7Audits.keys();
+    for (const QString &id : s7Keys) {
+        settlePendingProtocolAudits(m_pendingS7Audits, id, reason);
+    }
+    const auto opcuaKeys = m_pendingOpcUaAudits.keys();
+    for (const QString &id : opcuaKeys) {
+        settlePendingProtocolAudits(m_pendingOpcUaAudits, id, reason);
+    }
+}
+
 void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result, bool confirm, bool showDetails,
                                  const QString &mode, std::function<void()> onSent, int intervalMs,
                                  CommandReader readInputs)
@@ -1004,17 +1393,62 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
     const bool waitsReply = sender && intervalMs == 0 && CommandEncoder::waitsForReply(sender->properties());
     if (m_sendConfirmation || (periodic && (!m_active || sender->isPeriodicSending())))
         return;
+
+    const AccessRole requiredRole = widgetRequiredRole(sender);
+    const QString summary =
+        widgetActionSummary(sender, result.command ? commandSummary(*result.command, mode) : QString());
+    QPointer<RuntimeContext> selfGuard(this);
+    QPointer<HmiWidget> senderGuard(sender);
+    if (!authorizeWidgetAction(sender, summary, commandDialogHost(sender))) {
+        if (!selfGuard)
+            return;
+        WriteTransaction deniedTx;
+        deniedTx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+        deniedTx.actorRole = currentActorRole();
+        deniedTx.actorSource = QStringLiteral("UI");
+        deniedTx.actionKind = periodic ? QStringLiteral("periodic_start") : QStringLiteral("command_send");
+        const QString pointName = linkedWritePointName(senderGuard);
+        deniedTx.target = !pointName.isEmpty() ? pointName : summary;
+        deniedTx.oldValue = currentPointValueText(pointName);
+        deniedTx.newValue = result.command ? commandSummary(*result.command, mode) : QString();
+        deniedTx.active = true;
+        recordAudit(deniedTx, WriteOutcome::Denied, tr("权限不足：%1").arg(summary));
+        notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+        return;
+    }
+    if (!selfGuard || (sender && (!senderGuard || senderGuard->context() != this))) {
+        return;
+    }
+    if (m_sendConfirmation || (periodic && (!m_active || (senderGuard && senderGuard->isPeriodicSending())))) {
+        return;
+    }
+    const quint64 authGen = m_accessControl ? m_accessControl->sessionGeneration() : 0;
+
+    const QString linkedPoint = linkedWritePointName(senderGuard);
     if ((!confirm && !periodic && !waitsReply) || !result.command) {
-        if (send(result) && onSent)
+        WriteTransaction tx;
+        tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+        tx.actorRole = currentActorRole();
+        tx.actorSource = QStringLiteral("UI");
+        tx.actionKind = QStringLiteral("command_send");
+        tx.target = linkedPoint;
+        tx.oldValue = currentPointValueText(linkedPoint);
+        tx.active = true;
+        const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
+        auto tagged = result;
+        if (tagged.command)
+            tagged.command->requiredRole = requiredRole;
+        if (send(tagged) && onSent)
             onSent();
         return;
     }
 
     auto command = *result.command;
+    command.requiredRole = requiredRole;
     QString error;
     std::optional<CommandEncoder::ReplyExpectation> expectation;
     if (waitsReply) {
-        expectation = CommandEncoder::replyExpectation(sender->properties(), &error);
+        expectation = CommandEncoder::replyExpectation(senderGuard->properties(), &error);
         if (!expectation) {
             notify(tr("提示"), error, NotifyType::Error);
             return;
@@ -1034,7 +1468,7 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
     command.route = *target;
     const auto targets = commandTargets(command);
     if (periodic ? targets.links.isEmpty() : targets.size() == 0) {
-        if (m_simulator && m_simulator->shouldIsolateHardwareWrites()) {
+        if (isSelfCheck() || (m_simulator && m_simulator->shouldIsolateHardwareWrites())) {
             interceptWriteIfIsolated(command, targets, mode);
             return;
         }
@@ -1048,27 +1482,65 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
         return;
 
     const bool followsInputs = periodic && bool(readInputs);
-    auto dispatch = [this, source = QPointer<HmiWidget>(sender), command, targets, mode, intervalMs, expectation,
-                     readInputs = std::move(readInputs), onSent = std::move(onSent)] {
+    auto dispatch = [this, source = QPointer<HmiWidget>(senderGuard), command, targets, mode, intervalMs, expectation,
+                     requiredRole, authGen, summary, readInputs = std::move(readInputs), onSent = std::move(onSent)] {
         if (!source || source->context() != this)
             return;
+        if (m_accessControl && m_accessControl->isEnabled()) {
+            m_accessControl->checkInactivityTimeout();
+            if (!m_accessControl->isAuthorized(requiredRole)) {
+                WriteTransaction deniedTx;
+                deniedTx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+                deniedTx.actorRole = currentActorRole();
+                deniedTx.actorSource = QStringLiteral("UI");
+                deniedTx.actionKind = intervalMs > 0 ? QStringLiteral("periodic_start") : QStringLiteral("command_send");
+                const QString pointName = linkedWritePointName(source);
+                deniedTx.target = !pointName.isEmpty() ? pointName : summary;
+                deniedTx.oldValue = currentPointValueText(pointName);
+                deniedTx.newValue = commandSummary(command, mode);
+                deniedTx.active = true;
+                recordAudit(deniedTx, WriteOutcome::Denied, tr("权限不足：%1").arg(summary));
+                notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+                return;
+            }
+        }
         if (intervalMs > 0) {
             if (!m_active)
                 return;
-            if (m_simulator && m_simulator->shouldIsolateHardwareWrites()) {
+            if (isSelfCheck() || (m_simulator && m_simulator->shouldIsolateHardwareWrites())) {
                 interceptWriteIfIsolated(command, targets, mode);
                 return;
             }
             const auto id = source->property("fhmiWidgetId").toString();
+            if (m_periodic->running(id))
+                return;
             const auto caption = (source->typeName() == QLatin1String("PushButton") ? source->text("text")
                                                                                   : source->text("title")).trimmed();
+            const QString taskTitle = caption.isEmpty() ? id : caption;
+            WriteTransaction tx;
+            tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            tx.actorRole = currentActorRole();
+            tx.actorSource = QStringLiteral("UI");
+            tx.actionKind = QStringLiteral("periodic_start");
+            tx.target = taskTitle;
+            tx.newValue = commandSummary(command, mode);
+            tx.active = true;
+            QPointer<RuntimeContext> self(this);
             QString error;
-            if (!m_periodic->start(id, caption.isEmpty() ? id : caption, command, mode, targets.links, intervalMs,
-                                   [this, source, onSent] {
-                                       if (source && source->context() == this && onSent)
-                                           onSent();
-                                   }, &error, readInputs) && !error.isEmpty())
-                notify(tr("周期发送"), error, NotifyType::Warning);
+            const bool started = m_periodic->start(id, taskTitle, command, mode, targets.links, intervalMs,
+                                                   [this, source, onSent] {
+                                                       if (source && source->context() == this && onSent)
+                                                           onSent();
+                                                   },
+                                                   &error, readInputs, requiredRole, authGen);
+            if (!self)
+                return;
+            const bool activeStart = started && self->m_periodic->running(id);
+            self->recordAudit(tx, activeStart ? WriteOutcome::Submitted : WriteOutcome::Failed,
+                              activeStart ? QStringLiteral("interval=%1ms").arg(intervalMs)
+                                          : (!error.isEmpty() ? error : QStringLiteral("first_send_failed")));
+            if (!started && !error.isEmpty())
+                self->notify(tr("周期发送"), error, NotifyType::Warning);
             return;
         }
         if (!(commandTargets(command) == targets)) {
@@ -1085,6 +1557,16 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
                 return;
             }
         }
+        WriteTransaction tx;
+        tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+        tx.actorRole = currentActorRole();
+        tx.actorSource = QStringLiteral("UI");
+        tx.actionKind = QStringLiteral("command_send");
+        const QString pointName = linkedWritePointName(source);
+        tx.target = pointName;
+        tx.oldValue = currentPointValueText(pointName);
+        tx.active = true;
+        const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
         const bool sent = expectation ? sendAwaitingReply(command, targets, *expectation)
                                       : sendResolved(command, targets);
         if (sent && source && source->context() == this && onSent)
@@ -1095,7 +1577,7 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
         return;
     }
 
-    auto *dialog = new AppDialog(tr("确认下发"), commandDialogHost(sender));
+    auto *dialog = new AppDialog(tr("确认下发"), commandDialogHost(senderGuard));
     dialog->setObjectName(QStringLiteral("sendConfirmationDialog"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     const bool hasInputValues = !command.inputValues.isEmpty();
@@ -1108,13 +1590,13 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
     question->setWordWrap(true);
     dialog->viewLayout()->addWidget(question);
     if (!showDetails) {
-        auto *summary = new FluentQt::BodyLabel(
+        auto *summaryLabel = new FluentQt::BodyLabel(
             tr("发送目标 %1\n操作 %2").arg(commandTargetLabels(command, targets).join(u'\n'), commandSummary(command, mode)),
             dialog->widget());
-        summary->setTextFormat(Qt::PlainText);
-        summary->setWordWrap(true);
-        summary->setObjectName(QStringLiteral("sendConfirmationSummary"));
-        dialog->viewLayout()->addWidget(summary);
+        summaryLabel->setTextFormat(Qt::PlainText);
+        summaryLabel->setWordWrap(true);
+        summaryLabel->setObjectName(QStringLiteral("sendConfirmationSummary"));
+        dialog->viewLayout()->addWidget(summaryLabel);
     }
     if (showDetails || hasInputValues) {
         auto *details = new FluentQt::PlainTextEdit(dialog->widget());
@@ -1133,6 +1615,7 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
     dialog->cancelButton()->setDefault(true);
 
     m_sendConfirmation = dialog;
+    m_sendConfirmationRequiredRole = requiredRole;
     connect(dialog, &QDialog::finished, this,
             [this, dialog, dispatch = std::move(dispatch)](int choice) {
                 if (m_sendConfirmation != dialog)
@@ -1170,6 +1653,7 @@ bool RuntimeContext::sendAwaitingReply(const EncodedCommand &command, const Comm
         return false;
 
     // A link can deliver bytes inside its write. Keep the match, but report it only after the write succeeds.
+    const WriteTransaction tx = makeCommandTransaction(command, targets);
     QList<QPair<ReplyChannel, QPointer<QTimer>>> armed;
     for (const auto &target : targets.links) {
         const auto channel = replyChannel(target);
@@ -1183,6 +1667,7 @@ bool RuntimeContext::sendAwaitingReply(const EncodedCommand &command, const Comm
         reply.commandEncoding = command.textEncoding;
         reply.expectation = expectation;
         reply.timer = timer;
+        reply.auditTx = tx;
         if (command.kind == EncodedCommand::Kind::CanFrame) {
             reply.sentCanId = CanId{command.frame.id, command.frame.extended};
         } else if (command.kind == EncodedCommand::Kind::Can) {
@@ -1200,23 +1685,37 @@ bool RuntimeContext::sendAwaitingReply(const EncodedCommand &command, const Comm
             if (wait == m_replyWaits.end() || wait->timer != timer)
                 return;
             const bool current = wait->target.isCurrent();
+            const WriteTransaction timedOutTx = wait->auditTx;
+            wait->auditTx.active = false;
             removeReplyWait(wait);
-            if (current)
+            if (current) {
+                recordAudit(timedOutTx, WriteOutcome::TimeoutUnknown, tr("设备无响应"));
                 notify(tr("提示"), tr("设备无响应"), NotifyType::Warning);
+            }
         });
     }
 
+    const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
     const bool sent = sendResolved(command, targets);
     for (const auto &[channel, timer] : armed) {
         const auto wait = m_replyWaits.find(channel);
         if (wait == m_replyWaits.end() || wait->timer != timer)
             continue;
-        if (!sent || !wait->target.isCurrent())
+        if (!sent) {
+            wait->auditTx.active = false;
             removeReplyWait(wait);
-        else if (wait->match == CommandEncoder::ReplyMatch::Pending)
+        } else if (!wait->target.isCurrent()) {
+            const WriteTransaction droppedTx = wait->auditTx;
+            wait->auditTx.active = false;
+            removeReplyWait(wait);
+            if (droppedTx.active) {
+                recordAudit(droppedTx, WriteOutcome::TimeoutUnknown, tr("连接已断开，等待回复已中止"));
+            }
+        } else if (wait->match == CommandEncoder::ReplyMatch::Pending) {
             timer->start(wait->udsExtended ? std::max(wait->expectation.timeoutMs, 5000) : wait->expectation.timeoutMs);
-        else
+        } else {
             finishReplyWait(wait);
+        }
     }
     return sent;
 }
@@ -1288,7 +1787,10 @@ void RuntimeContext::finishReplyWait(ReplyWaits::iterator wait)
 {
     const bool success = wait->match == CommandEncoder::ReplyMatch::Success;
     const QString text = success ? wait->expectation.successText : wait->expectation.failureText;
+    const WriteTransaction tx = wait->auditTx;
+    wait->auditTx.active = false;
     removeReplyWait(wait);
+    recordAudit(tx, success ? WriteOutcome::Verified : WriteOutcome::Rejected, text);
     notify(tr("提示"), text, success ? NotifyType::Success : NotifyType::Error);
 }
 
@@ -1307,17 +1809,30 @@ void RuntimeContext::pruneReplyWaits(Link *closedLink, const QString &endpoint)
     for (auto wait = m_replyWaits.begin(); wait != m_replyWaits.end();) {
         const auto &[link, waitEndpoint] = wait.key();
         const bool streamClosed = link == closedLink && (waitEndpoint.isEmpty() || waitEndpoint == endpoint);
-        if (streamClosed || !wait->target.isCurrent() || !links.contains(link))
+        if (streamClosed || !wait->target.isCurrent() || !links.contains(link)) {
+            const WriteTransaction droppedTx = wait->auditTx;
+            wait->auditTx.active = false;
             wait = removeReplyWait(wait);
-        else
+            if (droppedTx.active) {
+                recordAudit(droppedTx, WriteOutcome::TimeoutUnknown, tr("连接已断开，等待回复已中止"));
+            }
+        } else {
             ++wait;
+        }
     }
 }
 
 void RuntimeContext::clearReplyWaits()
 {
-    while (!m_replyWaits.isEmpty())
-        removeReplyWait(m_replyWaits.begin());
+    while (!m_replyWaits.isEmpty()) {
+        auto wait = m_replyWaits.begin();
+        const WriteTransaction droppedTx = wait->auditTx;
+        wait->auditTx.active = false;
+        removeReplyWait(wait);
+        if (droppedTx.active) {
+            recordAudit(droppedTx, WriteOutcome::TimeoutUnknown, tr("连接已断开，等待回复已中止"));
+        }
+    }
 }
 
 bool RuntimeContext::send(const CommandResult &result, QList<QByteArray> *sent)
@@ -1395,6 +1910,24 @@ void RuntimeContext::flushPendingWrites()
 bool RuntimeContext::interceptWriteIfIsolated(const EncodedCommand &command, const CommandTargets &targets,
                                               const QString &mode)
 {
+    if (isSelfCheck()) {
+        const QStringList labels = commandTargetLabels(command, targets);
+        QString targetText = labels.isEmpty() ? commandTargetText(command.kind, command.route)
+                                              : labels.join(QStringLiteral(", "));
+        if (targetText.trimmed().isEmpty())
+            targetText = tr("未指定设备");
+        const QString summary = commandSummary(command, mode);
+        WriteTransaction tx = makeCommandTransaction(command, targets, mode);
+        if (tx.target.isEmpty()) {
+            tx.target = targetText;
+        }
+        if (tx.newValue.isEmpty()) {
+            tx.newValue = summary;
+        }
+        recordAudit(tx, WriteOutcome::Isolated, tr("自检模式已隔离真实设备写入"));
+        emit writeIsolated(targetText, summary);
+        return true;
+    }
     if (!m_simulator || !m_simulator->shouldIsolateHardwareWrites())
         return false;
     tryLoopbackIsolatedWrite(command);
@@ -1403,6 +1936,14 @@ bool RuntimeContext::interceptWriteIfIsolated(const EncodedCommand &command, con
     if (targetText.trimmed().isEmpty())
         targetText = tr("未指定设备");
     const QString summary = commandSummary(command, mode);
+    WriteTransaction tx = makeCommandTransaction(command, targets, mode);
+    if (tx.target.isEmpty()) {
+        tx.target = targetText;
+    }
+    if (tx.newValue.isEmpty()) {
+        tx.newValue = summary;
+    }
+    recordAudit(tx, WriteOutcome::Isolated, tr("模拟写入隔离已拦截对真实设备的发送"));
     emit writeIsolated(targetText, summary);
     const qint64 t = now();
     if (t - m_lastIsolationToastMs >= 1500) {
@@ -1533,6 +2074,17 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
 bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &value, QString *error,
                                     const QString &actor)
 {
+    return writeDataPointInternal(pointName, value, error, actor, WriteActor::User);
+}
+
+bool RuntimeContext::writeDataPointFromAutomation(const QString &pointName, const QVariant &value, QString *error)
+{
+    return writeDataPointInternal(pointName, value, error, tr("联动规则"), WriteActor::Automation);
+}
+
+bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
+                                            const QString &actor, WriteActor actorKind)
+{
     const auto setErr = [error](const QString &msg) {
         if (error)
             *error = msg;
@@ -1542,27 +2094,71 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
     if (point.isEmpty())
         return setErr(tr("数据点 %1 不存在").arg(pointName));
 
+    const bool automation = (actorKind == WriteActor::Automation);
+    const bool recipe = (actorKind == WriteActor::Recipe);
     const QString actorLabel = actor.trimmed().isEmpty() ? tr("运行时写入") : actor.trimmed();
-    if (isProjectParameter(point)) {
-        const QString text = value.typeId() == QMetaType::Bool
+    const QString oldValue = currentPointValueText(pointName);
+    const QString newValue = value.typeId() == QMetaType::Bool
                                  ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
                                  : dataPointCommandText(value);
+
+    WriteTransaction tx;
+    tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+    tx.actorRole = automation ? QStringLiteral("system") : currentActorRole();
+    tx.actorSource = automation ? QStringLiteral("Automation")
+                                : (recipe ? QStringLiteral("Recipe") : QStringLiteral("UI"));
+    tx.target = pointName;
+    tx.oldValue = oldValue;
+    tx.newValue = newValue;
+    tx.active = true;
+
+    const bool isParam = isProjectParameter(point);
+    if (!automation && m_accessControl && m_accessControl->isEnabled()) {
+        m_accessControl->checkInactivityTimeout();
+        const AccessRole required = (isParam && !recipe) ? AccessRole::Engineer : AccessRole::Operator;
+        if (!m_accessControl->isAuthorized(required)) {
+            tx.actionKind = isParam ? QStringLiteral("set_parameter") : QStringLiteral("write_point");
+            if (isParam && !recipe) {
+                tx.actorSource = QStringLiteral("Parameter");
+            }
+            const QString msg = tr("当前角色无权执行此操作");
+            recordAudit(tx, WriteOutcome::Denied, msg);
+            return setErr(msg);
+        }
+    }
+
+    if (isParam) {
+        tx.actionKind = QStringLiteral("set_parameter");
+        if (!automation && !recipe) {
+            tx.actorSource = QStringLiteral("Parameter");
+        }
         const QScopedValueRollback<QString> actorGuard(m_currentParameterActor, actorLabel);
-        if (!m_data->setParameter(pointName, text))
-            return setErr(tr("工程参数 %1 写入失败").arg(pointName));
+        if (!m_data->setParameter(pointName, newValue)) {
+            const QString msg = tr("工程参数 %1 写入失败").arg(pointName);
+            recordAudit(tx, WriteOutcome::Failed, msg);
+            return setErr(msg);
+        }
+        recordAudit(tx, WriteOutcome::Acknowledged, tr("设置参数 %1 = %2").arg(pointName, newValue));
         return true;
     }
 
+    tx.actionKind = QStringLiteral("write_point");
     const QJsonObject props = automationWriteProperties(point);
-    if (props.isEmpty())
-        return setErr(tr("数据点 %1 不支持直接写入").arg(pointName));
+    if (props.isEmpty()) {
+        const QString msg = tr("数据点 %1 不支持直接写入").arg(pointName);
+        recordAudit(tx, WriteOutcome::Failed, msg);
+        return setErr(msg);
+    }
 
     const bool s7 = props.contains(S7WritePoint);
     const bool opcua = props.contains(OpcUaWritePoint);
     QString resolveErr;
     auto resolved = pointWriteProperties(props, (s7 || opcua) ? u"LineEdit" : u"PushButton", &resolveErr);
-    if (!resolved)
-        return setErr(resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr);
+    if (!resolved) {
+        const QString msg = resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr;
+        recordAudit(tx, WriteOutcome::Failed, msg);
+        return setErr(msg);
+    }
 
     std::optional<QString> argument = dataPointCommandText(value);
     CommandResult result;
@@ -1576,8 +2172,11 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
         const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
         if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
             const auto truth = bindingBoolean(value);
-            if (!truth)
-                return setErr(tr("数据点 %1 需要布尔值 (0/1/true/false)").arg(pointName));
+            if (!truth) {
+                const QString msg = tr("数据点 %1 需要布尔值 (0/1/true/false)").arg(pointName);
+                recordAudit(tx, WriteOutcome::Failed, msg);
+                return setErr(msg);
+            }
             if (bit) {
                 resolved->insert(QStringLiteral("mbBitAction"),
                                  *truth ? QStringLiteral("置位") : QStringLiteral("复位")); // i18n: value
@@ -1589,14 +2188,20 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
         result = CommandEncoder::modbusFromProperties(*resolved, argument);
     }
 
-    if (!result.command)
-        return setErr(result.error.isEmpty() ? tr("无法编码数据点 %1 的写入命令").arg(pointName) : result.error);
+    if (!result.command) {
+        const QString msg = result.error.isEmpty() ? tr("无法编码数据点 %1 的写入命令").arg(pointName) : result.error;
+        recordAudit(tx, WriteOutcome::Failed, msg);
+        return setErr(msg);
+    }
 
     auto command = *result.command;
     QString routeErr;
     const auto target = resolveCommandRoute(command, &routeErr);
-    if (!target)
-        return setErr(routeErr.isEmpty() ? tr("数据点 %1 无可用发送连接").arg(pointName) : routeErr);
+    if (!target) {
+        const QString msg = routeErr.isEmpty() ? tr("数据点 %1 无可用发送连接").arg(pointName) : routeErr;
+        recordAudit(tx, WriteOutcome::Failed, msg);
+        return setErr(msg);
+    }
 
     command.route = *target;
     const auto targets = commandTargets(command);
@@ -1610,7 +2215,11 @@ bool RuntimeContext::writeDataPoint(const QString &pointName, const QVariant &va
             m_pendingOpcUaSessions.insert(target->connectionId, targets.opcuaSession);
     }
     QString sendErr;
-    const bool accepted = sendResolved(command, targets, nullptr, &sendErr);
+    bool accepted = false;
+    {
+        const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
+        accepted = sendResolved(command, targets, nullptr, &sendErr);
+    }
     if (m_stoppingAutomation && hasPendingWrites() && !m_writeDrainTimer->isActive())
         m_writeDrainTimer->start();
     if (!accepted)
@@ -1626,20 +2235,25 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
 {
     if (interceptWriteIfIsolated(command, targets)) {
         if (errorOut)
-            *errorOut = tr("模拟写入隔离已拦截对真实设备的发送");
+            *errorOut = isSelfCheck() ? tr("自检模式已隔离真实设备写入") : tr("模拟写入隔离已拦截对真实设备的发送");
         return false;
     }
+    WriteTransaction tx = makeCommandTransaction(command, targets);
     QString error;
     if (command.kind == EncodedCommand::Kind::S7) {
         auto write = command.s7;
         write.targetId = command.route.connectionId;
+        tx.sendSession = targets.s7Session ? targets.s7Session : m_s7->sendSession(write.targetId);
         if (!m_s7->write(write, &error)) {
+            recordAudit(tx, WriteOutcome::Failed, error);
             if (errorOut)
                 *errorOut = error;
             else
                 notify(tr("S7 写入"), error, NotifyType::Warning);
             return false;
         }
+        recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
+        m_pendingS7Audits[write.targetId].append(tx);
         if (sent)
             sent->append(write.bytes);
         if (!errorOut) {
@@ -1651,13 +2265,17 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
     if (command.kind == EncodedCommand::Kind::OpcUa) {
         auto write = command.opcua;
         write.targetId = command.route.connectionId;
+        tx.sendSession = targets.opcuaSession ? targets.opcuaSession : m_opcua->sendSession(write.targetId);
         if (!m_opcua->write(write, &error)) {
+            recordAudit(tx, WriteOutcome::Failed, error);
             if (errorOut)
                 *errorOut = error;
             else
                 notify(tr("OPC UA 写入"), error, NotifyType::Warning);
             return false;
         }
+        recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
+        m_pendingOpcUaAudits[write.targetId].append(tx);
         if (!errorOut) {
             const QStringList labels = commandTargetLabels(command, targets);
             emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
@@ -1673,6 +2291,7 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
     if (accepted == 0) {
         const auto message = !error.isEmpty() ? error : m_hub->isConnected() ? tr("没有链路接收该命令")
                                                                          : tr("未连接，命令未发送");
+        recordAudit(tx, WriteOutcome::Failed, message);
         if (errorOut)
             *errorOut = message;
         else
@@ -1683,12 +2302,16 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
         auto message = tr("仅 %1/%2 个发送目标已提交").arg(accepted).arg(targets.size());
         if (!error.isEmpty())
             message += u'\n' + error;
+        recordAudit(tx, WriteOutcome::Failed, message);
         if (errorOut)
             *errorOut = message;
         else
             notify(tr("提示"), message, NotifyType::Warning);
         return false;
     }
+    const WriteOutcome sendOutcome =
+        (targets.links.isEmpty() && !targets.slaves.isEmpty()) ? WriteOutcome::Acknowledged : WriteOutcome::Submitted;
+    recordAudit(tx, sendOutcome, commandSummary(command, {}));
     if (!errorOut) {
         const QStringList labels = commandTargetLabels(command, targets);
         emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
@@ -1698,22 +2321,22 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
 
 void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bool sendsCommand)
 {
-    if (sendsCommand)
+    if (sendsCommand || !widget || isSelfCheck())
         return;
     const QString id = widget->property("fhmiWidgetId").toString();
     if (id.isEmpty())
         return;
+    const auto hasWritableSlaveTarget = [&](const BindingEntry &target) {
+        if (target.parseMode != ParseMode::Modbus || target.mbAccess == u"R" || !target.expression.trimmed().isEmpty())
+            return false;
+        const QString table = ModbusArea::prefix(target.mbArea);
+        if (table.isEmpty())
+            return false;
+        const auto slaves = m_hub->modbusSlaves(target.route());
+        return slaves.size() == 1 &&
+               (target.mbSlaveFilter < 0 || slaves.first()->settings().slave == target.mbSlaveFilter);
+    };
     if (m_simulator && m_simulator->shouldIsolateHardwareWrites()) {
-        const auto hasWritableSlaveTarget = [&](const BindingEntry &target) {
-            if (target.parseMode != ParseMode::Modbus || target.mbAccess == u"R" || !target.expression.trimmed().isEmpty())
-                return false;
-            const QString table = ModbusArea::prefix(target.mbArea);
-            if (table.isEmpty())
-                return false;
-            const auto slaves = m_hub->modbusSlaves(target.route());
-            return slaves.size() == 1 &&
-                   (target.mbSlaveFilter < 0 || slaves.first()->settings().slave == target.mbSlaveFilter);
-        };
         bool matchedSlaveTarget = false;
         bool loopedBack = false;
         for (const BindingEntry &binding : m_bindings) {
@@ -1731,6 +2354,15 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
             }
         }
         if (matchedSlaveTarget || loopedBack) {
+            WriteTransaction tx;
+            tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            tx.actorRole = currentActorRole();
+            tx.actorSource = QStringLiteral("UI");
+            tx.actionKind = QStringLiteral("modbus_slave_write");
+            tx.target = id;
+            tx.newValue = QString::number(value);
+            tx.active = true;
+            recordAudit(tx, WriteOutcome::Isolated, tr("模拟写入隔离已拦截本地从站写入"));
             emit writeIsolated(id, QString::number(value));
             const qint64 t = now();
             if (t - m_lastIsolationToastMs >= 1500) {
@@ -1740,6 +2372,54 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
         }
         return;
     }
+
+    bool anyWritableTarget = false;
+    for (const BindingEntry &binding : m_bindings) {
+        if (binding.widgetId != id || !binding.expression.trimmed().isEmpty())
+            continue;
+        if (binding.parseMode == ParseMode::Modbus) {
+            if (hasWritableSlaveTarget(binding)) {
+                anyWritableTarget = true;
+                break;
+            }
+        } else if (binding.parseMode == ParseMode::DataPoint && !binding.key.isEmpty()) {
+            for (const BindingEntry &pointBinding : m_bindings) {
+                if (pointBinding.projectPoint == binding.key && hasWritableSlaveTarget(pointBinding)) {
+                    anyWritableTarget = true;
+                    break;
+                }
+            }
+            if (anyWritableTarget)
+                break;
+        }
+    }
+    if (!anyWritableTarget)
+        return;
+
+    QPointer<RuntimeContext> selfGuard(this);
+    QPointer<const HmiWidget> widgetGuard(widget);
+    if (m_accessControl && m_accessControl->isEnabled()) {
+        const QString summary = widgetActionSummary(widget, QString::number(value));
+        if (!authorizeWidgetAction(widget, summary)) {
+            if (!selfGuard)
+                return;
+            WriteTransaction deniedTx;
+            deniedTx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            deniedTx.actorRole = currentActorRole();
+            deniedTx.actorSource = QStringLiteral("UI");
+            deniedTx.actionKind = QStringLiteral("modbus_slave_write");
+            deniedTx.target = id;
+            deniedTx.newValue = QString::number(value);
+            deniedTx.active = true;
+            recordAudit(deniedTx, WriteOutcome::Denied, tr("权限不足：%1").arg(summary));
+            notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+            return;
+        }
+        if (!selfGuard || !widgetGuard || widgetGuard->context() != this)
+            return;
+    }
+
+    // Re-resolve bindings and slaves fresh after any modal authorization dialog.
     const auto writeEntry = [&](const BindingEntry &target) {
         if (target.parseMode != ParseMode::Modbus || target.mbAccess == u"R" || !target.expression.trimmed().isEmpty())
             return;
@@ -1752,30 +2432,45 @@ void RuntimeContext::writeModbusSlaves(const HmiWidget *widget, double value, bo
             return;
         ModbusSlave *slave = slaves.first();
         if (target.mbSlaveFilter < 0 || slave->settings().slave == target.mbSlaveFilter) {
+            bool ok = false;
+            QString detail = QStringLiteral("%1[%2]").arg(table).arg(target.mbRegIndex);
             if ((table == QLatin1String("hr") || table == QLatin1String("ir")) &&
                 target.mbBit >= 0 && target.mbBit <= 15) {
-                slave->writeBit(table, target.mbRegIndex, target.mbBit,
-                                value != 0 ? ModbusBitAction::Set : ModbusBitAction::Clear);
+                ok = slave->writeBit(table, target.mbRegIndex, target.mbBit,
+                                     value != 0 ? ModbusBitAction::Set : ModbusBitAction::Clear);
             } else if ((table == u"hr" || table == u"ir") && (target.mbScale != 1.0 || target.mbOffset != 0.0)) {
                 QString error;
                 const auto words = CommandEncoder::modbusRegisters(QString::number(value, 'g', 17), target.mbDataType,
                     target.mbRegOrder, &error, target.mbScale, target.mbOffset);
-                if (words)
-                    slave->write(table, target.mbRegIndex, *words);
-                else
+                if (words) {
+                    ok = slave->write(table, target.mbRegIndex, *words);
+                } else {
+                    ok = false;
+                    detail = error;
                     notify(tr("提示"), error, NotifyType::Warning);
+                }
             } else {
-                slave->writeValue(table, target.mbRegIndex, value, target.mbDataType, target.mbRegOrder);
+                ok = slave->writeValue(table, target.mbRegIndex, value, target.mbDataType, target.mbRegOrder);
             }
+            WriteTransaction tx;
+            tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            tx.actorRole = currentActorRole();
+            tx.actorSource = QStringLiteral("UI");
+            tx.actionKind = QStringLiteral("modbus_slave_write");
+            tx.target = id;
+            tx.newValue = QString::number(value);
+            tx.active = true;
+            recordAudit(tx, ok ? WriteOutcome::Acknowledged : WriteOutcome::Failed, detail);
         }
     };
-    for (const BindingEntry &binding : m_bindings) {
+    const std::vector<BindingEntry> bindingsSnapshot = m_bindings;
+    for (const BindingEntry &binding : bindingsSnapshot) {
         if (binding.widgetId != id || !binding.expression.trimmed().isEmpty())
             continue;
         if (binding.parseMode == ParseMode::Modbus) {
             writeEntry(binding);
         } else if (binding.parseMode == ParseMode::DataPoint && !binding.key.isEmpty()) {
-            for (const BindingEntry &pointBinding : m_bindings) {
+            for (const BindingEntry &pointBinding : bindingsSnapshot) {
                 if (pointBinding.projectPoint == binding.key)
                     writeEntry(pointBinding);
             }

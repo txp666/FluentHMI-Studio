@@ -173,6 +173,16 @@ const QStringList &kLinkParsers()
     return list;
 }
 
+QList<PropDef> autoConnectProperties()
+{
+    return {
+        boolean(QStringLiteral("autoConnect"), QT_TR_NOOP("自动连接"), false),
+        boolean(QStringLiteral("autoReconnect"), QT_TR_NOOP("自动重连"), false),
+        integer(QStringLiteral("reconnectIntervalMs"), QT_TR_NOOP("重连间隔(ms)"), 2000, 200, 60000)
+            .visibleWhen("autoReconnect", {true}),
+    };
+}
+
 // A link card's parser: its mode; what it hands the Modbus poller while its link is connected and parses
 // Modbus (including a mode inherited from the project); its frame format. A serial,
 // TCP or UDP card can also be a Modbus slave (`slave`): its role, how it answers and its data table.
@@ -216,6 +226,7 @@ QList<PropDef> linkParsing(bool slave)
                                               "寄存器 −32768–65535，线圈、离散输入 0 或 1")));   // i18n: ignore
     }
     props.append(parserConfig());
+    props += autoConnectProperties();
     return props;
 }
 
@@ -690,6 +701,10 @@ QList<PropDef> chartSeriesProperties(bool timing)
         unranged(QStringLiteral("curveCanOffset"), QT_TR_NOOP("偏移"), 0),
         str(QStringLiteral("curveExpression"), QT_TR_NOOP("转换表达式"), QString()).withHelp("data.expression"),
     };
+    if (!timing) {
+        properties.append(choice(QStringLiteral("curveYAxis"), QT_TR_NOOP("所属纵轴"), QStringLiteral("左轴"), // i18n: value
+                                 {QStringLiteral("左轴"), QStringLiteral("右轴")})); // i18n: value
+    }
     return properties;
 }
 
@@ -701,7 +716,22 @@ QList<WidgetMeta> chartWidgets()
              QList<PropDef>{str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("实时曲线")),
                             integer(QStringLiteral("displayPoints"), QT_TR_NOOP("显示点数"), 200, 10, 10000),
                             choice(QStringLiteral("xAxisMode"), QT_TR_NOOP("时间轴模式"), QStringLiteral("采样序号"), // i18n: value
-                                   {QStringLiteral("采样序号"), QStringLiteral("相对时间"), QStringLiteral("真实时间")})} + // i18n: value
+                                   {QStringLiteral("采样序号"), QStringLiteral("相对时间"), QStringLiteral("真实时间")}), // i18n: value
+                            choice(QStringLiteral("plotMode"), QT_TR_NOOP("绘图模式"), QStringLiteral("时序曲线"), // i18n: value
+                                   {QStringLiteral("时序曲线"), QStringLiteral("X-Y 轨迹")}), // i18n: value
+                            choice(QStringLiteral("yAxisLayout"), QT_TR_NOOP("纵轴布局"), QStringLiteral("单轴"), // i18n: value
+                                   {QStringLiteral("单轴"), QStringLiteral("左右双轴"), QStringLiteral("独立分栏")}) // i18n: value
+                                .visibleWhen("plotMode", {QStringLiteral("时序曲线")}), // i18n: value
+                            boolean(QStringLiteral("xyEnvelopeEnabled"), QT_TR_NOOP("启用合格包络框"), false)
+                                .visibleWhen("plotMode", {QStringLiteral("X-Y 轨迹")}), // i18n: value
+                            unranged(QStringLiteral("xyEnvelopeXMin"), QT_TR_NOOP("包络 X 下限"), 0.0)
+                                .visibleWhen("xyEnvelopeEnabled", {true}),
+                            unranged(QStringLiteral("xyEnvelopeXMax"), QT_TR_NOOP("包络 X 上限"), 100.0)
+                                .visibleWhen("xyEnvelopeEnabled", {true}),
+                            unranged(QStringLiteral("xyEnvelopeYMin"), QT_TR_NOOP("包络 Y 下限"), 0.0)
+                                .visibleWhen("xyEnvelopeEnabled", {true}),
+                            unranged(QStringLiteral("xyEnvelopeYMax"), QT_TR_NOOP("包络 Y 上限"), 100.0)
+                                .visibleWhen("xyEnvelopeEnabled", {true})} +
                  chartSeriesProperties(false),
              200, 150),
         meta(QStringLiteral("GaugeMeter"), QT_TR_NOOP("仪表盘"), WidgetCategory::Chart, QStringLiteral("speed_high"),
@@ -848,7 +878,7 @@ QList<WidgetMeta> commWidgets()
         meta(
             QStringLiteral("CanConfigCard"), QT_TR_NOOP("CAN 配置卡片"), WidgetCategory::Comm, QStringLiteral("car"),
             380, 270,
-            {
+            QList<PropDef>{
                 str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("CAN 连接")),
                 choice(QStringLiteral("displayMode"), QT_TR_NOOP("显示模式"), QStringLiteral("完整"), // i18n: value
                        {QStringLiteral("完整"), QStringLiteral("简洁")}),                             // i18n: value
@@ -950,7 +980,7 @@ QList<WidgetMeta> commWidgets()
                         .withHelp("can.initial-state"),
                     QStringLiteral(
                         "只在目标报文首次发送前检查反馈新鲜度；后续保留本连接已发送的控制状态")) // i18n: ignore
-            },
+            } + autoConnectProperties(),
             240, 50),
         meta(QStringLiteral("DataSendCard"), QT_TR_NOOP("数据发送卡片"), WidgetCategory::Comm, QStringLiteral("send"),
              350, 140,
@@ -1034,6 +1064,9 @@ QList<WidgetMeta> builtinWidgets()
             widget.properties.append(boolean(QStringLiteral("showSendConfirmationDetails"),
                                               QT_TR_NOOP("确认时显示详情"), false)
                                          .visibleWhen("confirmBeforeSend", {true}));
+            widget.properties.append(choice(QStringLiteral("requiredRole"), QT_TR_NOOP("操作权限"), QString(),
+                                            {QString(), QStringLiteral("operator"), QStringLiteral("engineer"),
+                                             QStringLiteral("admin")}));
         }
         if (widget.prop(QStringLiteral("commandMode")) && widget.typeName != QLatin1String("DataSendCard")) {
             widget.properties.append(boolean(QStringLiteral("waitForReply"), QT_TR_NOOP("等待设备回复"), false)

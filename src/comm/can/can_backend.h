@@ -9,6 +9,7 @@
 #include <QtCore/QStringList>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace fhmi {
@@ -48,6 +49,8 @@ struct TimingOverrides
 TimingOverrides timingOverrides(const QString &adapter, const QString &customTiming);
 // The channels to choose from now; *error says why there are none (a library that is not installed).
 QList<CanChannel> channels(const QString &adapter, QString *error = nullptr);
+// Test-only override for channel discovery (thread-safe; may be called from worker threads).
+void setChannelsHookForTest(std::function<QList<CanChannel>(const QString &, QString *)> hook);
 // SocketCAN: the ip command that sets the interface's bitrate, which the card cannot.
 QString socketCanCommand(const QString &interfaceName, const CanSettings &settings);
 } // namespace CanAdapter

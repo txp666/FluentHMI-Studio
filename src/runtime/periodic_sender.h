@@ -1,6 +1,7 @@
 #pragma once
 
 #include "comm/comm_hub.h"
+#include "core/runtime_policy.h"
 
 #include <functional>
 #include <memory>
@@ -19,6 +20,8 @@ struct PeriodicTask
     quint64 token = 0;
     bool paused = false;
     QString inputError;
+    AccessRole requiredRole = AccessRole::Operator;
+    quint64 authGeneration = 0;
 };
 
 // One task owner for a running project. CAN schedules at the link's frame slot
@@ -32,10 +35,11 @@ class PeriodicSender final : public QObject
 
     bool start(const QString &id, const QString &title, const EncodedCommand &command, const QString &mode,
                const QList<SendTarget> &targets, int intervalMs, std::function<void()> onFirstSend, QString *error,
-               CommandReader readInputs);
+               CommandReader readInputs, AccessRole requiredRole = AccessRole::Operator, quint64 authGeneration = 0);
     bool stop(const QString &id);
     void stopTask(quint64 token);
     void stopAll();
+    QList<PeriodicTask> stopUnauthorizedTasks(AccessRole currentRole);
     bool running(const QString &id) const { return m_jobs.contains(id); }
     bool starting(const QString &id) const;
     qsizetype count() const;

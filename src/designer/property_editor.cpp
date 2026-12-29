@@ -657,6 +657,7 @@ const QHash<QString, QString> &curveFields()
         {QStringLiteral("curveCanValueType"), QStringLiteral("canValueType")},
         {QStringLiteral("curveCanFactor"), QStringLiteral("canFactor")},
         {QStringLiteral("curveCanOffset"), QStringLiteral("canOffset")},
+        {QStringLiteral("curveYAxis"), QStringLiteral("yAxis")},
     };
     return table;
 }
@@ -1949,6 +1950,7 @@ void PropertyEditor::applyProjectDraft(const Project &draft, bool syncSceneWidge
     m_project->serial = draft.serial;
     m_project->widgets = draft.widgets;
     m_project->frameTemplates = draft.frameTemplates;
+    m_project->runtimePolicy = draft.runtimePolicy;
     if (!syncWidgets)
         return;
     const QSignalBlocker blocker(m_scene);
@@ -2539,6 +2541,12 @@ QJsonValue PropertyEditor::itemValue(const PropDef &def) const
     }
     if (def.name == QLatin1String("curveName") && !isTimingChart(m_item->typeName()))
         return chartCurveName(m_item->properties(), editorCurve(*m_item));
+    if (def.name == QLatin1String("curveYAxis")) {
+        const QJsonValue legacy =
+            m_item->properties().value(QStringLiteral("_curve_%1_curveYAxis").arg(editorCurve(*m_item)));
+        if (!legacy.isUndefined() && !legacy.isNull())
+            return legacy;
+    }
     if (def.name == u"canTpIntervalMs")
         return CanTransportMode::defaultIntervalMs(m_item->propertyValue(QStringLiteral("canTransport")).toString());
     return def.defaultValue;
@@ -2563,6 +2571,11 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
             m_item->setPropertyValue(storageKey(objectName), def->defaultValue);
     }
     const QString key = storageKey(name);
+    if (name == QLatin1String("curveYAxis") && usesChartSeries(m_item->typeName(), m_item->properties())) {
+        const QString legacyKey = QStringLiteral("_curve_%1_curveYAxis").arg(editorCurve(*m_item));
+        if (m_item->properties().contains(legacyKey))
+            m_item->setPropertyValue(legacyKey, QJsonValue::Undefined);
+    }
     const QString previousTpMode = name == u"canTransport" ? m_item->propertyValue(key).toString() : QString();
     const bool templateContextChanged = m_item->meta().prop(QStringLiteral("commandInputs")) &&
         (name == QLatin1String("commandInputs") || name == QLatin1String("commandMode") ||
@@ -4829,10 +4842,23 @@ void PropertyEditor::updateVisibility()
         return;
     }
     const WidgetMeta &meta = m_item->meta();
+    const auto isPropVisible = [&](auto &&self, const QString &propName, int depth) -> bool {
+        if (depth > 16) {
+            return true;
+        }
+        const PropDef *def = meta.prop(propName);
+        if (!def || def->visibilityProperty.isEmpty()) {
+            return true;
+        }
+        if (!self(self, def->visibilityProperty, depth + 1)) {
+            return false;
+        }
+        const bool matches = def->visibilityValues.contains(m_item->propertyValue(def->visibilityProperty));
+        return matches != def->invertVisibility;
+    };
     for (const PropDef &def : meta.properties) {
         if (!def.visibilityProperty.isEmpty()) {
-            const bool matches = def.visibilityValues.contains(m_item->propertyValue(def.visibilityProperty));
-            setRowVisible(def.name, matches != def.invertVisibility);
+            setRowVisible(def.name, isPropVisible(isPropVisible, def.name, 0));
         }
     }
     if (meta.typeName == QLatin1String("LineEdit")) {

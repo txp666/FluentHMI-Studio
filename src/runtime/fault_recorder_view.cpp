@@ -2,8 +2,10 @@
 
 #include "core/expression.h"
 #include "core/project_logic.h"
+#include "runtime/audit_store.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/history_store.h"
+#include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/chart_viewport.h"
 #include "runtime/widgets/display_widgets.h"
@@ -37,6 +39,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
@@ -47,6 +50,7 @@
 #include <QtGui/QHideEvent>
 #include <QtGui/QIcon>
 #include <QtGui/QKeySequence>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
 #include <QtGui/QShortcut>
@@ -222,10 +226,184 @@ std::optional<double> sampleValueAtMs(const HistoryPointSeries &series, qint64 t
     return (targetMs - prev->first <= it->first - targetMs) ? prev->second : it->second;
 }
 
+QColor faultStackedWithAlpha(QColor color, int alpha)
+{
+    color.setAlpha(alpha);
+    return color;
+}
+
+QColor faultStackedPanelColor()
+{
+    return isDarkTheme() ? QColor(32, 32, 32) : QColor(255, 255, 255);
+}
+
+QColor faultStackedPlotColor()
+{
+    return isDarkTheme() ? QColor(18, 18, 18) : QColor(248, 250, 252);
+}
+
+QColor faultStackedTextColor()
+{
+    return isDarkTheme() ? QColor(243, 243, 243, 190) : QColor(31, 31, 31, 170);
+}
+
+QColor faultStackedGridColor()
+{
+    return isDarkTheme() ? QColor(255, 255, 255, 24) : QColor(0, 0, 0, 20);
+}
+
+QColor faultStackedTickTextColor()
+{
+    return isDarkTheme() ? QColor(0xE6, 0xE6, 0xE6) : QColor(0x2B, 0x2B, 0x2B);
+}
+
+qreal faultStackedNiceTickStep(qreal span, int count)
+{
+    const qreal raw = span / std::max(1, count);
+    if (!std::isfinite(raw) || raw <= 1.0e-12) {
+        return 0.0;
+    }
+    const qreal magnitude = std::pow(10.0, std::floor(std::log10(raw)));
+    if (!std::isfinite(magnitude) || magnitude <= 0.0) {
+        return 0.0;
+    }
+    const qreal fraction = raw / magnitude;
+    const qreal nice = fraction < 1.4142 ? 1.0 : fraction < 3.1623 ? 2.0 : fraction < 7.0711 ? 5.0 : 10.0;
+    const qreal step = nice * magnitude;
+    return std::isfinite(step) && step > 0.0 ? step : 0.0;
+}
+
+QVector<qreal> faultStackedTickValues(qreal minimum, qreal maximum, qreal step)
+{
+    QVector<qreal> values;
+    if (!std::isfinite(minimum) || !std::isfinite(maximum) || maximum < minimum) {
+        return values;
+    }
+    const double span = double(maximum) - double(minimum);
+    if (!std::isfinite(span)) {
+        return {minimum, maximum};
+    }
+    if (!std::isfinite(step) || step <= 0.0) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    if (double(minimum) + double(step) == double(minimum) || double(maximum) - double(step) == double(maximum)) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    constexpr int kMaxTicks = 12;
+    constexpr double kSlack = 1.0e-9;
+    double effectiveStep = double(step);
+    if (span / effectiveStep > double(kMaxTicks)) {
+        const double recomputed = faultStackedNiceTickStep(span, kMaxTicks - 2);
+        if (!std::isfinite(recomputed) || recomputed <= 0.0 ||
+            double(minimum) + recomputed == double(minimum)) {
+            return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+        }
+        effectiveStep = recomputed;
+    }
+    const double firstIdx = std::ceil(double(minimum) / effectiveStep - kSlack);
+    if (!std::isfinite(firstIdx)) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    const double startVal = firstIdx * effectiveStep;
+    if (!std::isfinite(startVal)) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    for (int i = 0; i <= kMaxTicks; ++i) {
+        const double raw = startVal + double(i) * effectiveStep;
+        if (!std::isfinite(raw) || raw > double(maximum) + effectiveStep * kSlack) {
+            break;
+        }
+        if (raw < double(minimum) - effectiveStep * kSlack) {
+            continue;
+        }
+        const qreal value = std::abs(raw) < effectiveStep * kSlack ? 0.0 : qreal(raw);
+        if (!values.isEmpty() && !(value > values.last())) {
+            break;
+        }
+        values.append(value);
+    }
+    if (values.isEmpty()) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    return values;
+}
+
+QString faultStackedTickText(qreal value, qreal step)
+{
+    if (!std::isfinite(value)) {
+        return QStringLiteral("--");
+    }
+    const qreal absVal = std::abs(value);
+    if (absVal > 0.0 && (absVal >= 1.0e6 || absVal < 1.0e-4)) {
+        return QString::number(value, 'g', 4);
+    }
+    const qreal absStep = std::abs(step);
+    int precision = 2;
+    if (!std::isfinite(absStep) || absStep <= 1.0e-12) {
+        precision = 4;
+    } else if (absStep >= 2.0) {
+        precision = 0;
+    } else if (absStep >= 1.0) {
+        precision = 1;
+    } else {
+        precision = std::clamp(int(std::ceil(-std::log10(absStep))) + 1, 0, 6);
+    }
+    QString text = QString::number(value, 'f', precision);
+    while (text.contains(QLatin1Char('.')) && text.endsWith(QLatin1Char('0'))) {
+        text.chop(1);
+    }
+    if (text.endsWith(QLatin1Char('.'))) {
+        text.chop(1);
+    }
+    return text == QLatin1String("-0") ? QStringLiteral("0") : text;
+}
+
+void computeFaultStackedLaneYRange(double low, double high, qreal *outMin, qreal *outMax)
+{
+    if (!std::isfinite(low) || !std::isfinite(high) || !(low <= high)) {
+        *outMin = -1.0;
+        *outMax = 1.0;
+        return;
+    }
+    const double span = high - low;
+    if (span < 1.0e-9) {
+        const double pad = std::abs(low) > 1.0e-9 ? std::abs(low) * 0.12 : 0.5;
+        *outMin = low - pad;
+        *outMax = high + pad;
+        return;
+    }
+    const double pad = span * 0.12;
+    double yLow = low - pad;
+    double yHigh = high + pad;
+    if (low >= 0.0) {
+        yLow = std::max(0.0, yLow);
+    } else if (high <= 0.0) {
+        yHigh = std::min(0.0, yHigh);
+    }
+    if (yHigh - yLow < 1.0e-9) {
+        yLow -= 0.5;
+        yHigh += 0.5;
+    }
+    *outMin = yLow;
+    *outMax = yHigh;
+}
+
+struct PointRowInfo
+{
+    QString name;
+    QString group;
+    QString unit;
+};
+
+} // namespace
+
 // Waveform viewport anchored at t = 0.0s (fault trigger), with a red dashed fault anchor line
 // and an interactive accent playhead synced with the timeline slider & event table.
 class FaultWaveformPlot final : public ChartViewport
 {
+    Q_OBJECT
+    Q_PROPERTY(bool stackedAxisMode READ isStackedAxisMode WRITE setStackedAxisMode)
+
   public:
     explicit FaultWaveformPlot(QWidget *parent = nullptr) : ChartViewport(parent)
     {
@@ -240,7 +418,7 @@ class FaultWaveformPlot final : public ChartViewport
         setValueTagsVisible(false);
         setMinimumHeight(210);
 
-        setXAxisValueFormatter([](qreal x) { return formatDeltaSec(x, 1); });
+        setXAxisValueFormatter([this](qreal x) { return formatRelativeXAxisTick(x); });
         setCrosshairXValueFormatter([this](qreal x) {
             if (m_triggerAtMs <= 0) {
                 return formatDeltaSec(x, 2);
@@ -263,6 +441,31 @@ class FaultWaveformPlot final : public ChartViewport
         clearSeries();
         setXRange(-10.0, 10.0);
         setYRange(-1.0, 1.0);
+    }
+
+    Q_INVOKABLE void setStackedAxisMode(bool stacked)
+    {
+        if (m_stackedAxisMode == stacked) {
+            return;
+        }
+        m_stackedAxisMode = stacked;
+        setLegendVisible(!stacked);
+        m_stackedLeftDown = false;
+        m_stackedDraggingPan = false;
+        m_stackedDraggingPlayhead = false;
+        update();
+    }
+
+    Q_INVOKABLE bool isStackedAxisMode() const { return m_stackedAxisMode; }
+
+    bool isPointSeriesVisible(const QString &pointName) const
+    {
+        for (int i = 0; i < m_seriesData.size(); ++i) {
+            if (m_seriesData.at(i).pointName == pointName) {
+                return isSeriesVisible(i);
+            }
+        }
+        return true;
     }
 
     void setFaultData(qint64 triggerAtMs, qint64 windowStartMs, qint64 windowEndMs,
@@ -387,16 +590,167 @@ class FaultWaveformPlot final : public ChartViewport
     }
 
   protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (!m_stackedAxisMode) {
+            ChartViewport::mousePressEvent(event);
+            return;
+        }
+        if (event->button() == Qt::LeftButton) {
+            const QPointF pos = event->position();
+            if (onStackedPlayhead(pos)) {
+                m_stackedDraggingPlayhead = true;
+                m_stackedLeftDown = false;
+                m_stackedDraggingPan = false;
+                event->accept();
+                return;
+            }
+            if (plotArea().contains(pos)) {
+                m_stackedLeftDown = true;
+                m_stackedDraggingPan = false;
+                m_stackedDraggingPlayhead = false;
+                m_stackedPressPos = pos;
+                m_stackedDragXMin = xMinimum();
+                m_stackedDragXMax = xMaximum();
+                event->accept();
+                return;
+            }
+            event->accept();
+            return;
+        }
+        ChartViewport::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!m_stackedAxisMode) {
+            ChartViewport::mouseMoveEvent(event);
+            return;
+        }
+        const QPointF pos = event->position();
+        if (!event->buttons().testFlag(Qt::LeftButton)) {
+            m_stackedDraggingPlayhead = false;
+            m_stackedLeftDown = false;
+            m_stackedDraggingPan = false;
+        }
+        if (m_stackedDraggingPlayhead) {
+            placeStackedPlayhead(pos.x());
+            event->accept();
+            return;
+        }
+        if (m_stackedLeftDown) {
+            if (!m_stackedDraggingPan &&
+                (pos - m_stackedPressPos).manhattanLength() >= QApplication::startDragDistance()) {
+                m_stackedDraggingPan = true;
+            }
+            if (m_stackedDraggingPan) {
+                const QRectF plot = plotArea();
+                const qreal span = m_stackedDragXMax - m_stackedDragXMin;
+                if (plot.width() > 1.0 && span > 0.0) {
+                    const qreal dx = (pos.x() - m_stackedPressPos.x()) / plot.width() * span;
+                    m_fitting = true;
+                    setXRange(m_stackedDragXMin - dx, m_stackedDragXMax - dx);
+                    m_fitting = false;
+                    update();
+                }
+            }
+            event->accept();
+            return;
+        }
+        if (event->buttons() == Qt::NoButton) {
+            if (onStackedPlayhead(pos)) {
+                setCursor(Qt::SizeHorCursor);
+            } else {
+                unsetCursor();
+            }
+        }
+        ChartViewport::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (!m_stackedAxisMode) {
+            ChartViewport::mouseReleaseEvent(event);
+            return;
+        }
+        if (event->button() == Qt::LeftButton && (m_stackedDraggingPlayhead || m_stackedLeftDown)) {
+            const bool click = m_stackedLeftDown && !m_stackedDraggingPan && !m_stackedDraggingPlayhead &&
+                               plotArea().contains(event->position());
+            m_stackedDraggingPlayhead = false;
+            m_stackedLeftDown = false;
+            m_stackedDraggingPan = false;
+            if (click) {
+                placeStackedPlayhead(event->position().x());
+            }
+            event->accept();
+            return;
+        }
+        ChartViewport::mouseReleaseEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (!m_stackedAxisMode) {
+            ChartViewport::mouseDoubleClickEvent(event);
+            return;
+        }
+        if (event->button() == Qt::LeftButton && plotArea().contains(event->position())) {
+            m_stackedLeftDown = false;
+            m_stackedDraggingPan = false;
+            m_stackedDraggingPlayhead = false;
+            fitToData();
+            event->accept();
+            return;
+        }
+        ChartViewport::mouseDoubleClickEvent(event);
+    }
+
     void paintEvent(QPaintEvent *event) override
     {
-        RealtimePlotWidget::paintEvent(event);
-        const QRectF plot = plotArea();
-        if (plot.width() <= 2.0 || plot.height() <= 2.0) {
+        if (!m_stackedAxisMode) {
+            paintBasePlotSafe(event);
+            const QRectF plot = plotArea();
+            if (plot.width() <= 2.0 || plot.height() <= 2.0) {
+                return;
+            }
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            paintFaultAnchorAndPlayhead(painter, plot);
             return;
         }
 
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
+        paintStacked();
+    }
+
+  private:
+    QString formatRelativeXAxisTick(qreal x) const
+    {
+        const qreal span = std::abs(xMaximum() - xMinimum());
+        const int decimals = span < 0.1 ? 3 : (span < 1.0 ? 2 : 1);
+        return formatDeltaSec(x, decimals);
+    }
+
+    bool onStackedPlayhead(const QPointF &pos) const
+    {
+        const QRectF plot = plotArea();
+        return m_hasPlayhead && plot.contains(pos) && std::abs(pos.x() - toPixelX(m_playheadSec, plot)) <= 4.0;
+    }
+
+    void placeStackedPlayhead(qreal pixelX)
+    {
+        const QRectF plot = plotArea();
+        const qreal clamped = std::clamp(pixelX, plot.left(), plot.right());
+        const qreal xSec =
+            xMinimum() + (clamped - plot.left()) / std::max<qreal>(1.0, plot.width()) * (xMaximum() - xMinimum());
+        if (cursorMoved) {
+            cursorMoved(xSec);
+        } else {
+            setPlayheadSec(xSec);
+        }
+    }
+    void paintFaultAnchorAndPlayhead(QPainter &painter, const QRectF &plot) const
+    {
+        painter.save();
         painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
 
         // 1. Red dashed Fault Anchor line at x = 0.0s with pill tag "0.0s 故障".
@@ -441,9 +795,307 @@ class FaultWaveformPlot final : public ChartViewport
             painter.setBrush(headColor);
             painter.drawPolygon(marker);
         }
+        painter.restore();
     }
 
-  private:
+    void paintStacked()
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(faultStackedPanelColor());
+        painter.drawRoundedRect(outer, 8, 8);
+
+        const QRectF plot = plotArea();
+        if (plot.width() <= 2.0 || plot.height() <= 2.0) {
+            return;
+        }
+
+        const qreal xMin = xMinimum();
+        const qreal xMax = xMaximum();
+        const qreal xStep = faultStackedNiceTickStep(xMax - xMin, 6);
+        const QVector<qreal> xTicks = faultStackedTickValues(xMin, xMax, xStep);
+
+        QList<int> visibleSeries;
+        for (int i = 0; i < m_seriesData.size(); ++i) {
+            if (isSeriesVisible(i)) {
+                visibleSeries.append(i);
+            }
+        }
+
+        const QFontMetricsF metrics(font());
+        painter.setFont(font());
+
+        if (visibleSeries.isEmpty()) {
+            painter.setBrush(faultStackedPlotColor());
+            painter.setPen(QPen(faultStackedGridColor(), 1.0));
+            painter.drawRect(plot);
+            painter.setPen(QPen(faultStackedWithAlpha(faultStackedTextColor(), 55), 1.2, Qt::DashLine, Qt::RoundCap));
+            painter.drawLine(QPointF(plot.left() + 8.0, plot.center().y()),
+                             QPointF(plot.right() - 8.0, plot.center().y()));
+        } else {
+            const int laneCount = int(visibleSeries.size());
+            qreal gap = laneCount > 1 ? 6.0 : 0.0;
+            if (laneCount > 1 && plot.height() - gap * (laneCount - 1) < laneCount * 14.0) {
+                gap = std::max<qreal>(0.0, (plot.height() - laneCount * 10.0) / (laneCount - 1));
+            }
+            const qreal laneH = std::max<qreal>(4.0, (plot.height() - gap * (laneCount - 1)) / laneCount);
+
+            QFont laneFont = font();
+            laneFont.setPointSizeF(std::max<qreal>(7.5, laneFont.pointSizeF() - 1.0));
+            const QFontMetricsF laneFm(laneFont);
+            const qreal xRange = std::max<qreal>(1.0e-9, xMax - xMin);
+            const QColor tickTextColor = faultStackedTickTextColor();
+
+            for (int lane = 0; lane < laneCount; ++lane) {
+                const int sIdx = visibleSeries.at(lane);
+                const HistoryPointSeries &series = m_seriesData.at(sIdx);
+                const QRectF laneRect(plot.left(), plot.top() + lane * (laneH + gap), plot.width(), laneH);
+                const QColor color = chartSeriesColor(sIdx);
+                const bool tightLane = laneH < 36.0;
+
+                painter.setBrush(faultStackedPlotColor());
+                painter.setPen(QPen(faultStackedGridColor(), 1.0));
+                painter.drawRect(laneRect);
+
+                double low = std::numeric_limits<double>::max();
+                double high = std::numeric_limits<double>::lowest();
+                double allLow = std::numeric_limits<double>::max();
+                double allHigh = std::numeric_limits<double>::lowest();
+                std::optional<double> latestVal;
+                for (const auto &pt : series.points) {
+                    if (!std::isfinite(pt.second)) {
+                        continue;
+                    }
+                    allLow = std::min(allLow, pt.second);
+                    allHigh = std::max(allHigh, pt.second);
+                    latestVal = pt.second;
+                    const qreal x = qreal(pt.first - m_triggerAtMs) / 1000.0;
+                    if (x >= xMin && x <= xMax) {
+                        low = std::min(low, pt.second);
+                        high = std::max(high, pt.second);
+                    }
+                }
+                qreal laneYMin = -1.0;
+                qreal laneYMax = 1.0;
+                const bool hasData = (low <= high) || (allLow <= allHigh);
+                if (low <= high) {
+                    computeFaultStackedLaneYRange(low, high, &laneYMin, &laneYMax);
+                } else if (allLow <= allHigh) {
+                    computeFaultStackedLaneYRange(allLow, allHigh, &laneYMin, &laneYMax);
+                }
+
+                const qreal yRange = std::max<qreal>(1.0e-9, laneYMax - laneYMin);
+                const auto pxY = [&](qreal y) {
+                    return laneRect.bottom() - (y - laneYMin) / yRange * laneRect.height();
+                };
+
+                qreal yStep = laneYMax - laneYMin;
+                QVector<qreal> yTicks;
+                if (tightLane) {
+                    yTicks = {laneYMin, laneYMax};
+                } else {
+                    const int ySteps = laneH >= 96.0 ? 4 : (laneH >= 52.0 ? 3 : 2);
+                    yStep = faultStackedNiceTickStep(laneYMax - laneYMin, ySteps);
+                    yTicks = faultStackedTickValues(laneYMin, laneYMax, yStep);
+                    if (yTicks.isEmpty()) {
+                        yTicks = {laneYMin, laneYMax};
+                    }
+                }
+
+                painter.save();
+                painter.setClipRect(laneRect.adjusted(1.0, 1.0, -1.0, -1.0));
+                painter.setPen(QPen(faultStackedGridColor(), 1.0));
+                for (const qreal xv : xTicks) {
+                    const qreal px = toPixelX(xv, laneRect);
+                    painter.drawLine(QPointF(px, laneRect.top()), QPointF(px, laneRect.bottom()));
+                }
+                if (!tightLane) {
+                    for (const qreal yv : yTicks) {
+                        const qreal py = pxY(yv);
+                        painter.drawLine(QPointF(laneRect.left(), py), QPointF(laneRect.right(), py));
+                    }
+                }
+
+                // Min/max pixel-column decimated waveform polyline.
+                QPolygonF poly;
+                if (!series.points.isEmpty()) {
+                    qsizetype first = -1;
+                    qsizetype last = -1;
+                    for (qsizetype i = 0; i < series.points.size(); ++i) {
+                        const auto &pt = series.points.at(i);
+                        if (!std::isfinite(pt.second)) {
+                            continue;
+                        }
+                        const qreal x = qreal(pt.first - m_triggerAtMs) / 1000.0;
+                        if (x >= xMin && x <= xMax) {
+                            if (first < 0) {
+                                first = std::max<qsizetype>(0, i - 1);
+                            }
+                            last = std::min<qsizetype>(series.points.size() - 1, i + 1);
+                        }
+                    }
+                    if (first < 0) {
+                        first = 0;
+                        last = series.points.size() - 1;
+                    }
+                    if (last - first + 1 <= qsizetype(2.0 * laneRect.width())) {
+                        poly.reserve(int(last - first + 1));
+                        for (qsizetype i = first; i <= last; ++i) {
+                            const auto &pt = series.points.at(i);
+                            if (!std::isfinite(pt.second)) {
+                                continue;
+                            }
+                            const qreal x = qreal(pt.first - m_triggerAtMs) / 1000.0;
+                            poly << QPointF(laneRect.left() + (x - xMin) / xRange * laneRect.width(), pxY(pt.second));
+                        }
+                    } else {
+                        int col = -1;
+                        double lo = 0.0, hi = 0.0;
+                        bool hasCol = false;
+                        const auto flush = [&]() {
+                            if (hasCol) {
+                                poly << QPointF(col, pxY(lo));
+                                if (hi != lo) {
+                                    poly << QPointF(col, pxY(hi));
+                                }
+                            }
+                        };
+                        for (qsizetype i = first; i <= last; ++i) {
+                            const auto &pt = series.points.at(i);
+                            if (!std::isfinite(pt.second)) {
+                                continue;
+                            }
+                            const qreal x = qreal(pt.first - m_triggerAtMs) / 1000.0;
+                            const int at = int(std::floor(laneRect.left() + (x - xMin) / xRange * laneRect.width()));
+                            if (!hasCol || at != col) {
+                                flush();
+                                col = at;
+                                lo = hi = pt.second;
+                                hasCol = true;
+                            } else {
+                                lo = std::min(lo, pt.second);
+                                hi = std::max(hi, pt.second);
+                            }
+                        }
+                        flush();
+                    }
+                }
+
+                if (poly.size() >= 2) {
+                    painter.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPolyline(poly);
+                } else if (poly.size() == 1) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(color);
+                    painter.drawEllipse(poly.constFirst(), 2.6, 2.6);
+                }
+
+                if (!series.pointName.isEmpty() && laneH >= laneFm.height() + 2.0) {
+                    painter.setFont(laneFont);
+                    QString badgeText = series.pointName;
+                    if (tightLane) {
+                        if (latestVal.has_value()) {
+                            badgeText =
+                                QStringLiteral("%1 · %2").arg(series.pointName, faultStackedTickText(*latestVal, yStep));
+                        } else if (hasData) {
+                            badgeText = QStringLiteral("%1 [%2, %3]")
+                                            .arg(series.pointName, faultStackedTickText(laneYMin, yStep),
+                                                 faultStackedTickText(laneYMax, yStep));
+                        }
+                    }
+                    constexpr qreal kSwatchW = 4.0;
+                    constexpr qreal kSwatchGap = 5.0;
+                    const qreal badgeH = std::min(laneRect.height() - 2.0, laneFm.height() + 2.0);
+                    const qreal badgeW = std::min(laneRect.width() - 12.0,
+                                                  laneFm.horizontalAdvance(badgeText) + kSwatchW + kSwatchGap + 12.0);
+                    const qreal badgeTop = tightLane ? (laneRect.center().y() - badgeH * 0.5) : (laneRect.top() + 3.0);
+                    const QRectF badgeRect(laneRect.left() + 6.0, badgeTop, badgeW, badgeH);
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(faultStackedWithAlpha(faultStackedPanelColor(), 220));
+                    painter.drawRoundedRect(badgeRect, 3.0, 3.0);
+                    const qreal swatchH = std::min<qreal>(10.0, std::max<qreal>(4.0, badgeH - 4.0));
+                    const QRectF swatchRect(badgeRect.left() + 4.0, badgeRect.center().y() - swatchH * 0.5, kSwatchW,
+                                            swatchH);
+                    painter.setBrush(color);
+                    painter.drawRoundedRect(swatchRect, 2.0, 2.0);
+                    painter.setPen(tickTextColor);
+                    const QRectF textRect = badgeRect.adjusted(4.0 + kSwatchW + kSwatchGap, 0.0, -5.0, 0.0);
+                    if (textRect.width() > 4.0) {
+                        painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+                                         laneFm.elidedText(badgeText, Qt::ElideRight, int(textRect.width())));
+                    }
+                }
+                painter.restore();
+
+                // Left axis accent bar in curve color & high-contrast independent Y ticks.
+                painter.setPen(QPen(faultStackedWithAlpha(color, 195), 1.6));
+                painter.drawLine(QPointF(laneRect.left(), laneRect.top()), QPointF(laneRect.left(), laneRect.bottom()));
+                painter.setFont(laneFont);
+                painter.setPen(tickTextColor);
+                if (laneH < laneFm.height() * 0.9) {
+                    continue;
+                }
+                if (tightLane) {
+                    if (laneH >= laneFm.height() * 1.9) {
+                        painter.drawText(QRectF(4.0, laneRect.top(), plot.left() - 10.0, laneFm.height()),
+                                         Qt::AlignRight | Qt::AlignVCenter, faultStackedTickText(laneYMax, yStep));
+                        painter.drawText(
+                            QRectF(4.0, laneRect.bottom() - laneFm.height(), plot.left() - 10.0, laneFm.height()),
+                            Qt::AlignRight | Qt::AlignVCenter, faultStackedTickText(laneYMin, yStep));
+                    } else {
+                        const qreal displayVal = latestVal.has_value() ? *latestVal : laneYMax;
+                        painter.drawText(QRectF(4.0, laneRect.center().y() - laneFm.height() * 0.5, plot.left() - 10.0,
+                                                laneFm.height()),
+                                         Qt::AlignRight | Qt::AlignVCenter, faultStackedTickText(displayVal, yStep));
+                    }
+                } else {
+                    qreal lastLabelY = -1.0e9;
+                    for (const qreal yv : yTicks) {
+                        const qreal py = pxY(yv);
+                        if (py < laneRect.top() - 1.0 || py > laneRect.bottom() + 1.0) {
+                            continue;
+                        }
+                        const qreal clampedY = std::clamp(py, laneRect.top() + laneFm.height() * 0.5,
+                                                          std::max(laneRect.top() + laneFm.height() * 0.5,
+                                                                   laneRect.bottom() - laneFm.height() * 0.5));
+                        if (std::abs(clampedY - lastLabelY) < laneFm.height() * 0.95) {
+                            continue;
+                        }
+                        lastLabelY = clampedY;
+                        painter.drawText(
+                            QRectF(4.0, clampedY - laneFm.height() * 0.5, plot.left() - 10.0, laneFm.height()),
+                            Qt::AlignRight | Qt::AlignVCenter, faultStackedTickText(yv, yStep));
+                    }
+                }
+            }
+        }
+
+        // Shared bottom X-axis line & relative Δt ticks with dynamic precision.
+        painter.setFont(font());
+        painter.setPen(QPen(faultStackedWithAlpha(faultStackedTextColor(), 145), 1.2));
+        painter.drawLine(QPointF(plot.left(), plot.bottom()), QPointF(plot.right(), plot.bottom()));
+        painter.setPen(faultStackedTickTextColor());
+        qreal lastXLabelRight = -1.0e9;
+        for (const qreal xv : xTicks) {
+            const qreal px = toPixelX(xv, plot);
+            const QString label = formatRelativeXAxisTick(xv);
+            const qreal halfW = std::max<qreal>(36.0, metrics.horizontalAdvance(label) * 0.5 + 4.0);
+            if (px - halfW < lastXLabelRight + 4.0) {
+                continue;
+            }
+            lastXLabelRight = px + halfW;
+            painter.drawText(QRectF(px - halfW, plot.bottom() + 7.0, halfW * 2.0, metrics.height()),
+                             Qt::AlignHCenter | Qt::AlignVCenter, label);
+        }
+
+        // Preserve both the red 0.0s fault anchor and synchronized playhead across all stacked lanes.
+        paintFaultAnchorAndPlayhead(painter, plot);
+    }
+
     void updateSeriesColors()
     {
         for (int i = 0; i < m_seriesData.size() && i < seriesCount(); ++i) {
@@ -459,20 +1111,24 @@ class FaultWaveformPlot final : public ChartViewport
     qreal m_playheadSec = 0.0;
     bool m_hasPlayhead = false;
     bool m_fitting = false;
-};
-
-struct PointRowInfo
-{
-    QString name;
-    QString group;
-    QString unit;
+    bool m_stackedAxisMode = false;
+    bool m_stackedLeftDown = false;
+    bool m_stackedDraggingPan = false;
+    bool m_stackedDraggingPlayhead = false;
+    QPointF m_stackedPressPos;
+    qreal m_stackedDragXMin = -10.0;
+    qreal m_stackedDragXMax = 10.0;
 };
 
 class FaultRecorderWindow final : public FluentQt::FluentWidget
 {
+    Q_OBJECT
+    Q_PROPERTY(bool stackedAxisMode READ isStackedAxisMode WRITE setStackedAxisMode)
+
   public:
-    FaultRecorderWindow(const QJsonObject &logic, FaultRecorder *recorder, QWidget *host, int initialTab)
-        : FluentQt::FluentWidget(nullptr), m_recorder(recorder)
+    FaultRecorderWindow(const QJsonObject &logic, FaultRecorder *recorder, QWidget *host, int initialTab,
+                        RuntimeContext *context)
+        : FluentQt::FluentWidget(nullptr), m_recorder(recorder), m_context(context)
     {
         setObjectName(QStringLiteral("faultRecorderWindow"));
         setAttribute(Qt::WA_DeleteOnClose);
@@ -563,6 +1219,13 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         stopTimers();
     }
 
+    void setRuntimeContext(RuntimeContext *context)
+    {
+        if (context) {
+            m_context = context;
+        }
+    }
+
     void setCurrentTab(int index)
     {
         const int clamped = (index == 1) ? 1 : 0;
@@ -579,6 +1242,25 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         } else {
             pausePlayback();
         }
+    }
+
+    Q_INVOKABLE void setStackedAxisMode(bool stacked)
+    {
+        if (m_faultYAxisCombo) {
+            const QSignalBlocker blocker(m_faultYAxisCombo);
+            const int idx = m_faultYAxisCombo->findData(stacked);
+            if (idx >= 0 && m_faultYAxisCombo->currentIndex() != idx) {
+                m_faultYAxisCombo->setCurrentIndex(idx);
+            }
+        }
+        if (m_waveformPlot) {
+            m_waveformPlot->setStackedAxisMode(stacked);
+        }
+    }
+
+    Q_INVOKABLE bool isStackedAxisMode() const
+    {
+        return m_waveformPlot && m_waveformPlot->isStackedAxisMode();
     }
 
   protected:
@@ -1021,11 +1703,21 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         m_pointStripScroll->setWidget(m_pointStripHost);
         m_pointStripScroll->enableTransparentBackground();
 
+        m_faultYAxisCombo = new FluentQt::ComboBox(waveCard);
+        m_faultYAxisCombo->setObjectName(QStringLiteral("faultYAxisMode"));
+        m_faultYAxisCombo->setFixedHeight(26);
+        m_faultYAxisCombo->setMinimumWidth(118);
+        m_faultYAxisCombo->addItem(tr("纵轴：单轴"), QIcon(), false);
+        m_faultYAxisCombo->addItem(tr("纵轴：独立分栏"), QIcon(), true);
+        m_faultYAxisCombo->setCurrentIndex(0);
+        fluentToolTip(m_faultYAxisCombo, tr("切换纵轴为单轴叠加或独立分栏显示"));
+
         auto *fitBtn =
             new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::FitPage), waveCard);
         fitBtn->setObjectName(QStringLiteral("faultFitViewButton"));
         fluentToolTip(fitBtn, tr("自适应视图"));
         waveHeader->addWidget(m_pointStripScroll, 1);
+        waveHeader->addWidget(m_faultYAxisCombo, 0, Qt::AlignVCenter);
         waveHeader->addWidget(fitBtn, 0, Qt::AlignVCenter);
         waveLayout->addLayout(waveHeader);
 
@@ -1038,6 +1730,8 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
             const qint64 tsMs = m_currentFault->triggerAtMs + qRound64(xSec * 1000.0);
             setPlayheadTimestamp(tsMs, true);
         };
+        connect(m_waveformPlot, &FluentQt::RealtimePlotWidget::seriesChanged, this,
+                [this]() { updatePointSnapshotReadout(); });
         waveLayout->addWidget(m_waveformPlot, 1);
 
         m_snapshotLabel = new FluentQt::CaptionLabel(tr("选择左侧故障记录以回放波形与多源事件"), waveCard);
@@ -1205,6 +1899,11 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
                 m_waveformPlot->fitToData();
             }
         });
+        connect(m_faultYAxisCombo, &FluentQt::ComboBox::currentIndexChanged, this, [this](int index) {
+            if (index >= 0) {
+                setStackedAxisMode(m_faultYAxisCombo->itemData(index).toBool());
+            }
+        });
 
         connect(m_playPauseBtn, &QPushButton::clicked, this, &FaultRecorderWindow::togglePlayback);
         connect(m_prevEventBtn, &QPushButton::clicked, this, [this]() { stepEvent(-1); });
@@ -1354,10 +2053,36 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
 
     void pushConfigIfDisarmed()
     {
-        if (m_loadingConfig || !m_recorder || m_recorder->isArmed()) {
+        if (m_loadingConfig || m_authorizingConfig || !m_recorder || m_recorder->isArmed()) {
             return;
         }
-        m_recorder->setConfig(collectConfigFromUi());
+        const FaultRecorder::Config nextCfg = collectConfigFromUi();
+        if (nextCfg.toJson() == m_recorder->config().toJson()) {
+            return;
+        }
+        if (m_context) {
+            QPointer<FaultRecorderWindow> self(this);
+            const QScopedValueRollback<bool> guard(m_authorizingConfig, true);
+            if (!m_context->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("fault_recorder_config"),
+                                                QStringLiteral("FaultRecorder"), tr("录波配置与实时监测"), this)) {
+                if (self) {
+                    loadConfigToUi();
+                }
+                return;
+            }
+            if (!self || !m_recorder || m_recorder->isArmed()) {
+                return;
+            }
+        }
+        m_recorder->setConfig(nextCfg);
+        if (m_context) {
+            m_context->recordAuditEvent(QStringLiteral("fault_recorder_config"), QStringLiteral("FaultRecorder"),
+                                        QString(),
+                                        QStringLiteral("pre=%1s,post=%2s")
+                                            .arg(nextCfg.preTriggerSec)
+                                            .arg(nextCfg.postTriggerSec),
+                                        WriteOutcome::Acknowledged);
+        }
     }
 
     void updateConfigControlStates()
@@ -1447,7 +2172,22 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
             return;
         }
         if (m_recorder->isArmed()) {
+            if (m_context) {
+                QPointer<FaultRecorderWindow> self(this);
+                if (!m_context->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("fault_recorder_disarm"),
+                                                    QStringLiteral("FaultRecorder"), tr("停止监测"), this)) {
+                    return;
+                }
+                if (!self || !m_recorder) {
+                    return;
+                }
+            }
             m_recorder->setArmed(false);
+            if (m_context) {
+                m_context->recordAuditEvent(QStringLiteral("fault_recorder_disarm"), QStringLiteral("FaultRecorder"),
+                                            QStringLiteral("armed"), QStringLiteral("disarmed"),
+                                            WriteOutcome::Acknowledged);
+            }
             updateMonitorUi();
             syncStatusTimerState();
             return;
@@ -1463,10 +2203,52 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
                 return;
             }
         }
-        m_recorder->setConfig(cfg);
+        const bool configChanged = cfg.toJson() != m_recorder->config().toJson();
+        if (configChanged && m_context) {
+            QPointer<FaultRecorderWindow> self(this);
+            const QScopedValueRollback<bool> guard(m_authorizingConfig, true);
+            if (!m_context->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("fault_recorder_config"),
+                                                QStringLiteral("FaultRecorder"), tr("录波配置与实时监测"), this)) {
+                if (self) {
+                    loadConfigToUi();
+                }
+                return;
+            }
+            if (!self || !m_recorder) {
+                return;
+            }
+        }
+        if (m_context) {
+            QPointer<FaultRecorderWindow> self(this);
+            if (!m_context->authorizeRoleAction(AccessRole::Operator, QStringLiteral("fault_recorder_arm"),
+                                                QStringLiteral("FaultRecorder"), tr("开启待命监测"), this)) {
+                return;
+            }
+            if (!self || !m_recorder) {
+                return;
+            }
+        }
+        if (configChanged) {
+            m_recorder->setConfig(cfg);
+            if (m_context) {
+                m_context->recordAuditEvent(QStringLiteral("fault_recorder_config"), QStringLiteral("FaultRecorder"),
+                                            QString(),
+                                            QStringLiteral("pre=%1s,post=%2s")
+                                                .arg(cfg.preTriggerSec)
+                                                .arg(cfg.postTriggerSec),
+                                            WriteOutcome::Acknowledged);
+            }
+        }
 
         QString err;
-        if (!m_recorder->setArmed(true, &err)) {
+        const bool ok = m_recorder->setArmed(true, &err);
+        if (m_context) {
+            m_context->recordAuditEvent(QStringLiteral("fault_recorder_arm"), QStringLiteral("FaultRecorder"),
+                                        QStringLiteral("disarmed"),
+                                        ok ? QStringLiteral("armed") : QStringLiteral("failed"),
+                                        ok ? WriteOutcome::Acknowledged : WriteOutcome::Failed, err);
+        }
+        if (!ok) {
             updateMonitorUi();
             return;
         }
@@ -1479,11 +2261,55 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         if (!m_recorder) {
             return;
         }
+        FaultRecorder::Config cfg;
+        bool configChanged = false;
         if (!m_recorder->isArmed()) {
-            m_recorder->setConfig(collectConfigFromUi());
+            cfg = collectConfigFromUi();
+            configChanged = cfg.toJson() != m_recorder->config().toJson();
+            if (configChanged && m_context) {
+                QPointer<FaultRecorderWindow> self(this);
+                const QScopedValueRollback<bool> guard(m_authorizingConfig, true);
+                if (!m_context->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("fault_recorder_config"),
+                                                    QStringLiteral("FaultRecorder"), tr("录波配置与实时监测"), this)) {
+                    if (self) {
+                        loadConfigToUi();
+                    }
+                    return;
+                }
+                if (!self || !m_recorder) {
+                    return;
+                }
+            }
+        }
+        if (m_context) {
+            QPointer<FaultRecorderWindow> self(this);
+            if (!m_context->authorizeRoleAction(AccessRole::Operator, QStringLiteral("fault_recorder_trigger"),
+                                                QStringLiteral("FaultRecorder"), tr("立即手动录波"), this)) {
+                return;
+            }
+            if (!self || !m_recorder) {
+                return;
+            }
+        }
+        if (!m_recorder->isArmed() && configChanged) {
+            m_recorder->setConfig(cfg);
+            if (m_context) {
+                m_context->recordAuditEvent(QStringLiteral("fault_recorder_config"), QStringLiteral("FaultRecorder"),
+                                            QString(),
+                                            QStringLiteral("pre=%1s,post=%2s")
+                                                .arg(cfg.preTriggerSec)
+                                                .arg(cfg.postTriggerSec),
+                                            WriteOutcome::Acknowledged);
+            }
         }
         QString err;
-        if (!m_recorder->triggerManual(tr("界面手动触发"), &err)) {
+        const bool ok = m_recorder->triggerManual(tr("界面手动触发"), &err);
+        if (m_context) {
+            m_context->recordAuditEvent(QStringLiteral("fault_recorder_trigger"), QStringLiteral("FaultRecorder"),
+                                        QString(), ok ? QStringLiteral("triggered") : QStringLiteral("failed"),
+                                        ok ? WriteOutcome::Acknowledged : WriteOutcome::Failed, err);
+        }
+        if (!ok) {
             updateMonitorUi();
             return;
         }
@@ -1871,6 +2697,9 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         parts.append(QStringLiteral("Δt=%1 (%2)").arg(formatDeltaSec(deltaSec, 2), formatTimeMs(m_playheadMs)));
 
         for (const HistoryPointSeries &series : std::as_const(m_currentSeries)) {
+            if (m_waveformPlot && !m_waveformPlot->isPointSeriesVisible(series.pointName)) {
+                continue;
+            }
             const auto atHead = sampleValueAtMs(series, m_playheadMs);
             const auto atZero = sampleValueAtMs(series, m_currentFault->triggerAtMs);
             if (!atHead.has_value()) {
@@ -2022,7 +2851,17 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
             return;
         }
         const qint64 idToDelete = m_currentFault->id;
+        const QString target = QStringLiteral("FaultRecord#%1").arg(idToDelete);
         QPointer<FaultRecorderWindow> self(this);
+        if (m_context) {
+            if (!m_context->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("fault_record_delete"), target,
+                                                tr("删除故障录波记录？"), this)) {
+                return;
+            }
+            if (!self) {
+                return;
+            }
+        }
         auto *box = new FluentQt::MessageBox(
             tr("删除故障录波记录？"),
             tr("将永久删除故障记录 #%1 及其关联的波形采样与事件时间轴。").arg(idToDelete), this);
@@ -2035,9 +2874,25 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         if (!self || !confirmed) {
             return;
         }
+        if (m_context) {
+            if (!m_context->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("fault_record_delete"), target,
+                                                tr("删除故障录波记录？"), this)) {
+                return;
+            }
+            if (!self) {
+                return;
+            }
+        }
 
         QString err;
-        if (!HistoryStore::deleteFaultRecord(activeDbPath(), idToDelete, &err)) {
+        const bool ok = HistoryStore::deleteFaultRecord(activeDbPath(), idToDelete, &err);
+        if (m_context) {
+            m_context->recordAuditEvent(QStringLiteral("fault_record_delete"), target,
+                                        QStringLiteral("#%1").arg(idToDelete),
+                                        ok ? QStringLiteral("deleted") : QStringLiteral("failed"),
+                                        ok ? WriteOutcome::Acknowledged : WriteOutcome::Failed, err);
+        }
+        if (!ok) {
             FluentQt::InfoBar::error(tr("删除失败"), err.isEmpty() ? tr("无法删除故障录波记录") : err, Qt::Horizontal,
                                      true, 4000, FluentQt::InfoBarPosition::TopRight, this);
             return;
@@ -2097,10 +2952,12 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     }
 
     QPointer<FaultRecorder> m_recorder;
+    QPointer<RuntimeContext> m_context;
     QTimer *m_statusTimer = nullptr;
     QTimer *m_playbackTimer = nullptr;
     QList<PointRowInfo> m_pointRows;
     bool m_loadingConfig = false;
+    bool m_authorizingConfig = false;
     bool m_reloadingRecords = false;
     bool m_syncingPlayhead = false;
     bool m_playing = false;
@@ -2147,6 +3004,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     QHBoxLayout *m_pointStripLayout = nullptr;
     QList<QPointer<FluentQt::CheckBox>> m_pointChecks;
 
+    FluentQt::ComboBox *m_faultYAxisCombo = nullptr;
     FaultWaveformPlot *m_waveformPlot = nullptr;
     FluentQt::CaptionLabel *m_snapshotLabel = nullptr;
 
@@ -2172,17 +3030,21 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     qint64 m_playheadMs = 0;
 };
 
-} // namespace
-
-void openFaultRecorderDialog(const QJsonObject &logic, FaultRecorder *recorder, QWidget *parent, int initialTab)
+void openFaultRecorderDialog(const QJsonObject &logic, FaultRecorder *recorder, QWidget *parent, int initialTab,
+                             RuntimeContext *context)
 {
     if (!recorder) {
         return;
     }
+    if (!context) {
+        context = qobject_cast<RuntimeContext *>(recorder->parent());
+    }
 
     auto &dialogs = openDialogs();
     if (QWidget *existing = dialogs.value(recorder)) {
-        static_cast<FaultRecorderWindow *>(existing)->setCurrentTab(initialTab);
+        auto *win = static_cast<FaultRecorderWindow *>(existing);
+        win->setRuntimeContext(context);
+        win->setCurrentTab(initialTab);
         if (existing->isMinimized()) {
             existing->showNormal();
         }
@@ -2193,7 +3055,7 @@ void openFaultRecorderDialog(const QJsonObject &logic, FaultRecorder *recorder, 
     }
 
     QWidget *host = visibleWindow(parent);
-    auto *window = new FaultRecorderWindow(logic, recorder, host, initialTab);
+    auto *window = new FaultRecorderWindow(logic, recorder, host, initialTab, context);
     dialogs.insert(recorder, window);
     QObject::connect(window, &QObject::destroyed, [recorder, window]() {
         auto &map = openDialogs();
@@ -2206,4 +3068,28 @@ void openFaultRecorderDialog(const QJsonObject &logic, FaultRecorder *recorder, 
     window->activateWindow();
 }
 
+void setFaultRecorderStackedAxisMode(QWidget *window, bool stacked)
+{
+    if (auto *win = dynamic_cast<FaultRecorderWindow *>(window)) {
+        win->setStackedAxisMode(stacked);
+        return;
+    }
+    if (auto *plot = dynamic_cast<FaultWaveformPlot *>(window)) {
+        plot->setStackedAxisMode(stacked);
+    }
+}
+
+bool isFaultRecorderStackedAxisMode(const QWidget *window)
+{
+    if (const auto *win = dynamic_cast<const FaultRecorderWindow *>(window)) {
+        return win->isStackedAxisMode();
+    }
+    if (const auto *plot = dynamic_cast<const FaultWaveformPlot *>(window)) {
+        return plot->isStackedAxisMode();
+    }
+    return false;
+}
+
 } // namespace fhmi
+
+#include "fault_recorder_view.moc"

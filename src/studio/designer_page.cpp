@@ -275,9 +275,22 @@ std::optional<QJsonObject> clipboardDocument(const QByteArray &content, bool pla
         return std::nullopt;
     }
     QJsonObject selection{{QStringLiteral("widgets"), widgets}};
-    selection.insert(QStringLiteral("version"), object.contains(QStringLiteral("version"))
+    const bool hasExplicitVersion = object.contains(QStringLiteral("version"));
+    selection.insert(QStringLiteral("version"), hasExplicitVersion
                                                     ? object.value(QStringLiteral("version"))
                                                     : QJsonValue(Project::formatVersion(widgets, {}, {}, object.value(QStringLiteral("enumTables")).toObject())));
+    if (object.contains(QStringLiteral("requiredFeatures"))) {
+        selection.insert(QStringLiteral("requiredFeatures"), object.value(QStringLiteral("requiredFeatures")));
+    } else if (!hasExplicitVersion) {
+        const QStringList features = Project::requiredFeatures(widgets);
+        if (!features.isEmpty()) {
+            QJsonArray featureArray;
+            for (const QString &feature : features) {
+                featureArray.append(feature);
+            }
+            selection.insert(QStringLiteral("requiredFeatures"), featureArray);
+        }
+    }
     if (object.contains(QStringLiteral("frameTemplates")))
         selection.insert(QStringLiteral("frameTemplates"), object.value(QStringLiteral("frameTemplates")));
     if (object.contains(QStringLiteral("enumTables")))
@@ -755,13 +768,15 @@ void DesignerPage::applyProjectEdit(const ProjectEdits::Mutation &mutation, cons
     mutation(draft);
     const bool enumsChanged = draft.enumTables != before.enumTables;
     const bool widgetsChanged = draft.widgets != before.widgets;
+    const bool policyChanged = draft.runtimePolicy != before.runtimePolicy;
     if (draft.logic == before.logic && draft.serial == before.serial && draft.frameTemplates == before.frameTemplates &&
-        !widgetsChanged && !enumsChanged)
+        !widgetsChanged && !enumsChanged && !policyChanged)
         return;
     if (before.logic != draft.logic && !draft.logic.isEmpty() && !draft.logic.contains("id"))
         draft.logic.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
     m_properties->applyProjectDraft(draft, widgetsChanged);
     m_project.enumTables = draft.enumTables;
+    m_project.runtimePolicy = draft.runtimePolicy;
     if (enumsChanged || before.serial != draft.serial || before.parserType() != draft.parserType())
         applyProjectSettings();
     const auto scheduleOrRefreshProperties = [this] {
@@ -1233,12 +1248,21 @@ void DesignerPage::copy()
     if (widgets.isEmpty()) {
         return;
     }
-    QJsonObject document{{QStringLiteral("version"), Project::formatVersion(widgets)}, {QStringLiteral("widgets"), widgets}};
-    document.insert(QStringLiteral("assetBaseDir"), m_project.assetBaseDir());
     const auto templates = referencedFrameTemplates(m_project.frameTemplates, widgets);
+    const auto tables = referencedEnums(m_project.enumTables, widgets);
+    QJsonObject document{{QStringLiteral("version"), Project::formatVersion(widgets, {}, templates, tables)},
+                         {QStringLiteral("widgets"), widgets}};
+    const QStringList features = Project::requiredFeatures(widgets);
+    if (!features.isEmpty()) {
+        QJsonArray featureArray;
+        for (const QString &feature : features) {
+            featureArray.append(feature);
+        }
+        document.insert(QStringLiteral("requiredFeatures"), featureArray);
+    }
+    document.insert(QStringLiteral("assetBaseDir"), m_project.assetBaseDir());
     if (!templates.isEmpty())
         document.insert(QStringLiteral("frameTemplates"), templates);
-    const auto tables = referencedEnums(m_project.enumTables, widgets);
     if (!tables.isEmpty())
         document.insert(QStringLiteral("enumTables"), tables);
     const QByteArray json = QJsonDocument(document).toJson(QJsonDocument::Compact);

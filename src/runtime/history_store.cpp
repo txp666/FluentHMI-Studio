@@ -5,8 +5,11 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSet>
 #include <QtCore/QThread>
@@ -274,12 +277,28 @@ void appendPointNameFilter(QString &sql, QVariantList &binds, const QStringList 
 
 } // namespace
 
+struct HistoryStore::SharedQueueState
+{
+    QMutex mutex;
+    QList<HistorySample> pending;
+    std::atomic<bool> flushScheduled{false};
+    std::atomic<int> inFlightCount{0};
+    std::atomic<bool> accepting{false};
+};
+
 class HistoryStoreWorker : public QObject
 {
     Q_OBJECT
   public:
-    explicit HistoryStoreWorker(std::shared_ptr<std::atomic<quint64>> writtenSamples)
-        : m_writtenSamples(std::move(writtenSamples))
+    HistoryStoreWorker(std::shared_ptr<HistoryStore::SharedQueueState> queue,
+                       std::shared_ptr<std::atomic<quint64>> writtenSamples,
+                       std::shared_ptr<std::atomic<quint64>> droppedSamples,
+                       std::shared_ptr<std::atomic<int>> pendingQueueDepth,
+                       std::shared_ptr<std::atomic<qint64>> maxCommitLatencyMs,
+                       std::shared_ptr<std::atomic<qsizetype>> maxPendingSamples)
+        : m_queue(std::move(queue)), m_writtenSamples(std::move(writtenSamples)),
+          m_droppedSamples(std::move(droppedSamples)), m_pendingQueueDepth(std::move(pendingQueueDepth)),
+          m_maxCommitLatencyMs(std::move(maxCommitLatencyMs)), m_maxPendingSamples(std::move(maxPendingSamples))
     {
     }
 
@@ -346,7 +365,7 @@ class HistoryStoreWorker : public QObject
         if (!m_flushTimer) {
             m_flushTimer = new QTimer(this);
             m_flushTimer->setSingleShot(true);
-            connect(m_flushTimer, &QTimer::timeout, this, &HistoryStoreWorker::flushNow);
+            connect(m_flushTimer, &QTimer::timeout, this, [this]() { flushNow(false); });
         }
 
         m_open = true;
@@ -356,21 +375,19 @@ class HistoryStoreWorker : public QObject
         return true;
     }
 
-    void enqueue(QList<HistorySample> samples)
+    void onProducerWake()
     {
-        if (!m_open || samples.isEmpty()) {
+        m_queue->flushScheduled.store(false);
+        if (!m_open) {
             return;
         }
-        if (m_pending.isEmpty()) {
-            m_pending = std::move(samples);
-        } else {
-            m_pending.reserve(m_pending.size() + samples.size());
-            for (HistorySample &sample : samples) {
-                m_pending.append(std::move(sample));
-            }
+        qsizetype pendingCount = 0;
+        {
+            QMutexLocker lock(&m_queue->mutex);
+            pendingCount = m_queue->pending.size();
         }
-        if (m_pending.size() > kMaxPendingSamples) {
-            m_pending.erase(m_pending.begin(), m_pending.begin() + (m_pending.size() - kMaxPendingSamples));
+        if (pendingCount <= 0) {
+            return;
         }
         if (m_inBackoff) {
             if (m_flushTimer && !m_flushTimer->isActive()) {
@@ -378,108 +395,154 @@ class HistoryStoreWorker : public QObject
             }
             return;
         }
-        if (m_pending.size() >= kBatchThreshold) {
-            flushNow();
+        if (pendingCount >= kBatchThreshold) {
+            flushNow(false);
         } else if (m_flushTimer && !m_flushTimer->isActive()) {
             m_flushTimer->start(kFlushIntervalMs);
         }
     }
 
-    void flushNow()
+    void flushNow(bool drainAll = true)
     {
         if (m_flushTimer) {
             m_flushTimer->stop();
         }
-        if (!m_open || m_pending.isEmpty()) {
+        if (!m_open) {
             return;
         }
 
-        QList<HistorySample> batch;
-        batch.swap(m_pending);
+        while (true) {
+            QList<HistorySample> batch;
+            {
+                QMutexLocker lock(&m_queue->mutex);
+                if (m_queue->pending.isEmpty()) {
+                    m_queue->inFlightCount.store(0);
+                    m_pendingQueueDepth->store(0);
+                    break;
+                }
+                batch.swap(m_queue->pending);
+                m_queue->inFlightCount.store(int(batch.size()));
+                m_pendingQueueDepth->store(int(batch.size()));
+            }
 
-        const auto handleFailure = [&](const QString &message) {
-            if (!batch.isEmpty()) {
-                if (m_pending.isEmpty()) {
-                    m_pending = std::move(batch);
+            const auto handleFailure = [&](const QString &message) {
+                {
+                    QMutexLocker lock(&m_queue->mutex);
+                    if (!batch.isEmpty()) {
+                        if (m_queue->pending.isEmpty()) {
+                            m_queue->pending = std::move(batch);
+                        } else {
+                            QList<HistorySample> combined;
+                            combined.reserve(batch.size() + m_queue->pending.size());
+                            for (HistorySample &s : batch) {
+                                combined.append(std::move(s));
+                            }
+                            for (HistorySample &s : m_queue->pending) {
+                                combined.append(std::move(s));
+                            }
+                            m_queue->pending = std::move(combined);
+                        }
+                        const qsizetype limit = std::max<qsizetype>(1, m_maxPendingSamples->load());
+                        if (m_queue->pending.size() > limit) {
+                            const qsizetype dropped = m_queue->pending.size() - limit;
+                            m_queue->pending.erase(m_queue->pending.begin(), m_queue->pending.begin() + dropped);
+                            m_droppedSamples->fetch_add(quint64(dropped));
+                        }
+                    }
+                    m_queue->inFlightCount.store(0);
+                    m_pendingQueueDepth->store(int(m_queue->pending.size()));
+                }
+                ++m_consecutiveFailures;
+                m_inBackoff = true;
+                if (m_open && m_flushTimer && !m_flushTimer->isActive()) {
+                    m_flushTimer->start(backoffIntervalMs());
+                }
+                if (message != m_lastReportedError) {
+                    m_lastReportedError = message;
+                    emit storageError(message);
+                }
+            };
+
+            QElapsedTimer commitTimer;
+            commitTimer.start();
+
+            QString err;
+            if (!execSimple(m_db, QStringLiteral("BEGIN IMMEDIATE"), &err)) {
+                handleFailure(tr("历史数据事务启动失败：%1").arg(err));
+                return;
+            }
+
+            bool ok = true;
+            {
+                QSqlQuery insertSample(m_db);
+                if (!insertSample.prepare(
+                        QStringLiteral("INSERT INTO samples(session_id, ts_ms, point_name, num_value, text_value, quality) "
+                                       "VALUES(?, ?, ?, ?, ?, ?)"))) {
+                    err = formatSqlError(insertSample.lastError());
+                    ok = false;
                 } else {
-                    QList<HistorySample> combined;
-                    combined.reserve(batch.size() + m_pending.size());
-                    for (HistorySample &s : batch) {
-                        combined.append(std::move(s));
-                    }
-                    for (HistorySample &s : m_pending) {
-                        combined.append(std::move(s));
-                    }
-                    m_pending = std::move(combined);
-                }
-                if (m_pending.size() > kMaxPendingSamples) {
-                    m_pending.erase(m_pending.begin(), m_pending.begin() + (m_pending.size() - kMaxPendingSamples));
-                }
-            }
-            ++m_consecutiveFailures;
-            m_inBackoff = true;
-            if (m_open && m_flushTimer && !m_flushTimer->isActive()) {
-                m_flushTimer->start(backoffIntervalMs());
-            }
-            if (message != m_lastReportedError) {
-                m_lastReportedError = message;
-                emit storageError(message);
-            }
-        };
-
-        QString err;
-        if (!execSimple(m_db, QStringLiteral("BEGIN IMMEDIATE"), &err)) {
-            handleFailure(tr("历史数据事务启动失败：%1").arg(err));
-            return;
-        }
-
-        bool ok = true;
-        {
-            QSqlQuery insertSample(m_db);
-            if (!insertSample.prepare(
-                    QStringLiteral("INSERT INTO samples(session_id, ts_ms, point_name, num_value, text_value, quality) "
-                                   "VALUES(?, ?, ?, ?, ?, ?)"))) {
-                err = formatSqlError(insertSample.lastError());
-                ok = false;
-            } else {
-                const QVariant nullDouble = QVariant(QMetaType::fromType<double>());
-                for (const HistorySample &sample : std::as_const(batch)) {
-                    insertSample.bindValue(0, m_sessionId);
-                    insertSample.bindValue(1, sample.timestampMs);
-                    insertSample.bindValue(2, sample.pointName);
-                    if (sample.numValue.has_value() && std::isfinite(*sample.numValue)) {
-                        insertSample.bindValue(3, *sample.numValue);
-                    } else {
-                        insertSample.bindValue(3, nullDouble);
-                    }
-                    insertSample.bindValue(4, sample.textValue);
-                    insertSample.bindValue(5, sample.quality);
-                    if (!insertSample.exec()) {
-                        err = formatSqlError(insertSample.lastError());
-                        ok = false;
-                        break;
+                    const QVariant nullDouble = QVariant(QMetaType::fromType<double>());
+                    for (const HistorySample &sample : std::as_const(batch)) {
+                        insertSample.bindValue(0, m_sessionId);
+                        insertSample.bindValue(1, sample.timestampMs);
+                        insertSample.bindValue(2, sample.pointName);
+                        if (sample.numValue.has_value() && std::isfinite(*sample.numValue)) {
+                            insertSample.bindValue(3, *sample.numValue);
+                        } else {
+                            insertSample.bindValue(3, nullDouble);
+                        }
+                        insertSample.bindValue(4, sample.textValue);
+                        insertSample.bindValue(5, sample.quality);
+                        if (!insertSample.exec()) {
+                            err = formatSqlError(insertSample.lastError());
+                            ok = false;
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        if (!ok) {
-            execSimple(m_db, QStringLiteral("ROLLBACK"));
-            handleFailure(tr("写入历史采样数据失败：%1").arg(err));
-            return;
-        }
+            if (!ok) {
+                execSimple(m_db, QStringLiteral("ROLLBACK"));
+                handleFailure(tr("写入历史采样数据失败：%1").arg(err));
+                return;
+            }
 
-        if (!execSimple(m_db, QStringLiteral("COMMIT"), &err)) {
-            execSimple(m_db, QStringLiteral("ROLLBACK"));
-            handleFailure(tr("提交历史采样事务失败：%1").arg(err));
-            return;
-        }
+            if (!execSimple(m_db, QStringLiteral("COMMIT"), &err)) {
+                execSimple(m_db, QStringLiteral("ROLLBACK"));
+                handleFailure(tr("提交历史采样事务失败：%1").arg(err));
+                return;
+            }
 
-        m_consecutiveFailures = 0;
-        m_inBackoff = false;
-        m_lastReportedError.clear();
-        const quint64 total = m_writtenSamples->fetch_add(quint64(batch.size())) + quint64(batch.size());
-        emit batchCommitted(total);
+            const qint64 elapsedMs = commitTimer.elapsed();
+            qint64 prevMaxMs = m_maxCommitLatencyMs->load();
+            while (elapsedMs > prevMaxMs && !m_maxCommitLatencyMs->compare_exchange_weak(prevMaxMs, elapsedMs)) {
+            }
+
+            qsizetype remainingPending = 0;
+            {
+                QMutexLocker lock(&m_queue->mutex);
+                m_queue->inFlightCount.store(0);
+                remainingPending = m_queue->pending.size();
+                m_pendingQueueDepth->store(int(remainingPending));
+            }
+
+            m_consecutiveFailures = 0;
+            m_inBackoff = false;
+            m_lastReportedError.clear();
+            const quint64 total = m_writtenSamples->fetch_add(quint64(batch.size())) + quint64(batch.size());
+            emit batchCommitted(total);
+
+            if (!drainAll) {
+                if (remainingPending >= kBatchThreshold) {
+                    continue;
+                }
+                if (remainingPending > 0 && m_flushTimer && !m_flushTimer->isActive()) {
+                    m_flushTimer->start(kFlushIntervalMs);
+                }
+                break;
+            }
+        }
     }
 
     void close(qint64 endedAtMs) { closeInternal(endedAtMs, true); }
@@ -501,7 +564,7 @@ class HistoryStoreWorker : public QObject
             m_flushTimer->stop();
         }
         if (m_open) {
-            flushNow();
+            flushNow(true);
             if (m_flushTimer) {
                 m_flushTimer->stop();
             }
@@ -519,7 +582,16 @@ class HistoryStoreWorker : public QObject
         m_inBackoff = false;
         m_consecutiveFailures = 0;
         m_lastReportedError.clear();
-        m_pending.clear();
+        {
+            QMutexLocker lock(&m_queue->mutex);
+            if (!m_queue->pending.isEmpty()) {
+                m_droppedSamples->fetch_add(quint64(m_queue->pending.size()));
+                m_queue->pending.clear();
+            }
+            m_queue->inFlightCount.store(0);
+            m_queue->flushScheduled.store(false);
+        }
+        m_pendingQueueDepth->store(0);
         m_sessionId = 0;
         cleanupConnection();
     }
@@ -538,20 +610,30 @@ class HistoryStoreWorker : public QObject
         }
     }
 
+    std::shared_ptr<HistoryStore::SharedQueueState> m_queue;
     std::shared_ptr<std::atomic<quint64>> m_writtenSamples;
+    std::shared_ptr<std::atomic<quint64>> m_droppedSamples;
+    std::shared_ptr<std::atomic<int>> m_pendingQueueDepth;
+    std::shared_ptr<std::atomic<qint64>> m_maxCommitLatencyMs;
+    std::shared_ptr<std::atomic<qsizetype>> m_maxPendingSamples;
     QTimer *m_flushTimer = nullptr;
     int m_consecutiveFailures = 0;
     bool m_inBackoff = false;
     QString m_lastReportedError;
     QSqlDatabase m_db;
     QString m_connName;
-    QList<HistorySample> m_pending;
     qint64 m_sessionId = 0;
     bool m_open = false;
 };
 
 HistoryStore::HistoryStore(QObject *parent)
-    : QObject(parent), m_writtenSamples(std::make_shared<std::atomic<quint64>>(0))
+    : QObject(parent), m_queue(std::make_shared<SharedQueueState>()),
+      m_writtenSamples(std::make_shared<std::atomic<quint64>>(0)),
+      m_enqueuedSamples(std::make_shared<std::atomic<quint64>>(0)),
+      m_droppedSamples(std::make_shared<std::atomic<quint64>>(0)),
+      m_pendingQueueDepth(std::make_shared<std::atomic<int>>(0)),
+      m_maxCommitLatencyMs(std::make_shared<std::atomic<qint64>>(0)),
+      m_maxPendingSamples(std::make_shared<std::atomic<qsizetype>>(kMaxPendingSamples))
 {
 }
 
@@ -578,12 +660,34 @@ bool HistoryStore::openSession(const QString &dbPath, const QString &projectName
         return false;
     }
 
+    ++m_sessionGeneration;
     m_writtenSamples->store(0);
+    m_enqueuedSamples->store(0);
+    m_droppedSamples->store(0);
+    m_pendingQueueDepth->store(0);
+    m_maxCommitLatencyMs->store(0);
+    m_queue = std::make_shared<SharedQueueState>();
     m_thread = new QThread;
-    m_worker = new HistoryStoreWorker(m_writtenSamples);
+    m_worker = new HistoryStoreWorker(m_queue, m_writtenSamples, m_droppedSamples, m_pendingQueueDepth,
+                                      m_maxCommitLatencyMs, m_maxPendingSamples);
     m_worker->moveToThread(m_thread);
-    connect(m_worker, &HistoryStoreWorker::storageError, this, &HistoryStore::storageError, Qt::QueuedConnection);
-    connect(m_worker, &HistoryStoreWorker::batchCommitted, this, &HistoryStore::batchCommitted, Qt::QueuedConnection);
+    const quint64 gen = m_sessionGeneration;
+    connect(
+        m_worker, &HistoryStoreWorker::storageError, this,
+        [this, gen](const QString &message) {
+            if (m_sessionGeneration == gen) {
+                emit storageError(message);
+            }
+        },
+        Qt::QueuedConnection);
+    connect(
+        m_worker, &HistoryStoreWorker::batchCommitted, this,
+        [this, gen](quint64 totalWritten) {
+            if (m_sessionGeneration == gen) {
+                emit batchCommitted(totalWritten);
+            }
+        },
+        Qt::QueuedConnection);
     m_thread->start();
 
     bool opened = false;
@@ -609,6 +713,7 @@ bool HistoryStore::openSession(const QString &dbPath, const QString &projectName
         return false;
     }
 
+    m_queue->accepting.store(true);
     m_activeSessionId = sessionId;
     m_activeDbPath = dbPath;
     m_open = true;
@@ -617,13 +722,36 @@ bool HistoryStore::openSession(const QString &dbPath, const QString &projectName
 
 void HistoryStore::enqueueSamples(QList<HistorySample> samples)
 {
-    if (!m_open || !m_worker || samples.isEmpty()) {
+    if (!m_open || !m_worker || !m_queue || samples.isEmpty()) {
         return;
     }
-    QMetaObject::invokeMethod(
-        m_worker,
-        [worker = m_worker, batch = std::move(samples)]() mutable { worker->enqueue(std::move(batch)); },
-        Qt::QueuedConnection);
+    const qsizetype count = samples.size();
+    {
+        QMutexLocker lock(&m_queue->mutex);
+        if (!m_queue->accepting.load()) {
+            return;
+        }
+        if (m_queue->pending.isEmpty()) {
+            m_queue->pending = std::move(samples);
+        } else {
+            m_queue->pending.reserve(m_queue->pending.size() + samples.size());
+            for (HistorySample &sample : samples) {
+                m_queue->pending.append(std::move(sample));
+            }
+        }
+        const qsizetype limit = std::max<qsizetype>(1, m_maxPendingSamples->load());
+        if (m_queue->pending.size() > limit) {
+            const qsizetype dropped = m_queue->pending.size() - limit;
+            m_queue->pending.erase(m_queue->pending.begin(), m_queue->pending.begin() + dropped);
+            m_droppedSamples->fetch_add(quint64(dropped));
+        }
+        m_pendingQueueDepth->store(int(m_queue->pending.size()) + m_queue->inFlightCount.load());
+    }
+    m_enqueuedSamples->fetch_add(quint64(count));
+    if (!m_queue->flushScheduled.exchange(true)) {
+        QMetaObject::invokeMethod(
+            m_worker, [worker = m_worker]() { worker->onProducerWake(); }, Qt::QueuedConnection);
+    }
 }
 
 void HistoryStore::flush()
@@ -631,11 +759,14 @@ void HistoryStore::flush()
     if (!m_open || !m_worker) {
         return;
     }
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->flushNow(); }, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->flushNow(true); }, Qt::BlockingQueuedConnection);
 }
 
 void HistoryStore::closeSession(qint64 endedAtMs)
 {
+    if (m_queue) {
+        m_queue->accepting.store(false);
+    }
     if (!m_worker || !m_thread) {
         m_open = false;
         m_activeSessionId = 0;
@@ -658,6 +789,16 @@ void HistoryStore::closeSession(qint64 endedAtMs)
     m_activeDbPath.clear();
 }
 
+void HistoryStore::resetStats()
+{
+    ++m_sessionGeneration;
+    m_writtenSamples->store(0);
+    m_enqueuedSamples->store(0);
+    m_droppedSamples->store(0);
+    m_pendingQueueDepth->store(0);
+    m_maxCommitLatencyMs->store(0);
+}
+
 bool HistoryStore::isOpen() const { return m_open; }
 
 qint64 HistoryStore::activeSessionId() const { return m_activeSessionId; }
@@ -665,6 +806,21 @@ qint64 HistoryStore::activeSessionId() const { return m_activeSessionId; }
 QString HistoryStore::activeDbPath() const { return m_activeDbPath; }
 
 quint64 HistoryStore::writtenSamples() const { return m_writtenSamples ? m_writtenSamples->load() : 0; }
+
+quint64 HistoryStore::enqueuedSamples() const { return m_enqueuedSamples ? m_enqueuedSamples->load() : 0; }
+
+quint64 HistoryStore::droppedSamples() const { return m_droppedSamples ? m_droppedSamples->load() : 0; }
+
+int HistoryStore::pendingQueueDepth() const { return m_pendingQueueDepth ? m_pendingQueueDepth->load() : 0; }
+
+qint64 HistoryStore::maxCommitLatencyMs() const { return m_maxCommitLatencyMs ? m_maxCommitLatencyMs->load() : 0; }
+
+void HistoryStore::setMaxPendingSamplesForTest(qsizetype limit)
+{
+    if (m_maxPendingSamples) {
+        m_maxPendingSamples->store(std::max<qsizetype>(1, limit));
+    }
+}
 
 QList<HistorySession> HistoryStore::listSessions(const QString &dbPath, QString *error)
 {

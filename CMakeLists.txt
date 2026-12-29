@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.14.0
+    VERSION 0.15.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -131,6 +131,8 @@ add_library(fhmi_core STATIC
     src/core/mqtt_codec.h
     src/core/project.cpp
     src/core/project.h
+    src/core/runtime_policy.cpp
+    src/core/runtime_policy.h
     src/core/protocol_parser.cpp
     src/core/protocol_parser.h
     src/core/widget_meta.cpp
@@ -219,6 +221,14 @@ add_library(fhmi_runtime STATIC
     src/runtime/widgets/s7_config_card.cpp src/runtime/widgets/s7_config_card.h
     src/runtime/widgets/industrial_widget.cpp
     src/runtime/widgets/industrial_widget.h
+    src/runtime/access_control.cpp
+    src/runtime/access_control.h
+    src/runtime/audit_store.cpp
+    src/runtime/audit_store.h
+    src/runtime/audit_log_view.cpp
+    src/runtime/audit_log_view.h
+    src/runtime/endpoint_overrides.cpp
+    src/runtime/endpoint_overrides.h
     src/runtime/appearance.cpp
     src/runtime/appearance.h
     src/runtime/app_dialog.cpp
@@ -368,6 +378,8 @@ add_library(fhmi_designer STATIC
     src/designer/property_editor.h
     src/designer/can_signal_editor.cpp
     src/designer/can_signal_editor.h
+    src/designer/runtime_policy_dialog.cpp
+    src/designer/runtime_policy_dialog.h
     src/designer/widget_outline.cpp
     src/designer/widget_outline.h
     src/designer/widget_palette.cpp
@@ -611,7 +623,7 @@ if(FHMI_BUILD_TESTS)
     add_test(NAME runtime COMMAND tst_runtime)
 
     add_executable(tst_studio tests/tst_studio.cpp
-        resources/app.qrc resources/widget_icons.qrc)
+        src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
     target_link_libraries(tst_studio PRIVATE fhmi_studio Qt6::Test)
     add_dependencies(tst_studio FluentHMIRuntime)
     add_test(NAME studio COMMAND tst_studio)

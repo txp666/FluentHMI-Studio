@@ -1,6 +1,8 @@
 #include "studio/export_service.h"
 
+#include "core/runtime_policy.h"
 #include "runtime/appearance.h"
+#include "runtime/endpoint_overrides.h"
 
 #include <FluentQtWidgets/Config.h>
 
@@ -12,8 +14,12 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtCore/QProcess>
+#include <QtCore/QSaveFile>
 #include <QtCore/QSet>
+#include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QtEndian>
@@ -738,7 +744,246 @@ bool renameProgram(const QString &exe, const QString &appName, QString *error)
     return written || fail(error, cannot);
 }
 #endif
+bool writeJsonAtomic(const QString &path, const QByteArray &payload, QString *error)
+{
+    const QString dirPath = QFileInfo(path).absolutePath();
+    if (!QDir().mkpath(dirPath)) {
+        return fail(error, QCoreApplication::translate("fhmi", "无法创建目录: %1").arg(QDir::toNativeSeparators(dirPath)));
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return fail(error, QCoreApplication::translate("fhmi", "无法写入 %1").arg(QDir::toNativeSeparators(path)));
+    }
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return fail(error, QCoreApplication::translate("fhmi", "无法写入 %1").arg(QDir::toNativeSeparators(path)));
+    }
+    return file.commit() ||
+           fail(error, QCoreApplication::translate("fhmi", "无法写入 %1").arg(QDir::toNativeSeparators(path)));
+}
+
+bool isValidNonEmptyRecipeObject(const QJsonObject &obj)
+{
+    if (obj.value(QStringLiteral("name")).toString().trimmed().isEmpty()) {
+        return false;
+    }
+    const QJsonValue itemsVal = obj.value(QStringLiteral("items"));
+    if (!itemsVal.isArray()) {
+        return false;
+    }
+    const QJsonArray items = itemsVal.toArray();
+    if (items.isEmpty()) {
+        return false;
+    }
+    for (const QJsonValue &entry : items) {
+        if (!entry.isObject()) {
+            return false;
+        }
+        const QJsonObject itemObj = entry.toObject();
+        QString pointName = itemObj.value(QStringLiteral("pointName")).toString().trimmed();
+        if (pointName.isEmpty()) {
+            pointName = itemObj.value(QStringLiteral("point")).toString().trimmed();
+        }
+        if (pointName.isEmpty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+enum class RecipeSeedState { Invalid, Empty, NonEmpty };
+
+RecipeSeedState classifyRecipesJson(const QByteArray &bytes)
+{
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(bytes, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError) {
+        return RecipeSeedState::Invalid;
+    }
+    if (doc.isArray()) {
+        const QJsonArray arr = doc.array();
+        if (arr.isEmpty()) {
+            return RecipeSeedState::Empty;
+        }
+        for (const QJsonValue &entry : arr) {
+            if (!entry.isObject() || !isValidNonEmptyRecipeObject(entry.toObject())) {
+                return RecipeSeedState::Invalid;
+            }
+        }
+        return RecipeSeedState::NonEmpty;
+    }
+    if (!doc.isObject()) {
+        return RecipeSeedState::Invalid;
+    }
+    const QJsonObject root = doc.object();
+    if (root.contains(QStringLiteral("recipes"))) {
+        const QJsonValue recipesVal = root.value(QStringLiteral("recipes"));
+        if (!recipesVal.isArray()) {
+            return RecipeSeedState::Invalid;
+        }
+        const QJsonArray arr = recipesVal.toArray();
+        if (arr.isEmpty()) {
+            return RecipeSeedState::Empty;
+        }
+        for (const QJsonValue &entry : arr) {
+            if (!entry.isObject() || !isValidNonEmptyRecipeObject(entry.toObject())) {
+                return RecipeSeedState::Invalid;
+            }
+        }
+        return RecipeSeedState::NonEmpty;
+    }
+    if (root.contains(QStringLiteral("recipe")) && root.value(QStringLiteral("recipe")).isObject()) {
+        return isValidNonEmptyRecipeObject(root.value(QStringLiteral("recipe")).toObject())
+                   ? RecipeSeedState::NonEmpty
+                   : RecipeSeedState::Invalid;
+    }
+    return isValidNonEmptyRecipeObject(root) ? RecipeSeedState::NonEmpty : RecipeSeedState::Invalid;
+}
+
+bool bundleDeploymentAndSeeds(const Project &project, const QString &stagedResources, QString *error)
+{
+    const RuntimePolicy policy = RuntimePolicy::fromJson(project.runtimePolicy);
+    const QString deploymentId = ExportService::resolveDeploymentId(project);
+
+    const QJsonObject deploymentDefaults{
+        {QStringLiteral("deploymentId"), deploymentId},
+        {QStringLiteral("persistLocalEndpoints"), policy.deployment.persistLocalEndpoints},
+        {QStringLiteral("autoStartDataRecorder"), policy.deployment.autoStartDataRecorder},
+        {QStringLiteral("autoArmFaultRecorder"), policy.deployment.autoArmFaultRecorder},
+    };
+    const QJsonObject manifest{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("deploymentId"), deploymentId},
+        {QStringLiteral("appName"), project.appName},
+        {QStringLiteral("deployment"), deploymentDefaults},
+    };
+    if (!writeJsonAtomic(QDir(stagedResources).filePath(QStringLiteral("deployment.json")),
+                         QJsonDocument(manifest).toJson(QJsonDocument::Indented), error)) {
+        return false;
+    }
+
+    const QDir defaultsDir(QDir(stagedResources).filePath(QStringLiteral("defaults")));
+    const QString explicitDeploymentId = policy.deployment.deploymentId.trimmed();
+    const QString trimmedPath = project.filePath.trimmed();
+    const QString canonicalPath =
+        trimmedPath.isEmpty() ? QString() : QFileInfo(trimmedPath).canonicalFilePath();
+    const QString simKey = EndpointOverrides::storageIdentityKey(project);
+
+    // 1. Seed defaults/recipes.json from <projectBase>/<stem>.recipes.json or Studio's local RecipeManager store.
+    QStringList recipeCandidates;
+    if (!trimmedPath.isEmpty()) {
+        const QFileInfo pf(trimmedPath);
+        recipeCandidates.append(pf.dir().filePath(pf.completeBaseName() + QStringLiteral(".recipes.json")));
+    }
+    {
+        QString localBase = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (localBase.isEmpty()) {
+            localBase = QDir::tempPath() + QStringLiteral("/FluentHMIStudio");
+        }
+        const auto appendRecipeStoreCandidate = [&](const QString &keySeed) {
+            const QString trimmedSeed = keySeed.trimmed();
+            if (trimmedSeed.isEmpty()) {
+                return;
+            }
+            const QString hashDir = QString::fromLatin1(
+                QCryptographicHash::hash(trimmedSeed.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+            const QString path =
+                QDir(localBase).filePath(QStringLiteral("recipes/") + hashDir + QStringLiteral("/recipes.json"));
+            if (!recipeCandidates.contains(path)) {
+                recipeCandidates.append(path);
+            }
+        };
+        const QString primaryRecipeSeed =
+            !simKey.isEmpty() ? simKey : (!trimmedPath.isEmpty() ? trimmedPath : project.appName);
+        for (const QString &seed :
+             {primaryRecipeSeed, explicitDeploymentId, canonicalPath, trimmedPath,
+              trimmedPath.isEmpty() ? project.appName : QString()}) {
+            appendRecipeStoreCandidate(seed);
+        }
+    }
+    for (const QString &candidate : std::as_const(recipeCandidates)) {
+        QFile f(candidate);
+        if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
+            continue;
+        }
+        const QByteArray bytes = f.readAll();
+        const RecipeSeedState state = classifyRecipesJson(bytes);
+        if (state == RecipeSeedState::NonEmpty) {
+            if (!writeJsonAtomic(defaultsDir.filePath(QStringLiteral("recipes.json")), bytes, error)) {
+                return false;
+            }
+            break;
+        }
+        if (state == RecipeSeedState::Empty) {
+            // An explicitly empty higher-priority recipe store overrides older fallback stores.
+            break;
+        }
+    }
+
+    // 2. Seed defaults/recorder.json & defaults/fault-recorder.json from Studio QSettings (outputDir sanitized!).
+    QStringList settingsSeeds;
+    const auto appendSettingsSeed = [&](const QString &seed) {
+        const QString trimmedSeed = seed.trimmed();
+        if (!trimmedSeed.isEmpty() && !settingsSeeds.contains(trimmedSeed)) {
+            settingsSeeds.append(trimmedSeed);
+        }
+    };
+    const QString primarySettingsSeed = !simKey.isEmpty() ? simKey : trimmedPath;
+    for (const QString &seed : {primarySettingsSeed, explicitDeploymentId, canonicalPath, trimmedPath}) {
+        appendSettingsSeed(seed);
+    }
+    if (!settingsSeeds.isEmpty()) {
+        QSettings settings;
+        const auto seedRecorderFromSettings = [&](const QString &prefix, const QString &fileName) -> bool {
+            for (const QString &seed : std::as_const(settingsSeeds)) {
+                const QByteArray digest = QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex();
+                const QString raw = settings.value(prefix + QString::fromLatin1(digest)).toString();
+                if (raw.isEmpty()) {
+                    continue;
+                }
+                const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+                if (!doc.isObject()) {
+                    continue;
+                }
+                QJsonObject obj = doc.object();
+                // Always strip developer's local outputDir so target machines use their own AppLocalDataLocation.
+                obj.insert(QStringLiteral("outputDir"), QString());
+                return writeJsonAtomic(defaultsDir.filePath(fileName),
+                                       QJsonDocument(obj).toJson(QJsonDocument::Indented), error);
+            }
+            return true;
+        };
+
+        if (!seedRecorderFromSettings(QStringLiteral("dataRecorder/"), QStringLiteral("recorder.json"))) {
+            return false;
+        }
+        if (!seedRecorderFromSettings(QStringLiteral("faultRecorder/"), QStringLiteral("fault-recorder.json"))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 } // namespace
+
+QString ExportService::resolveDeploymentId(const Project &project)
+{
+    const RuntimePolicy policy = RuntimePolicy::fromJson(project.runtimePolicy);
+    if (const QString explicitId = policy.deployment.deploymentId.trimmed(); !explicitId.isEmpty()) {
+        return explicitId;
+    }
+    if (const QString logicId = project.logic.value(QStringLiteral("id")).toString().trimmed(); !logicId.isEmpty()) {
+        return logicId;
+    }
+    const QString canonicalPath =
+        project.filePath.isEmpty() ? QString() : QFileInfo(project.filePath).canonicalFilePath();
+    const QString pathSeed = !canonicalPath.isEmpty() ? canonicalPath : project.filePath.trimmed();
+    const QString nameSeed =
+        project.appName.trimmed().isEmpty() ? QStringLiteral("FluentHMI App") : project.appName.trimmed();
+    const QString seed = !pathSeed.isEmpty() ? (pathSeed + QLatin1Char('\n') + nameSeed) : nameSeed;
+    return QString::fromLatin1(QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
 
 QString ExportService::safeName(const QString &appName)
 {
@@ -998,6 +1243,9 @@ QString ExportService::exportApplication(const Project &project, const QString &
     // The studio's theme mode and colour, as its preview shows them, and its language setting.
     if (!writeAppearance(stagedResources, resolvedAppearance.themeMode, resolvedAppearance.themeColor,
                          resolvedAppearance.localeName, error)) {
+        return abort(QString());
+    }
+    if (!bundleDeploymentAndSeeds(exported, stagedResources, error)) {
         return abort(QString());
     }
 

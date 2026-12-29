@@ -2,8 +2,12 @@
 
 #include "core/binding.h"
 #include "core/project_logic.h"
+#include "core/runtime_policy.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
+#include "runtime/audit_store.h"
 #include "runtime/project_data.h"
+#include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Config.h>
@@ -89,21 +93,98 @@ struct RowMeta
 
 void editParameterValue(ProjectData *data, const QString &name, QWidget *parent)
 {
-    AppDialog dialog(tr("修改工程参数 · %1").arg(name), parent);
+    if (!data) {
+        return;
+    }
+    QPointer<ProjectData> dataGuard(data);
+    QPointer<RuntimeContext> contextGuard(qobject_cast<RuntimeContext *>(data->parent()));
+    QPointer<AccessController> accessGuard(contextGuard ? contextGuard->accessController() : nullptr);
+    QPointer<AuditStore> auditGuard(contextGuard ? contextGuard->auditStore() : nullptr);
+    QPointer<QWidget> parentGuard(parent);
+
+    const auto prevSample = data->sample(name);
+    const QString oldValue =
+        (prevSample.value.isValid() && !prevSample.value.isNull()) ? displayString(prevSample.value) : QString();
+
+    const auto logDenied = [&]() {
+        if (auditGuard) {
+            AuditLogEntry entry;
+            entry.operationId = auditGuard->nextOperationId();
+            entry.actorRole = accessGuard ? roleToId(accessGuard->currentRole()) : roleToId(AccessRole::Operator);
+            entry.actorSource = QStringLiteral("Parameter");
+            entry.actionKind = QStringLiteral("set_parameter");
+            entry.target = name;
+            entry.oldValue = oldValue;
+            entry.outcome = WriteOutcome::Denied;
+            entry.detail = tr("修改工程参数需要工程师或更高权限");
+            auditGuard->record(entry);
+        }
+        if (contextGuard) {
+            contextGuard->notify(tr("权限不足"), tr("修改工程参数需要工程师或更高权限"), NotifyType::Warning);
+        }
+    };
+
+    if (accessGuard && accessGuard->isEnabled()) {
+        if (!accessGuard->ensureAuthorized(AccessRole::Engineer, tr("修改工程参数 · %1").arg(name), parentGuard)) {
+            logDenied();
+            return;
+        }
+        if (!dataGuard) {
+            return;
+        }
+    }
+
+    AppDialog dialog(tr("修改工程参数 · %1").arg(name), parentGuard);
     dialog.setPreferredSize(QSize(470, 250));
     auto *layout = new QFormLayout;
     dialog.viewLayout()->addLayout(layout);
     auto *value = new FluentQt::LineEdit(&dialog);
-    value->setText(displayString(data->sample(name).value));
+    value->setText(oldValue);
     auto *problem = new FluentQt::CaptionLabel(&dialog);
     layout->addRow(tr("当前值"), value);
     layout->addRow(problem);
+
+    if (accessGuard) {
+        QObject::connect(accessGuard, &AccessController::roleChanged, &dialog, [accessGuard, &dialog](AccessRole) {
+            if (accessGuard && accessGuard->isEnabled() && !accessGuard->isAuthorized(AccessRole::Engineer)) {
+                dialog.reject();
+            }
+        });
+    }
+
+    QString appliedValue;
     dialog.setValidator([&] {
-        const bool updated = data->setParameter(name, value->text());
+        if (!dataGuard) {
+            return false;
+        }
+        if (accessGuard && accessGuard->isEnabled()) {
+            accessGuard->checkInactivityTimeout();
+            if (!accessGuard->isAuthorized(AccessRole::Engineer)) {
+                logDenied();
+                problem->setText(tr("修改工程参数需要工程师或更高权限"));
+                return false;
+            }
+        }
+        const bool updated = dataGuard->setParameter(name, value->text());
         problem->setText(updated ? QString() : tr("工程参数的值与类型不匹配"));
+        if (updated) {
+            appliedValue = displayString(dataGuard->sample(name).value);
+        }
         return updated;
     });
-    dialog.exec();
+    if (dialog.exec() == QDialog::Accepted && auditGuard) {
+        AuditLogEntry entry;
+        entry.operationId = auditGuard->nextOperationId();
+        entry.actorRole = accessGuard ? roleToId(accessGuard->currentRole()) : roleToId(AccessRole::Operator);
+        entry.actorSource = QStringLiteral("Parameter");
+        entry.actionKind = QStringLiteral("set_parameter");
+        entry.target = name;
+        entry.oldValue = oldValue;
+        entry.newValue = appliedValue;
+        entry.outcome = WriteOutcome::Acknowledged;
+        entry.detail = tr("工程数据监视器修改参数");
+        auditGuard->record(entry);
+    }
 }
 } // namespace
 

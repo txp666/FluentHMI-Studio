@@ -12,6 +12,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。打开或导出�
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
 | 1.4 | [联动规则 `logic.rules`](uidp/alarms.md#联动规则)、多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、按钮点动与按下即发、开关自锁样式、条件表达式、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站)、[连接卡点表 `modbusMapFile`、双向换算 `mbScale`/`mbOffset`、读写权限 `mbAccess` 与单寄存器 FC16 `mbWriteFunc`](uidp/modbus-map.md) |
 | 1.5 | [参数开关与可调 Modbus 采集周期](uidp/connections.md#由操作员启停自动读取)、[输入框数值类型、范围及提示](uidp/commands.md#限制输入框的数值范围)、[HEX 发送前的数值换算](uidp/commands.md#hex-发送前的数值换算)、[报警防抖与回差](uidp/alarms.md#报警防抖与回差) |
+| 1.6 | [交付与权限策略 `runtimePolicy`、能力声明 `requiredFeatures` 与多轴 / X-Y 实时曲线](uidp/runtime-policy.md) |
 
 设备点、计算点和工程参数均支持可选的 `logic.points[].group` 字符串，例如 `"group": "BMS电芯"`。分类名去除首尾空白，未分类时省略 `group`。可选的 `logic.dataPointGroups` 字符串数组保存显式创建的分类，包括空分类。使用分类的最低工程版本为 1.3，同时使用联动规则或多通道 CAN 等特性时至少为 1.4。
 
@@ -66,6 +67,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。打开或导出�
 | 用表格记录收到的指定字段 | [数据表格](uidp/data.md#数据表格) | |
 | 在 Studio 连接 CAN 总线，使用 DBC 或多帧协议 | [CAN 卡片、信号与命令](uidp/can.md) | [12 CAN 收发](../examples/tutorials/12-CAN收发测试.uidp)（[DBC](../examples/tutorials/12-CAN收发测试.dbc)）· [18 多帧与 UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) |
 | 查控件属性名、默认值、范围或最小尺寸 | [Studio 控件参考](uidp-widgets.md) · [Python 版控件参考](https://raw.githubusercontent.com/txp666/PyQt-UI-Designer/main/docs/uidp-widgets.md) | 下方按类别列出控件名 |
+| 配置角色 PIN、Kiosk 交付策略、审计或双轴/X-Y 曲线 | [交付策略、权限审计与多轴曲线 (UIDP 1.6)](uidp/runtime-policy.md) | — |
 
 在 `CanConfigCard` 中用 `canTransport` 选择 `"J1939"`、`"GB/T 27930"` 或 `"ISO-TP"`。ISO-TP 使用 `canIsoTpPairs`、`canIsoTpRole`、`canIsoTpPadding`。CAN 按位绑定可用 `canPrefix` 匹配载荷前缀，CAN 等待回复可用 `replyCanId` 指定响应 ID。[CAN 多帧配置与信号](uidp/can.md#can-multiframe)
 
