@@ -1,4 +1,6 @@
 #include "runtime/hmi_widget.h"
+#include "runtime/access_control.h"
+#include "runtime/audit_store.h"
 #include "runtime/periodic_sender.h"
 #include "runtime/widgets/alarm_widgets.h"
 #include "runtime/widgets/opcua_config_card.h"
@@ -238,9 +240,43 @@ bool HmiWidget::isPeriodicStarting() const
     return m_context && m_context->periodicSender()->starting(property("fhmiWidgetId").toString());
 }
 
-bool HmiWidget::stopPeriodicSend()
+bool HmiWidget::stopPeriodicSend(bool userInitiated)
 {
-    return m_context && m_context->periodicSender()->stop(property("fhmiWidgetId").toString());
+    const QString id = property("fhmiWidgetId").toString();
+    if (!m_context || !m_context->periodicSender()->running(id)) {
+        return false;
+    }
+    const QString caption =
+        (typeName() == QLatin1String("PushButton") ? text("text") : text("title")).trimmed();
+    const QString target = caption.isEmpty() ? id : caption;
+    QPointer<HmiWidget> self(this);
+    QPointer<RuntimeContext> ctx(m_context);
+    if (userInitiated && ctx->accessController() && ctx->accessController()->isEnabled()) {
+        ctx->accessController()->checkInactivityTimeout();
+        if (!self || !ctx || self->m_context != ctx) {
+            return true;
+        }
+        if (!ctx->periodicSender()->running(id)) {
+            return true;
+        }
+        if (!ctx->authorizeWidgetAction(this, target, this)) {
+            if (ctx) {
+                ctx->recordAuditEvent(QStringLiteral("periodic_stop"), target, {}, {}, WriteOutcome::Denied,
+                                      QStringLiteral("stop_denied"));
+                ctx->notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+            }
+            return true;
+        }
+        if (!self || !ctx || self->m_context != ctx) {
+            return true;
+        }
+    }
+    const bool stopped = ctx->periodicSender()->stop(id);
+    if (stopped && userInitiated && ctx) {
+        ctx->recordAuditEvent(QStringLiteral("periodic_stop"), target, {}, {}, WriteOutcome::Acknowledged,
+                              QStringLiteral("stopped_by_widget"));
+    }
+    return userInitiated ? true : stopped;
 }
 
 const QJsonObject &HmiWidget::frameTemplates() const

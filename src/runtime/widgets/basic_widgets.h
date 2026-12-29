@@ -85,7 +85,7 @@ class LineEditWidget : public HmiWidget
     std::optional<QString> readNumericInput(const QString &text, bool announceError) const;
     void syncNumericParameter(const DataPointSample &sample);
     void commitNumericParameter(const QString &parameter);
-    void sendValue(const QString &value);
+    void sendValue(const QString &value, const QString &rawText = {});
 
     FluentQt::BodyLabel *m_title = nullptr;
     FluentQt::LineEdit *m_edit = nullptr;

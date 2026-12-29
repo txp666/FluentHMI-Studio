@@ -5250,6 +5250,8 @@ void DataSendCardWidget::onAttached()
 
 void DataSendCardWidget::sendInput()
 {
+    if (stopPeriodicSend(true))
+        return;
     const QString summary = text("title").trimmed().isEmpty() ? tr("发送数据") : text("title").trimmed();
     const QPointer<DataSendCardWidget> card(this);
     if (context() && !context()->authorizeWidgetAction(this, summary, this)) {
@@ -5265,8 +5267,6 @@ void DataSendCardWidget::sendInput()
     if (!card || !context()) {
         return;
     }
-    if (stopPeriodicSend())
-        return;
     m_sendingFields = false;
     const QJsonObject props = inputProperties();
     const bool lockPayload = context()->accessController() && context()->accessController()->isEnabled();

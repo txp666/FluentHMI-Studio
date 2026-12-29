@@ -221,7 +221,7 @@ void PushButtonWidget::periodicSendChanged(bool running)
 
 void PushButtonWidget::sendCommand()
 {
-    if (!context() || stopPeriodicSend()) {
+    if (!context() || stopPeriodicSend(true)) {
         return;
     }
     const auto command = pressCommand();
@@ -663,21 +663,30 @@ void LineEditWidget::onAttached()
         return;
     }
     live(connect(m_edit, &QLineEdit::returnPressed, this, [this] {
+        if (context() && context()->accessController() && context()->accessController()->isEnabled()) {
+            context()->accessController()->checkInactivityTimeout();
+        }
         const bool canCommitInput = !context() || !context()->accessController() ||
                                     !context()->accessController()->isEnabled() ||
                                     context()->accessController()->isAuthorized(requiredRoleForWidget(this));
+        const QString rawText = m_edit->text();
         if (m_inputRules.isText()) {
-            const QString trimmed = m_edit->text().trimmed();
+            const QString trimmed = rawText.trimmed();
             if (canCommitInput)
-                m_committedText = m_edit->text();
-            sendValue(trimmed);
+                m_committedText = rawText;
+            sendValue(trimmed, rawText);
             return;
         }
         m_draft = Draft::None;
-        if (const auto value = readNumericInput(m_edit->text(), true)) {
-            if (canCommitInput)
+        if (const auto value = readNumericInput(rawText, true)) {
+            if (canCommitInput) {
                 m_committedText = *value;
-            sendValue(*value);
+                if (m_edit->text() != *value) {
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(*value);
+                }
+            }
+            sendValue(*value, m_edit->text());
         }
     }));
     live(connect(m_edit, &QLineEdit::editingFinished, this, [this] {
@@ -685,16 +694,24 @@ void LineEditWidget::onAttached()
             return;
         m_draft = Draft::None;
         if (const auto value = readNumericInput(m_edit->text(), true)) {
+            if (context() && context()->accessController() && context()->accessController()->isEnabled()) {
+                context()->accessController()->checkInactivityTimeout();
+            }
             const bool canCommitInput = !context() || !context()->accessController() ||
                                         !context()->accessController()->isEnabled() ||
                                         context()->accessController()->isAuthorized(requiredRoleForWidget(this));
-            if (canCommitInput)
+            if (canCommitInput) {
                 m_committedText = *value;
+                if (m_edit->text() != *value) {
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(*value);
+                }
+            }
         }
     }));
 }
 
-void LineEditWidget::sendValue(const QString &value)
+void LineEditWidget::sendValue(const QString &value, const QString &rawText)
 {
     if (!widgetSendsCommands(typeName(), properties()))
         return;
@@ -707,13 +724,27 @@ void LineEditWidget::sendValue(const QString &value)
         if (field.isEmpty() || !settings || !FrameTemplates::requiredFields(*settings).contains(field))
             return;
     }
+    const QString expectedRaw = rawText.isEmpty() ? value : rawText;
     requestSend(
         encodeWidgetCommand(*this, [this, &value](const QJsonObject &effective) {
             return CommandEncoder::encode(effective, value, nullptr, frameTemplates());
         }),
-        [self = QPointer<LineEditWidget>(this), value] {
-            if (self)
-                self->m_committedText = value;
+        [self = QPointer<LineEditWidget>(this), value, expectedRaw] {
+            if (!self) {
+                return;
+            }
+            if (!self->m_inputRules.isText()) {
+                if (self->m_draft == Draft::None && self->m_edit &&
+                    (self->m_edit->text() == expectedRaw || self->m_edit->text() == value)) {
+                    self->m_committedText = value;
+                    if (self->m_edit->text() != value) {
+                        const QSignalBlocker blocker(self->m_edit);
+                        self->m_edit->setText(value);
+                    }
+                }
+            } else if (!self->m_edit || self->m_edit->text() == expectedRaw) {
+                self->m_committedText = expectedRaw;
+            }
         });
 }
 

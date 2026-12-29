@@ -105,7 +105,7 @@ class HmiWidget : public QWidget
                      int intervalMs = 0, CommandReader readInputs = {});
     bool isPeriodicSending() const;
     bool isPeriodicStarting() const;
-    bool stopPeriodicSend();
+    bool stopPeriodicSend(bool userInitiated = false);
     virtual void periodicSendChanged(bool) {}
 
   private:

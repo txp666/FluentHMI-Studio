@@ -168,7 +168,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_alarmSound = new QTimer(this);
     m_alarmSound->setInterval(5000);
     connect(m_alarmSound, &QTimer::timeout, this, [this] {
-        if (m_active && m_data->audible())
+        if (m_active && !isSelfCheck() && m_data->audible())
             QApplication::beep();
     });
     connect(m_data, &ProjectData::storageError, this,
@@ -192,7 +192,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     connect(m_data, &ProjectData::alarmRaised, this, [this](const AlarmState &alarm) {
         notify(tr("%1 级报警 · %2").arg(alarm.level).arg(alarm.id), alarm.text,
                alarm.level >= 3 ? NotifyType::Error : NotifyType::Warning, 5000);
-        if (m_alarmSound->property("enabled").toBool() && m_data->audible())
+        if (!isSelfCheck() && m_alarmSound->property("enabled").toBool() && m_data->audible())
             QApplication::beep();
     });
     m_automation = new AutomationEngine(this);
@@ -835,7 +835,7 @@ void RuntimeContext::configureData(const Project &project)
     const QString key = project.logic.value(QStringLiteral("id"))
                             .toString(project.filePath.isEmpty() ? project.appName : project.filePath);
     const QString history =
-        project.logic.value(QStringLiteral("alarms")).toArray().isEmpty()
+        (isSelfCheck() || project.logic.value(QStringLiteral("alarms")).toArray().isEmpty())
             ? QString()
             : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/alarms/") +
                   QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex()) +
@@ -871,7 +871,7 @@ void RuntimeContext::configureData(const Project &project)
     m_pendingS7Audits.clear();
     m_pendingOpcUaAudits.clear();
     m_automation->configure(project);
-    m_alarmSound->setProperty("enabled", project.logic.value(QStringLiteral("soundEnabled")).toBool());
+    m_alarmSound->setProperty("enabled", !isSelfCheck() && project.logic.value(QStringLiteral("soundEnabled")).toBool());
     for (const auto &p : project.logic.value(QStringLiteral("points")).toArray()) {
         const auto point = p.toObject();
         if (!isDeviceDataPoint(point))
@@ -1027,7 +1027,7 @@ void RuntimeContext::setActive(bool active)
         m_automation->stop();
     }
     m_active = active;
-    if (active && m_alarmSound->property("enabled").toBool())
+    if (active && !isSelfCheck() && m_alarmSound->property("enabled").toBool())
         m_alarmSound->start();
     else
         m_alarmSound->stop();
@@ -1188,8 +1188,14 @@ QString RuntimeContext::commandTargetText(EncodedCommand::Kind kind, const DataR
 void RuntimeContext::setRuntimeMode(RuntimeMode mode)
 {
     m_runtimeMode = mode;
-    if (isSelfCheck() && m_periodic && m_periodic->count() > 0) {
-        m_periodic->stopAll();
+    if (isSelfCheck()) {
+        if (m_alarmSound) {
+            m_alarmSound->stop();
+            m_alarmSound->setProperty("enabled", false);
+        }
+        if (m_periodic && m_periodic->count() > 0) {
+            m_periodic->stopAll();
+        }
     }
 }
 
@@ -1400,7 +1406,7 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
         deniedTx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
         deniedTx.actorRole = currentActorRole();
         deniedTx.actorSource = QStringLiteral("UI");
-        deniedTx.actionKind = QStringLiteral("command_send");
+        deniedTx.actionKind = periodic ? QStringLiteral("periodic_start") : QStringLiteral("command_send");
         const QString pointName = linkedWritePointName(senderGuard);
         deniedTx.target = !pointName.isEmpty() ? pointName : summary;
         deniedTx.oldValue = currentPointValueText(pointName);
@@ -1483,7 +1489,7 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
                 deniedTx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
                 deniedTx.actorRole = currentActorRole();
                 deniedTx.actorSource = QStringLiteral("UI");
-                deniedTx.actionKind = QStringLiteral("command_send");
+                deniedTx.actionKind = intervalMs > 0 ? QStringLiteral("periodic_start") : QStringLiteral("command_send");
                 const QString pointName = linkedWritePointName(source);
                 deniedTx.target = !pointName.isEmpty() ? pointName : summary;
                 deniedTx.oldValue = currentPointValueText(pointName);
@@ -1502,17 +1508,35 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
                 return;
             }
             const auto id = source->property("fhmiWidgetId").toString();
+            if (m_periodic->running(id))
+                return;
             const auto caption = (source->typeName() == QLatin1String("PushButton") ? source->text("text")
                                                                                   : source->text("title")).trimmed();
+            const QString taskTitle = caption.isEmpty() ? id : caption;
+            WriteTransaction tx;
+            tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
+            tx.actorRole = currentActorRole();
+            tx.actorSource = QStringLiteral("UI");
+            tx.actionKind = QStringLiteral("periodic_start");
+            tx.target = taskTitle;
+            tx.newValue = commandSummary(command, mode);
+            tx.active = true;
+            QPointer<RuntimeContext> self(this);
             QString error;
-            if (!m_periodic->start(id, caption.isEmpty() ? id : caption, command, mode, targets.links, intervalMs,
-                                   [this, source, onSent] {
-                                       if (source && source->context() == this && onSent)
-                                           onSent();
-                                   },
-                                   &error, readInputs, requiredRole, authGen) &&
-                !error.isEmpty())
-                notify(tr("周期发送"), error, NotifyType::Warning);
+            const bool started = m_periodic->start(id, taskTitle, command, mode, targets.links, intervalMs,
+                                                   [this, source, onSent] {
+                                                       if (source && source->context() == this && onSent)
+                                                           onSent();
+                                                   },
+                                                   &error, readInputs, requiredRole, authGen);
+            if (!self)
+                return;
+            const bool activeStart = started && self->m_periodic->running(id);
+            self->recordAudit(tx, activeStart ? WriteOutcome::Submitted : WriteOutcome::Failed,
+                              activeStart ? QStringLiteral("interval=%1ms").arg(intervalMs)
+                                          : (!error.isEmpty() ? error : QStringLiteral("first_send_failed")));
+            if (!started && !error.isEmpty())
+                self->notify(tr("周期发送"), error, NotifyType::Warning);
             return;
         }
         if (!(commandTargets(command) == targets)) {
