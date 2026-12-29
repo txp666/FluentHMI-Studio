@@ -138,19 +138,13 @@ QList<PeriodicTask> PeriodicSender::stopUnauthorizedTasks(AccessRole currentRole
             }
         }
     }
-    if (roleRank(currentRole) < roleRank(AccessRole::Operator)) {
-        for (auto *link : m_hub->connectedCanLinks()) {
-            const auto cycles = link->legacyCycles();
-            for (const auto &cycle : cycles) {
-                const auto id = Can::idText({cycle.frame.id, cycle.frame.extended});
-                PeriodicTask snapshot{id, tr("CAN 报文 %1 周期").arg(id),
-                                      link->connectionId() + QStringLiteral(" · ") + id,
-                                      Can::frameLine(cycle.frame), cycle.intervalMs, cycle.submitted, cycle.skipped,
-                                      cycle.task, cycle.paused, {}, AccessRole::Operator, 0};
-                if (link->stopLegacyCycles(cycle.task)) {
-                    stopped.append(std::move(snapshot));
-                }
-            }
+    for (auto *link : m_hub->connectedCanLinks()) {
+        for (const auto &cycle : link->stopUnauthorizedLegacyCycles(currentRole)) {
+            const auto id = Can::idText({cycle.frame.id, cycle.frame.extended});
+            stopped.append(PeriodicTask{id, tr("CAN 报文 %1 周期").arg(id),
+                                        link->connectionId() + QStringLiteral(" · ") + id,
+                                        Can::frameLine(cycle.frame), cycle.intervalMs, cycle.submitted, cycle.skipped,
+                                        cycle.task, cycle.paused, {}, cycle.requiredRole, 0});
         }
     }
     return stopped;
@@ -194,7 +188,7 @@ QList<PeriodicTask> PeriodicSender::tasks() const
             const auto id = Can::idText({cycle.frame.id, cycle.frame.extended});
             items.append({id, tr("CAN 报文 %1 周期").arg(id), link->connectionId() + QStringLiteral(" · ") + id,
                           Can::frameLine(cycle.frame), cycle.intervalMs, cycle.submitted, cycle.skipped, cycle.task,
-                          cycle.paused, {}});
+                          cycle.paused, {}, cycle.requiredRole, 0});
         }
     }
     std::sort(items.begin(), items.end(), [](const PeriodicTask &a, const PeriodicTask &b) { return a.token < b.token; });

@@ -6176,6 +6176,7 @@ class TestRuntime : public QObject
             } else if (auto *segments = choice->findChild<FluentQt::SegmentedWidget *>("hmiOptionSegments")) {
                 QCOMPARE(segments->currentItem(), QStringLiteral("1"));
                 segments->item("2")->click();
+                QCoreApplication::processEvents();
             } else {
                 auto *group = choice->findChild<QButtonGroup *>("hmiOptionGroup");
                 QVERIFY(group);
@@ -17176,6 +17177,433 @@ class TestRuntime : public QObject
             QVERIFY(!soundTimer->isActive());
             ctx.clear();
         }
+    }
+
+    void legacyCanCycleStopsOnRoleDowngradeToOperator()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        RuntimePolicy policy;
+        policy.accessControl.enabled = true;
+        policy.accessControl.defaultRole = AccessRole::Operator;
+        policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321"), 10000));
+
+        Project project;
+        project.appName = QStringLiteral("LegacyCanCycleRbacTest");
+        project.runtimePolicy = policy.toJson();
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("can1")},
+                        {QStringLiteral("type"), QStringLiteral("CanConfigCard")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 360},
+                                                                 {QStringLiteral("h"), 160}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("defaultAdapter"), CanAdapter::Virtual},
+                                     {QStringLiteral("autoConnect"), false}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("canBtn")},
+                        {QStringLiteral("type"), QStringLiteral("PushButton")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 190},
+                                                                 {QStringLiteral("w"), 140},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("text"), QStringLiteral("StartLegacyCan")},
+                                     {QStringLiteral("commandMode"), QStringLiteral("CAN")},
+                                     {QStringLiteral("canId"), QStringLiteral("0x123")},
+                                     {QStringLiteral("command"), QStringLiteral("11 22 33 44")},
+                                     {QStringLiteral("canCycle"), 40},
+                                     {QStringLiteral("commandTargetId"), QStringLiteral("can1")},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("opCanBtn")},
+                        {QStringLiteral("type"), QStringLiteral("PushButton")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 160},
+                                                                 {QStringLiteral("y"), 190},
+                                                                 {QStringLiteral("w"), 140},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("text"), QStringLiteral("OperatorCanWrite")},
+                                     {QStringLiteral("commandMode"), QStringLiteral("CAN")},
+                                     {QStringLiteral("canId"), QStringLiteral("0x123")},
+                                     {QStringLiteral("command"), QStringLiteral("55 66 77 88")},
+                                     {QStringLiteral("canCycle"), 40},
+                                     {QStringLiteral("commandTargetId"), QStringLiteral("can1")},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("operator")}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        surface.show();
+        QCoreApplication::processEvents();
+
+        RuntimeContext *ctx = surface.context();
+        QVERIFY(ctx && ctx->accessController() && ctx->auditStore() && ctx->periodicSender());
+        const QString auditDbPath = dir.filePath(QStringLiteral("legacy_can_rbac_audit.sqlite"));
+        ctx->auditStore()->configureProject(project.appName, QStringLiteral("legacy-can-rbac-key"), auditDbPath);
+
+        CanLink link;
+        CanSettings settings;
+        settings.adapter = CanAdapter::Virtual;
+        QString openErr;
+        QVERIFY2(link.open(settings, {}, {}, {}, &openErr), qPrintable(openErr));
+        ctx->hub()->addLink(&link, QStringLiteral("can1"));
+
+        QString loginErr;
+        QVERIFY2(ctx->accessController()->login(AccessRole::Engineer, QStringLiteral("4321"), &loginErr),
+                 qPrintable(loginErr));
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+
+        auto *btnWidget = ctx->registeredWidget(QStringLiteral("canBtn"));
+        QVERIFY(btnWidget);
+        auto *push = btnWidget->findChild<QPushButton *>();
+        QVERIFY(push);
+
+        push->click();
+        QTRY_COMPARE_WITH_TIMEOUT(link.legacyCycles().size(), 1, 1000);
+        QCOMPARE(link.legacyCycles().first().requiredRole, AccessRole::Engineer);
+        QCOMPARE(ctx->periodicSender()->count(), qsizetype(1));
+        const auto runningTasks = ctx->periodicSender()->tasks();
+        QCOMPARE(runningTasks.size(), 1);
+        QCOMPARE(runningTasks.first().requiredRole, AccessRole::Engineer);
+
+        // Stays running while Engineer across multiple ticks.
+        QTRY_VERIFY_WITH_TIMEOUT(!link.legacyCycles().isEmpty() && link.legacyCycles().first().submitted >= 2, 1500);
+
+        // An Operator-role write to the same CAN ID must NOT downgrade the active Engineer legacy cycle's required role.
+        auto *opBtnWidget = ctx->registeredWidget(QStringLiteral("opCanBtn"));
+        QVERIFY(opBtnWidget);
+        auto *opPush = opBtnWidget->findChild<QPushButton *>();
+        QVERIFY(opPush);
+        opPush->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(link.legacyCycles().size(), 1);
+        QCOMPARE(link.legacyCycles().first().requiredRole, AccessRole::Engineer);
+        QCOMPARE(ctx->periodicSender()->tasks().first().requiredRole, AccessRole::Engineer);
+
+        // Downgrading to Operator immediately stops the Engineer-only legacy CAN cycle and logs periodic_auto_stop.
+        ctx->accessController()->logoutToDefault();
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Operator);
+        QVERIFY(link.legacyCycles().isEmpty());
+        QCOMPARE(ctx->periodicSender()->count(), qsizetype(0));
+
+        ctx->auditStore()->flush();
+        QString auditErr;
+        const auto autoStops =
+            AuditStore::queryLogs(auditDbPath, QStringLiteral("periodic_auto_stop"), {}, {}, 50, &auditErr);
+        QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+        QCOMPARE(autoStops.size(), 1);
+        QCOMPARE(autoStops.first().actionKind, QStringLiteral("periodic_auto_stop"));
+        QCOMPARE(autoStops.first().actorRole, QStringLiteral("operator"));
+        QCOMPARE(autoStops.first().outcome, WriteOutcome::Acknowledged);
+
+        ctx->hub()->removeLink(&link);
+        link.close();
+        surface.clear();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void comboBoxWithoutSendEnforcesExplicitRequiredRole()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        RuntimePolicy policy;
+        policy.accessControl.enabled = true;
+        policy.accessControl.defaultRole = AccessRole::Operator;
+        policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321"), 10000));
+
+        Project project;
+        project.appName = QStringLiteral("ComboBoxNoSendRbacTest");
+        project.runtimePolicy = policy.toJson();
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("modeBox")},
+                        {QStringLiteral("type"), QStringLiteral("ComboBox")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("sendOnSelect"), false},
+                                     {QStringLiteral("confirmBeforeSend"), true},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("engineer")},
+                                     {QStringLiteral("currentIndex"), 0},
+                                     {QStringLiteral("options"),
+                                      QJsonArray{QJsonObject{{QStringLiteral("label"), QStringLiteral("Auto")},
+                                                             {QStringLiteral("value"), QStringLiteral("auto")}},
+                                                 QJsonObject{{QStringLiteral("label"), QStringLiteral("Manual")},
+                                                             {QStringLiteral("value"), QStringLiteral("manual")}}}}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        surface.show();
+        QCoreApplication::processEvents();
+
+        RuntimeContext *ctx = surface.context();
+        QVERIFY(ctx && ctx->accessController() && ctx->auditStore());
+        const QString auditDbPath = dir.filePath(QStringLiteral("combo_rbac_audit.sqlite"));
+        ctx->auditStore()->configureProject(project.appName, QStringLiteral("combo-rbac-key"), auditDbPath);
+        ctx->accessController()->setPromptHandlerForTest(
+            [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> { return std::nullopt; });
+
+        auto *comboWidget = dynamic_cast<ComboBoxWidget *>(ctx->registeredWidget(QStringLiteral("modeBox")));
+        QVERIFY(comboWidget);
+        auto *combo = comboWidget->findChild<FluentQt::ComboBox *>(QStringLiteral("hmiOptionCombo"));
+        QVERIFY(combo);
+        QCOMPARE(combo->currentIndex(), 0);
+        QCOMPARE(comboWidget->inputValue(), std::optional<QVariant>(QStringLiteral("auto")));
+
+        // Operator cannot change selection even when sendOnSelect=false and confirmBeforeSend=true.
+        combo->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(combo->currentIndex(), 0);
+        QCOMPARE(comboWidget->inputValue(), std::optional<QVariant>(QStringLiteral("auto")));
+
+        ctx->auditStore()->flush();
+        QString auditErr;
+        const auto deniedLogs =
+            AuditStore::queryLogs(auditDbPath, QStringLiteral("input_select"), {}, {}, 50, &auditErr);
+        QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+        QCOMPARE(deniedLogs.size(), 1);
+        QCOMPARE(deniedLogs.first().actionKind, QStringLiteral("input_select"));
+        QCOMPARE(deniedLogs.first().outcome, WriteOutcome::Denied);
+        QCOMPARE(deniedLogs.first().target, QStringLiteral("modeBox"));
+        QCOMPARE(deniedLogs.first().oldValue, QStringLiteral("Auto"));
+        QCOMPARE(deniedLogs.first().newValue, QStringLiteral("Manual"));
+
+        // Authenticating as Engineer allows selection.
+        QString loginErr;
+        QVERIFY2(ctx->accessController()->login(AccessRole::Engineer, QStringLiteral("4321"), &loginErr),
+                 qPrintable(loginErr));
+        combo->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(combo->currentIndex(), 1);
+        QCOMPARE(comboWidget->inputValue(), std::optional<QVariant>(QStringLiteral("manual")));
+
+        surface.clear();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void canCardReconnectRefreshesChannelDiscoveryWithoutSpinLoop()
+    {
+        struct HookState
+        {
+            QMutex mutex;
+            QList<CanChannel> channels;
+            std::atomic<int> scanCount{0};
+            std::atomic<int> inFlight{0};
+        };
+        auto state = std::make_shared<HookState>();
+        const auto clearHook = qScopeGuard([state] {
+            CanAdapter::setChannelsHookForTest({});
+            QTRY_COMPARE_WITH_TIMEOUT(state->inFlight.load(), 0, 2000);
+            QCoreApplication::processEvents();
+        });
+        CanAdapter::setChannelsHookForTest(
+            [state](const QString &adapter, QString *) -> QList<CanChannel> {
+                state->inFlight.fetch_add(1);
+                const auto finish = qScopeGuard([state] { state->inFlight.fetch_sub(1); });
+                if (adapter == CanAdapter::Pcan) {
+                    state->scanCount.fetch_add(1);
+                }
+                QMutexLocker lock(&state->mutex);
+                return state->channels;
+            });
+
+        // 1. Single-channel PCAN card starts with 0 channels, backs off without spin-looping, then rediscovers.
+        {
+            Project project;
+            project.appName = QStringLiteral("CanReconnectDiscoverySingleTest");
+            project.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("canSingle")},
+                            {QStringLiteral("type"), QStringLiteral("CanConfigCard")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 380},
+                                                                     {QStringLiteral("h"), 200}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("defaultAdapter"), CanAdapter::Pcan},
+                                         {QStringLiteral("autoConnect"), true},
+                                         {QStringLiteral("autoReconnect"), true},
+                                         {QStringLiteral("reconnectIntervalMs"), 100}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            surface.show();
+            QCoreApplication::processEvents();
+
+            auto *card = qobject_cast<CanConfigCardWidget *>(surface.context()->registeredWidget(QStringLiteral("canSingle")));
+            QVERIFY(card);
+
+            QTRY_VERIFY_WITH_TIMEOUT(state->scanCount.load() >= 1, 2000);
+            const int afterInitial = state->scanCount.load();
+            QTest::qWait(350);
+            const int afterBackoffWindow = state->scanCount.load();
+            QVERIFY2(afterBackoffWindow - afterInitial <= 3,
+                     qPrintable(QStringLiteral("Expected backoff without spin loop, delta=%1")
+                                    .arg(afterBackoffWindow - afterInitial)));
+
+            {
+                QMutexLocker lock(&state->mutex);
+                state->channels = {CanChannel{QStringLiteral("PCAN_TEST_BUS1"), QStringLiteral("PCAN_TEST_BUS1")}};
+            }
+
+            FluentQt::EditableComboBox *channelEdit = nullptr;
+            for (auto *combo : card->findChildren<FluentQt::EditableComboBox *>()) {
+                if (combo->objectName() != QLatin1String("canLocalAddress")) {
+                    channelEdit = combo;
+                    break;
+                }
+            }
+            QVERIFY(channelEdit);
+
+            QTRY_VERIFY_WITH_TIMEOUT(!card->detectedChannels().isEmpty() &&
+                                         channelEdit->currentText() == QStringLiteral("PCAN_TEST_BUS1"),
+                                     2500);
+            QCOMPARE(card->detectedChannels().first().id, QStringLiteral("PCAN_TEST_BUS1"));
+            QCOMPARE(card->detectedChannels().first().label, QStringLiteral("PCAN_TEST_BUS1"));
+
+            surface.clear();
+            QTRY_COMPARE_WITH_TIMEOUT(state->inFlight.load(), 0, 2000);
+            QCoreApplication::processEvents();
+        }
+
+        // 2. Multi-channel PCAN card with auto-assigned channel recovers via backoff discovery without spin-looping.
+        {
+            QTRY_COMPARE_WITH_TIMEOUT(state->inFlight.load(), 0, 2000);
+            {
+                QMutexLocker lock(&state->mutex);
+                state->channels.clear();
+            }
+            state->scanCount.store(0);
+
+            Project project;
+            project.appName = QStringLiteral("CanReconnectDiscoveryMultiTest");
+            project.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("canMulti")},
+                            {QStringLiteral("type"), QStringLiteral("CanConfigCard")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 380},
+                                                                     {QStringLiteral("h"), 220}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("defaultAdapter"), CanAdapter::Pcan},
+                                         {QStringLiteral("autoConnect"), true},
+                                         {QStringLiteral("autoReconnect"), true},
+                                         {QStringLiteral("reconnectIntervalMs"), 100},
+                                         {QStringLiteral("canChannels"),
+                                          QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("CAN0")},
+                                                                 {QStringLiteral("channel"), QString()}}}}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            surface.show();
+            QCoreApplication::processEvents();
+
+            auto *card = qobject_cast<CanConfigCardWidget *>(surface.context()->registeredWidget(QStringLiteral("canMulti")));
+            QVERIFY(card);
+
+            QTRY_VERIFY_WITH_TIMEOUT(state->scanCount.load() >= 1, 2000);
+            const int afterInitial = state->scanCount.load();
+            QTest::qWait(350);
+            const int afterBackoffWindow = state->scanCount.load();
+            QVERIFY2(afterBackoffWindow - afterInitial <= 3,
+                     qPrintable(QStringLiteral("Expected multi-channel backoff without spin loop, delta=%1")
+                                    .arg(afterBackoffWindow - afterInitial)));
+            QVERIFY(card->detectedChannels().isEmpty());
+
+            {
+                QMutexLocker lock(&state->mutex);
+                state->channels = {CanChannel{QStringLiteral("PCAN_TEST_BUS2"), QStringLiteral("PCAN_TEST_BUS2")}};
+            }
+
+            QTRY_VERIFY_WITH_TIMEOUT(!card->detectedChannels().isEmpty() &&
+                                         card->channelSettings(0).channel == QStringLiteral("PCAN_TEST_BUS2"),
+                                     2500);
+
+            surface.clear();
+            QTRY_COMPARE_WITH_TIMEOUT(state->inFlight.load(), 0, 2000);
+            QCoreApplication::processEvents();
+        }
+    }
+
+    void dataRecorderReportsFinalFlushSqliteErrorAndIsolatesNextProject()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QJsonObject logic{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Temp")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 25.0}}}}};
+
+        ProjectData data;
+        data.configure(logic);
+        QVERIFY(data.setParameter(QStringLiteral("Temp"), QStringLiteral("25.5")));
+
+        DataRecorder recorder(&data);
+        recorder.configureProject(logic, QStringLiteral("FinalFlushErrorProject"), {});
+        DataRecorder::Config cfg;
+        cfg.recordAllPoints = true;
+        cfg.mode = DataRecorder::Mode::Periodic;
+        cfg.intervalMs = 60000;
+        cfg.enableSqlite = true;
+        cfg.enableCsv = false;
+        cfg.outputDir = dir.path();
+        recorder.setConfig(cfg);
+
+        QStringList errors;
+        connect(&recorder, &DataRecorder::errorOccurred, &recorder,
+                [&errors](const QString &msg) { errors.append(msg); });
+
+        QString startErr;
+        QVERIFY2(recorder.start(&startErr), qPrintable(startErr));
+        const QString sqlitePath = recorder.status().currentSqlitePath;
+        QVERIFY(!sqlitePath.isEmpty());
+
+        // Install a SQLite trigger so the final flush inside closeSession() fails with 'disk full'.
+        {
+            const QString connName = QStringLiteral("tst_recorder_trigger_conn");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(sqlitePath);
+                QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+                QSqlQuery q(db);
+                QVERIFY2(q.exec(QStringLiteral("CREATE TRIGGER fail_samples_insert BEFORE INSERT ON samples "
+                                               "BEGIN SELECT RAISE(ABORT, 'disk full'); END;")),
+                         qPrintable(q.lastError().text()));
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        recorder.recordNow();
+        recorder.stop();
+
+        QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty(), 2000);
+        QVERIFY2(errors.last().contains(QStringLiteral("disk full")), qPrintable(errors.last()));
+        QVERIFY2(!recorder.status().lastError.isEmpty() &&
+                     recorder.status().lastError.contains(QStringLiteral("disk full")),
+                 qPrintable(recorder.status().lastError));
+
+        // Starting another session and switching projects via configureProject() must NOT leak stale queued errors.
+        const int errorsBeforeReconfigure = errors.size();
+        QVERIFY2(recorder.start(&startErr), qPrintable(startErr));
+        recorder.recordNow();
+        recorder.configureProject(logic, QStringLiteral("NextProjectAfterError"), {});
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(errors.size(), errorsBeforeReconfigure);
+        QVERIFY2(recorder.status().lastError.isEmpty(), qPrintable(recorder.status().lastError));
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
     }
 };
 

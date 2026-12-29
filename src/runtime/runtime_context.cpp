@@ -1435,12 +1435,16 @@ void RuntimeContext::requestSend(HmiWidget *sender, const CommandResult &result,
         tx.oldValue = currentPointValueText(linkedPoint);
         tx.active = true;
         const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
-        if (send(result) && onSent)
+        auto tagged = result;
+        if (tagged.command)
+            tagged.command->requiredRole = requiredRole;
+        if (send(tagged) && onSent)
             onSent();
         return;
     }
 
     auto command = *result.command;
+    command.requiredRole = requiredRole;
     QString error;
     std::optional<CommandEncoder::ReplyExpectation> expectation;
     if (waitsReply) {

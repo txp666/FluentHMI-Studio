@@ -5,6 +5,7 @@
 #include "comm/link.h"
 #include "core/can_signal.h"
 #include "core/command_encoder.h"
+#include "core/runtime_policy.h"
 
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QHash>
@@ -42,6 +43,7 @@ class CanLink : public Link
         QByteArray initialData;
         quint64 connectionGeneration = 0;
         bool updateImage = true;
+        AccessRole requiredRole = AccessRole::Operator;
     };
     // Re-prepare later sends in the same frame slot. An invalid input skips the tick.
     using PeriodicFrameReader = std::function<std::optional<Prepared>(QString *error)>;
@@ -87,9 +89,11 @@ class CanLink : public Link
         quint64 submitted;
         quint64 skipped;
         bool paused;
+        AccessRole requiredRole = AccessRole::Operator;
     };
     QList<LegacyCycle> legacyCycles() const;
     bool stopLegacyCycles(quint64 task = 0);
+    QList<LegacyCycle> stopUnauthorizedLegacyCycles(AccessRole currentRole);
 
     // What the link decodes with while connected; null before.
     std::shared_ptr<const CanSignalSet> signalSet() const { return m_signals; }
@@ -131,6 +135,7 @@ class CanLink : public Link
         quint64 id = 0;
         std::optional<int> periodMs; // unset for a repeat of the already confirmed image
         quint64 task = 0;
+        AccessRole requiredRole = AccessRole::Operator;
     };
     struct Periodic
     {
@@ -149,6 +154,7 @@ class CanLink : public Link
         quint64 legacyTask = 0;
         quint64 legacySubmitted = 0;
         quint64 legacySkipped = 0;
+        AccessRole legacyRequiredRole = AccessRole::Operator;
         std::optional<Periodic> periodic;
         Submission submission;
         QQueue<QueuedCommand> queue;
@@ -157,7 +163,8 @@ class CanLink : public Link
     std::optional<CanFrame> composeFrame(const Prepared &prepared, QString *error) const;
     bool checkSendAvailable(QString *error) const;
     bool queueCommand(Prepared prepared, QString *error);
-    bool submitFrame(CanFrame frame, std::optional<int> periodMs, QString *error, quint64 task = 0);
+    bool submitFrame(CanFrame frame, std::optional<int> periodMs, QString *error, quint64 task = 0,
+                     AccessRole requiredRole = AccessRole::Operator);
     void finishSubmission(const CanFrame &frame, bool accepted, const QString &error = {});
     void updateCycleTimer(quint64 key, Entry &entry);
     void dispatchNext(quint64 key);

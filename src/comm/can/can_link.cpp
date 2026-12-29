@@ -440,7 +440,8 @@ bool CanLink::queueCommand(Prepared prepared, QString *error)
         return true;
     }
     const auto frame = composeFrame(prepared, error);
-    return frame && submitFrame(*frame, prepared.updateImage ? std::optional{prepared.periodMs} : std::nullopt, error);
+    return frame && submitFrame(*frame, prepared.updateImage ? std::optional{prepared.periodMs} : std::nullopt,
+                                error, 0, prepared.requiredRole);
 }
 
 std::optional<CanLink::Prepared> CanLink::prepareRawFrame(const CanFrame &frame, QString *error) const
@@ -512,7 +513,7 @@ QList<CanLink::LegacyCycle> CanLink::legacyCycles() const
     for (const auto &entry : m_table) {
         if (entry.legacyTask)
             cycles.append({entry.legacyTask, *entry.frame, entry.legacyInterval, entry.legacySubmitted,
-                           entry.legacySkipped, entry.periodic.has_value()});
+                           entry.legacySkipped, entry.periodic.has_value(), entry.legacyRequiredRole});
     }
     return cycles;
 }
@@ -526,6 +527,7 @@ bool CanLink::stopLegacyCycles(quint64 task)
         changed |= it->legacyTask != 0;
         it->legacyTask = 0;
         it->legacyInterval = 0;
+        it->legacyRequiredRole = AccessRole::Operator;
         if (it->submission.periodMs)
             it->submission.periodMs = 0;
         for (auto &queued : it->queue)
@@ -535,6 +537,36 @@ bool CanLink::stopLegacyCycles(quint64 task)
     if (changed)
         emit legacyCyclesChanged();
     return changed;
+}
+
+QList<CanLink::LegacyCycle> CanLink::stopUnauthorizedLegacyCycles(AccessRole currentRole)
+{
+    QList<LegacyCycle> stopped;
+    bool changed = false;
+    for (auto it = m_table.begin(); it != m_table.end(); ++it) {
+        if (it->submission.periodMs.value_or(0) > 0 &&
+            roleRank(currentRole) < roleRank(it->submission.requiredRole)) {
+            it->submission.periodMs = 0;
+        }
+        for (auto &queued : it->queue) {
+            if (queued.command.periodMs > 0 &&
+                roleRank(currentRole) < roleRank(queued.command.requiredRole)) {
+                queued.command.periodMs = 0;
+            }
+        }
+        if (it->legacyTask != 0 && roleRank(currentRole) < roleRank(it->legacyRequiredRole)) {
+            stopped.append({it->legacyTask, *it->frame, it->legacyInterval, it->legacySubmitted,
+                            it->legacySkipped, it->periodic.has_value(), it->legacyRequiredRole});
+            it->legacyTask = 0;
+            it->legacyInterval = 0;
+            it->legacyRequiredRole = AccessRole::Operator;
+            updateCycleTimer(it.key(), *it);
+            changed = true;
+        }
+    }
+    if (changed)
+        emit legacyCyclesChanged();
+    return stopped;
 }
 
 void CanLink::updateCycleTimer(quint64 key, Entry &entry)
@@ -555,13 +587,14 @@ void CanLink::updateCycleTimer(quint64 key, Entry &entry)
         entry.timer->start(interval);
 }
 
-bool CanLink::submitFrame(CanFrame frame, std::optional<int> periodMs, QString *error, quint64 task)
+bool CanLink::submitFrame(CanFrame frame, std::optional<int> periodMs, QString *error, quint64 task,
+                          AccessRole requiredRole)
 {
     frame.tpPackets = 0;
     frame.tpWireToken = 0;
     frame.isoTp = false;
     frame.submissionId = ++m_nextSubmission;
-    m_table[frameKey(frame)].submission = {frame.submissionId, periodMs, task};
+    m_table[frameKey(frame)].submission = {frame.submissionId, periodMs, task, requiredRole};
     const QPointer<CanLink> alive(this);
     bool accepted;
     if (m_isoTpTransport->managesTransmit(frame))
@@ -585,18 +618,30 @@ void CanLink::finishSubmission(const CanFrame &frame, bool accepted, const QStri
         return;
     const auto submission = std::exchange(entry->submission, {});
     bool legacyChanged = false;
+    const AccessRole prevRole = entry->legacyRequiredRole;
     if (accepted && (submission.periodMs || submission.task))
         entry->frame = frame;
     if (accepted && submission.periodMs.value_or(0) > 0) {
-        legacyChanged = !entry->legacyTask || entry->legacyInterval != *submission.periodMs;
         if (!entry->legacyTask) {
             entry->legacyTask = nextDataStream();
             entry->legacySubmitted = 0;
             entry->legacySkipped = 0;
+            entry->legacyRequiredRole = submission.requiredRole;
+            legacyChanged = true;
+        } else {
+            legacyChanged = entry->legacyInterval != *submission.periodMs;
+            if (roleRank(submission.requiredRole) > roleRank(entry->legacyRequiredRole))
+                entry->legacyRequiredRole = submission.requiredRole;
         }
         ++entry->legacySubmitted;
         entry->legacyInterval = *submission.periodMs;
+        legacyChanged |= entry->legacyRequiredRole != prevRole;
         updateCycleTimer(key, *entry);
+    } else if (accepted && submission.periodMs.has_value() && entry->legacyTask != 0) {
+        if (roleRank(submission.requiredRole) > roleRank(entry->legacyRequiredRole)) {
+            entry->legacyRequiredRole = submission.requiredRole;
+            legacyChanged = true;
+        }
     }
     if (accepted && submission.task && submission.task == entry->legacyTask)
         ++entry->legacySubmitted;
@@ -606,6 +651,7 @@ void CanLink::finishSubmission(const CanFrame &frame, bool accepted, const QStri
             legacyChanged = entry->legacyTask != 0;
             entry->legacyTask = 0;
             entry->legacyInterval = 0;
+            entry->legacyRequiredRole = AccessRole::Operator;
             entry->periodic->started = true;
         } else {
             entry->periodic.reset();
@@ -650,7 +696,8 @@ void CanLink::dispatchNext(quint64 key)
         QString error;
         const auto frame = composeFrame(next.command, &error);
         if (frame) {
-            if (!submitFrame(*frame, next.command.updateImage ? std::optional{next.command.periodMs} : std::nullopt, &error)
+            if (!submitFrame(*frame, next.command.updateImage ? std::optional{next.command.periodMs} : std::nullopt,
+                             &error, 0, next.command.requiredRole)
                 && alive && m_generation == generation)
                 onSendFailed(error);
             return; // the adapter result schedules the next command

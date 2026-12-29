@@ -2,6 +2,7 @@
 #include "core/can_frame.h"
 #include "core/hex_utils.h"
 #include "core/opcua.h"
+#include "core/runtime_policy.h"
 #include "core/s7.h"
 #include "core/data_source.h"
 
@@ -108,6 +109,7 @@ struct EncodedCommand
     CanCommand can;
     fhmi::CanFrame frame;
     DataRoute route;
+    AccessRole requiredRole = AccessRole::Operator;
 };
 
 struct CommandResult

@@ -308,8 +308,11 @@ void PushButtonWidget::buttonPressed()
         }
         // Arm before dispatch: a synchronous device update can hide or disable this widget.
         m_momentaryActive = true;
-        if (command.command)
-            context()->send(command);
+        if (command.command) {
+            auto tagged = command;
+            tagged.command->requiredRole = requiredRoleForWidget(this);
+            context()->send(tagged);
+        }
         notifyPress();
     } else if (trigger == ButtonTrigger::Press) {
         if (command.command || !command.error.isEmpty() || CommandEncoder::waitsForReply(properties()))
@@ -784,8 +787,13 @@ void ComboBoxWidget::rebuildSelection(const QString &style, const QList<CommandE
             m_segmented->addItem(QString::number(i), options.at(i).label);
         m_segmented->ensurePolished();
         m_segmented->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        connect(m_segmented, &FluentQt::SegmentedWidget::currentItemChanged, this,
-                [this](const QString &key) { selectIndex(key.toInt()); });
+        connect(
+            m_segmented, &FluentQt::SegmentedWidget::currentItemChanged, this,
+            [this, segmented = QPointer<FluentQt::SegmentedWidget>(m_segmented)](const QString &key) {
+                if (segmented && segmented == m_segmented)
+                    selectIndex(key.toInt());
+            },
+            Qt::QueuedConnection);
         m_selectionScroll->setWidget(m_segmented);
     } else if (style == QStringLiteral("单选组")) { // i18n: value
         auto *content = new QWidget(m_selectionScroll);
@@ -935,12 +943,13 @@ void ComboBoxWidget::selectIndex(int index)
         });
         return;
     }
-    if (sends && !confirmsSend()) {
+    if (context() && ((sends && !confirmsSend()) || (!sends && !text("requiredRole").trimmed().isEmpty()))) {
         const QString summary = m_options.at(index).label;
         const QString oldLabel =
             (m_currentIndex >= 0 && m_currentIndex < m_options.size()) ? m_options.at(m_currentIndex).label : QString();
         QPointer<ComboBoxWidget> self(this);
-        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"),
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
+                                  sends ? QStringLiteral("command_send") : QStringLiteral("input_select"),
                                   property("fhmiWidgetId").toString(), oldLabel, summary)) {
             if (!self)
                 return;
@@ -958,8 +967,7 @@ void ComboBoxWidget::selectIndex(int index)
         if (!self || index >= m_options.size())
             return;
     }
-    m_currentIndex = index;
-    ensureSelectionVisible();
+    setCurrentIndex(index);
     if (sends)
         requestSend(command);
 }
@@ -1180,10 +1188,11 @@ void ToggleSwitchWidget::checkedEdited(bool checked)
         });
         return;
     }
-    if ((sends || !text("requiredRole").trimmed().isEmpty()) && !confirmsSend()) {
+    if ((sends && !confirmsSend()) || (!sends && !text("requiredRole").trimmed().isEmpty())) {
         const QString summary = text("label").trimmed().isEmpty() ? typeName() : text("label").trimmed();
         QPointer<ToggleSwitchWidget> self(this);
-        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"),
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
+                                  sends ? QStringLiteral("command_send") : QStringLiteral("input_select"),
                                   property("fhmiWidgetId").toString(), m_checked ? QStringLiteral("true") : QStringLiteral("false"),
                                   checked ? QStringLiteral("true") : QStringLiteral("false"))) {
             if (self)
@@ -1305,11 +1314,12 @@ void SliderWidget::sendValue(int value)
         });
         return;
     }
-    if ((sends || !text("requiredRole").trimmed().isEmpty()) && !confirmsSend()) {
+    if ((sends && !confirmsSend()) || (!sends && !text("requiredRole").trimmed().isEmpty())) {
         const QString id = property("fhmiWidgetId").toString();
         const QString summary = id.isEmpty() ? typeName() : id;
         QPointer<SliderWidget> self(this);
-        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"), summary,
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
+                                  sends ? QStringLiteral("command_send") : QStringLiteral("input_select"), summary,
                                   QString::number(m_value), QString::number(value))) {
             if (self)
                 setValue(m_value);
@@ -1436,11 +1446,12 @@ void SpinBoxWidget::valueEdited(double value)
         });
         return;
     }
-    if (context() && (sends || !text("requiredRole").trimmed().isEmpty()) && !confirmsSend()) {
+    if (context() && ((sends && !confirmsSend()) || (!sends && !text("requiredRole").trimmed().isEmpty()))) {
         const QString id = property("fhmiWidgetId").toString();
         const QString summary = id.isEmpty() ? typeName() : id;
         QPointer<SpinBoxWidget> self(this);
-        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"), summary,
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
+                                  sends ? QStringLiteral("command_send") : QStringLiteral("input_select"), summary,
                                   QString::number(m_value, 'g', QLocale::FloatingPointShortest), number)) {
             if (self)
                 setValue(m_value);

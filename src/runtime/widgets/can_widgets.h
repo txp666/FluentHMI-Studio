@@ -79,6 +79,7 @@ class CanConfigCardWidget : public LinkCardBase
     void loadEndpointOverride();
     void saveEndpointOverride();
     void openSingleConnection();
+    void attemptReconnectWithScan(bool allowRescan);
     bool isMultiChannel() const { return !m_channels.isEmpty(); }
     bool hasActiveChannel() const;
     void createLinks();

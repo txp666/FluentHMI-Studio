@@ -576,7 +576,7 @@ void CanConfigCardWidget::updateAdapterUi()
 void CanConfigCardWidget::refreshChannels(bool announce)
 {
     const QString adapter = selectedValue(m_adapter);
-    if (hasActiveChannel())
+    if (!isMultiChannel() && hasActiveChannel())
         return;
     if (adapter == CanAdapter::Zlg && !announce)
         return; // saved device choices stay stable
@@ -612,10 +612,10 @@ void CanConfigCardWidget::refreshChannels(bool announce)
         if (adapter == selectedValue(m_adapter))
             m_detectedChannels = result->channels;
         updateAdapterUi();
-        if (adapter != selectedValue(m_adapter) || hasActiveChannel())
+        if (adapter != selectedValue(m_adapter) || (!isMultiChannel() && hasActiveChannel()))
             return;
         if (adapter == CanAdapter::Zlg) {
-            if (!result->models.isEmpty()) {
+            if (!hasActiveChannel() && !result->models.isEmpty()) {
                 QString model = result->models.first();
                 if (result->models.size() > 1) {
                     AppDialog dialog(tr("选择 CAN 设备"), visibleWindow(this));
@@ -632,7 +632,7 @@ void CanConfigCardWidget::refreshChannels(bool announce)
                     selectValue(m_zlgModel, model);
                 }
             }
-        } else {
+        } else if (!isMultiChannel()) {
             const QScopedValueRollback<bool> guard(m_applyingOverride, true);
             m_channel->clear();
             for (const auto &channel : result->channels)
@@ -655,7 +655,7 @@ void CanConfigCardWidget::refreshChannels(bool announce)
         }
         if (std::exchange(m_pendingAutoConnect, false) && m_attached && context() && context()->isActive() &&
             !context()->isSelfCheck() && !m_manualDisconnect) {
-            attemptReconnect();
+            attemptReconnectWithScan(false);
         }
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -1038,30 +1038,61 @@ void CanConfigCardWidget::attemptAutoConnect()
 
 void CanConfigCardWidget::attemptReconnect()
 {
+    attemptReconnectWithScan(true);
+}
+
+void CanConfigCardWidget::attemptReconnectWithScan(bool allowRescan)
+{
     if (!context() || context()->isSelfCheck()) {
         return;
     }
+    const QString adapter = selectedValue(m_adapter);
+    const bool usesDiscovery = adapter == CanAdapter::Pcan || adapter == CanAdapter::SocketCan;
     if (isMultiChannel()) {
-        bool deferredForScan = false;
+        bool needsDiscovery = false;
+        QList<int> readyRows;
         for (int row = 0; row < m_sessions.size(); ++row) {
-            if (!m_sessions.at(row).desiredConnected || m_sessions.at(row).manualDisconnect) {
+            const auto &session = m_sessions.at(row);
+            if (!session.desiredConnected || session.manualDisconnect ||
+                session.link->isConnected() || session.link->isBusy()) {
                 continue;
             }
-            if (canConnectChannel(row)) {
-                connectChannel(row);
-            } else if (m_scanning) {
-                deferredForScan = true;
+            const bool unresolvedChannel = usesDiscovery && channelSettings(row).channel.trimmed().isEmpty();
+            if (canConnectChannel(row) && !unresolvedChannel) {
+                readyRows.append(row);
+            } else {
+                needsDiscovery = true;
             }
         }
-        if (deferredForScan) {
-            m_pendingAutoConnect = true;
+        for (const int row : readyRows) {
+            connectChannel(row);
+        }
+        if (needsDiscovery && usesDiscovery) {
+            if (m_scanning) {
+                m_pendingAutoConnect = true;
+            } else if (allowRescan) {
+                m_pendingAutoConnect = true;
+                refreshChannels(false);
+            } else if (m_autoReconnect && !m_manualDisconnect) {
+                scheduleReconnect();
+            }
         }
         return;
     }
     if (m_link && !m_link->isConnected() && !m_link->isBusy() && !m_manualDisconnect) {
-        if (m_scanning && selectedValue(m_adapter) != CanAdapter::Zlg &&
-            selectedValue(m_adapter) != CanAdapter::Virtual && m_channel->currentText().trimmed().isEmpty()) {
-            m_pendingAutoConnect = true;
+        if (usesDiscovery && m_channel->currentText().trimmed().isEmpty()) {
+            if (m_scanning) {
+                m_pendingAutoConnect = true;
+                return;
+            }
+            if (allowRescan) {
+                m_pendingAutoConnect = true;
+                refreshChannels(false);
+                return;
+            }
+            if (m_autoReconnect && !m_manualDisconnect) {
+                scheduleReconnect();
+            }
             return;
         }
         openSingleConnection();
@@ -1095,12 +1126,12 @@ void CanConfigCardWidget::onDetached()
 {
     m_attached = false;
     m_pendingAutoConnect = false;
+    ++m_scanGeneration;
+    m_scanning = false;
     cancelReconnect();
     closeChannelManager();
     dropLinks();
     if (isMultiChannel()) {
-        ++m_scanGeneration;
-        m_scanning = false;
         m_detectedChannels.clear();
         m_channels = m_configuredChannels;
     }
@@ -1118,14 +1149,16 @@ void CanConfigCardWidget::toggleConnection()
     if (isMultiChannel()) {
         const bool allConnected = std::all_of(m_sessions.cbegin(), m_sessions.cend(),
                                               [](const ChannelSession &session) { return session.link->isConnected(); });
-        if (allConnected || isReconnectPending()) {
+        if (allConnected || isReconnectPending() || m_pendingAutoConnect) {
             m_manualDisconnect = true;
+            m_pendingAutoConnect = false;
             cancelReconnect();
             for (int row = 0; row < m_sessions.size(); ++row) {
                 disconnectChannel(row);
             }
         } else {
             m_manualDisconnect = false;
+            m_pendingAutoConnect = false;
             cancelReconnect();
             for (int row = 0; row < m_sessions.size(); ++row) {
                 connectChannel(row);
@@ -1133,8 +1166,9 @@ void CanConfigCardWidget::toggleConnection()
         }
         return;
     }
-    if ((m_link && (m_link->isConnected() || m_link->isBusy())) || isReconnectPending()) {
+    if ((m_link && (m_link->isConnected() || m_link->isBusy())) || isReconnectPending() || m_pendingAutoConnect) {
         m_manualDisconnect = true;
+        m_pendingAutoConnect = false;
         cancelReconnect();
         if (m_link && (m_link->isConnected() || m_link->isBusy())) {
             m_link->close();
@@ -1145,6 +1179,7 @@ void CanConfigCardWidget::toggleConnection()
         return;
     }
     m_manualDisconnect = false;
+    m_pendingAutoConnect = false;
     cancelReconnect();
     openSingleConnection();
 }

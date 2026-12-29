@@ -224,7 +224,7 @@ DataRecorder::DataRecorder(ProjectData *data, QObject *parent)
     m_csvFlushTimer.setInterval(int(kCsvFlushMsInterval));
     connect(&m_csvFlushTimer, &QTimer::timeout, this, &DataRecorder::flushPendingCsv);
     connect(m_store, &HistoryStore::storageError, this, [this](const QString &message) {
-        if (!m_status.recording || !m_activeConfig.enableSqlite || !m_store || !m_store->isOpen()) {
+        if (!m_hasSqliteSession || !m_activeConfig.enableSqlite || !m_store) {
             return;
         }
         reportError(message);
@@ -360,6 +360,10 @@ bool DataRecorder::start(QString *error)
         if (!openNextCsvVolume(startedAtMs, &csvErr)) {
             if (m_store->isOpen()) {
                 m_store->closeSession(startedAtMs);
+            }
+            m_hasSqliteSession = false;
+            if (m_store) {
+                m_store->resetStats();
             }
             m_status = Status{};
             return fail(csvErr);

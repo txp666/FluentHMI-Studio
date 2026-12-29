@@ -12,9 +12,11 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
 #include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
 #include <QtCore/QPointer>
 
 #include <atomic>
+#include <utility>
 
 namespace fhmi {
 namespace {
@@ -32,6 +34,18 @@ VirtualCanBus &virtualBuses()
 {
     static VirtualCanBus buses;
     return buses;
+}
+
+QMutex &channelsHookMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+std::function<QList<CanChannel>(const QString &, QString *)> &channelsHookStorage()
+{
+    static std::function<QList<CanChannel>(const QString &, QString *)> hook;
+    return hook;
 }
 
 class VirtualCanBackend final : public CanBackend
@@ -147,8 +161,22 @@ TimingOverrides timingOverrides(const QString &adapter, const QString &customTim
     return {};
 }
 
+void setChannelsHookForTest(std::function<QList<CanChannel>(const QString &, QString *)> hook)
+{
+    QMutexLocker lock(&channelsHookMutex());
+    channelsHookStorage() = std::move(hook);
+}
+
 QList<CanChannel> channels(const QString &adapter, QString *error)
 {
+    std::function<QList<CanChannel>(const QString &, QString *)> hook;
+    {
+        QMutexLocker lock(&channelsHookMutex());
+        hook = channelsHookStorage();
+    }
+    if (hook) {
+        return hook(adapter, error);
+    }
     if (adapter == Pcan) {
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         return PcanBackend::channels(error);
