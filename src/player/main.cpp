@@ -22,6 +22,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonParseError>
 #include <QtCore/QLockFile>
+#include <QtCore/QSettings>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTextStream>
@@ -278,13 +279,19 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (checkRuntime) {
-        QTemporaryDir selfCheckDir;
-        if (!selfCheckDir.isValid()) {
+    std::unique_ptr<QTemporaryDir> selfCheckDir;
+    if (headlessCheck) {
+        selfCheckDir = std::make_unique<QTemporaryDir>();
+        if (!selfCheckDir->isValid()) {
             QTextStream(stderr) << "failed to create temporary directory for runtime self-check\n";
             return 1;
         }
-        fhmi::EndpointOverrides::setBaseDirForTest(selfCheckDir.filePath(QStringLiteral("local")));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, selfCheckDir->path());
+        fhmi::EndpointOverrides::setBaseDirForTest(selfCheckDir->filePath(QStringLiteral("local")));
+    }
+
+    if (checkRuntime) {
         fhmi::PlayerWindow window(project, nullptr, true, false, true,
                                   fhmi::RuntimeContext::RuntimeMode::SelfCheck);
         auto *ctx = window.surface() ? window.surface()->context() : nullptr;
@@ -297,7 +304,7 @@ int main(int argc, char *argv[])
             QTextStream(stderr) << "audit store unavailable\n";
             return 1;
         }
-        const QString tempAuditDb = selfCheckDir.filePath(QStringLiteral("selfcheck-audit.sqlite"));
+        const QString tempAuditDb = selfCheckDir->filePath(QStringLiteral("selfcheck-audit.sqlite"));
         bool auditStorageFailed = false;
         QString auditError;
         QObject::connect(audit, &fhmi::AuditStore::storageError, &window, [&](const QString &msg) {

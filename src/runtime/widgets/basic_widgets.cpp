@@ -285,22 +285,26 @@ void PushButtonWidget::buttonPressed()
         }
         const QString summary = m_caption.trimmed().isEmpty() ? typeName() : m_caption.trimmed();
         auto *ac = context()->accessController();
-        if (ac && ac->isEnabled() && !ac->isAuthorized(requiredRoleForWidget(this))) {
-            QPointer<PushButtonWidget> self(this);
-            QPointer<RuntimeContext> ctx(context());
-            const bool elevated = authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
-                                                       QStringLiteral("momentary_press"), summary, {}, {});
-            if (!self) {
+        if (ac && ac->isEnabled()) {
+            ac->checkInactivityTimeout();
+            if (!ac->isAuthorized(requiredRoleForWidget(this))) {
+                QPointer<PushButtonWidget> self(this);
+                QPointer<RuntimeContext> ctx(context());
+                const bool elevated = authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
+                                                           QStringLiteral("momentary_press"), summary, {}, {});
+                if (!self) {
+                    return;
+                }
+                if (m_button) {
+                    m_button->setDown(false);
+                }
+                if (elevated && ctx && self->context() == ctx) {
+                    // Modal elevation may consume the mouse release; never latch momentary active across exec().
+                    ctx->notify(tr("权限已解锁"), tr("权限已解锁，请重新按住按钮"), NotifyType::Info, 3000);
+                }
                 return;
             }
-            if (m_button) {
-                m_button->setDown(false);
-            }
-            if (elevated && ctx && self->context() == ctx) {
-                // Modal elevation may consume the mouse release; never latch momentary active across exec().
-                ctx->notify(tr("权限已解锁"), tr("权限已解锁，请重新按住按钮"), NotifyType::Info, 3000);
-            }
-            return;
+            ac->recordUserActivity();
         }
         // Arm before dispatch: a synchronous device update can hide or disable this widget.
         m_momentaryActive = true;
@@ -319,6 +323,9 @@ void PushButtonWidget::finishMomentaryRelease()
 {
     if (!std::exchange(m_momentaryActive, false) || !context())
         return;
+    if (auto *ac = context()->accessController(); ac && ac->isEnabled()) {
+        ac->recordUserActivity();
+    }
     const auto release = encodeWidgetCommand(*this, [this](const QJsonObject &props) {
         return CommandEncoder::buttonReleaseFromProperties(props, nullptr, frameTemplates());
     });

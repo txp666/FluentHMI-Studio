@@ -22,6 +22,7 @@ class EndpointOverrides
     static QString filePath(const QString &deploymentKey);
 
     static QString readDeploymentIdFromDir(const QString &deploymentJsonDir);
+    static QString storageIdentityKey(const Project &project, const QString &deploymentDir = {});
     static QString deploymentKey(const Project &project, const QString &deploymentJsonDir = {});
     static QString deploymentKey(const RuntimeContext *context);
 

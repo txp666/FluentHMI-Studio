@@ -14,6 +14,7 @@
 #include <QtCore/QVariant>
 
 #include <functional>
+#include <optional>
 
 namespace fhmi {
 
@@ -53,13 +54,14 @@ class PointSimulator : public QObject
     bool isRunning() const { return m_running; }
 
     void setWriteIsolationEnabled(bool enabled);
-    bool isWriteIsolationEnabled() const { return m_writeIsolation; }
+    void setTransientWriteIsolationOverride(std::optional<bool> overrideValue);
+    bool isWriteIsolationEnabled() const { return m_transientWriteIsolationOverride.value_or(m_writeIsolation); }
     void setLoopbackWritesToManualPoints(bool enabled);
     bool loopbackWritesToManualPoints() const { return m_loopbackWrites; }
 
     bool hasActiveSimulations() const;
     int activeSimulationCount() const;
-    bool shouldIsolateHardwareWrites() const { return m_running && m_writeIsolation && hasActiveSimulations(); }
+    bool shouldIsolateHardwareWrites() const { return m_running && isWriteIsolationEnabled() && hasActiveSimulations(); }
 
     ChannelConfig channel(const QString &pointName) const;
     void setChannel(const QString &pointName, const ChannelConfig &config);
@@ -128,6 +130,7 @@ class PointSimulator : public QObject
 
     bool m_running = false;
     bool m_writeIsolation = true;
+    std::optional<bool> m_transientWriteIsolationOverride;
     bool m_loopbackWrites = true;
 };
 

@@ -52,12 +52,12 @@ bool execSimple(QSqlDatabase &db, const QString &sql, QString *error = nullptr)
     return true;
 }
 
-bool ensureAuditSchema(QSqlDatabase &db, QString *error)
+bool ensureAuditSchema(QSqlDatabase &db, int busyTimeoutMs, QString *error)
 {
     const QStringList statements = {
         QStringLiteral("PRAGMA journal_mode=WAL;"),
         QStringLiteral("PRAGMA synchronous=NORMAL;"),
-        QStringLiteral("PRAGMA busy_timeout=5000;"),
+        QStringLiteral("PRAGMA busy_timeout=%1;").arg(std::max(0, busyTimeoutMs)),
         QStringLiteral("CREATE TABLE IF NOT EXISTS audit_logs ("
                        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                        "ts_ms INTEGER NOT NULL, "
@@ -215,9 +215,12 @@ class AuditStoreWorker : public QObject
 
     ~AuditStoreWorker() override { closeInternal(); }
 
-    bool open(const QString &dbPath, QString *outError)
+    bool open(const QString &dbPath, int busyTimeoutMs, QString *outError)
     {
         closeInternal();
+
+        m_busyTimeoutMs = std::max(0, busyTimeoutMs);
+        m_retryBackoffMs = 0;
 
         const QString parentDir = QFileInfo(dbPath).absolutePath();
         if (!parentDir.isEmpty() && !QDir().mkpath(parentDir)) {
@@ -239,7 +242,7 @@ class AuditStoreWorker : public QObject
         }
 
         QString schemaErr;
-        if (!ensureAuditSchema(m_db, &schemaErr)) {
+        if (!ensureAuditSchema(m_db, m_busyTimeoutMs, &schemaErr)) {
             if (outError) {
                 *outError = tr("初始化审计数据库表结构失败：%1").arg(schemaErr);
             }
@@ -250,11 +253,19 @@ class AuditStoreWorker : public QObject
         if (!m_flushTimer) {
             m_flushTimer = new QTimer(this);
             m_flushTimer->setSingleShot(true);
-            connect(m_flushTimer, &QTimer::timeout, this, [this]() { flushNow(false, nullptr); });
+            connect(m_flushTimer, &QTimer::timeout, this, [this]() { flushNow(false, nullptr, false); });
         }
 
         m_open = true;
         return true;
+    }
+
+    void setBusyTimeoutMs(int ms)
+    {
+        m_busyTimeoutMs = std::max(0, ms);
+        if (m_open && m_db.isValid() && m_db.isOpen()) {
+            execSimple(m_db, QStringLiteral("PRAGMA busy_timeout=%1;").arg(m_busyTimeoutMs));
+        }
     }
 
     void onProducerWake()
@@ -271,14 +282,14 @@ class AuditStoreWorker : public QObject
         if (pendingCount <= 0) {
             return;
         }
-        if (pendingCount >= kAuditBatchThreshold) {
-            flushNow(false, nullptr);
+        if (pendingCount >= kAuditBatchThreshold && m_retryBackoffMs == 0) {
+            flushNow(false, nullptr, false);
         } else if (m_flushTimer && !m_flushTimer->isActive()) {
-            m_flushTimer->start(kAuditFlushIntervalMs);
+            m_flushTimer->start(m_retryBackoffMs > 0 ? m_retryBackoffMs : kAuditFlushIntervalMs);
         }
     }
 
-    void flushNow(bool checkpoint, QList<AuditLogEntry> *outPersisted)
+    void flushNow(bool checkpoint, QList<AuditLogEntry> *outPersisted, bool closing = false)
     {
         if (m_flushTimer) {
             m_flushTimer->stop();
@@ -286,6 +297,31 @@ class AuditStoreWorker : public QObject
         if (!m_open) {
             return;
         }
+
+        const auto retainFailedBatch = [&](QList<AuditLogEntry> &batch, const QString &errMsg) {
+            for (AuditLogEntry &saved : batch) {
+                saved.id = 0;
+            }
+            {
+                QMutexLocker lock(&m_queue->mutex);
+                if (!m_queue->pending.isEmpty()) {
+                    batch.reserve(batch.size() + m_queue->pending.size());
+                    for (AuditLogEntry &newer : m_queue->pending) {
+                        batch.append(std::move(newer));
+                    }
+                }
+                if (batch.size() > kMaxPendingAuditEntries) {
+                    const qsizetype overflow = batch.size() - kMaxPendingAuditEntries;
+                    batch.erase(batch.begin(), batch.begin() + overflow);
+                }
+                m_queue->pending.swap(batch);
+            }
+            emit storageError(tr("写入审计日志失败：%1").arg(errMsg));
+            if (!closing && m_flushTimer) {
+                m_retryBackoffMs = m_retryBackoffMs <= 0 ? 250 : std::min(m_retryBackoffMs * 2, 5000);
+                m_flushTimer->start(m_retryBackoffMs);
+            }
+        };
 
         while (true) {
             QList<AuditLogEntry> batch;
@@ -299,7 +335,7 @@ class AuditStoreWorker : public QObject
 
             QString err;
             if (!execSimple(m_db, QStringLiteral("BEGIN IMMEDIATE"), &err)) {
-                emit storageError(tr("写入审计日志失败：%1").arg(err));
+                retainFailedBatch(batch, err);
                 break;
             }
 
@@ -336,15 +372,17 @@ class AuditStoreWorker : public QObject
 
             if (!ok) {
                 execSimple(m_db, QStringLiteral("ROLLBACK"));
-                emit storageError(tr("写入审计日志失败：%1").arg(err));
+                retainFailedBatch(batch, err);
                 break;
             }
 
             if (!execSimple(m_db, QStringLiteral("COMMIT"), &err)) {
                 execSimple(m_db, QStringLiteral("ROLLBACK"));
-                emit storageError(tr("写入审计日志失败：%1").arg(err));
+                retainFailedBatch(batch, err);
                 break;
             }
+
+            m_retryBackoffMs = 0;
 
             if (outPersisted) {
                 for (AuditLogEntry &saved : batch) {
@@ -373,12 +411,13 @@ class AuditStoreWorker : public QObject
             m_flushTimer->stop();
         }
         if (m_open) {
-            flushNow(true, nullptr);
+            flushNow(true, nullptr, true);
             if (m_flushTimer) {
                 m_flushTimer->stop();
             }
             m_open = false;
         }
+        m_retryBackoffMs = 0;
         {
             QMutexLocker lock(&m_queue->mutex);
             m_queue->pending.clear();
@@ -405,6 +444,8 @@ class AuditStoreWorker : public QObject
     QTimer *m_flushTimer = nullptr;
     QSqlDatabase m_db;
     QString m_connName;
+    int m_busyTimeoutMs = 5000;
+    int m_retryBackoffMs = 0;
     bool m_open = false;
 };
 
@@ -513,9 +554,12 @@ void AuditStore::configureProject(const QString &projectName, const QString &sto
 
     bool opened = false;
     QString openErr;
+    const int busyTimeoutMs = m_busyTimeoutMs;
     QMetaObject::invokeMethod(
         m_worker,
-        [worker = m_worker, path = m_dbPath, &opened, &openErr]() { opened = worker->open(path, &openErr); },
+        [worker = m_worker, path = m_dbPath, busyTimeoutMs, &opened, &openErr]() {
+            opened = worker->open(path, busyTimeoutMs, &openErr);
+        },
         Qt::BlockingQueuedConnection);
 
     if (!opened) {
@@ -580,7 +624,7 @@ void AuditStore::flush()
     }
     QList<AuditLogEntry> persisted;
     QMetaObject::invokeMethod(
-        m_worker, [worker = m_worker, &persisted]() { worker->flushNow(true, &persisted); },
+        m_worker, [worker = m_worker, &persisted]() { worker->flushNow(true, &persisted, false); },
         Qt::BlockingQueuedConnection);
     for (const AuditLogEntry &entry : std::as_const(persisted)) {
         emit entryRecorded(entry);
@@ -588,6 +632,17 @@ void AuditStore::flush()
 }
 
 void AuditStore::setClock(std::function<qint64()> clock) { m_clock = std::move(clock); }
+
+void AuditStore::setBusyTimeoutMsForTest(int ms)
+{
+    m_busyTimeoutMs = std::max(0, ms);
+    if (m_open && m_worker) {
+        QMetaObject::invokeMethod(
+            m_worker,
+            [worker = m_worker, timeoutMs = m_busyTimeoutMs]() { worker->setBusyTimeoutMs(timeoutMs); },
+            Qt::BlockingQueuedConnection);
+    }
+}
 
 QList<AuditLogEntry> AuditStore::queryLogs(const QString &dbPath, const QString &search, const QString &roleFilter,
                                            const QString &outcomeFilter, int limit, QString *error)

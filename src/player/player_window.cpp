@@ -302,14 +302,11 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
     m_surface->context()->setDeploymentDir(deploymentDir);
     m_surface->context()->setProperty("fhmiDeploymentKey", deploymentKey);
     if (forceWriteIsolation || selfCheck) {
-        m_surface->context()->pointSimulator()->setWriteIsolationEnabled(true);
+        m_surface->context()->pointSimulator()->setTransientWriteIsolationOverride(true);
     }
 
     m_surface->build(project, startRuntime);
 
-    if (forceWriteIsolation || selfCheck) {
-        m_surface->context()->pointSimulator()->setWriteIsolationEnabled(true);
-    }
     if (startRuntime && !selfCheck) {
         hydrateDeploymentSeeds(project, deploymentDir, deploymentKey);
         if (policy.deployment.autoStartDataRecorder) {
@@ -365,26 +362,27 @@ void PlayerWindow::hydrateDeploymentSeeds(const Project &project, const QString 
 
     // 1. First-run recipes seed
     const QString seedRecipesPath = defaultsDir.filePath(QStringLiteral("recipes.json"));
-    if (!state.value(QStringLiteral("recipes")).toBool(false) && QFileInfo(seedRecipesPath).isFile()) {
+    if (QFileInfo(seedRecipesPath).isFile()) {
         if (auto *recipes = m_surface->context()->recipeManager()) {
             const QString localStore = recipes->storageFilePath();
-            bool seededOk = QFileInfo::exists(localStore);
-            if (!seededOk) {
-                QString err;
-                seededOk = recipes->importRecipesFromFile(seedRecipesPath, &err);
-            }
-            if (seededOk) {
-                state.insert(QStringLiteral("recipes"), true);
-                stateChanged = true;
+            const bool alreadySeeded =
+                !localStore.isEmpty() && state.value(QStringLiteral("recipes")).toString() == localStore;
+            if (!alreadySeeded) {
+                bool seededOk = !localStore.isEmpty() && QFileInfo::exists(localStore);
+                if (!seededOk) {
+                    QString err;
+                    seededOk = recipes->importRecipesFromFile(seedRecipesPath, &err);
+                }
+                if (seededOk && !localStore.isEmpty()) {
+                    state.insert(QStringLiteral("recipes"), localStore);
+                    stateChanged = true;
+                }
             }
         }
     }
 
     // Compute exact QSettings digest used by DataRecorder / FaultRecorder so we never overwrite saved field edits.
-    const QString canonicalPath =
-        project.filePath.isEmpty() ? QString() : QFileInfo(project.filePath).canonicalFilePath();
-    const QString explicitLogicId = project.logic.value(QStringLiteral("id")).toString().trimmed();
-    const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : canonicalPath;
+    const QString simKey = EndpointOverrides::storageIdentityKey(project, deploymentDir);
     const QString digestStr =
         simKey.isEmpty()
             ? QString()
@@ -393,45 +391,54 @@ void PlayerWindow::hydrateDeploymentSeeds(const Project &project, const QString 
 
     // 2. First-run DataRecorder config seed
     const QString seedRecorderPath = defaultsDir.filePath(QStringLiteral("recorder.json"));
-    if (!state.value(QStringLiteral("recorder")).toBool(false) && QFileInfo(seedRecorderPath).isFile()) {
+    if (QFileInfo(seedRecorderPath).isFile()) {
         if (auto *recorder = m_surface->context()->dataRecorder()) {
-            const bool hasExisting =
-                !digestStr.isEmpty() && !settings.value(QStringLiteral("dataRecorder/") + digestStr).toString().isEmpty();
-            bool seededOk = hasExisting;
-            if (!hasExisting) {
-                QJsonObject obj = readJsonObjectFile(seedRecorderPath);
-                if (!obj.isEmpty()) {
-                    obj.insert(QStringLiteral("outputDir"), QString());
-                    recorder->setConfig(DataRecorder::Config::fromJson(obj));
-                    seededOk = true;
+            const bool alreadySeeded =
+                !digestStr.isEmpty() && state.value(QStringLiteral("recorder")).toString() == digestStr;
+            if (!alreadySeeded) {
+                const bool hasExisting =
+                    !digestStr.isEmpty() &&
+                    !settings.value(QStringLiteral("dataRecorder/") + digestStr).toString().isEmpty();
+                bool seededOk = hasExisting;
+                if (!hasExisting) {
+                    QJsonObject obj = readJsonObjectFile(seedRecorderPath);
+                    if (!obj.isEmpty()) {
+                        obj.insert(QStringLiteral("outputDir"), QString());
+                        recorder->setConfig(DataRecorder::Config::fromJson(obj));
+                        seededOk = true;
+                    }
                 }
-            }
-            if (seededOk) {
-                state.insert(QStringLiteral("recorder"), true);
-                stateChanged = true;
+                if (seededOk && !digestStr.isEmpty()) {
+                    state.insert(QStringLiteral("recorder"), digestStr);
+                    stateChanged = true;
+                }
             }
         }
     }
 
     // 3. First-run FaultRecorder config seed
     const QString seedFaultPath = defaultsDir.filePath(QStringLiteral("fault-recorder.json"));
-    if (!state.value(QStringLiteral("faultRecorder")).toBool(false) && QFileInfo(seedFaultPath).isFile()) {
+    if (QFileInfo(seedFaultPath).isFile()) {
         if (auto *faultRecorder = m_surface->context()->faultRecorder()) {
-            const bool hasExisting =
-                !digestStr.isEmpty() &&
-                !settings.value(QStringLiteral("faultRecorder/") + digestStr).toString().isEmpty();
-            bool seededOk = hasExisting;
-            if (!hasExisting) {
-                QJsonObject obj = readJsonObjectFile(seedFaultPath);
-                if (!obj.isEmpty()) {
-                    obj.insert(QStringLiteral("outputDir"), QString());
-                    faultRecorder->setConfig(FaultRecorder::Config::fromJson(obj));
-                    seededOk = true;
+            const bool alreadySeeded =
+                !digestStr.isEmpty() && state.value(QStringLiteral("faultRecorder")).toString() == digestStr;
+            if (!alreadySeeded) {
+                const bool hasExisting =
+                    !digestStr.isEmpty() &&
+                    !settings.value(QStringLiteral("faultRecorder/") + digestStr).toString().isEmpty();
+                bool seededOk = hasExisting;
+                if (!hasExisting) {
+                    QJsonObject obj = readJsonObjectFile(seedFaultPath);
+                    if (!obj.isEmpty()) {
+                        obj.insert(QStringLiteral("outputDir"), QString());
+                        faultRecorder->setConfig(FaultRecorder::Config::fromJson(obj));
+                        seededOk = true;
+                    }
                 }
-            }
-            if (seededOk) {
-                state.insert(QStringLiteral("faultRecorder"), true);
-                stateChanged = true;
+                if (seededOk && !digestStr.isEmpty()) {
+                    state.insert(QStringLiteral("faultRecorder"), digestStr);
+                    stateChanged = true;
+                }
             }
         }
     }

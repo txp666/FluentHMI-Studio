@@ -58,6 +58,7 @@ class AuditStore : public QObject
     void record(const AuditLogEntry &entry);
     void flush();
     void setClock(std::function<qint64()> clock);
+    void setBusyTimeoutMsForTest(int ms);
 
     static QList<AuditLogEntry> queryLogs(const QString &dbPath, const QString &search = {},
                                           const QString &roleFilter = {}, const QString &outcomeFilter = {},
@@ -87,6 +88,7 @@ class AuditStore : public QObject
     quint64 m_storeGeneration = 0;
     QString m_sessionToken;
     quint64 m_operationSeq = 0;
+    int m_busyTimeoutMs = 5000;
     std::function<qint64()> m_clock;
 };
 

@@ -623,7 +623,7 @@ if(FHMI_BUILD_TESTS)
     add_test(NAME runtime COMMAND tst_runtime)
 
     add_executable(tst_studio tests/tst_studio.cpp
-        resources/app.qrc resources/widget_icons.qrc)
+        src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
     target_link_libraries(tst_studio PRIVATE fhmi_studio Qt6::Test)
     add_dependencies(tst_studio FluentHMIRuntime)
     add_test(NAME studio COMMAND tst_studio)

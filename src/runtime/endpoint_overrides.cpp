@@ -159,6 +159,25 @@ QString EndpointOverrides::readDeploymentIdFromDir(const QString &deploymentJson
     return depObj.value(QStringLiteral("deploymentId")).toString().trimmed();
 }
 
+QString EndpointOverrides::storageIdentityKey(const Project &project, const QString &deploymentDir)
+{
+    if (const QString logicId = project.logic.value(QStringLiteral("id")).toString().trimmed(); !logicId.isEmpty()) {
+        return logicId;
+    }
+    if (const QString fromManifest = readDeploymentIdFromDir(deploymentDir); !fromManifest.isEmpty()) {
+        return fromManifest;
+    }
+    const RuntimePolicy policy = RuntimePolicy::fromJson(project.runtimePolicy);
+    if (const QString explicitId = policy.deployment.deploymentId.trimmed(); !explicitId.isEmpty()) {
+        return explicitId;
+    }
+    if (project.filePath.isEmpty()) {
+        return {};
+    }
+    const QString canonicalPath = QFileInfo(project.filePath).canonicalFilePath();
+    return !canonicalPath.isEmpty() ? canonicalPath : project.filePath.trimmed();
+}
+
 QString EndpointOverrides::deploymentKey(const Project &project, const QString &deploymentJsonDir)
 {
     if (const QString fromManifest = readDeploymentIdFromDir(deploymentJsonDir); !fromManifest.isEmpty()) {

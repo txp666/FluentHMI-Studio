@@ -15,6 +15,7 @@
 #include "designer/project_logic_workspace.h"
 #include "designer/property_editor.h"
 #include "designer/widget_palette.h"
+#include "player/player_window.h"
 #include "runtime/app_dialog.h"
 #include "runtime/data_recorder.h"
 #include "runtime/endpoint_overrides.h"
@@ -44,6 +45,7 @@
 #include <FluentQtWidgets/Widgets/Menu.h>
 #include <FluentQtWidgets/Widgets/RealtimePlotWidget.h>
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
@@ -58,6 +60,7 @@
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
+#include <QtCore/QUuid>
 #include <QtGui/QClipboard>
 #include <QtGui/QDropEvent>
 #include <QtTest/QAbstractItemModelTester>
@@ -3773,6 +3776,233 @@ class TestStudio : public QObject
             QVERIFY(!prompt.contains(QStringLiteral("SuperSecretOpcUa!99")));
             QVERIFY(!projectJsonSection.contains(QStringLiteral("defaultPassword")));
             QVERIFY(!projectJsonSection.contains(QStringLiteral("\"password\"")));
+        }
+    }
+
+    void checkRuntimeWriteIsolationDoesNotPersistToSettings()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        QTemporaryDir source;
+        QTemporaryDir output;
+        QVERIFY(source.isValid() && output.isValid());
+
+        const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        RuntimePolicy policy;
+        policy.deployment.deploymentId = QStringLiteral("iso-check-") + suffix;
+
+        Project project;
+        project.appName = QStringLiteral("IsoCheckApp_") + suffix;
+        project.runtimePolicy = policy.toJson();
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("TargetSpeed")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 1200.0}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                        {QStringLiteral("type"), QStringLiteral("Label")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                 {QStringLiteral("y"), 16},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 32}}},
+                        {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+
+        const QString projectPath = source.filePath(QStringLiteral("iso.uidp"));
+        project.filePath = projectPath;
+        QString error;
+        QVERIFY2(project.save(projectPath, &error), qPrintable(error));
+
+        const QString exportedPath = ExportService::exportApplication(project, output.path(), &error);
+        QVERIFY2(!exportedPath.isEmpty(), qPrintable(error));
+
+#ifdef Q_OS_MACOS
+        const QDir resources(exportedPath + QStringLiteral("/Contents/Resources"));
+        const QString runtimeExe = exportedPath + QStringLiteral("/Contents/MacOS/FluentHMIRuntime");
+#elif defined(Q_OS_LINUX)
+        QProcess tar;
+        tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedPath, QStringLiteral("-C"), output.path()});
+        QVERIFY(tar.waitForFinished(60000) && tar.exitCode() == 0);
+        const QDir resources(exportedPath.chopped(7));
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName));
+#else
+        const QDir resources(exportedPath);
+        const QString runtimeExe = resources.filePath(ExportService::safeName(project.appName) + QStringLiteral(".exe"));
+#endif
+
+        Project exportedProject;
+        QVERIFY2(Project::load(resources.filePath(QStringLiteral("project.uidp")), &exportedProject, &error),
+                 qPrintable(error));
+
+        const QString simKey = EndpointOverrides::storageIdentityKey(exportedProject, resources.absolutePath());
+        QVERIFY(!simKey.isEmpty());
+        const QString settingsKey =
+            QStringLiteral("pointSimulator/") +
+            QString::fromLatin1(QCryptographicHash::hash(simKey.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const QString payload = QString::fromUtf8(
+            QJsonDocument(QJsonObject{{QStringLiteral("writeIsolation"), false},
+                                      {QStringLiteral("loopbackWrites"), true},
+                                      {QStringLiteral("channels"), QJsonObject{}}})
+                .toJson(QJsonDocument::Compact));
+
+        // 1. In-process PlayerWindow with forceWriteIsolation / SelfCheck must isolate transiently without writing QSettings.
+        {
+            QSettings testSettings;
+            testSettings.setValue(settingsKey, payload);
+            testSettings.sync();
+
+            PlayerWindow win(exportedProject, nullptr, true, false, true, RuntimeContext::RuntimeMode::SelfCheck);
+            QVERIFY(win.surface() && win.surface()->context() && win.surface()->context()->pointSimulator());
+            QVERIFY(win.surface()->context()->pointSimulator()->isWriteIsolationEnabled());
+
+            QSettings afterInProc;
+            afterInProc.sync();
+            const QJsonObject savedObj = QJsonDocument::fromJson(afterInProc.value(settingsKey).toString().toUtf8()).object();
+            QVERIFY(savedObj.contains(QStringLiteral("writeIsolation")));
+            QCOMPARE(savedObj.value(QStringLiteral("writeIsolation")).toBool(true), false);
+        }
+
+        // 2. Out-of-process FluentHMIRuntime --check-runtime must leave persisted QSettings untouched.
+        const auto cleanupNative = qScopeGuard([&]() {
+            QSettings s(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("FluentHMI"),
+                        exportedProject.appName);
+            s.remove(settingsKey);
+            s.clear();
+            s.sync();
+        });
+        {
+            QSettings nativeSettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("FluentHMI"),
+                                     exportedProject.appName);
+            nativeSettings.setValue(settingsKey, payload);
+            nativeSettings.sync();
+        }
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        proc.setProcessEnvironment(env);
+        proc.start(runtimeExe, {QStringLiteral("--check-runtime")});
+        QVERIFY(proc.waitForFinished(30000));
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        const QString errOut = QString::fromUtf8(proc.readAllStandardError());
+        QVERIFY2(proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0,
+                 qPrintable(QStringLiteral("exit=%1 stdout=%2 stderr=%3").arg(proc.exitCode()).arg(out, errOut)));
+        QVERIFY2(out.contains(QStringLiteral("ok-runtime:")), qPrintable(out));
+
+        QSettings verifySettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("FluentHMI"),
+                                 exportedProject.appName);
+        verifySettings.sync();
+        const QJsonObject persistedObj =
+            QJsonDocument::fromJson(verifySettings.value(settingsKey).toString().toUtf8()).object();
+        QVERIFY(persistedObj.contains(QStringLiteral("writeIsolation")));
+        QCOMPARE(persistedObj.value(QStringLiteral("writeIsolation")).toBool(true), false);
+    }
+
+    void movedExportedBundleWithoutLogicIdPreservesSeededRecipes()
+    {
+        if (ExportService::runtimePath().isEmpty()) {
+            QSKIP("FluentHMIRuntime binary not available");
+        }
+
+        QTemporaryDir source;
+        QTemporaryDir parentOut;
+        QVERIFY(source.isValid() && parentOut.isValid());
+        const QString dirA = parentOut.filePath(QStringLiteral("dirA"));
+        const QString dirB = parentOut.filePath(QStringLiteral("dirB"));
+        QVERIFY(QDir().mkpath(dirA));
+
+        const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+        Project project;
+        project.appName = QStringLiteral("MovedBundleSeed_") + suffix;
+        // Intentionally omit logic.id and explicit policy.deployment.deploymentId so deployment.json carries the stable identity.
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("TargetSpeed")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 1000.0}}}}};
+        QVERIFY(!project.logic.contains(QStringLiteral("id")));
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                        {QStringLiteral("type"), QStringLiteral("Label")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 16},
+                                                                 {QStringLiteral("y"), 16},
+                                                                 {QStringLiteral("w"), 180},
+                                                                 {QStringLiteral("h"), 32}}},
+                        {QStringLiteral("properties"), QJsonObject{{QStringLiteral("text"), QStringLiteral("Ready")}}}}};
+
+        const QString projectPath = source.filePath(QStringLiteral("moved.uidp"));
+        project.filePath = projectPath;
+        QString error;
+        QVERIFY2(project.save(projectPath, &error), qPrintable(error));
+
+        const QJsonObject seedRecipes{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("recipes"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("id"), QStringLiteral("seed-moved-1")},
+                 {QStringLiteral("name"), QStringLiteral("MovedLinePreset")},
+                 {QStringLiteral("items"),
+                  QJsonArray{QJsonObject{{QStringLiteral("pointName"), QStringLiteral("TargetSpeed")},
+                                         {QStringLiteral("targetValue"), QStringLiteral("1850")}}}}}}}};
+        QVERIFY(writeFixture(source.filePath(QStringLiteral("moved.recipes.json")),
+                             QJsonDocument(seedRecipes).toJson(QJsonDocument::Indented)));
+
+        const QString exportedA = ExportService::exportApplication(project, dirA, &error);
+        QVERIFY2(!exportedA.isEmpty(), qPrintable(error));
+
+#ifdef Q_OS_MACOS
+        const QString resourcesRel = QFileInfo(exportedA).fileName() + QStringLiteral("/Contents/Resources");
+#elif defined(Q_OS_LINUX)
+        QProcess tar;
+        tar.start(QStringLiteral("tar"), {QStringLiteral("-xzf"), exportedA, QStringLiteral("-C"), dirA});
+        QVERIFY(tar.waitForFinished(60000) && tar.exitCode() == 0);
+        const QString resourcesRel = QFileInfo(exportedA.chopped(7)).fileName();
+#else
+        const QString resourcesRel = QFileInfo(exportedA).fileName();
+#endif
+
+        QString localStoreA;
+        const auto cleanupStore = qScopeGuard([&localStoreA]() {
+            if (!localStoreA.isEmpty()) {
+                QFile::remove(localStoreA);
+            }
+        });
+
+        // 1. Hydrate seeds in dirA.
+        {
+            Project projectA;
+            const QString uidpA = QDir(dirA).filePath(resourcesRel + QStringLiteral("/project.uidp"));
+            QVERIFY2(Project::load(uidpA, &projectA, &error), qPrintable(error));
+            QVERIFY(!projectA.logic.contains(QStringLiteral("id")));
+
+            PlayerWindow winA(projectA, nullptr, true, false, false);
+            auto *rmA = winA.surface()->context()->recipeManager();
+            QVERIFY(rmA);
+            localStoreA = rmA->storageFilePath();
+            QVERIFY(!localStoreA.isEmpty());
+            QVERIFY(QFileInfo::exists(localStoreA));
+            QCOMPARE(rmA->recipes().size(), 1);
+            QCOMPARE(rmA->recipes().first().name, QStringLiteral("MovedLinePreset"));
+        }
+
+        // 2. Rename/move dirA -> dirB and open PlayerWindow on dirB: seeded recipe MUST still be present!
+        QVERIFY(QDir().rename(dirA, dirB));
+        {
+            Project projectB;
+            const QString uidpB = QDir(dirB).filePath(resourcesRel + QStringLiteral("/project.uidp"));
+            QVERIFY2(Project::load(uidpB, &projectB, &error), qPrintable(error));
+            QVERIFY(!projectB.logic.contains(QStringLiteral("id")));
+
+            PlayerWindow winB(projectB, nullptr, true, false, false);
+            auto *rmB = winB.surface()->context()->recipeManager();
+            QVERIFY(rmB);
+            QCOMPARE(rmB->storageFilePath(), localStoreA);
+            QCOMPARE(rmB->recipes().size(), 1);
+            QCOMPARE(rmB->recipes().first().name, QStringLiteral("MovedLinePreset"));
+            QCOMPARE(rmB->recipes().first().items.size(), 1);
+            QCOMPARE(rmB->recipes().first().items.first().targetValue, QStringLiteral("1850"));
         }
     }
 };

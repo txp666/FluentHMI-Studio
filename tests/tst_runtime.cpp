@@ -117,6 +117,7 @@
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 #include <QtSql/QSqlDatabase>
+#include <QtSql/QSqlError>
 #include <QtSql/QSqlQuery>
 #include <QtTest/QAbstractItemModelTester>
 #include <QtTest/QtTest>
@@ -16467,6 +16468,173 @@ class TestRuntime : public QObject
         }
 
         QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void auditStoreRetainsFailedBatchAcrossBusyLockAndRetries()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("audit.sqlite"));
+
+        AuditStore store;
+        store.setBusyTimeoutMsForTest(30);
+        store.configureProject(QStringLiteral("AuditRetryTest"), QStringLiteral("audit-retry-key"), dbPath);
+        QSignalSpy errorSpy(&store, &AuditStore::storageError);
+
+        const QString lockConn = QStringLiteral("fhmi_test_audit_busy_lock");
+        {
+            QSqlDatabase lockDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), lockConn);
+            lockDb.setDatabaseName(dbPath);
+            QVERIFY(lockDb.open());
+            QSqlQuery lockQ(lockDb);
+            QVERIFY2(lockQ.exec(QStringLiteral("BEGIN EXCLUSIVE")), qPrintable(lockQ.lastError().text()));
+
+            AuditLogEntry entry;
+            entry.operationId = QStringLiteral("op-retry-1");
+            entry.actorRole = QStringLiteral("engineer");
+            entry.actorSource = QStringLiteral("UI");
+            entry.actionKind = QStringLiteral("retry_write");
+            entry.target = QStringLiteral("MotorEnable");
+            entry.oldValue = QStringLiteral("0");
+            entry.newValue = QStringLiteral("1");
+            entry.outcome = WriteOutcome::Acknowledged;
+            entry.detail = QStringLiteral("retained-across-busy-lock");
+            store.record(entry);
+            store.flush();
+
+            QTRY_VERIFY_WITH_TIMEOUT(errorSpy.count() >= 1, 2000);
+
+            QString queryErr;
+            const auto lockedRows = AuditStore::queryLogs(dbPath, {}, {}, {}, 10, &queryErr);
+            QVERIFY2(queryErr.isEmpty(), qPrintable(queryErr));
+            QVERIFY(lockedRows.isEmpty());
+
+            QVERIFY2(lockQ.exec(QStringLiteral("COMMIT")), qPrintable(lockQ.lastError().text()));
+            lockQ.finish();
+            lockDb.close();
+        }
+        QSqlDatabase::removeDatabase(lockConn);
+
+        store.flush();
+        QString queryErr;
+        const auto persisted = AuditStore::queryLogs(dbPath, {}, {}, {}, 10, &queryErr);
+        QVERIFY2(queryErr.isEmpty(), qPrintable(queryErr));
+        QCOMPARE(persisted.size(), 1);
+        QCOMPARE(persisted.first().operationId, QStringLiteral("op-retry-1"));
+        QCOMPARE(persisted.first().target, QStringLiteral("MotorEnable"));
+        QCOMPARE(persisted.first().detail, QStringLiteral("retained-across-busy-lock"));
+
+        store.configureProject({}, {});
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void momentaryButtonRefreshesInactivityAndEnforcesExpiry()
+    {
+        RuntimePolicy policy;
+        policy.accessControl.enabled = true;
+        policy.accessControl.defaultRole = AccessRole::Observer;
+        policy.accessControl.autoLockMinutes = 1;
+        policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321"), 10000));
+
+        Project project;
+        project.appName = QStringLiteral("MomentaryInactivityTest");
+        project.runtimePolicy = policy.toJson();
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("link1")},
+                        {QStringLiteral("type"), QStringLiteral("TcpConfigCard")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 200},
+                                                                 {QStringLiteral("h"), 90}}},
+                        {QStringLiteral("properties"), QJsonObject{}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("jogBtn")},
+                        {QStringLiteral("type"), QStringLiteral("PushButton")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 120},
+                                                                 {QStringLiteral("w"), 120},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("text"), QStringLiteral("Jog")},
+                                     {QStringLiteral("triggerMode"), QStringLiteral("按住点动")}, // i18n: ignore
+                                     {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                     {QStringLiteral("command"), QStringLiteral("JOG_ON")},
+                                     {QStringLiteral("releaseCommand"), QStringLiteral("JOG_OFF")},
+                                     {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                     {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        surface.show();
+        QCoreApplication::processEvents();
+
+        RuntimeContext *ctx = surface.context();
+        QVERIFY(ctx && ctx->accessController());
+        FakeLink link;
+        ctx->hub()->addLink(&link, QStringLiteral("link1"));
+
+        qint64 clockMs = 1000;
+        ctx->accessController()->setClock([&clockMs]() { return clockMs; });
+        int promptCalls = 0;
+        ctx->accessController()->setPromptHandlerForTest(
+            [&promptCalls](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> {
+                ++promptCalls;
+                return std::nullopt;
+            });
+
+        QString loginErr;
+        QVERIFY2(ctx->accessController()->login(AccessRole::Engineer, QStringLiteral("4321"), &loginErr),
+                 qPrintable(loginErr));
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+
+        auto *jogWidget = ctx->registeredWidget(QStringLiteral("jogBtn"));
+        QVERIFY(jogWidget);
+        auto *jogPush = jogWidget->findChild<QPushButton *>();
+        QVERIFY(jogPush);
+
+        // Advance 40s (< 60s), perform authorized momentary press + release -> refreshes inactivity clock.
+        clockMs += 40000;
+        QTest::mousePress(jogPush, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+        QCOMPARE(promptCalls, 0);
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.at(0), QByteArray("JOG_ON"));
+
+        QTest::mouseRelease(jogPush, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(link.sent.size(), 2);
+        QCOMPARE(link.sent.at(1), QByteArray("JOG_OFF"));
+
+        // Advance another 40s (80s since login, 40s since press/release) -> still Engineer and sends normally!
+        clockMs += 40000;
+        QTest::mousePress(jogPush, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+        QCOMPARE(promptCalls, 0);
+        QCOMPARE(link.sent.size(), 3);
+        QCOMPARE(link.sent.at(2), QByteArray("JOG_ON"));
+
+        QTest::mouseRelease(jogPush, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(link.sent.size(), 4);
+        QCOMPARE(link.sent.at(3), QByteArray("JOG_OFF"));
+
+        // Advance 61s idle -> pressing momentary button immediately downgrades to Observer before authorization!
+        clockMs += 61000;
+        QTest::mousePress(jogPush, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+        QCOMPARE(promptCalls, 1);
+        QCOMPARE(link.sent.size(), 4);
+
+        QTest::mouseRelease(jogPush, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QCOMPARE(link.sent.size(), 4);
+
+        ctx->hub()->removeLink(&link);
+        surface.clear();
     }
 };
 

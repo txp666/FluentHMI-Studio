@@ -842,8 +842,7 @@ void RuntimeContext::configureData(const Project &project)
                   QStringLiteral(".json");
     m_data->configure(project.logic, history);
     m_diagnostics->setConfiguredCards(m_connectionCards, m_projectParser);
-    const QString explicitLogicId = project.logic.value(QStringLiteral("id")).toString().trimmed();
-    const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : path;
+    const QString simKey = EndpointOverrides::storageIdentityKey(project, m_deploymentDir);
     m_simulator->configureProject(project.logic, simKey);
     m_recorder->configureProject(project.logic, project.appName, simKey);
     m_faultRecorder->configureProject(project.logic, project.appName, simKey);
