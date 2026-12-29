@@ -7,8 +7,10 @@
 #include "runtime/history_store.h"
 #include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
+#include "runtime/vision_stream.h"
 #include "runtime/widgets/chart_viewport.h"
 #include "runtime/widgets/display_widgets.h"
+#include "runtime/widgets/vision_widget.h"
 
 #include <FluentQtWidgets/Color.h>
 #include <FluentQtWidgets/Config.h>
@@ -37,6 +39,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QHash>
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
@@ -49,9 +52,12 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QHideEvent>
 #include <QtGui/QIcon>
+#include <QtGui/QImage>
 #include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
+#include <QtGui/QPixmap>
 #include <QtGui/QScreen>
 #include <QtGui/QShortcut>
 #include <QtGui/QShowEvent>
@@ -78,6 +84,7 @@ constexpr int kPlaybackTimerIntervalMs = 40;
 constexpr int kDefaultCheckedWaveformPoints = 4;
 constexpr int kQueryMaxBuckets = 1600;
 constexpr int kSliderTicksPerSecond = 100; // 10 ms slider resolution
+constexpr int kMaxAnnotatedKeyframeCacheEntries = 24;
 
 QHash<FaultRecorder *, QPointer<QWidget>> &openDialogs()
 {
@@ -393,6 +400,141 @@ struct PointRowInfo
     QString name;
     QString group;
     QString unit;
+};
+
+class VisionKeyframeCanvas final : public QWidget
+{
+  public:
+    explicit VisionKeyframeCanvas(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMinimumSize(220, 140);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+
+    void setImage(const QImage &image)
+    {
+        m_image = image;
+        update();
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        if (bounds.width() <= 2.0 || bounds.height() <= 2.0) {
+            return;
+        }
+        QPainterPath clip;
+        clip.addRoundedRect(bounds, 6.0, 6.0);
+        p.save();
+        p.setClipPath(clip);
+        p.fillRect(bounds, isDarkTheme() ? QColor(0x0E, 0x11, 0x17) : QColor(0x14, 0x19, 0x23));
+        if (!m_image.isNull()) {
+            const qreal imgAspect = qreal(m_image.width()) / std::max<qreal>(1.0, qreal(m_image.height()));
+            const qreal vpAspect = bounds.width() / std::max<qreal>(1.0, bounds.height());
+            qreal drawW = bounds.width();
+            qreal drawH = bounds.height();
+            if (imgAspect > vpAspect) {
+                drawH = bounds.width() / imgAspect;
+            } else {
+                drawW = bounds.height() * imgAspect;
+            }
+            const QRectF target(bounds.left() + (bounds.width() - drawW) * 0.5,
+                                bounds.top() + (bounds.height() - drawH) * 0.5, drawW, drawH);
+            p.drawImage(target, m_image);
+        }
+        p.restore();
+        p.setPen(QPen(isDarkTheme() ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 28), 1.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(bounds, 6.0, 6.0);
+    }
+
+  private:
+    QImage m_image;
+};
+
+class VisionThumbButton final : public QPushButton
+{
+  public:
+    VisionThumbButton(const QImage &thumb, const QString &label, QWidget *parent = nullptr)
+        : QPushButton(label, parent), m_thumb(thumb)
+    {
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+        setFixedHeight(38);
+    }
+
+    QSize sizeHint() const override
+    {
+        QFont f = font();
+        f.setPointSizeF(std::max<qreal>(8.5, f.pointSizeF()));
+        f.setBold(true);
+        const int textW = QFontMetrics(f).horizontalAdvance(text());
+        return QSize(8 + 42 + 7 + textW + 10, 38);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
+
+        const QRectF bounds = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+        const bool dark = isDarkTheme();
+        const bool checked = isChecked();
+        const bool hovered = underMouse();
+        const QColor accent = accentColor();
+
+        QColor bg;
+        QColor border;
+        QColor fg;
+        if (checked) {
+            bg = accent;
+            border = accent.darker(112);
+            fg = Qt::white;
+        } else if (hovered) {
+            bg = dark ? QColor(255, 255, 255, 18) : QColor(0, 0, 0, 10);
+            border = dark ? QColor(255, 255, 255, 42) : QColor(0, 0, 0, 36);
+            fg = dark ? QColor(0xF3, 0xF3, 0xF3) : QColor(0x1F, 0x1F, 0x1F);
+        } else {
+            bg = dark ? QColor(255, 255, 255, 10) : QColor(255, 255, 255);
+            border = dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 26);
+            fg = dark ? QColor(0xF3, 0xF3, 0xF3) : QColor(0x1F, 0x1F, 0x1F);
+        }
+
+        p.setPen(QPen(border, 1.0));
+        p.setBrush(bg);
+        p.drawRoundedRect(bounds, 6.0, 6.0);
+
+        const QRectF thumbRect(bounds.left() + 6.0, bounds.center().y() - 13.0, 42.0, 26.0);
+        QPainterPath thumbClip;
+        thumbClip.addRoundedRect(thumbRect, 3.0, 3.0);
+        p.save();
+        p.setClipPath(thumbClip);
+        p.fillRect(thumbRect, QColor(0x14, 0x19, 0x23));
+        if (!m_thumb.isNull()) {
+            p.drawImage(thumbRect, m_thumb);
+        }
+        p.restore();
+        p.setPen(QPen(checked ? QColor(255, 255, 255, 160) : QColor(0, 0, 0, 40), 1.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(thumbRect, 3.0, 3.0);
+
+        QFont f = font();
+        f.setPointSizeF(std::max<qreal>(8.5, f.pointSizeF()));
+        f.setBold(checked);
+        p.setFont(f);
+        p.setPen(fg);
+        const QRectF textRect(thumbRect.right() + 7.0, bounds.top(),
+                              std::max<qreal>(0.0, bounds.right() - thumbRect.right() - 13.0), bounds.height());
+        p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, text());
+    }
+
+  private:
+    QImage m_thumb;
 };
 
 } // namespace
@@ -1490,6 +1632,10 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         m_captureOpsCheck->setObjectName(QStringLiteral("faultCaptureOpsCheck"));
         form->addRow(QString(), m_captureOpsCheck);
 
+        m_captureVisionCheck = new FluentQt::CheckBox(tr("同步捕获视觉画面关键帧 (-1s / 0s / +1s)"), formHost);
+        m_captureVisionCheck->setObjectName(QStringLiteral("faultCaptureVisionCheck"));
+        form->addRow(QString(), m_captureVisionCheck);
+
         auto *dirRow = new QHBoxLayout;
         dirRow->setContentsMargins(0, 0, 0, 0);
         dirRow->setSpacing(6);
@@ -1588,6 +1734,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         connect(m_capturePacketsCheck, &QCheckBox::toggled, this, [onConfigChanged](bool) { onConfigChanged(); });
         connect(m_captureAlarmsCheck, &QCheckBox::toggled, this, [onConfigChanged](bool) { onConfigChanged(); });
         connect(m_captureOpsCheck, &QCheckBox::toggled, this, [onConfigChanged](bool) { onConfigChanged(); });
+        connect(m_captureVisionCheck, &QCheckBox::toggled, this, [onConfigChanged](bool) { onConfigChanged(); });
         connect(m_outputDirEdit, &QLineEdit::editingFinished, this, [this]() {
             pushConfigIfDisarmed();
             updateStatusBanner();
@@ -1619,10 +1766,10 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         auto *mainSplit = new QSplitter(Qt::Horizontal, tab);
         mainSplit->setChildrenCollapsible(false);
 
-        // Left pane (~310 px): fault record list + Refresh/Export/Delete.
+        // Left pane (~320 px): fault record list + Refresh/Export/Delete.
         auto *leftCard = new FluentQt::SimpleCardWidget(mainSplit);
-        leftCard->setMinimumWidth(300);
-        leftCard->setMaximumWidth(400);
+        leftCard->setMinimumWidth(320);
+        leftCard->setMaximumWidth(440);
         auto *leftLayout = new QVBoxLayout(leftCard);
         leftLayout->setContentsMargins(12, 12, 12, 12);
         leftLayout->setSpacing(8);
@@ -1655,8 +1802,13 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         recHeader->setSectionResizeMode(QHeaderView::Interactive);
         recHeader->setSectionResizeMode(1, QHeaderView::Stretch);
         m_faultRecordsTable->setColumnWidth(0, 102);
-        m_faultRecordsTable->setColumnWidth(2, 54);
+        m_faultRecordsTable->setColumnWidth(2, 74);
         leftLayout->addWidget(m_faultRecordsTable, 1);
+
+        m_exportBundleBtn =
+            new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::ZipFolder), tr("导出取证包..."), leftCard);
+        m_exportBundleBtn->setObjectName(QStringLiteral("faultExportBundleButton"));
+        leftLayout->addWidget(m_exportBundleBtn);
 
         auto *leftButtons = new QHBoxLayout;
         leftButtons->setContentsMargins(0, 0, 0, 0);
@@ -1668,10 +1820,10 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
             new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Delete), tr("删除"), leftCard);
         m_deleteFaultBtn->setObjectName(QStringLiteral("faultDeleteRecordButton"));
         leftButtons->addWidget(m_exportCsvBtn, 1);
-        leftButtons->addWidget(m_deleteFaultBtn);
+        leftButtons->addWidget(m_deleteFaultBtn, 1);
         leftLayout->addLayout(leftButtons);
 
-        // Right pane: waveform (upper) + transport bar (middle) + multi-source event timeline (lower).
+        // Right pane: upper (waveform + synchronized vision forensics) + lower (transport + event timeline).
         auto *rightHost = new QWidget(mainSplit);
         auto *rightLayout = new QVBoxLayout(rightHost);
         rightLayout->setContentsMargins(0, 0, 0, 0);
@@ -1680,8 +1832,11 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         auto *rightSplit = new QSplitter(Qt::Vertical, rightHost);
         rightSplit->setChildrenCollapsible(false);
 
-        // Right upper: waveform card.
-        auto *waveCard = new FluentQt::SimpleCardWidget(rightSplit);
+        auto *upperSplit = new QSplitter(Qt::Horizontal, rightSplit);
+        upperSplit->setChildrenCollapsible(false);
+
+        // Right upper-left: waveform card.
+        auto *waveCard = new FluentQt::SimpleCardWidget(upperSplit);
         auto *waveLayout = new QVBoxLayout(waveCard);
         waveLayout->setContentsMargins(14, 10, 14, 10);
         waveLayout->setSpacing(8);
@@ -1739,6 +1894,59 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         m_snapshotLabel->setTextFormat(Qt::PlainText);
         m_snapshotLabel->setWordWrap(true);
         waveLayout->addWidget(m_snapshotLabel);
+
+        // Right upper-right: synchronized 4D vision forensics card (hidden when fault has 0 keyframes).
+        m_visionCard = new FluentQt::SimpleCardWidget(upperSplit);
+        m_visionCard->setObjectName(QStringLiteral("faultVisionCard"));
+        m_visionCard->setMinimumWidth(260);
+        auto *visionLayout = new QVBoxLayout(m_visionCard);
+        visionLayout->setContentsMargins(12, 10, 12, 10);
+        visionLayout->setSpacing(8);
+
+        auto *visionHeader = new QHBoxLayout;
+        visionHeader->setContentsMargins(0, 0, 0, 0);
+        visionHeader->setSpacing(6);
+        visionHeader->addWidget(new FluentQt::StrongBodyLabel(tr("现场视觉取证"), m_visionCard));
+        visionHeader->addStretch(1);
+        m_visionCameraCombo = new FluentQt::ComboBox(m_visionCard);
+        m_visionCameraCombo->setObjectName(QStringLiteral("faultVisionCameraCombo"));
+        m_visionCameraCombo->setFixedHeight(26);
+        m_visionCameraCombo->setMinimumWidth(110);
+        m_visionCameraCombo->setVisible(false);
+        visionHeader->addWidget(m_visionCameraCombo);
+        visionLayout->addLayout(visionHeader);
+
+        m_visionMetaLabel = new FluentQt::CaptionLabel(m_visionCard);
+        m_visionMetaLabel->setObjectName(QStringLiteral("faultVisionMetaLabel"));
+        m_visionMetaLabel->setTextFormat(Qt::PlainText);
+        m_visionMetaLabel->setWordWrap(true);
+        visionLayout->addWidget(m_visionMetaLabel);
+
+        m_visionPreview = new VisionKeyframeCanvas(m_visionCard);
+        m_visionPreview->setObjectName(QStringLiteral("faultVisionPreview"));
+        visionLayout->addWidget(m_visionPreview, 1);
+
+        m_visionThumbScroll = new FluentQt::SingleDirectionScrollArea(Qt::Horizontal, m_visionCard);
+        m_visionThumbScroll->setObjectName(QStringLiteral("faultVisionThumbScroll"));
+        m_visionThumbScroll->setFrameShape(QFrame::NoFrame);
+        m_visionThumbScroll->setWidgetResizable(true);
+        m_visionThumbScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        m_visionThumbScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_visionThumbScroll->setFixedHeight(48);
+        m_visionThumbHost = new QWidget(m_visionThumbScroll);
+        m_visionThumbLayout = new QHBoxLayout(m_visionThumbHost);
+        m_visionThumbLayout->setContentsMargins(0, 0, 0, 0);
+        m_visionThumbLayout->setSpacing(6);
+        m_visionThumbScroll->setWidget(m_visionThumbHost);
+        m_visionThumbScroll->enableTransparentBackground();
+        visionLayout->addWidget(m_visionThumbScroll);
+
+        m_visionCard->setVisible(false);
+
+        upperSplit->addWidget(waveCard);
+        upperSplit->addWidget(m_visionCard);
+        upperSplit->setStretchFactor(0, 6);
+        upperSplit->setStretchFactor(1, 4);
 
         // Right lower: container holding transport card (middle) + multi-source event timeline card (lower).
         auto *lowerContainer = new QWidget(rightSplit);
@@ -1867,7 +2075,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         lowerLayout->addWidget(transportCard, 0);
         lowerLayout->addWidget(eventsCard, 1);
 
-        rightSplit->addWidget(waveCard);
+        rightSplit->addWidget(upperSplit);
         rightSplit->addWidget(lowerContainer);
         rightSplit->setStretchFactor(0, 4);
         rightSplit->setStretchFactor(1, 6);
@@ -1893,7 +2101,12 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
                     }
                 });
         connect(m_exportCsvBtn, &QPushButton::clicked, this, &FaultRecorderWindow::exportCurrentFaultCsv);
+        connect(m_exportBundleBtn, &QPushButton::clicked, this, &FaultRecorderWindow::exportCurrentFaultEvidenceBundle);
         connect(m_deleteFaultBtn, &QPushButton::clicked, this, &FaultRecorderWindow::deleteCurrentFault);
+        connect(m_visionCameraCombo, &FluentQt::ComboBox::currentIndexChanged, this, [this](int) {
+            rebuildVisionCameraThumbnails();
+            syncVisionKeyframeToPlayhead(m_playheadMs);
+        });
         connect(fitBtn, &QToolButton::clicked, this, [this]() {
             if (m_waveformPlot) {
                 m_waveformPlot->fitToData();
@@ -2008,6 +2221,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         m_capturePacketsCheck->setChecked(cfg.capturePackets);
         m_captureAlarmsCheck->setChecked(cfg.captureAlarms);
         m_captureOpsCheck->setChecked(cfg.captureOperations);
+        m_captureVisionCheck->setChecked(cfg.captureVision);
         m_outputDirEdit->setText(cfg.outputDir);
         m_allPointsCheck->setChecked(cfg.recordAllPoints);
 
@@ -2039,6 +2253,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         cfg.capturePackets = m_capturePacketsCheck->isChecked();
         cfg.captureAlarms = m_captureAlarmsCheck->isChecked();
         cfg.captureOperations = m_captureOpsCheck->isChecked();
+        cfg.captureVision = m_captureVisionCheck->isChecked();
         cfg.outputDir = m_outputDirEdit->text().trimmed();
         cfg.recordAllPoints = m_allPointsCheck->isChecked();
         cfg.selectedPoints.clear();
@@ -2101,6 +2316,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         m_capturePacketsCheck->setEnabled(editable);
         m_captureAlarmsCheck->setEnabled(editable);
         m_captureOpsCheck->setEnabled(editable);
+        m_captureVisionCheck->setEnabled(editable);
         m_outputDirEdit->setEnabled(editable);
         m_browseDirButton->setEnabled(editable);
         m_allPointsCheck->setEnabled(editable);
@@ -2413,7 +2629,11 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
                 m_faultRecordsTable->setItem(row, 0, tsItem);
 
                 auto *sumItem = new QTableWidgetItem(summaryText);
-                sumItem->setToolTip(QStringLiteral("%1 · %2").arg(rec.triggerSource, rec.triggerSummary));
+                QString sumTip = QStringLiteral("%1 · %2").arg(rec.triggerSource, rec.triggerSummary);
+                if (rec.keyframeCount > 0) {
+                    sumTip += QStringLiteral(" · ") + tr("视觉关键帧 %1 张").arg(rec.keyframeCount);
+                }
+                sumItem->setToolTip(sumTip);
                 m_faultRecordsTable->setItem(row, 1, sumItem);
 
                 auto *winItem = new QTableWidgetItem(winText);
@@ -2448,6 +2668,12 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         m_currentPointNames.clear();
         m_currentSeries.clear();
         m_currentEvents.clear();
+        m_currentKeyframes.clear();
+        m_activeCameraKeyframeIndices.clear();
+        m_annotatedKeyframeCache.clear();
+        m_annotatedKeyframeCacheOrder.clear();
+        m_activeKeyframeIndex = -1;
+        rebuildVisionPanel();
         rebuildPointCheckStrip({});
         if (m_waveformPlot) {
             m_waveformPlot->clearPlayhead();
@@ -2478,12 +2704,24 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         QString evErr;
         m_currentEvents = HistoryStore::queryFaultEvents(dbPath, rec.id, &evErr);
 
-        // Compute effective timeline window covering both samples and events.
+        QString kfErr;
+        m_currentKeyframes = HistoryStore::queryFaultKeyframes(dbPath, rec.id, &kfErr);
+        m_annotatedKeyframeCache.clear();
+        m_annotatedKeyframeCacheOrder.clear();
+        m_activeKeyframeIndex = -1;
+
+        // Compute effective timeline window covering samples, events, and vision keyframes.
         m_windowStartMs = rec.startAtMs > 0 ? rec.startAtMs : rec.triggerAtMs;
         m_windowEndMs = rec.endAtMs >= m_windowStartMs ? rec.endAtMs : rec.triggerAtMs;
         for (const FaultEventRow &ev : std::as_const(m_currentEvents)) {
             m_windowStartMs = std::min(m_windowStartMs, ev.timestampMs);
             m_windowEndMs = std::max(m_windowEndMs, ev.timestampMs);
+        }
+        for (const FaultKeyframeRow &kf : std::as_const(m_currentKeyframes)) {
+            if (kf.timestampMs > 0) {
+                m_windowStartMs = std::min(m_windowStartMs, kf.timestampMs);
+                m_windowEndMs = std::max(m_windowEndMs, kf.timestampMs);
+            }
         }
         if (m_windowEndMs <= m_windowStartMs) {
             m_windowStartMs = rec.triggerAtMs - 1000;
@@ -2493,6 +2731,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         rebuildPointCheckStrip(m_currentPointNames);
         reloadSelectedWaveforms();
         populateEventsTable();
+        rebuildVisionPanel();
 
         const qint64 spanMs = std::max<qint64>(10, m_windowEndMs - m_windowStartMs);
         const qint64 rawMaxTick = (spanMs * qint64(kSliderTicksPerSecond)) / 1000LL;
@@ -2635,6 +2874,201 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         return int(std::clamp<qint64>(qRound64(ratio * double(maxTick)), 0, qint64(maxTick)));
     }
 
+    void setCursorOffsetSec(double offsetSec)
+    {
+        if (!m_currentFault.has_value()) {
+            return;
+        }
+        const qint64 tsMs = m_currentFault->triggerAtMs + qRound64(offsetSec * 1000.0);
+        setPlayheadTimestamp(tsMs, true);
+    }
+
+    QImage annotatedKeyframeImage(int keyframeIdx)
+    {
+        if (keyframeIdx < 0 || keyframeIdx >= m_currentKeyframes.size()) {
+            return {};
+        }
+        auto it = m_annotatedKeyframeCache.constFind(keyframeIdx);
+        if (it != m_annotatedKeyframeCache.cend()) {
+            return *it;
+        }
+        const FaultKeyframeRow &kf = m_currentKeyframes.at(keyframeIdx);
+        QJsonObject overlay = QJsonDocument::fromJson(kf.overlayJson.toUtf8()).object();
+        if (overlay.value(QStringLiteral("title")).toString().trimmed().isEmpty()) {
+            overlay.insert(QStringLiteral("title"), kf.cameraTitle.isEmpty() ? kf.cameraId : kf.cameraTitle);
+        }
+        if (overlay.value(QStringLiteral("timestampMs")).toVariant().toLongLong() <= 0) {
+            overlay.insert(QStringLiteral("timestampMs"), kf.timestampMs);
+        }
+        const QImage raw = decodeSafeRasterImage(kf.jpegBytes, QByteArrayLiteral("jpeg"));
+        const QImage annotated = VisionViewWidget::renderAnnotatedImage(raw, overlay);
+        while (m_annotatedKeyframeCache.size() >= kMaxAnnotatedKeyframeCacheEntries &&
+               !m_annotatedKeyframeCacheOrder.isEmpty()) {
+            const int evictKey = m_annotatedKeyframeCacheOrder.takeFirst();
+            m_annotatedKeyframeCache.remove(evictKey);
+        }
+        m_annotatedKeyframeCache.insert(keyframeIdx, annotated);
+        m_annotatedKeyframeCacheOrder.append(keyframeIdx);
+        return annotated;
+    }
+
+    void clearVisionThumbnails()
+    {
+        m_activeCameraKeyframeIndices.clear();
+        m_visionThumbButtons.clear();
+        m_activeKeyframeIndex = -1;
+        if (m_visionThumbLayout) {
+            while (QLayoutItem *item = m_visionThumbLayout->takeAt(0)) {
+                if (QWidget *w = item->widget()) {
+                    w->deleteLater();
+                }
+                delete item;
+            }
+        }
+    }
+
+    void rebuildVisionPanel()
+    {
+        if (!m_visionCard) {
+            return;
+        }
+        if (m_currentKeyframes.isEmpty()) {
+            m_visionCard->setVisible(false);
+            clearVisionThumbnails();
+            if (m_visionCameraCombo) {
+                const QSignalBlocker blocker(m_visionCameraCombo);
+                m_visionCameraCombo->clear();
+                m_visionCameraCombo->setVisible(false);
+            }
+            if (m_visionPreview) {
+                m_visionPreview->setImage({});
+            }
+            if (m_visionMetaLabel) {
+                m_visionMetaLabel->clear();
+            }
+            return;
+        }
+
+        QStringList cameraIds;
+        QHash<QString, QString> cameraTitles;
+        for (const FaultKeyframeRow &kf : std::as_const(m_currentKeyframes)) {
+            if (!cameraTitles.contains(kf.cameraId)) {
+                cameraIds.append(kf.cameraId);
+                cameraTitles.insert(kf.cameraId, kf.cameraTitle.isEmpty() ? kf.cameraId : kf.cameraTitle);
+            }
+        }
+
+        {
+            const QSignalBlocker blocker(m_visionCameraCombo);
+            m_visionCameraCombo->clear();
+            for (const QString &camId : std::as_const(cameraIds)) {
+                m_visionCameraCombo->addItem(cameraTitles.value(camId), QIcon(), camId);
+            }
+            m_visionCameraCombo->setCurrentIndex(0);
+            m_visionCameraCombo->setVisible(cameraIds.size() > 1);
+        }
+
+        m_visionCard->setVisible(true);
+        rebuildVisionCameraThumbnails();
+    }
+
+    void rebuildVisionCameraThumbnails()
+    {
+        clearVisionThumbnails();
+        if (m_currentKeyframes.isEmpty() || !m_visionThumbLayout) {
+            return;
+        }
+
+        const QString selectedCam = m_visionCameraCombo && m_visionCameraCombo->count() > 0
+                                        ? m_visionCameraCombo->currentData().toString()
+                                        : m_currentKeyframes.first().cameraId;
+        for (int i = 0; i < m_currentKeyframes.size(); ++i) {
+            if (m_currentKeyframes.at(i).cameraId == selectedCam) {
+                m_activeCameraKeyframeIndices.append(i);
+            }
+        }
+        std::stable_sort(m_activeCameraKeyframeIndices.begin(), m_activeCameraKeyframeIndices.end(),
+                         [this](int a, int b) {
+                             return m_currentKeyframes.at(a).timestampMs < m_currentKeyframes.at(b).timestampMs;
+                         });
+
+        for (int kfIdx : std::as_const(m_activeCameraKeyframeIndices)) {
+            const FaultKeyframeRow &kf = m_currentKeyframes.at(kfIdx);
+            const QImage thumbImg = annotatedKeyframeImage(kfIdx);
+            const QImage scaledThumb =
+                thumbImg.isNull() ? QImage() : thumbImg.scaled(84, 52, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            const QString label = kf.roleTag.isEmpty() ? formatTimeMs(kf.timestampMs) : kf.roleTag;
+            auto *btn = new VisionThumbButton(scaledThumb, label, m_visionThumbHost);
+            btn->setProperty("faultKeyframeIndex", kfIdx);
+            if (m_currentFault.has_value()) {
+                const double relSec = double(kf.timestampMs - m_currentFault->triggerAtMs) / 1000.0;
+                btn->setToolTip(QStringLiteral("%1 (%2)").arg(formatDeltaSec(relSec, 3), formatTimeMs(kf.timestampMs)));
+            }
+            connect(btn, &QPushButton::clicked, this, [this, kfIdx]() {
+                if (!m_currentFault.has_value() || kfIdx < 0 || kfIdx >= m_currentKeyframes.size()) {
+                    return;
+                }
+                pausePlayback();
+                const qint64 tsMs = m_currentKeyframes.at(kfIdx).timestampMs;
+                setCursorOffsetSec(double(tsMs - m_currentFault->triggerAtMs) / 1000.0);
+            });
+            m_visionThumbLayout->addWidget(btn, 0);
+            m_visionThumbButtons.append(btn);
+        }
+        m_visionThumbLayout->addStretch(1);
+    }
+
+    void syncVisionKeyframeToPlayhead(qint64 tsMs)
+    {
+        if (!m_visionCard || m_visionCard->isHidden() || m_activeCameraKeyframeIndices.isEmpty()) {
+            return;
+        }
+        // Pick the nearest keyframe at or before tsMs (falling back to the earliest keyframe if tsMs is earlier).
+        int chosenIdx = m_activeCameraKeyframeIndices.first();
+        for (int kfIdx : std::as_const(m_activeCameraKeyframeIndices)) {
+            if (m_currentKeyframes.at(kfIdx).timestampMs <= tsMs) {
+                chosenIdx = kfIdx;
+            } else {
+                break;
+            }
+        }
+
+        for (const QPointer<QPushButton> &btn : std::as_const(m_visionThumbButtons)) {
+            if (!btn) {
+                continue;
+            }
+            const QSignalBlocker blocker(btn);
+            btn->setChecked(btn->property("faultKeyframeIndex").toInt() == chosenIdx);
+        }
+
+        if (m_activeKeyframeIndex == chosenIdx) {
+            return;
+        }
+        m_activeKeyframeIndex = chosenIdx;
+        const FaultKeyframeRow &kf = m_currentKeyframes.at(chosenIdx);
+        if (m_visionPreview) {
+            m_visionPreview->setImage(annotatedKeyframeImage(chosenIdx));
+        }
+        if (m_visionMetaLabel) {
+            const QJsonObject overlay = QJsonDocument::fromJson(kf.overlayJson.toUtf8()).object();
+            const QString verdict = overlay.value(QStringLiteral("verdictText")).toString().isEmpty()
+                                        ? overlay.value(QStringLiteral("verdict")).toString()
+                                        : overlay.value(QStringLiteral("verdictText")).toString();
+            const double deltaSec =
+                m_currentFault.has_value() ? double(kf.timestampMs - m_currentFault->triggerAtMs) / 1000.0 : 0.0;
+            QStringList parts;
+            if (!kf.roleTag.isEmpty()) {
+                parts.append(kf.roleTag);
+            }
+            parts.append(formatDeltaSec(deltaSec, 2));
+            parts.append(formatTimeMs(kf.timestampMs));
+            if (!verdict.isEmpty()) {
+                parts.append(verdict);
+            }
+            m_visionMetaLabel->setText(parts.join(QStringLiteral(" · ")));
+        }
+    }
+
     void setPlayheadTimestamp(qint64 tsMs, bool syncEventTableSelection)
     {
         if (!m_currentFault.has_value()) {
@@ -2656,6 +3090,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
                 QStringLiteral("%1 · %2").arg(formatDeltaSec(deltaSec, 2), formatTimeMs(m_playheadMs)));
         }
         updatePointSnapshotReadout();
+        syncVisionKeyframeToPlayhead(m_playheadMs);
 
         if (syncEventTableSelection && m_eventsTable && !m_currentEvents.isEmpty()) {
             int bestRow = -1;
@@ -2845,6 +3280,62 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         }
     }
 
+    void exportCurrentFaultEvidenceBundle()
+    {
+        if (!m_currentFault.has_value()) {
+            FluentQt::InfoBar::warning(tr("无法导出"), tr("请先选择一条故障录波记录"), Qt::Horizontal, true, 3000,
+                                       FluentQt::InfoBarPosition::TopRight, this);
+            return;
+        }
+
+        const FaultRecordSummary faultCopy = *m_currentFault;
+        const QString target = QStringLiteral("FaultRecord#%1").arg(faultCopy.id);
+        QPointer<FaultRecorderWindow> self(this);
+        if (m_context) {
+            if (!m_context->authorizeRoleAction(AccessRole::Operator, QStringLiteral("fault_evidence_export"), target,
+                                                tr("导出故障取证包"), this)) {
+                return;
+            }
+            if (!self) {
+                return;
+            }
+        }
+
+        const QString startDir = m_recorder ? m_recorder->effectiveOutputDir() : QString();
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("选择故障取证包导出目录"), startDir);
+        if (!self || dir.isEmpty()) {
+            return;
+        }
+        if (m_context) {
+            if (!m_context->authorizeRoleAction(AccessRole::Operator, QStringLiteral("fault_evidence_export"), target,
+                                                tr("导出故障取证包"), this)) {
+                return;
+            }
+            if (!self) {
+                return;
+            }
+        }
+
+        const QString stamp = QDateTime::fromMSecsSinceEpoch(faultCopy.triggerAtMs)
+                                  .toString(QStringLiteral("yyyyMMdd_HHmmss"));
+        const QString bundleDir = QDir(dir).filePath(QStringLiteral("fault_%1_%2_evidence").arg(faultCopy.id).arg(stamp));
+
+        QString err;
+        const bool ok = HistoryStore::exportFaultEvidenceBundle(activeDbPath(), faultCopy.id, bundleDir, &err);
+        if (m_context) {
+            m_context->recordAuditEvent(QStringLiteral("fault_evidence_export"), target, QString(),
+                                        ok ? bundleDir : QStringLiteral("failed"),
+                                        ok ? WriteOutcome::Acknowledged : WriteOutcome::Failed, err);
+        }
+        if (ok) {
+            FluentQt::InfoBar::success(tr("取证包已导出"), tr("已导出完整取证包到 %1").arg(bundleDir), Qt::Horizontal,
+                                       true, 4500, FluentQt::InfoBarPosition::TopRight, this);
+        } else {
+            FluentQt::InfoBar::error(tr("导出取证包失败"), err.isEmpty() ? tr("无法写入取证包文件") : err,
+                                     Qt::Horizontal, true, 4500, FluentQt::InfoBarPosition::TopRight, this);
+        }
+    }
+
     void deleteCurrentFault()
     {
         if (!m_currentFault.has_value()) {
@@ -2905,6 +3396,9 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
         const bool hasFault = m_currentFault.has_value();
         if (m_exportCsvBtn) {
             m_exportCsvBtn->setEnabled(hasFault);
+        }
+        if (m_exportBundleBtn) {
+            m_exportBundleBtn->setEnabled(hasFault);
         }
         if (m_deleteFaultBtn) {
             m_deleteFaultBtn->setEnabled(hasFault);
@@ -2984,6 +3478,7 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     FluentQt::CheckBox *m_capturePacketsCheck = nullptr;
     FluentQt::CheckBox *m_captureAlarmsCheck = nullptr;
     FluentQt::CheckBox *m_captureOpsCheck = nullptr;
+    FluentQt::CheckBox *m_captureVisionCheck = nullptr;
     FluentQt::LineEdit *m_outputDirEdit = nullptr;
     FluentQt::PushButton *m_browseDirButton = nullptr;
 
@@ -2997,7 +3492,17 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     FluentQt::TransparentToolButton *m_refreshFaultsBtn = nullptr;
     FluentQt::TableWidget *m_faultRecordsTable = nullptr;
     FluentQt::PushButton *m_exportCsvBtn = nullptr;
+    FluentQt::PushButton *m_exportBundleBtn = nullptr;
     FluentQt::PushButton *m_deleteFaultBtn = nullptr;
+
+    FluentQt::SimpleCardWidget *m_visionCard = nullptr;
+    FluentQt::ComboBox *m_visionCameraCombo = nullptr;
+    FluentQt::CaptionLabel *m_visionMetaLabel = nullptr;
+    VisionKeyframeCanvas *m_visionPreview = nullptr;
+    FluentQt::SingleDirectionScrollArea *m_visionThumbScroll = nullptr;
+    QWidget *m_visionThumbHost = nullptr;
+    QHBoxLayout *m_visionThumbLayout = nullptr;
+    QList<QPointer<QPushButton>> m_visionThumbButtons;
 
     FluentQt::SingleDirectionScrollArea *m_pointStripScroll = nullptr;
     QWidget *m_pointStripHost = nullptr;
@@ -3025,6 +3530,11 @@ class FaultRecorderWindow final : public FluentQt::FluentWidget
     QStringList m_currentPointNames;
     QList<HistoryPointSeries> m_currentSeries;
     QList<FaultEventRow> m_currentEvents;
+    QList<FaultKeyframeRow> m_currentKeyframes;
+    QList<int> m_activeCameraKeyframeIndices;
+    QHash<int, QImage> m_annotatedKeyframeCache;
+    QList<int> m_annotatedKeyframeCacheOrder;
+    int m_activeKeyframeIndex = -1;
     qint64 m_windowStartMs = 0;
     qint64 m_windowEndMs = 0;
     qint64 m_playheadMs = 0;

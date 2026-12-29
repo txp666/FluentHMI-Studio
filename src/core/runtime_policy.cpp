@@ -505,6 +505,8 @@ QStringList supportedRequiredFeatures()
         QLatin1String(RequiredFeatures::AccessControl),
         QLatin1String(RequiredFeatures::MultiAxisChart),
         QLatin1String(RequiredFeatures::XyPlotChart),
+        QLatin1String(RequiredFeatures::VisionView),
+        QLatin1String(RequiredFeatures::SvgWidgetPack),
     };
 }
 

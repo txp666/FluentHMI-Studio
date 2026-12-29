@@ -160,6 +160,21 @@ QJsonObject remapWidgetReferences(QJsonObject widget, const QHash<QString, QStri
     return widget;
 }
 
+QString firstMissingWidgetType(const QJsonObject &widget)
+{
+    const QString type = widget.value(QStringLiteral("type")).toString();
+    if (!WidgetRegistry::instance().find(type)) {
+        return type;
+    }
+    for (const QJsonValue &child : widget.value(QStringLiteral("children")).toArray()) {
+        const QString missing = firstMissingWidgetType(child.toObject());
+        if (!missing.isEmpty()) {
+            return missing;
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 DesignScene::DesignScene(QObject *parent) : QGraphicsScene(parent)
@@ -318,11 +333,14 @@ bool DesignScene::loadWidgets(const QJsonArray &widgets, QString *error)
 {
     QList<CanvasItem *> staged;
     for (const QJsonValue &value : widgets) {
-        CanvasItem *item = CanvasItem::fromJson(value.toObject(), m_assetBaseDir);
+        const QJsonObject obj = value.toObject();
+        CanvasItem *item = CanvasItem::fromJson(obj, m_assetBaseDir);
         if (!item) {
             qDeleteAll(staged);
             if (error) {
-                *error = tr("无法创建控件: %1").arg(value.toObject().value(QStringLiteral("type")).toString());
+                const QString missingType = firstMissingWidgetType(obj);
+                *error = tr("无法创建控件: %1")
+                             .arg(missingType.isEmpty() ? obj.value(QStringLiteral("type")).toString() : missingType);
             }
             return false;
         }

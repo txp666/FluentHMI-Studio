@@ -18,6 +18,8 @@
 namespace fhmi {
 namespace {
 
+constexpr qsizetype kMaxRenderedSvgBytes = 512 * 1024;
+
 bool numericPayload(const QVariant &v)
 {
     return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::Float || v.typeId() == QMetaType::Int ||
@@ -185,8 +187,12 @@ void IndustrialWidget::setReading(const QVariant &value, bool livePipeline)
             const int bitOffset = integer("bitOffset");
             const bool maskHigh = flag("maskHighBits");
             const bool activeLow = text("activeLevel") == QStringLiteral("低电平有效"); // i18n: value
-            if (const auto decoded =
-                    decodeIndustrialBitValue(value, m_capabilities.bitWidth, bitOffset, maskHigh, activeLow)) {
+            const auto decoded =
+                decodeIndustrialBitValue(value, m_capabilities.bitWidth, bitOffset, maskHigh, activeLow);
+            const bool inRange = decoded && *decoded >= 0 &&
+                                 (m_capabilities.states.isEmpty() || *decoded < m_capabilities.states.size()) &&
+                                 (m_capabilities.sampleMaximum < 0 || *decoded <= m_capabilities.sampleMaximum);
+            if (inRange) {
                 m_reading = double(*decoded);
             } else {
                 m_reading.reset();
@@ -662,10 +668,14 @@ QString IndustrialWidget::sampleText() const
         return activeLabels.join(english ? QStringLiteral(", ") : QString::fromUtf8("、")); // i18n: ignore
     }
     if (!m_capabilities.states.isEmpty()) {
+        const int idx = int(*m_reading);
+        if (m_mappedLabel.isEmpty() && (idx < 0 || idx >= m_capabilities.states.size())) {
+            return QString::fromUtf8("— · ") + tr("数据异常");
+        }
         const QString baseLabel =
-            !m_mappedLabel.isEmpty() ? m_mappedLabel : m_capabilities.states.at(int(*m_reading));
+            !m_mappedLabel.isEmpty() ? m_mappedLabel : m_capabilities.states.at(idx);
         if (m_capabilities.supportsStateMap && text("valueFormat") == QStringLiteral("编码与状态")) { // i18n: value
-            const QString code = m_rawCodeText.isEmpty() ? QString::number(int(*m_reading)) : m_rawCodeText;
+            const QString code = m_rawCodeText.isEmpty() ? QString::number(idx) : m_rawCodeText;
             return QStringLiteral("%1 · %2").arg(code, baseLabel);
         }
         return baseLabel;
@@ -959,7 +969,11 @@ QByteArray IndustrialWidget::renderedSvg() const
         }
     }
     replace(QStringLiteral("items"), items);
-    return svg.toUtf8();
+    const QByteArray bytes = svg.toUtf8();
+    if (bytes.size() > kMaxRenderedSvgBytes) {
+        return {};
+    }
+    return bytes;
 }
 
 void IndustrialWidget::paintEvent(QPaintEvent *)
@@ -979,7 +993,11 @@ void IndustrialWidget::paintEvent(QPaintEvent *)
     const qreal bottom = stale || (!centered && valueVisible) ? lineHeight + gap : 0;
     const QRectF available(4, 4 + top, width() - 8, std::max<qreal>(1, height() - 8 - top - bottom));
     QRectF graphic = available;
-    QSvgRenderer renderer(renderedSvg());
+    const QByteArray svgBytes = renderedSvg();
+    QSvgRenderer renderer;
+    if (!svgBytes.isEmpty() && svgBytes.size() <= kMaxRenderedSvgBytes) {
+        renderer.load(svgBytes);
+    }
     if (renderer.isValid()) {
         int rotation = 0;
         bool mirror = false;
@@ -1024,8 +1042,11 @@ void IndustrialWidget::paintEvent(QPaintEvent *)
             centered ? QRectF(4 + integer("titleOffsetX"), height() / 2.0 + integer("titleOffsetY") - lineHeight / 2,
                               width() - 8, lineHeight)
                      : QRectF(4, graphic.top() - gap - lineHeight, width() - 8, lineHeight);
-        const QString title =
-            text("title").isEmpty() ? m_definition.value(QStringLiteral("name")).toString() : text("title");
+        const QString fallbackTitle =
+            (language() == kLanguageEnglish && !m_definition.value(QStringLiteral("en")).toString().trimmed().isEmpty())
+                ? m_definition.value(QStringLiteral("en")).toString().trimmed()
+                : m_definition.value(QStringLiteral("name")).toString();
+        const QString title = text("title").isEmpty() ? fallbackTitle : text("title");
         painter.drawText(titleRect, Qt::AlignCenter,
                          painter.fontMetrics().elidedText(title, Qt::ElideRight, int(titleRect.width())));
     }

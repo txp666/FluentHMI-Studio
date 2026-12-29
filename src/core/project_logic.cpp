@@ -145,6 +145,13 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
             }
             if (changed)
                 props.insert(QStringLiteral("cellPoints"), cells);
+        } else if (type == QLatin1String("VisionView")) {
+            for (const auto *field : {"resultPoint", "snPoint", "scorePoint",
+                                      "roiXPoint", "roiYPoint", "roiWPoint", "roiHPoint"}) {
+                if (props.value(QLatin1String(field)).toString().trimmed() == previous) {
+                    props.insert(QLatin1String(field), current);
+                }
+            }
         }
         if (type == QLatin1String("DataTable") &&
             props.value(QStringLiteral("recordSource")).toString() == QLatin1String("points")) {

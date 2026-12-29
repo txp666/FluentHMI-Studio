@@ -1,0 +1,125 @@
+{
+  "formatVersion": 1,
+  "packId": "fhmi.vision",
+  "name": "智能视觉工位扩展包",
+  "nameEn": "Smart Vision Station Pack",
+  "version": "1.0.0",
+  "author": "FluentHMI",
+  "description": "Official AOI vision inspection station declarative SVG widget pack (RingLight, ConveyorStopper, RejectPusher).",
+  "widgets": [
+    {
+      "type": "RingLight",
+      "name": "环形视觉光源",
+      "en": "Ring light",
+      "group": "equipment",
+      "mode": "number",
+      "unit": "%",
+      "minimum": 0,
+      "maximum": 100,
+      "value": 82,
+      "decimals": 0,
+      "size": [
+        150,
+        140
+      ],
+      "slots": {
+        "glowOpacity": [
+          "level",
+          0.08,
+          1.0
+        ],
+        "haloOpacity": [
+          "level",
+          0.0,
+          0.45
+        ],
+        "known": [
+          "known",
+          0,
+          1
+        ]
+      },
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"150\" height=\"120\" viewBox=\"0 0 150 120\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"21\" y=\"52\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"1.6\"/><rect x=\"117\" y=\"52\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"1.6\"/><rect x=\"69\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"1.6\"/><circle cx=\"75\" cy=\"58\" r=\"44\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"2.4\"/><circle cx=\"75\" cy=\"58\" r=\"36\" fill=\"{{surface}}\" stroke=\"{{muted}}\" stroke-width=\"1.4\"/><g opacity=\"{{haloOpacity}}\"><circle cx=\"75\" cy=\"58\" r=\"39\" fill=\"none\" stroke=\"{{warm}}\" stroke-width=\"5\"/></g><circle cx=\"107\" cy=\"58\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"102.7\" cy=\"74\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"91\" cy=\"85.7\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"75\" cy=\"90\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"59\" cy=\"85.7\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"47.3\" cy=\"74\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"43\" cy=\"58\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"47.3\" cy=\"42\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"59\" cy=\"30.3\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"75\" cy=\"26\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"91\" cy=\"30.3\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"102.7\" cy=\"42\" r=\"2.6\" fill=\"{{muted}}\" stroke=\"none\"/><g opacity=\"{{glowOpacity}}\"><circle cx=\"75\" cy=\"58\" r=\"32\" fill=\"none\" stroke=\"{{accent}}\" stroke-width=\"6\"/><circle cx=\"107\" cy=\"58\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"102.7\" cy=\"74\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"91\" cy=\"85.7\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"75\" cy=\"90\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"59\" cy=\"85.7\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"47.3\" cy=\"74\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"43\" cy=\"58\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"47.3\" cy=\"42\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"59\" cy=\"30.3\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"75\" cy=\"26\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"91\" cy=\"30.3\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/><circle cx=\"102.7\" cy=\"42\" r=\"2.8\" fill=\"{{warm}}\" stroke=\"none\"/></g><circle cx=\"75\" cy=\"58\" r=\"22\" fill=\"{{surface}}\" stroke=\"{{edge}}\" stroke-width=\"2\"/><text x=\"75\" y=\"63\" fill=\"{{ink}}\" stroke=\"none\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\">{{reading}}%</text></svg>"
+    },
+    {
+      "type": "ConveyorStopper",
+      "name": "工位阻挡器",
+      "en": "Conveyor stopper",
+      "group": "equipment",
+      "mode": "state",
+      "states": [
+        "放行",
+        "阻挡到位",
+        "卡阻故障"
+      ],
+      "statesEn": [
+        "Pass",
+        "Clamped",
+        "Jam Fault"
+      ],
+      "value": 1,
+      "size": [
+        150,
+        140
+      ],
+      "slots": {
+        "passState": [
+          "state0",
+          0,
+          1
+        ],
+        "clampState": [
+          "state1",
+          0,
+          1
+        ],
+        "jamState": [
+          "state2",
+          0,
+          1
+        ]
+      },
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"150\" height=\"120\" viewBox=\"0 0 150 120\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"12\" y=\"54\" width=\"126\" height=\"12\" rx=\"5\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><rect x=\"18\" y=\"58\" width=\"114\" height=\"4\" rx=\"2\" fill=\"{{surface}}\" stroke=\"none\"/><circle cx=\"20\" cy=\"60\" r=\"3.2\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"130\" cy=\"60\" r=\"3.2\" fill=\"{{muted}}\" stroke=\"none\"/><rect x=\"56\" y=\"68\" width=\"38\" height=\"34\" rx=\"4\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"2\"/><rect x=\"62\" y=\"74\" width=\"26\" height=\"22\" rx=\"2\" fill=\"{{surface}}\" stroke=\"{{muted}}\" stroke-width=\"1.2\"/><rect x=\"64\" y=\"102\" width=\"6\" height=\"6\" rx=\"1\" fill=\"{{muted}}\" stroke=\"none\"/><rect x=\"80\" y=\"102\" width=\"6\" height=\"6\" rx=\"1\" fill=\"{{muted}}\" stroke=\"none\"/><circle cx=\"126\" cy=\"22\" r=\"7\" fill=\"{{surface}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><g opacity=\"{{passState}}\"><rect x=\"64\" y=\"52\" width=\"22\" height=\"8\" rx=\"2\" fill=\"{{muted}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><path d=\"M30 34 H102 M94 27 L102 34 L94 41\" fill=\"none\" stroke=\"{{green}}\" stroke-width=\"3\"/><circle cx=\"126\" cy=\"22\" r=\"4.6\" fill=\"{{green}}\" stroke=\"none\"/></g><g opacity=\"{{clampState}}\"><rect x=\"71\" y=\"36\" width=\"8\" height=\"32\" fill=\"{{muted}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"63\" y=\"24\" width=\"24\" height=\"14\" rx=\"3\" fill=\"{{accent}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><rect x=\"22\" y=\"32\" width=\"39\" height=\"20\" rx=\"2\" fill=\"{{surface}}\" stroke=\"{{accent}}\" stroke-width=\"2\"/><path d=\"M28 42 H55\" fill=\"none\" stroke=\"{{muted}}\" stroke-width=\"2\"/><circle cx=\"126\" cy=\"22\" r=\"4.6\" fill=\"{{accent}}\" stroke=\"none\"/></g><g opacity=\"{{jamState}}\"><rect x=\"71\" y=\"44\" width=\"8\" height=\"24\" fill=\"{{danger}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"63\" y=\"34\" width=\"24\" height=\"13\" rx=\"3\" fill=\"{{danger}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><path d=\"M34 18 L47 42 H21 Z\" fill=\"{{warm}}\" stroke=\"{{danger}}\" stroke-width=\"1.8\"/><path d=\"M34 25 V33 M34 37 V38\" fill=\"none\" stroke=\"{{ink}}\" stroke-width=\"2.2\"/><circle cx=\"126\" cy=\"22\" r=\"4.6\" fill=\"{{danger}}\" stroke=\"none\"/></g></svg>"
+    },
+    {
+      "type": "RejectPusher",
+      "name": "NG 剔除推杆",
+      "en": "NG reject pusher",
+      "group": "equipment",
+      "mode": "state",
+      "states": [
+        "待命缩回",
+        "剔除推出",
+        "超程报警"
+      ],
+      "statesEn": [
+        "Retracted",
+        "Ejecting",
+        "Overtravel"
+      ],
+      "value": 0,
+      "size": [
+        160,
+        140
+      ],
+      "slots": {
+        "retractState": [
+          "state0",
+          0,
+          1
+        ],
+        "ejectState": [
+          "state1",
+          0,
+          1
+        ],
+        "faultState": [
+          "state2",
+          0,
+          1
+        ]
+      },
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"120\" viewBox=\"0 0 160 120\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"22\" y=\"36\" width=\"8\" height=\"7\" rx=\"1\" fill=\"{{muted}}\" stroke=\"{{edge}}\" stroke-width=\"1.2\"/><rect x=\"50\" y=\"36\" width=\"8\" height=\"7\" rx=\"1\" fill=\"{{muted}}\" stroke=\"{{edge}}\" stroke-width=\"1.2\"/><rect x=\"14\" y=\"43\" width=\"54\" height=\"36\" rx=\"4\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"2\"/><rect x=\"20\" y=\"49\" width=\"42\" height=\"24\" rx=\"2\" fill=\"{{surface}}\" stroke=\"{{muted}}\" stroke-width=\"1.2\"/><rect x=\"122\" y=\"24\" width=\"26\" height=\"74\" rx=\"4\" fill=\"{{surface}}\" stroke=\"{{muted}}\" stroke-width=\"1.8\" stroke-dasharray=\"4 3\"/><text x=\"135\" y=\"92\" fill=\"{{muted}}\" stroke=\"none\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"10\" font-weight=\"bold\">NG</text><circle cx=\"26\" cy=\"20\" r=\"7\" fill=\"{{surface}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><g opacity=\"{{retractState}}\"><rect x=\"24\" y=\"52\" width=\"10\" height=\"18\" rx=\"1.5\" fill=\"{{accent}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"34\" y=\"57\" width=\"48\" height=\"8\" fill=\"{{muted}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"82\" y=\"47\" width=\"9\" height=\"28\" rx=\"2\" fill=\"{{body}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><circle cx=\"26\" cy=\"20\" r=\"4.6\" fill=\"{{green}}\" stroke=\"none\"/></g><g opacity=\"{{ejectState}}\"><rect x=\"48\" y=\"52\" width=\"10\" height=\"18\" rx=\"1.5\" fill=\"{{warm}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"58\" y=\"57\" width=\"50\" height=\"8\" fill=\"{{warm}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"108\" y=\"47\" width=\"9\" height=\"28\" rx=\"2\" fill=\"{{warm}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><rect x=\"120\" y=\"49\" width=\"20\" height=\"24\" rx=\"2\" fill=\"{{danger}}\" stroke=\"{{edge}}\" stroke-width=\"1.6\"/><path d=\"M74 34 H110 M103 28 L110 34 L103 40\" fill=\"none\" stroke=\"{{warm}}\" stroke-width=\"2.6\"/><circle cx=\"26\" cy=\"20\" r=\"4.6\" fill=\"{{warm}}\" stroke=\"none\"/></g><g opacity=\"{{faultState}}\"><rect x=\"52\" y=\"52\" width=\"10\" height=\"18\" rx=\"1.5\" fill=\"{{danger}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"62\" y=\"57\" width=\"58\" height=\"8\" fill=\"{{danger}}\" stroke=\"{{edge}}\" stroke-width=\"1.4\"/><rect x=\"120\" y=\"47\" width=\"9\" height=\"28\" rx=\"2\" fill=\"{{danger}}\" stroke=\"{{edge}}\" stroke-width=\"1.8\"/><path d=\"M86 16 L99 38 H73 Z\" fill=\"{{warm}}\" stroke=\"{{danger}}\" stroke-width=\"1.8\"/><path d=\"M86 22 V30 M86 33 V34\" fill=\"none\" stroke=\"{{ink}}\" stroke-width=\"2.2\"/><circle cx=\"26\" cy=\"20\" r=\"4.6\" fill=\"{{danger}}\" stroke=\"none\"/></g></svg>"
+    }
+  ]
+}

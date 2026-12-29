@@ -3493,7 +3493,8 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
             if (name == u"tcpTargets")
                 edit->setObjectName("editTcpTargets");
             addRow(form, name, translated(def->label), edit, def->helpKey);
-            connect(edit, &QPushButton::clicked, this, [this, def] { editPropertyRows(*def); });
+            const PropDef propCopy = *def;
+            connect(edit, &QPushButton::clicked, this, [this, propCopy] { editPropertyRows(propCopy); });
         } else if (def->type == PropType::Object) {
             if (name == QLatin1String("s7Command") || name == QLatin1String("curveS7"))
                 addS7Rows(form, *def);

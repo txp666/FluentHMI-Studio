@@ -21,6 +21,7 @@
 #include <FluentQtWidgets/Widgets/SwitchButton.h>
 
 #include <QtCore/QLocale>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
 #include <QtGui/QFocusEvent>
@@ -502,6 +503,18 @@ std::optional<QVariant> LineEditWidget::inputValue() const
         if (m_draft != Draft::None)
             return std::nullopt;
         candidate = dataPointCommandText(shared->value);
+    } else if (context() && parameter.isEmpty()) {
+        if (auto *ac = context()->accessController(); ac && ac->isEnabled()) {
+            if ((!ac->isAuthorized(requiredRoleForWidget(this)) || !text("requiredRole").trimmed().isEmpty()) &&
+                candidate != m_committedText) {
+                if (m_committedText.isEmpty())
+                    return std::nullopt;
+                if (m_inputRules.isText())
+                    return m_committedText;
+                const auto checked = m_inputRules.check(m_committedText);
+                return checked.text ? std::optional<QVariant>(*checked.text) : std::nullopt;
+            }
+        }
     }
     if (m_inputRules.isText())
         return candidate;
@@ -564,7 +577,11 @@ void LineEditWidget::commitNumericParameter(const QString &parameter)
     // Clear draft/modified BEFORE modal auth so focus loss to the PIN dialog cannot re-enter editingFinished.
     m_draft = Draft::None;
     m_edit->setModified(false);
-    const QScopedValueRollback<bool> authGuard(m_authorizing, true);
+    m_authorizing = true;
+    const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+        if (self)
+            self->m_authorizing = false;
+    });
     QPointer<LineEditWidget> self(this);
     QPointer<RuntimeContext> ctx(context());
     QPointer<ProjectData> dataGuard(data);
@@ -641,7 +658,11 @@ void LineEditWidget::onAttached()
                 const QString oldValue = sampleValueText(data->sample(parameter));
                 const QString newValue = m_edit->text();
                 m_edit->setModified(false);
-                const QScopedValueRollback<bool> authGuard(m_authorizing, true);
+                m_authorizing = true;
+                const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                    if (self)
+                        self->m_authorizing = false;
+                });
                 QPointer<LineEditWidget> self(this);
                 QPointer<RuntimeContext> ctx(context());
                 QPointer<ProjectData> dataGuard(data);
@@ -665,50 +686,311 @@ void LineEditWidget::onAttached()
         }));
         return;
     }
+    if (auto *ac = context()->accessController()) {
+        live(connect(ac, &AccessController::roleChanged, this, [this](AccessRole) {
+            if (m_authorizing || !context() || !context()->accessController() ||
+                !context()->accessController()->isEnabled())
+                return;
+            if (m_edit->text() != m_committedText || m_draft != Draft::None) {
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(m_committedText);
+                m_edit->setModified(false);
+                m_draft = Draft::None;
+                updateInputFeedback();
+            }
+        }));
+    }
     live(connect(m_edit, &QLineEdit::returnPressed, this, [this] {
-        if (context() && context()->accessController() && context()->accessController()->isEnabled()) {
-            context()->accessController()->checkInactivityTimeout();
-        }
-        const bool canCommitInput = !context() || !context()->accessController() ||
-                                    !context()->accessController()->isEnabled() ||
-                                    context()->accessController()->isAuthorized(requiredRoleForWidget(this));
+        if (m_authorizing)
+            return;
+        auto *ac = context() ? context()->accessController() : nullptr;
+        const bool rbacEnabled = ac && ac->isEnabled();
+        if (rbacEnabled)
+            ac->checkInactivityTimeout();
+        const bool sends = widgetSendsCommands(typeName(), properties());
+        const bool canCommitInput = !rbacEnabled || ac->isAuthorized(requiredRoleForWidget(this));
         const QString rawText = m_edit->text();
         if (m_inputRules.isText()) {
-            const QString trimmed = rawText.trimmed();
-            if (canCommitInput)
+            if (!sends && !canCommitInput) {
+                if (rawText == m_committedText) {
+                    m_draft = Draft::None;
+                    return;
+                }
+                const QString title = text("title").trimmed();
+                const QString summary = title.isEmpty() ? property("fhmiWidgetId").toString() : title;
+                m_edit->setModified(false);
+                m_authorizing = true;
+                const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                    if (self)
+                        self->m_authorizing = false;
+                });
+                QPointer<LineEditWidget> self(this);
+                QPointer<RuntimeContext> ctx(context());
+                if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("input_edit"),
+                                          property("fhmiWidgetId").toString(), m_committedText, rawText)) {
+                    if (!self || !ctx || self->context() != ctx)
+                        return;
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(m_committedText);
+                    m_edit->setModified(false);
+                    m_draft = Draft::None;
+                    return;
+                }
+                if (!self || !ctx || self->context() != ctx)
+                    return;
                 m_committedText = rawText;
+                if (m_edit->text() != rawText) {
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(rawText);
+                }
+                m_draft = Draft::None;
+                return;
+            }
+            const QString trimmed = rawText.trimmed();
+            if (!canCommitInput) {
+                m_authorizing = true;
+                const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                    if (self)
+                        self->m_authorizing = false;
+                });
+                QPointer<LineEditWidget> self(this);
+                QPointer<RuntimeContext> ctx(context());
+                sendValue(trimmed, rawText);
+                if (!self || !ctx || self->context() != ctx)
+                    return;
+                if (auto *postAc = ctx->accessController();
+                    postAc && postAc->isEnabled() && !postAc->isAuthorized(requiredRoleForWidget(self)) &&
+                    self->m_edit->text() != self->m_committedText) {
+                    const QSignalBlocker blocker(self->m_edit);
+                    self->m_edit->setText(self->m_committedText);
+                    self->m_edit->setModified(false);
+                    self->m_draft = Draft::None;
+                }
+                return;
+            }
+            m_committedText = rawText;
+            m_draft = Draft::None;
             sendValue(trimmed, rawText);
+            return;
+        }
+        if (!canCommitInput) {
+            const auto input = m_inputRules.check(rawText);
+            if (!sends) {
+                if (rawText == m_committedText) {
+                    m_draft = Draft::None;
+                    updateInputFeedback();
+                    return;
+                }
+                const QString title = text("title").trimmed();
+                const QString summary = title.isEmpty() ? property("fhmiWidgetId").toString() : title;
+                m_draft = Draft::None;
+                m_edit->setModified(false);
+                m_authorizing = true;
+                const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                    if (self)
+                        self->m_authorizing = false;
+                });
+                QPointer<LineEditWidget> self(this);
+                QPointer<RuntimeContext> ctx(context());
+                if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("input_edit"),
+                                          property("fhmiWidgetId").toString(), m_committedText,
+                                          input.text ? *input.text : rawText)) {
+                    if (!self || !ctx || self->context() != ctx)
+                        return;
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(m_committedText);
+                    m_edit->setModified(false);
+                    m_draft = Draft::None;
+                    updateInputFeedback();
+                    return;
+                }
+                if (!self || !ctx || self->context() != ctx)
+                    return;
+                if (!input.text) {
+                    showInputFeedback(input.feedback, true, true);
+                    return;
+                }
+                m_committedText = *input.text;
+                m_draft = Draft::None;
+                if (m_edit->text() != *input.text) {
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(*input.text);
+                }
+                if (!input.feedback.isEmpty())
+                    showInputFeedback(input.feedback, false, true);
+                else
+                    updateInputFeedback();
+                return;
+            }
+            if (!input.text) {
+                if (rawText != m_committedText) {
+                    const QSignalBlocker blocker(m_edit);
+                    m_edit->setText(m_committedText);
+                    m_edit->setModified(false);
+                }
+                m_draft = Draft::None;
+                updateInputFeedback();
+                return;
+            }
+            m_draft = Draft::None;
+            m_authorizing = true;
+            const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                if (self)
+                    self->m_authorizing = false;
+            });
+            QPointer<LineEditWidget> self(this);
+            QPointer<RuntimeContext> ctx(context());
+            sendValue(*input.text, rawText);
+            if (!self || !ctx || self->context() != ctx)
+                return;
+            if (auto *postAc = ctx->accessController();
+                postAc && postAc->isEnabled() && !postAc->isAuthorized(requiredRoleForWidget(self))) {
+                if (self->m_edit->text() != self->m_committedText) {
+                    const QSignalBlocker blocker(self->m_edit);
+                    self->m_edit->setText(self->m_committedText);
+                    self->m_edit->setModified(false);
+                }
+                self->m_draft = Draft::None;
+                self->updateInputFeedback();
+                return;
+            }
+            if (!input.feedback.isEmpty())
+                self->showInputFeedback(input.feedback, false, true);
             return;
         }
         m_draft = Draft::None;
         if (const auto value = readNumericInput(rawText, true)) {
-            if (canCommitInput) {
-                m_committedText = *value;
-                if (m_edit->text() != *value) {
-                    const QSignalBlocker blocker(m_edit);
-                    m_edit->setText(*value);
-                }
+            m_committedText = *value;
+            if (m_edit->text() != *value) {
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(*value);
             }
             sendValue(*value, m_edit->text());
         }
     }));
     live(connect(m_edit, &QLineEdit::editingFinished, this, [this] {
-        if (m_draft != Draft::Edited)
+        if (m_authorizing)
             return;
-        m_draft = Draft::None;
-        if (const auto value = readNumericInput(m_edit->text(), true)) {
-            if (context() && context()->accessController() && context()->accessController()->isEnabled()) {
-                context()->accessController()->checkInactivityTimeout();
-            }
-            const bool canCommitInput = !context() || !context()->accessController() ||
-                                        !context()->accessController()->isEnabled() ||
-                                        context()->accessController()->isAuthorized(requiredRoleForWidget(this));
-            if (canCommitInput) {
-                m_committedText = *value;
-                if (m_edit->text() != *value) {
+        const bool sends = widgetSendsCommands(typeName(), properties());
+        auto *ac = context() ? context()->accessController() : nullptr;
+        const bool rbacEnabled = ac && ac->isEnabled();
+        if (rbacEnabled)
+            ac->checkInactivityTimeout();
+        const bool canCommitInput = !rbacEnabled || ac->isAuthorized(requiredRoleForWidget(this));
+        const QString rawText = m_edit->text();
+        if (m_inputRules.isText()) {
+            if (sends) {
+                if (!canCommitInput && rawText != m_committedText) {
                     const QSignalBlocker blocker(m_edit);
-                    m_edit->setText(*value);
+                    m_edit->setText(m_committedText);
+                    m_edit->setModified(false);
+                    m_draft = Draft::None;
                 }
+                return;
+            }
+            if (!rbacEnabled || rawText == m_committedText)
+                return;
+            if (canCommitInput) {
+                m_committedText = rawText;
+                m_draft = Draft::None;
+                return;
+            }
+            const QString title = text("title").trimmed();
+            const QString summary = title.isEmpty() ? property("fhmiWidgetId").toString() : title;
+            m_edit->setModified(false);
+            m_authorizing = true;
+            const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                if (self)
+                    self->m_authorizing = false;
+            });
+            QPointer<LineEditWidget> self(this);
+            QPointer<RuntimeContext> ctx(context());
+            if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("input_edit"),
+                                      property("fhmiWidgetId").toString(), m_committedText, rawText)) {
+                if (!self || !ctx || self->context() != ctx)
+                    return;
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(m_committedText);
+                m_edit->setModified(false);
+                m_draft = Draft::None;
+                return;
+            }
+            if (!self || !ctx || self->context() != ctx)
+                return;
+            m_committedText = rawText;
+            if (m_edit->text() != rawText) {
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(rawText);
+            }
+            m_draft = Draft::None;
+            return;
+        }
+        if (sends && !canCommitInput) {
+            if (rawText != m_committedText || m_draft != Draft::None) {
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(m_committedText);
+                m_edit->setModified(false);
+                m_draft = Draft::None;
+                updateInputFeedback();
+            }
+            return;
+        }
+        if (m_draft != Draft::Edited && (!rbacEnabled || canCommitInput || rawText == m_committedText))
+            return;
+        if (!canCommitInput && !sends) {
+            if (rawText == m_committedText) {
+                m_draft = Draft::None;
+                updateInputFeedback();
+                return;
+            }
+            const auto input = m_inputRules.check(rawText);
+            const QString title = text("title").trimmed();
+            const QString summary = title.isEmpty() ? property("fhmiWidgetId").toString() : title;
+            m_draft = Draft::None;
+            m_edit->setModified(false);
+            m_authorizing = true;
+            const auto authGuard = qScopeGuard([self = QPointer<LineEditWidget>(this)] {
+                if (self)
+                    self->m_authorizing = false;
+            });
+            QPointer<LineEditWidget> self(this);
+            QPointer<RuntimeContext> ctx(context());
+            if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("input_edit"),
+                                      property("fhmiWidgetId").toString(), m_committedText,
+                                      input.text ? *input.text : rawText)) {
+                if (!self || !ctx || self->context() != ctx)
+                    return;
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(m_committedText);
+                m_edit->setModified(false);
+                m_draft = Draft::None;
+                updateInputFeedback();
+                return;
+            }
+            if (!self || !ctx || self->context() != ctx)
+                return;
+            if (!input.text) {
+                showInputFeedback(input.feedback, true, true);
+                return;
+            }
+            m_committedText = *input.text;
+            m_draft = Draft::None;
+            if (m_edit->text() != *input.text) {
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(*input.text);
+            }
+            if (!input.feedback.isEmpty())
+                showInputFeedback(input.feedback, false, true);
+            else
+                updateInputFeedback();
+            return;
+        }
+        m_draft = Draft::None;
+        if (const auto value = readNumericInput(rawText, true)) {
+            m_committedText = *value;
+            if (m_edit->text() != *value) {
+                const QSignalBlocker blocker(m_edit);
+                m_edit->setText(*value);
             }
         }
     }));

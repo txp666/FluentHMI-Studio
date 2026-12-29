@@ -21,6 +21,7 @@
 #include "core/protocol_parser.h"
 #include "core/runtime_policy.h"
 #include "core/widget_meta.h"
+#include "core/widget_pack.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -446,7 +447,22 @@ bool validateWidgets(const QJsonValue &items, int depth, QSet<QString> &ids, con
         }
         const QJsonObject item = value.toObject();
         const QString type = item.value(QStringLiteral("type")).toString();
-        const auto *meta = WidgetRegistry::instance().find(type);
+        const QString idText = item.value(QStringLiteral("id")).toString();
+        const WidgetMeta *meta = nullptr;
+        if (isExtensionPackWidgetType(type)) {
+            if (SvgWidgetPackRegistry::instance().hasWidgetType(type)) {
+                meta = WidgetRegistry::instance().find(type);
+            } else if (editing) {
+                meta = WidgetRegistry::mutableInstance().internMissingPackPlaceholder(type);
+            } else {
+                const QString packId = packIdFromWidgetType(type);
+                return fail(error,
+                            QCoreApplication::translate("fhmi", "缺少控件扩展包 %1：控件 %2（类型 %3）未安装，请先导入对应的 .fhmipack 扩展包")
+                                .arg(packId, idText.isEmpty() ? QStringLiteral("(unnamed)") : idText, type));
+            }
+        } else {
+            meta = WidgetRegistry::instance().find(type);
+        }
         if (!meta) {
             return fail(error, QCoreApplication::translate("fhmi", "未知控件类型: %1").arg(type));
         }
@@ -1411,6 +1427,12 @@ QStringList Project::requiredFeatures(const QJsonArray &widgets, const QJsonObje
         if (!props.value(QStringLiteral("requiredRole")).toString().trimmed().isEmpty()) {
             features.insert(QLatin1String(RequiredFeatures::AccessControl));
         }
+        if (type == u"VisionView") {
+            features.insert(QLatin1String(RequiredFeatures::VisionView));
+        }
+        if (isExtensionPackWidgetType(type)) {
+            features.insert(QLatin1String(RequiredFeatures::SvgWidgetPack));
+        }
         if (type == u"RealtimeChart") {
             const QString yAxisLayout = props.value(QStringLiteral("yAxisLayout")).toString();
             if (yAxisLayout == QStringLiteral("左右双轴") || yAxisLayout == QStringLiteral("独立分栏")) { // i18n: value
@@ -1992,8 +2014,11 @@ bool readProject(const QString &path, Project *out, QString *error, bool editing
     if (!doc.isObject()) {
         return fail(error, QCoreApplication::translate("fhmi", "项目根节点必须是对象"));
     }
+    const QString previousProjectDir = SvgWidgetPackRegistry::instance().activeProjectDir();
+    SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(path);
     Project project;
     if (!(editing ? Project::fromJsonForEditing(doc.object(), &project, error) : Project::fromJson(doc.object(), &project, error))) {
+        SvgWidgetPackRegistry::instance().discoverPacksForProjectDir(previousProjectDir);
         return false;
     }
     project.filePath = QFileInfo(path).absoluteFilePath();

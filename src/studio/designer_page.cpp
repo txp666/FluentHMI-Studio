@@ -4,6 +4,7 @@
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
 #include "core/s7.h"
+#include "core/widget_pack.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
 #include "designer/property_editor.h"
@@ -24,11 +25,14 @@
 #include <FluentQtWidgets/Widgets/SmoothScrollDelegate.h>
 
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QMetaMethod>
 #include <QtCore/QMimeData>
+#include <QtCore/QSaveFile>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QSet>
 #include <QtCore/QSettings>
@@ -386,6 +390,16 @@ QJsonObject rebasedAssetProperties(const QString &type, QJsonObject props, const
     };
     if (type == u"ImageDisplay")
         rebase(props, QStringLiteral("imagePath"));
+    if (type == u"VisionView") {
+        const QString mode = props.value(QStringLiteral("sourceMode"))
+                                 .toString(QStringLiteral("本地图像/测试源")) // i18n: value
+                                 .trimmed();
+        const QString url = props.value(QStringLiteral("sourceUrl")).toString().trimmed();
+        if (mode == QStringLiteral("本地图像/测试源") && !url.isEmpty() && // i18n: value
+            url.compare(QStringLiteral("sim://inspection"), Qt::CaseInsensitive) != 0 && QDir::isRelativePath(url)) {
+            props.insert(QStringLiteral("sourceUrl"), rebasedPath(url, from, to));
+        }
+    }
     const bool can = type == u"CanConfigCard";
     if (!can && !supportsRouteTransport(type, RouteTransport::Modbus))
         return props;
@@ -1064,6 +1078,7 @@ bool DesignerPage::load(const Project &project)
     m_propertiesRefreshPending = false;
     QString error;
     m_scene->setAssetBaseDir(project.assetBaseDir());
+    internMissingPackPlaceholders(project.widgets);
     if (!m_scene->loadWidgets(project.widgets, &error)) {
         emit notify(tr("无法打开工程"), error, true);
         return false;
@@ -1089,6 +1104,7 @@ void DesignerPage::applyAiProject(const Project &patched, const QStringList &sel
     m_propertiesRefreshPending = false;
     m_properties->showItem(nullptr);
     QString error;
+    internMissingPackPlaceholders(patched.widgets);
     if (!m_scene->loadWidgets(patched.widgets, &error)) {
         emit notify(tr("无法应用 AI 变更"), error, true);
         return;
@@ -1201,6 +1217,7 @@ void DesignerPage::restore(int index)
     project.recentTextSamples = m_project.recentTextSamples;
     m_properties->showItem(nullptr);
     QString error;
+    internMissingPackPlaceholders(project.widgets);
     if (!m_scene->loadWidgets(project.widgets, &error)) {
         emit notify(tr("无法撤销"), error, true);
         return;
@@ -1449,6 +1466,224 @@ bool DesignerPage::saveAs()
     return saveTo(file);
 }
 
+namespace {
+
+bool preserveProjectLocalWidgetPacks(const Project &project, const QString &oldProjectFilePath, const QDir &oldBase,
+                                     const QDir &newBase, QStringList *createdFiles, bool *createdPackDir,
+                                     QString *error)
+{
+    QHash<QString, QSet<QString>> requiredWidgetTypesByPack;
+    visitWidgets(project.widgets, [&requiredWidgetTypesByPack](const QJsonObject &widget) {
+        const QString type = widget.value(QStringLiteral("type")).toString();
+        if (isExtensionPackWidgetType(type)) {
+            const QString packId = packIdFromWidgetType(type);
+            if (!packId.isEmpty()) {
+                requiredWidgetTypesByPack[packId].insert(type);
+            }
+        }
+        return true;
+    });
+    if (requiredWidgetTypesByPack.isEmpty()) {
+        return true;
+    }
+
+    const auto readValidatedPack = [](const QString &filePath, const QString &expectedPackId,
+                                      WidgetPackInfo *infoOut, QByteArray *bytesOut, QString *errOut) -> bool {
+        const QFileInfo fi(filePath);
+        if (filePath.isEmpty() || !fi.isFile() || !fi.isReadable()) {
+            if (errOut) {
+                *errOut = QCoreApplication::translate("fhmi", "文件不存在或无法读取");
+            }
+            return false;
+        }
+        if (fi.size() > SvgWidgetPackRegistry::MaxPackFileBytes) {
+            if (errOut) {
+                *errOut = QCoreApplication::translate("fhmi", "控件包文件超过 4 MiB 上限");
+            }
+            return false;
+        }
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (errOut) {
+                *errOut = f.errorString();
+            }
+            return false;
+        }
+        const QByteArray raw = f.read(SvgWidgetPackRegistry::MaxPackFileBytes + 1);
+        f.close();
+        if (raw.size() > SvgWidgetPackRegistry::MaxPackFileBytes) {
+            if (errOut) {
+                *errOut = QCoreApplication::translate("fhmi", "控件包文件超过 4 MiB 上限");
+            }
+            return false;
+        }
+        WidgetPackInfo info;
+        QString parseErr;
+        if (!SvgWidgetPackRegistry::validatePackBytes(raw, fi.absoluteFilePath(), QStringLiteral("project"), &info,
+                                                      &parseErr)) {
+            if (errOut) {
+                *errOut = parseErr;
+            }
+            return false;
+        }
+        if (!expectedPackId.isEmpty() && info.packId != expectedPackId) {
+            if (errOut) {
+                *errOut = QCoreApplication::translate("fhmi", "控件包标识不匹配（预期 %1，实际 %2）")
+                              .arg(expectedPackId, info.packId);
+            }
+            return false;
+        }
+        if (infoOut) {
+            *infoOut = std::move(info);
+        }
+        if (bytesOut) {
+            *bytesOut = raw;
+        }
+        return true;
+    };
+
+    QHash<QString, QByteArray> packsToCopy;
+    if (!oldProjectFilePath.trimmed().isEmpty()) {
+        const QDir oldPackDir(oldBase.filePath(QStringLiteral("widget-packs")));
+        if (oldPackDir.exists()) {
+            const QFileInfoList entries =
+                oldPackDir.entryInfoList({QStringLiteral("*.fhmipack")}, QDir::Files | QDir::Readable, QDir::Name);
+            for (const QFileInfo &entry : entries) {
+                WidgetPackInfo info;
+                QByteArray raw;
+                if (readValidatedPack(entry.absoluteFilePath(), {}, &info, &raw, nullptr) &&
+                    requiredWidgetTypesByPack.contains(info.packId)) {
+                    packsToCopy.insert(info.packId, std::move(raw));
+                }
+            }
+        }
+    }
+
+    QStringList sortedRefPackIds = requiredWidgetTypesByPack.keys();
+    sortedRefPackIds.sort();
+    const auto &registry = SvgWidgetPackRegistry::instance();
+    for (const QString &packId : std::as_const(sortedRefPackIds)) {
+        if (packsToCopy.contains(packId)) {
+            continue;
+        }
+        const auto packInfo = registry.findPack(packId);
+        if (packInfo && packInfo->sourceTier == QLatin1String("project")) {
+            WidgetPackInfo info;
+            QByteArray raw;
+            QString readErr;
+            if (packInfo->filePath.isEmpty() ||
+                !readValidatedPack(packInfo->filePath, packId, &info, &raw, &readErr)) {
+                if (error) {
+                    *error = QCoreApplication::translate("fhmi", "无法读取工程控件包 %1：%2")
+                                 .arg(packId, readErr.isEmpty() ? QCoreApplication::translate("fhmi", "文件不存在或无法读取")
+                                                                : readErr);
+                }
+                return false;
+            }
+            packsToCopy.insert(packId, std::move(raw));
+        }
+    }
+    if (packsToCopy.isEmpty()) {
+        return true;
+    }
+
+    const QString destPackDirPath = newBase.filePath(QStringLiteral("widget-packs"));
+    const QDir destPackDir(destPackDirPath);
+    QHash<QString, WidgetPackInfo> existingDestPackInfos;
+    if (destPackDir.exists()) {
+        const QFileInfoList entries =
+            destPackDir.entryInfoList({QStringLiteral("*.fhmipack")}, QDir::Files | QDir::Readable, QDir::Name);
+        for (const QFileInfo &entry : entries) {
+            WidgetPackInfo info;
+            if (readValidatedPack(entry.absoluteFilePath(), {}, &info, nullptr, nullptr) &&
+                requiredWidgetTypesByPack.contains(info.packId)) {
+                existingDestPackInfos.insert(info.packId, std::move(info));
+            }
+        }
+    }
+
+    QStringList missingDestPackIds;
+    for (const QString &packId : std::as_const(sortedRefPackIds)) {
+        if (!packsToCopy.contains(packId)) {
+            continue;
+        }
+        if (const auto destIt = existingDestPackInfos.constFind(packId); destIt != existingDestPackInfos.cend()) {
+            QStringList requiredTypes(requiredWidgetTypesByPack.value(packId).cbegin(),
+                                      requiredWidgetTypesByPack.value(packId).cend());
+            requiredTypes.sort();
+            for (const QString &reqType : std::as_const(requiredTypes)) {
+                if (!destIt->widgetTypes.contains(reqType)) {
+                    if (error) {
+                        *error = QCoreApplication::translate("fhmi", "目标目录中的控件包 %1 与当前工程不兼容（缺少控件 %2），请先处理冲突后再保存")
+                                     .arg(packId, reqType);
+                    }
+                    return false;
+                }
+            }
+            continue;
+        }
+        missingDestPackIds.append(packId);
+    }
+    if (missingDestPackIds.isEmpty()) {
+        return true;
+    }
+
+    // Fail before creating/writing anything if a pre-existing file occupies any destination pack path.
+    for (const QString &packId : std::as_const(missingDestPackIds)) {
+        const QString destFilePath = destPackDir.filePath(packId + QStringLiteral(".fhmipack"));
+        if (QFileInfo::exists(destFilePath)) {
+            if (error) {
+                *error = QCoreApplication::translate("fhmi", "目标位置已存在同名控件包文件 %1，无法覆盖")
+                             .arg(QFileInfo(destFilePath).fileName());
+            }
+            return false;
+        }
+    }
+
+    const bool hadDestPackDir = destPackDir.exists();
+    if (!hadDestPackDir && !QDir().mkpath(destPackDirPath)) {
+        if (error) {
+            *error = QCoreApplication::translate("fhmi", "无法创建工程控件包目录：%1").arg(destPackDirPath);
+        }
+        return false;
+    }
+    if (createdPackDir && !hadDestPackDir) {
+        *createdPackDir = true;
+    }
+
+    for (const QString &packId : std::as_const(missingDestPackIds)) {
+        const QString destFilePath = destPackDir.filePath(packId + QStringLiteral(".fhmipack"));
+        if (QFileInfo::exists(destFilePath)) {
+            if (error) {
+                *error = QCoreApplication::translate("fhmi", "目标位置已存在同名控件包文件 %1，无法覆盖")
+                             .arg(QFileInfo(destFilePath).fileName());
+            }
+            return false;
+        }
+        QSaveFile out(destFilePath);
+        if (!out.open(QIODevice::WriteOnly)) {
+            if (error) {
+                *error = QCoreApplication::translate("fhmi", "无法复制工程控件包 %1：%2").arg(packId, out.errorString());
+            }
+            return false;
+        }
+        const QByteArray &bytes = packsToCopy.value(packId);
+        if (out.write(bytes) != bytes.size() || !out.commit()) {
+            out.cancelWriting();
+            if (error) {
+                *error = QCoreApplication::translate("fhmi", "保存工程控件包 %1 失败：%2").arg(packId, out.errorString());
+            }
+            return false;
+        }
+        if (createdFiles) {
+            createdFiles->append(destFilePath);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 bool DesignerPage::saveTo(const QString &path)
 {
     // Relative asset paths follow the project to its new folder. Rebase on the
@@ -1462,10 +1697,30 @@ bool DesignerPage::saveTo(const QString &path)
         project.icon = rebasedPath(project.icon, oldBase, newBase);
     }
     QString error;
+    QStringList stagedPackFiles;
+    bool createdPackDir = false;
+    bool rollbackStagedPacks = true;
+    const auto packCleanup = qScopeGuard([&]() {
+        if (!rollbackStagedPacks) {
+            return;
+        }
+        for (const QString &f : std::as_const(stagedPackFiles)) {
+            QFile::remove(f);
+        }
+        if (createdPackDir) {
+            QDir().rmdir(newBase.filePath(QStringLiteral("widget-packs")));
+        }
+    });
+    if (moved && !preserveProjectLocalWidgetPacks(project, m_project.filePath, oldBase, newBase, &stagedPackFiles,
+                                                  &createdPackDir, &error)) {
+        emit notify(tr("保存失败"), error, true);
+        return false;
+    }
     if (!project.saveForEditing(path, &error)) {
         emit notify(tr("保存失败"), error, true);
         return false;
     }
+    rollbackStagedPacks = false;
     const auto savedPath = QFileInfo(path).absoluteFilePath();
     const bool pathChanged = savedPath != m_project.filePath;
     m_project.filePath = savedPath;

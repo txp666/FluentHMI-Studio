@@ -50,6 +50,7 @@ class FaultRecorder : public QObject
         bool capturePackets = true;
         bool captureAlarms = true;
         bool captureOperations = true;
+        bool captureVision = true;
         bool triggerOnAlarm = true;
         int minAlarmLevel = 1;        // 1..3
         QStringList selectedAlarmIds; // empty => all alarms >= minAlarmLevel
@@ -90,6 +91,8 @@ class FaultRecorder : public QObject
     void flush();
     bool hasPendingSaves() const { return m_pendingSaves > 0; }
     void recordOperation(const QString &source, const QString &summary, const QString &detail = {});
+    void pushVisionFrame(const QString &cameraId, const QString &cameraTitle, qint64 timestampMs,
+                         const QByteArray &jpegBytes, int width, int height, const QString &overlayJson);
 
     State state() const { return m_state; }
     bool isArmed() const { return m_state != State::Disarmed; }
@@ -127,6 +130,17 @@ class FaultRecorder : public QObject
         QList<HistorySample> samples;
     };
 
+    struct VisionRingFrame
+    {
+        QString cameraId;
+        QString cameraTitle;
+        qint64 timestampMs = 0;
+        int width = 0;
+        int height = 0;
+        QByteArray jpegBytes;
+        QString overlayJson;
+    };
+
     struct ActiveCapture
     {
         qint64 triggerAtMs = 0;
@@ -136,6 +150,9 @@ class FaultRecorder : public QObject
         QString triggerSummary;
         QList<HistorySample> samples;
         QList<FaultEventRow> events;
+        QList<FaultKeyframeRow> keyframes;
+        QSet<QString> capturedPostCameras;
+        QHash<QString, VisionRingFrame> fallbackPostFrames;
         qsizetype postSampleCount = 0;
         bool postTruncated = false;
     };
@@ -143,6 +160,12 @@ class FaultRecorder : public QObject
     static Config sanitizeConfig(Config config);
     static QString formatSourceLabel(const DataSource &source, const QString &fallback);
     static QString formatCompactHex(const QByteArray &bytes);
+    static FaultKeyframeRow toKeyframeRow(const VisionRingFrame &frame, const QString &roleTag);
+    qint64 visionRingWindowMs() const;
+    void pruneVisionRingForCamera(const QString &cameraId, qint64 anchorMs);
+    void enforceVisionRingByteCap();
+    void pruneVisionRings(qint64 nowMs);
+    void clearVisionRings();
 
     QString settingsKey() const;
     QStringList resolveTargetPoints(const Config &cfg) const;
@@ -194,6 +217,8 @@ class FaultRecorder : public QObject
     std::deque<RingFrame> m_pointRing;
     qint64 m_ringSampleCount = 0;
     std::deque<FaultEventRow> m_eventRing;
+    QHash<QString, std::deque<VisionRingFrame>> m_visionRings;
+    qint64 m_visionRingTotalBytes = 0;
     qint64 m_lastPointCaptureMs = 0;
     bool m_lastConditionActive = false;
 

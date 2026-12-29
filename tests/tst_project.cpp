@@ -9,10 +9,12 @@
 #include "core/frame_templates.h"
 #include "core/isotp.h"
 #include "core/widget_meta.h"
+#include "core/widget_pack.h"
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -1409,6 +1411,7 @@ class TestProject : public QObject
     void examplesLoadAndRoundTrip()
     {
         QFETCH(QString, path);
+        const auto resetPacks = qScopeGuard([] { SvgWidgetPackRegistry::instance().discoverPacksForProjectDir({}); });
         Project project;
         QString error;
         QVERIFY2(Project::load(path, &project, &error), qPrintable(error));
@@ -1418,6 +1421,17 @@ class TestProject : public QObject
         QCOMPARE(editable.toJson(), project.toJson());
 
         QTemporaryDir dir;
+        // Preserve project-local widget-packs/ alongside the copied .uidp when present.
+        const QDir srcPackDir(QFileInfo(path).dir().filePath(QStringLiteral("widget-packs")));
+        if (srcPackDir.exists()) {
+            const QString dstPackDir = dir.filePath(QStringLiteral("widget-packs"));
+            QVERIFY(QDir().mkpath(dstPackDir));
+            const QFileInfoList packFiles =
+                srcPackDir.entryInfoList({QStringLiteral("*.fhmipack")}, QDir::Files | QDir::Readable);
+            for (const QFileInfo &pf : packFiles) {
+                QVERIFY(QFile::copy(pf.absoluteFilePath(), QDir(dstPackDir).filePath(pf.fileName())));
+            }
+        }
         const QString copy = dir.filePath("copy.uidp");
         QVERIFY2(project.save(copy, &error), qPrintable(error));
         Project reloaded;
@@ -3111,6 +3125,334 @@ class TestProject : public QObject
         const WidgetMeta *timing = reg.find(QStringLiteral("DigitalTimingChart"));
         QVERIFY(timing);
         QVERIFY(!timing->prop(QStringLiteral("curveYAxis")));
+    }
+
+    void v016RequiredFeaturesAndBackwardCompat()
+    {
+        auto &packs = SvgWidgetPackRegistry::instance();
+        QTemporaryDir isolatedUserDir;
+        QVERIFY(isolatedUserDir.isValid());
+        const auto cleanup = qScopeGuard([&packs] {
+            packs.clearDynamicPacksForTest();
+            packs.clearUserPackDirForTest();
+        });
+        packs.setUserPackDirForTest(isolatedUserDir.path());
+
+        // 1. VisionView emits widget.visionView.v1 under UIDP 1.6.
+        {
+            Project p;
+            p.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("cam1")},
+                            {QStringLiteral("type"), QStringLiteral("VisionView")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 420},
+                                                                     {QStringLiteral("h"), 280}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("sourceMode"), QStringLiteral("本地图像/测试源")},
+                                         {QStringLiteral("sourceUrl"), QStringLiteral("sim://inspection")}}}}};
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value(QStringLiteral("version")).toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value(QStringLiteral("requiredFeatures")).toArray(),
+                     QJsonArray{QLatin1String(RequiredFeatures::VisionView)});
+            QString err;
+            QVERIFY2(Project::validate(doc, &err), qPrintable(err));
+            Project loaded;
+            QVERIFY2(Project::fromJson(doc, &loaded, &err), qPrintable(err));
+            QCOMPARE(loaded.toJson(), doc);
+        }
+
+        // 2. .fhmipack widget emits widget.svgPack.v1 under UIDP 1.6.
+        {
+            const QString packPath =
+                QDir(QStringLiteral(FHMI_EXAMPLES_DIR)).filePath(QStringLiteral("widget-packs/smart-vision-station.fhmipack"));
+            QString err;
+            QVERIFY2(packs.loadPackFile(packPath, QStringLiteral("file"), &err), qPrintable(err));
+
+            Project p;
+            p.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("ring1")},
+                            {QStringLiteral("type"), QStringLiteral("fhmi.vision.RingLight")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 160},
+                                                                     {QStringLiteral("h"), 140}}},
+                            {QStringLiteral("properties"), QJsonObject{{QStringLiteral("title"), QStringLiteral("Ring")}}}}};
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value(QStringLiteral("version")).toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value(QStringLiteral("requiredFeatures")).toArray(),
+                     QJsonArray{QLatin1String(RequiredFeatures::SvgWidgetPack)});
+            QVERIFY2(Project::validate(doc, &err), qPrintable(err));
+            Project loaded;
+            QVERIFY2(Project::fromJson(doc, &loaded, &err), qPrintable(err));
+            QCOMPARE(loaded.toJson(), doc);
+        }
+
+        // 3. Projects without VisionView / pack widgets preserve 1.0 - 1.5 versions and emit no requiredFeatures.
+        {
+            Project v10;
+            v10.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("lbl")},
+                            {QStringLiteral("type"), QStringLiteral("Label")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 0},
+                                                                     {QStringLiteral("y"), 0},
+                                                                     {QStringLiteral("w"), 120},
+                                                                     {QStringLiteral("h"), 30}}}}};
+            const QJsonObject doc10 = v10.toJson();
+            QCOMPARE(doc10.value(QStringLiteral("version")).toString(), QStringLiteral("1.0"));
+            QVERIFY(!doc10.contains(QStringLiteral("requiredFeatures")));
+
+            Project v15;
+            v15.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("edit")},
+                            {QStringLiteral("type"), QStringLiteral("LineEdit")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 0},
+                                                                     {QStringLiteral("y"), 0},
+                                                                     {QStringLiteral("w"), 180},
+                                                                     {QStringLiteral("h"), 36}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("inputType"), QStringLiteral("integer")},
+                                         {QStringLiteral("inputMin"), 1},
+                                         {QStringLiteral("inputMax"), 100}}}}};
+            const QJsonObject doc15 = v15.toJson();
+            QCOMPARE(doc15.value(QStringLiteral("version")).toString(), QStringLiteral("1.5"));
+            QVERIFY(!doc15.contains(QStringLiteral("requiredFeatures")));
+        }
+
+        // 4. Unknown required feature is rejected strictly across validate, fromJson, and fromJsonForEditing.
+        {
+            Project base;
+            QJsonObject doc = base.toJson();
+            doc.insert(QStringLiteral("version"), QStringLiteral("1.6"));
+            doc.insert(QStringLiteral("requiredFeatures"), QJsonArray{QStringLiteral("widget.futureHologram.v9")});
+            Project loaded, editable;
+            QString err;
+            QVERIFY(!Project::validate(doc, &err));
+            QVERIFY2(err.contains(QStringLiteral("widget.futureHologram.v9")), qPrintable(err));
+            err.clear();
+            QVERIFY(!Project::fromJson(doc, &loaded, &err));
+            QVERIFY2(err.contains(QStringLiteral("widget.futureHologram.v9")), qPrintable(err));
+            err.clear();
+            QVERIFY(!Project::fromJsonForEditing(doc, &editable, &err));
+            QVERIFY2(err.contains(QStringLiteral("widget.futureHologram.v9")), qPrintable(err));
+        }
+    }
+
+    void v016SvgWidgetPackValidationAndPointerStability()
+    {
+        auto &packs = SvgWidgetPackRegistry::instance();
+        auto &registry = WidgetRegistry::instance();
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const auto cleanup = qScopeGuard([&packs] {
+            packs.clearDynamicPacksForTest();
+            packs.clearUserPackDirForTest();
+        });
+        packs.setUserPackDirForTest(tempDir.filePath(QStringLiteral("user-packs")));
+
+        // 1. Official smart-vision-station.fhmipack and vision-forensics-demo.uidp load cleanly under strict Project::load.
+        const QString officialPackPath =
+            QDir(QStringLiteral(FHMI_EXAMPLES_DIR)).filePath(QStringLiteral("widget-packs/smart-vision-station.fhmipack"));
+        const QString demoProjectPath =
+            QDir(QStringLiteral(FHMI_EXAMPLES_DIR)).filePath(QStringLiteral("vision-forensics-demo.uidp"));
+        QString err;
+        QVERIFY2(packs.loadPackFile(officialPackPath, QStringLiteral("file"), &err), qPrintable(err));
+        QVERIFY(packs.hasWidgetType(QStringLiteral("fhmi.vision.RingLight")));
+        QVERIFY(packs.hasWidgetType(QStringLiteral("fhmi.vision.ConveyorStopper")));
+        QVERIFY(packs.hasWidgetType(QStringLiteral("fhmi.vision.RejectPusher")));
+
+        Project demo;
+        QVERIFY2(Project::load(demoProjectPath, &demo, &err), qPrintable(err));
+        QVERIFY(!demo.widgets.isEmpty());
+
+        // 2. Pointer stability (std::deque backing): pointers to PushButton & fhmi.vision.RingLight remain identical
+        //    even after registering many additional dynamic packs.
+        const WidgetMeta *pushPtrBefore = registry.find(QStringLiteral("PushButton"));
+        const WidgetMeta *packPtrBefore = registry.find(QStringLiteral("fhmi.vision.RingLight"));
+        QVERIFY(pushPtrBefore != nullptr);
+        QVERIFY(packPtrBefore != nullptr);
+
+        const QString validSvg = QStringLiteral(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">"
+            "<rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" fill=\"{{body}}\" stroke=\"{{edge}}\"/></svg>");
+        for (int i = 0; i < 16; ++i) {
+            const QString packId = QStringLiteral("acme.dyn%1").arg(i);
+            QJsonArray widgets;
+            for (int j = 0; j < 4; ++j) {
+                widgets.append(QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("Unit%1").arg(j)},
+                    {QStringLiteral("name"), QStringLiteral("Unit %1").arg(j)},
+                    {QStringLiteral("group"), QStringLiteral("equipment")},
+                    {QStringLiteral("mode"), QStringLiteral("number")},
+                    {QStringLiteral("svg"), validSvg},
+                });
+            }
+            const QJsonObject manifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("packId"), packId},
+                {QStringLiteral("name"), QStringLiteral("Dynamic Pack %1").arg(i)},
+                {QStringLiteral("version"), QStringLiteral("1.0.0")},
+                {QStringLiteral("widgets"), widgets},
+            };
+            const QString filePath = tempDir.filePath(QStringLiteral("%1.fhmipack").arg(packId));
+            QFile out(filePath);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(QJsonDocument(manifest).toJson(QJsonDocument::Compact));
+            out.close();
+            QVERIFY2(packs.loadPackFile(filePath, QStringLiteral("file"), &err), qPrintable(err));
+        }
+
+        QCOMPARE(registry.find(QStringLiteral("PushButton")), pushPtrBefore);
+        QCOMPARE(registry.find(QStringLiteral("fhmi.vision.RingLight")), packPtrBefore);
+
+        // 3. Malicious & oversize SVG rejection in both validatePackSvg() and loadPackFile().
+        const auto checkRejectedSvg = [&](const char *label, const QString &badSvg) {
+            QString svgErr;
+            QVERIFY2(!validatePackSvg(badSvg, &svgErr), label);
+            QVERIFY2(!svgErr.isEmpty(), label);
+
+            const QJsonObject badManifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("packId"), QStringLiteral("evil.pack")},
+                {QStringLiteral("name"), QStringLiteral("Evil Pack")},
+                {QStringLiteral("widgets"),
+                 QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("BadWidget")},
+                                        {QStringLiteral("name"), QStringLiteral("Bad")},
+                                        {QStringLiteral("group"), QStringLiteral("equipment")},
+                                        {QStringLiteral("mode"), QStringLiteral("number")},
+                                        {QStringLiteral("svg"), badSvg}}}}};
+            const QString badPath = tempDir.filePath(QStringLiteral("bad_%1.fhmipack").arg(QLatin1String(label)));
+            QFile f(badPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(badManifest).toJson(QJsonDocument::Compact));
+            f.close();
+            QString loadErr;
+            QVERIFY2(!packs.loadPackFile(badPath, QStringLiteral("file"), &loadErr), label);
+            QVERIFY2(!loadErr.isEmpty(), label);
+        };
+
+        checkRejectedSvg(
+            "script",
+            QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script><rect width=\"10\" height=\"10\"/></svg>"));
+        checkRejectedSvg(
+            "doctype_entity",
+            QStringLiteral("<!DOCTYPE svg [<!ENTITY xxe \"boom\">]><svg xmlns=\"http://www.w3.org/2000/svg\"><text>&xxe;</text></svg>"));
+        checkRejectedSvg(
+            "onload",
+            QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"><rect width=\"10\" height=\"10\"/></svg>"));
+        checkRejectedSvg(
+            "external_href",
+            QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"https://evil.example/a.png\" width=\"10\" height=\"10\"/></svg>"));
+        checkRejectedSvg(
+            "schemeless_image_href",
+            QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"/etc/passwd\" width=\"10\" height=\"10\"/></svg>"));
+        checkRejectedSvg(
+            "xml_stylesheet_pi",
+            QStringLiteral("<?xml-stylesheet href=\"http://evil\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>"));
+        checkRejectedSvg(
+            "style_import",
+            QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>@import url(http://evil/x.css);</style><rect width=\"10\" height=\"10\"/></svg>"));
+        checkRejectedSvg(
+            "oversize",
+            QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/><desc>") +
+                QString(SvgWidgetPackRegistry::MaxSvgBytes + 64, QLatin1Char('A')) +
+                QStringLiteral("</desc></svg>"));
+
+        // Windows reserved device name in packId (e.g. con.demo) must be rejected.
+        QVERIFY(!isValidPackId(QStringLiteral("con.demo")));
+        {
+            const QJsonObject reservedManifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("packId"), QStringLiteral("con.demo")},
+                {QStringLiteral("name"), QStringLiteral("Reserved Pack")},
+                {QStringLiteral("widgets"),
+                 QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("Box")},
+                                        {QStringLiteral("name"), QStringLiteral("Box")},
+                                        {QStringLiteral("group"), QStringLiteral("equipment")},
+                                        {QStringLiteral("mode"), QStringLiteral("number")},
+                                        {QStringLiteral("svg"), validSvg}}}}};
+            QString reservedErr;
+            QVERIFY(!packs.loadPackJson(reservedManifest, QString(), QStringLiteral("file"), &reservedErr));
+            QVERIFY(!reservedErr.isEmpty());
+        }
+
+        // Failed Project::load must NOT wipe an already-loaded project's discovered packs.
+        {
+            packs.clearDynamicPacksForTest();
+            Project loadedDemo;
+            QString demoErr;
+            QVERIFY2(Project::load(demoProjectPath, &loadedDemo, &demoErr), qPrintable(demoErr));
+            QVERIFY(packs.hasWidgetType(QStringLiteral("fhmi.vision.RingLight")));
+
+            const QString bogusPath = tempDir.filePath(QStringLiteral("broken_project.uidp"));
+            QFile broken(bogusPath);
+            QVERIFY(broken.open(QIODevice::WriteOnly));
+            broken.write("{not valid json");
+            broken.close();
+
+            Project failedProj;
+            QString failErr;
+            QVERIFY(!Project::load(bogusPath, &failedProj, &failErr));
+            QVERIFY2(packs.hasWidgetType(QStringLiteral("fhmi.vision.RingLight")),
+                     "Failed Project::load must not clear previously discovered project packs");
+        }
+
+        // 4. Missing pack behavior: strict Project::fromJson rejects naming packId;
+        //    Project::fromJsonForEditing preserves properties & bindings losslessly and reports widget.missingPack.
+        const QJsonObject missingPackWidget{
+            {QStringLiteral("id"), QStringLiteral("valveX")},
+            {QStringLiteral("type"), QStringLiteral("acme.missing.CustomValve")},
+            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 20},
+                                                     {QStringLiteral("y"), 30},
+                                                     {QStringLiteral("w"), 150},
+                                                     {QStringLiteral("h"), 140}}},
+            {QStringLiteral("properties"),
+             QJsonObject{{QStringLiteral("title"), QStringLiteral("Custom Valve")},
+                         {QStringLiteral("customGain"), 2.5},
+                         {QStringLiteral("value"), 42}}},
+            {QStringLiteral("binding"),
+             QJsonObject{{QStringLiteral("parseMode"), QStringLiteral("工程数据点")},
+                         {QStringLiteral("key"), QStringLiteral("ValvePos")}}}};
+        const QJsonObject missingDoc{
+            {QStringLiteral("version"), QStringLiteral("1.6")},
+            {QStringLiteral("requiredFeatures"), QJsonArray{QLatin1String(RequiredFeatures::SvgWidgetPack)}},
+            {QStringLiteral("appName"), QStringLiteral("MissingPackProject")},
+            {QStringLiteral("logic"),
+             QJsonObject{{QStringLiteral("points"),
+                          QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("ValvePos")},
+                                                 {QStringLiteral("initialValue"), 42}}}}}},
+            {QStringLiteral("widgets"), QJsonArray{missingPackWidget}},
+        };
+
+        Project strictProj;
+        QString strictErr;
+        QVERIFY(!Project::fromJson(missingDoc, &strictProj, &strictErr));
+        QVERIFY2(strictErr.contains(QStringLiteral("acme.missing")), qPrintable(strictErr));
+
+        Project editableProj;
+        QString editErr;
+        QVERIFY2(Project::fromJsonForEditing(missingDoc, &editableProj, &editErr), qPrintable(editErr));
+        const QJsonObject roundTripped = editableProj.toJson();
+        QCOMPARE(roundTripped.value(QStringLiteral("version")).toString(), QStringLiteral("1.6"));
+        QCOMPARE(roundTripped.value(QStringLiteral("requiredFeatures")).toArray(),
+                 QJsonArray{QLatin1String(RequiredFeatures::SvgWidgetPack)});
+        const QJsonObject rtWidget = roundTripped.value(QStringLiteral("widgets")).toArray().first().toObject();
+        QCOMPARE(rtWidget.value(QStringLiteral("type")).toString(), QStringLiteral("acme.missing.CustomValve"));
+        QCOMPARE(rtWidget.value(QStringLiteral("properties")).toObject().value(QStringLiteral("customGain")).toDouble(),
+                 2.5);
+        QCOMPARE(rtWidget.value(QStringLiteral("binding")).toObject().value(QStringLiteral("key")).toString(),
+                 QStringLiteral("ValvePos"));
+
+        const auto report = inspectProject(editableProj);
+        bool sawMissingPackDiag = false;
+        for (const auto &issue : report.issues) {
+            if (issue.code == QLatin1String("widget.missingPack") &&
+                issue.message.contains(QStringLiteral("acme.missing"))) {
+                sawMissingPackDiag = true;
+                break;
+            }
+        }
+        QVERIFY2(sawMissingPackDiag, "Expected widget.missingPack diagnostic naming acme.missing");
     }
 };
 

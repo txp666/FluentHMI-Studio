@@ -331,6 +331,33 @@
 - `mirrorH`（水平镜像，true/false）默认 `false`，左右翻转，在旋转之前
 - `mirrorV`（垂直镜像，true/false）默认 `false`，上下翻转，在旋转之前
 
+#### `VisionView` 视觉画面
+
+默认尺寸 420×280，最小 180×120；绑定数据时写入 `verdict`
+
+- `title`（标题，文本）默认 `"视觉画面"`
+- `sourceMode`（视频源模式，选项）默认 `"本地图像/测试源"`，可选 `"本地图像/测试源"` `"HTTP MJPEG"` `"HTTP 快照轮询"` `"WebSocket 帧流"`
+- `sourceUrl`（图像源地址，文本）默认 `""`
+- `pollIntervalMs`（轮询间隔(ms)，整数）默认 `250`，范围 100–10000
+- `aspectMode`（缩放模式，选项）默认 `"保持比例"`，可选 `"保持比例"` `"铺满裁剪"`
+- `verdict`（判定结果，文本）默认 `""`
+- `resultPoint`（判定结果数据点，文本）默认 `""`
+- `snPoint`（条码/SN数据点，文本）默认 `""`
+- `scorePoint`（置信度数据点，文本）默认 `""`
+- `showHud`（显示信息浮层，true/false）默认 `true`
+- `showCrosshair`（显示十字准星，true/false）默认 `true`
+- `roiEnabled`（显示 ROI 框，true/false）默认 `true`
+- `roiLabel`（ROI 标签，文本）默认 `"ROI-1"`
+- `roiX`（ROI X，小数）默认 `0.22`，范围 0–1
+- `roiY`（ROI Y，小数）默认 `0.22`，范围 0–1
+- `roiW`（ROI 宽度，小数）默认 `0.56`，范围 0–1
+- `roiH`（ROI 高度，小数）默认 `0.56`，范围 0–1
+- `roiXPoint`（ROI X 数据点，文本）默认 `""`
+- `roiYPoint`（ROI Y 数据点，文本）默认 `""`
+- `roiWPoint`（ROI 宽度数据点，文本）默认 `""`
+- `roiHPoint`（ROI 高度数据点，文本）默认 `""`
+- `recordToFault`（NG 时关联故障录波，true/false）默认 `true`
+
 ### 图表控件
 
 #### `RealtimeChart` 实时曲线

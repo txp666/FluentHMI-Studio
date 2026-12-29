@@ -30,6 +30,8 @@ class MainWindow : public FluentQt::FluentWindow
 
   private:
     void exportApplication();
+    void openWidgetPackManager();
+    void refreshWidgetPacks();
     void updateTitle();
 
     DesignerPage *m_designer = nullptr;
@@ -37,6 +39,7 @@ class MainWindow : public FluentQt::FluentWindow
     PreviewPage *m_preview = nullptr;
     SettingsPage *m_settings = nullptr;
     UpdateController *m_updates = nullptr;
+    QString m_loadedPackProjectPath;
     // Set while closing to restart into a downloaded update.
     bool m_restartForUpdate = false;
     bool m_exporting = false;

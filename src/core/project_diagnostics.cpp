@@ -12,6 +12,7 @@
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
 #include "core/widget_meta.h"
+#include "core/widget_pack.h"
 #include "core/widget_rules.h"
 
 #include <QtCore/QCoreApplication>
@@ -399,6 +400,11 @@ class Inspector
         key = widget.value("id").toString();
         const auto type = widget.value("type").toString();
         const auto props = widget.value("properties").toObject();
+        if (isExtensionPackWidgetType(type) && !SvgWidgetPackRegistry::instance().hasWidgetType(type)) {
+            const QString packId = packIdFromWidgetType(type);
+            issue(QStringLiteral("widget.missingPack"), QStringLiteral("type"), packId,
+                  tr("缺少控件扩展包 %1（控件类型 %2），请导入对应的 .fhmipack 文件").arg(packId, type));
+        }
         const QString requiredRole = props.value(QStringLiteral("requiredRole")).toString().trimmed();
         if (!requiredRole.isEmpty() && !accessControlEnabled) {
             issue(QStringLiteral("widget.requiredRoleInactive"), QStringLiteral("requiredRole"), requiredRole,
@@ -433,6 +439,21 @@ class Inspector
                     reference(QStringLiteral("cellPoints[%1]").arg(i), cells.at(i).toString(),
                               tr("%1 · 单体 C%2").arg(key).arg(i + 1));
             }
+        } else if (type == u"VisionView") {
+            reference(QStringLiteral("resultPoint"), props.value(QStringLiteral("resultPoint")).toString().trimmed(),
+                      tr("%1 · 判定结果数据点").arg(key));
+            reference(QStringLiteral("snPoint"), props.value(QStringLiteral("snPoint")).toString().trimmed(),
+                      tr("%1 · 条码/SN数据点").arg(key));
+            reference(QStringLiteral("scorePoint"), props.value(QStringLiteral("scorePoint")).toString().trimmed(),
+                      tr("%1 · 置信度数据点").arg(key));
+            reference(QStringLiteral("roiXPoint"), props.value(QStringLiteral("roiXPoint")).toString().trimmed(),
+                      tr("%1 · ROI X 数据点").arg(key));
+            reference(QStringLiteral("roiYPoint"), props.value(QStringLiteral("roiYPoint")).toString().trimmed(),
+                      tr("%1 · ROI Y 数据点").arg(key));
+            reference(QStringLiteral("roiWPoint"), props.value(QStringLiteral("roiWPoint")).toString().trimmed(),
+                      tr("%1 · ROI 宽度数据点").arg(key));
+            reference(QStringLiteral("roiHPoint"), props.value(QStringLiteral("roiHPoint")).toString().trimmed(),
+                      tr("%1 · ROI 高度数据点").arg(key));
         }
         for (const auto &field : {S7WritePoint, OpcUaWritePoint, ModbusWritePoint}) {
             const auto target = props.value(field).toString();

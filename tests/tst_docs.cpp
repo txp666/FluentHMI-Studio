@@ -3,6 +3,7 @@
 #include "core/modbus_map.h"
 #include "core/project.h"
 #include "core/widget_meta.h"
+#include "core/widget_pack.h"
 #include "core/widget_reference.h"
 
 #include <QtCore/QDir>
@@ -125,6 +126,9 @@ class TestDocs : public QObject
         const QString industrial = doc(QStringLiteral("uidp/industrial.md")) + doc(QStringLiteral("uidp/electronics.md"));
         QVERIFY(reference.contains("uidp/industrial.md"));
         for (const auto &meta : WidgetRegistry::instance().all()) {
+            if (isExtensionPackWidgetType(meta.typeName)) {
+                continue;
+            }
             if (isIndustrialCategory(meta.category)) {
                 QVERIFY2(industrial.contains(QStringLiteral("| `%1` | %2 |").arg(meta.typeName, meta.displayName)),
                          qPrintable(meta.typeName));

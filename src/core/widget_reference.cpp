@@ -3,6 +3,7 @@
 #include "core/industrial_catalog.h"
 #include "core/project_logic.h"
 #include "core/widget_meta.h"
+#include "core/widget_pack.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -150,8 +151,8 @@ QString widgetIndex()
     QString out;
     QStringList line;
     WidgetCategory category{};
-    for (const WidgetMeta &meta : WidgetRegistry::instance().all()) {
-        if (isIndustrialCategory(meta.category)) {
+    for (const WidgetMeta &meta : WidgetRegistry::instance().builtinAll()) {
+        if (isIndustrialCategory(meta.category) || isExtensionPackWidgetType(meta.typeName)) {
             continue;
         }
         if (!line.isEmpty() && meta.category != category) {
@@ -192,8 +193,8 @@ QString widgetReference()
     }
     bool first = true;
     WidgetCategory category{};
-    for (const WidgetMeta &meta : WidgetRegistry::instance().all()) {
-        if (isIndustrialCategory(meta.category)) {
+    for (const WidgetMeta &meta : WidgetRegistry::instance().builtinAll()) {
+        if (isIndustrialCategory(meta.category) || isExtensionPackWidgetType(meta.typeName)) {
             continue;
         }
         if (first || meta.category != category) {

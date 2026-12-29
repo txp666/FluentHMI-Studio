@@ -1,5 +1,13 @@
 #include "studio/main_window.h"
 
+#include "core/widget_pack.h"
+#include "designer/canvas_item.h"
+#include "designer/design_scene.h"
+#include "designer/project_logic_workspace.h"
+#include "designer/property_editor.h"
+#include "designer/widget_outline.h"
+#include "designer/widget_pack_dialog.h"
+#include "designer/widget_palette.h"
 #include "runtime/field_help.h"
 #include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
@@ -21,9 +29,11 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
 #include <QtCore/QMimeData>
 #include <QtCore/QPointer>
 #include <QtCore/QSettings>
+#include <QtCore/QSignalBlocker>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
@@ -218,6 +228,21 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
             tr("导出应用"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E).toString(QKeySequence::NativeText)));
         connect(exportNav, &FluentQt::NavigationWidget::clicked, this, &MainWindow::exportApplication);
     }
+    auto *packsAction = new QAction(tr("控件包管理..."), this);
+    packsAction->setObjectName(QStringLiteral("widgetPackManagerAction"));
+    addAction(packsAction);
+    connect(packsAction, &QAction::triggered, this, &MainWindow::openWidgetPackManager);
+    if (auto *packsNav = navigationInterface()->addItem(QStringLiteral("widgetPacks"),
+                                                        FluentQt::icon(FluentQt::FluentIcon::Tiles),
+                                                        tr("控件包管理"), FluentQt::NavigationItemPosition::Bottom,
+                                                        QString(), false)) {
+        packsNav->setToolTip(tr("控件包管理..."));
+        packsNav->setAccessibleName(tr("控件包管理..."));
+        connect(packsNav, &FluentQt::NavigationWidget::clicked, packsAction, &QAction::trigger);
+    }
+    if (auto *palette = m_designer->findChild<WidgetPalette *>()) {
+        connect(palette, &WidgetPalette::managePacksRequested, this, &MainWindow::openWidgetPackManager);
+    }
     auto *helpAction = new QAction(tr("使用帮助"), this);
     helpAction->setShortcut(QKeySequence(Qt::Key_F1));
     addAction(helpAction);
@@ -240,10 +265,35 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
             &MainWindow::setMicaEffectEnabled);
 
     connect(m_designer, &DesignerPage::projectChanged, this, [this](bool keepPreview) {
+        const Project snap = m_designer->snapshot();
+        if (snap.filePath != m_loadedPackProjectPath) {
+            m_loadedPackProjectPath = snap.filePath;
+            const QString oldActiveDir = SvgWidgetPackRegistry::instance().activeProjectDir();
+            const QString targetDir =
+                snap.filePath.trimmed().isEmpty() ? QString() : QFileInfo(snap.filePath).absolutePath();
+            const bool projectDirChanged = targetDir != oldActiveDir;
+            if (projectDirChanged) {
+                if (auto *props = m_designer->findChild<PropertyEditor *>()) {
+                    props->showItem(nullptr);
+                }
+            }
+            SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(snap.filePath);
+            if (projectDirChanged) {
+                refreshWidgetPacks();
+                return;
+            }
+            if (auto *palette = m_designer->findChild<WidgetPalette *>()) {
+                palette->reload();
+            }
+        } else if (!keepPreview && !m_designer->isModified()) {
+            if (auto *palette = m_designer->findChild<WidgetPalette *>()) {
+                palette->reload();
+            }
+        }
         if (!keepPreview) {
             m_preview->invalidate();
         }
-        m_preview->setProject(m_designer->snapshot());
+        m_preview->setProject(snap);
     });
     connect(m_designer, &DesignerPage::titleChanged, this, &MainWindow::updateTitle);
     connect(m_designer, &DesignerPage::notify, this, [this](const QString &title, const QString &content, bool error) {
@@ -298,7 +348,72 @@ MainWindow::~MainWindow()
 
 void MainWindow::openProject(const QString &path)
 {
+    m_loadedPackProjectPath.clear();
     m_designer->openProject(path);
+}
+
+void MainWindow::openWidgetPackManager()
+{
+    const Project current = m_designer->snapshot();
+    WidgetPackDialog dialog(current.filePath, current.widgets, this);
+    connect(&dialog, &WidgetPackDialog::packsChanged, this, &MainWindow::refreshWidgetPacks);
+    dialog.exec();
+}
+
+void MainWindow::refreshWidgetPacks()
+{
+    auto *props = m_designer->findChild<PropertyEditor *>();
+    if (props) {
+        props->showItem(nullptr);
+    }
+    if (auto *palette = m_designer->findChild<WidgetPalette *>()) {
+        palette->reload();
+    }
+    if (auto *scene = m_designer->findChild<DesignScene *>()) {
+        bool hasExtensionWidget = false;
+        QStringList selectedIds;
+        for (const CanvasItem *item : scene->selectedCanvasItems()) {
+            selectedIds.append(item->widgetId());
+        }
+        QHash<QString, int> tabPages;
+        for (const CanvasItem *item : scene->allItems()) {
+            if (isExtensionPackWidgetType(item->typeName())) {
+                hasExtensionWidget = true;
+            }
+            if (item->typeName() == QLatin1String("TabWidget")) {
+                tabPages.insert(item->widgetId(), item->editorPage());
+            }
+        }
+        if (hasExtensionWidget) {
+            const QJsonArray widgets = scene->widgetsJson();
+            internMissingPackPlaceholders(widgets);
+            QString reloadError;
+            if (scene->loadWidgets(widgets, &reloadError)) {
+                {
+                    const QSignalBlocker blocker(scene);
+                    for (CanvasItem *item : scene->allItems()) {
+                        const auto it = tabPages.constFind(item->widgetId());
+                        if (it != tabPages.constEnd()) {
+                            item->setEditorPage(it.value());
+                        }
+                    }
+                }
+                scene->selectIds(selectedIds);
+                if (auto *outline = m_designer->findChild<WidgetOutline *>()) {
+                    outline->rebuild();
+                }
+            } else if (props && selectedIds.size() == 1) {
+                props->showItem(scene->findItem(selectedIds.first()));
+            }
+        } else if (props && selectedIds.size() == 1) {
+            props->showItem(scene->findItem(selectedIds.first()));
+        }
+    }
+    m_preview->invalidate();
+    m_preview->setProject(m_designer->snapshot());
+    if (m_data && m_data->workspace()) {
+        m_data->workspace()->refresh();
+    }
 }
 
 bool MainWindow::checkAutoRecovery(const QString &openingProjectPath)
@@ -372,6 +487,15 @@ void MainWindow::exportApplication()
             return;
         }
         overwrite = true;
+    }
+
+    // Ensure project-tier widget packs are discovered on the GUI thread before spawning the export worker.
+    if (!project.filePath.trimmed().isEmpty()) {
+        const QString projectDir = QFileInfo(project.filePath).absolutePath();
+        if (SvgWidgetPackRegistry::instance().activeProjectDir() != projectDir) {
+            SvgWidgetPackRegistry::instance().discoverPacksForProjectDir(projectDir);
+            m_loadedPackProjectPath = project.filePath;
+        }
     }
 
     m_exporting = true;

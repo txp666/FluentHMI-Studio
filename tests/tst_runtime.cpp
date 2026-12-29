@@ -15,6 +15,7 @@
 #include "core/project_diagnostics.h"
 #include "core/project_route_migration.h"
 #include "core/runtime_policy.h"
+#include "core/widget_pack.h"
 #include "designer/canvas_item.h"
 #include "designer/can_signal_editor.h"
 #include "designer/command_inputs_editor.h"
@@ -55,6 +56,7 @@
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
+#include "runtime/vision_stream.h"
 #include "runtime/widgets/basic_widgets.h"
 #include "runtime/widgets/can_timing_dialog.h"
 #include "runtime/widgets/can_widgets.h"
@@ -64,13 +66,19 @@
 #include "runtime/widgets/display_widgets.h"
 #include "runtime/widgets/industrial_widget.h"
 #include "runtime/widgets/link_cards.h"
+#include "runtime/widgets/vision_widget.h"
 #include "studio/ai_assistant_panel.h"
 #include "studio/ai_service.h"
 #include "studio/designer_page.h"
 #include "studio/export_service.h"
 #include "studio/preview_page.h"
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
+#include <QtCore/QBuffer>
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QThread>
+#include <QtGui/QImageWriter>
+#include <QtNetwork/QTcpServer>
+#include <QtNetwork/QTcpSocket>
 #include <QtWidgets/QPlainTextEdit>
 
 #include <FluentQtWidgets/Config.h>
@@ -17604,6 +17612,1345 @@ class TestRuntime : public QObject
         QVERIFY2(recorder.status().lastError.isEmpty(), qPrintable(recorder.status().lastError));
 
         QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void v016VisionViewStreamsOverlaysAndSelfCheck()
+    {
+        const auto makeTinyJpeg = [](const QColor &color) -> QByteArray {
+            QImage img(24, 16, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            QImageWriter writer(&buf, "jpg");
+            writer.setQuality(85);
+            writer.write(img);
+            return bytes;
+        };
+
+        const QByteArray redJpeg = makeTinyJpeg(QColor(220, 40, 40));
+        const QByteArray greenJpeg = makeTinyJpeg(QColor(40, 200, 80));
+        QVERIFY(!redJpeg.isEmpty() && !greenJpeg.isEmpty());
+
+        // 1. VisionView with synthetic AOI source + live ProjectData overlays (OK -> NG, SN, score, dynamic ROI) + renderAnnotatedImage().
+        {
+            Project project;
+            project.appName = QStringLiteral("VisionOverlayTest");
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("VerdictPt")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), QStringLiteral("OK")}},
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("SnPt")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), QStringLiteral("SN-2026-0001")}},
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("ScorePt")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 0.992}},
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("RoiXPt")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 0.15}},
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("RoiYPt")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 0.25}}}}};
+            project.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("cam1")},
+                            {QStringLiteral("type"), QStringLiteral("VisionView")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 420},
+                                                                     {QStringLiteral("h"), 280}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("title"), QStringLiteral("AOI Cam 1")},
+                                         {QStringLiteral("sourceMode"), QStringLiteral("本地图像/测试源")},
+                                         {QStringLiteral("sourceUrl"), QStringLiteral("sim://inspection")},
+                                         {QStringLiteral("resultPoint"), QStringLiteral("VerdictPt")},
+                                         {QStringLiteral("snPoint"), QStringLiteral("SnPt")},
+                                         {QStringLiteral("scorePoint"), QStringLiteral("ScorePt")},
+                                         {QStringLiteral("roiXPoint"), QStringLiteral("RoiXPt")},
+                                         {QStringLiteral("roiYPoint"), QStringLiteral("RoiYPt")},
+                                         {QStringLiteral("roiEnabled"), true},
+                                         {QStringLiteral("showHud"), true},
+                                         {QStringLiteral("showCrosshair"), true}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            surface.show();
+            QCoreApplication::processEvents();
+
+            auto *vision = dynamic_cast<VisionViewWidget *>(surface.context()->registeredWidget(QStringLiteral("cam1")));
+            QVERIFY(vision);
+            QTRY_VERIFY_WITH_TIMEOUT(!vision->currentFrame().isNull(), 2000);
+            QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Ok);
+            QCOMPARE(vision->currentSn(), QStringLiteral("SN-2026-0001"));
+            QVERIFY(vision->currentScore().has_value());
+            QVERIFY(qAbs(*vision->currentScore() - 0.992) < 1e-4);
+            QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.15) < 1e-4);
+            QVERIFY(qAbs(vision->currentNormalizedRoi().y() - 0.25) < 1e-4);
+
+            // Switch live points: OK -> NG, updated SN, score, and ROI coordinates.
+            auto *pd = surface.context()->projectData();
+            QVERIFY(pd->setParameter(QStringLiteral("VerdictPt"), QStringLiteral("NG")));
+            QVERIFY(pd->setParameter(QStringLiteral("SnPt"), QStringLiteral("SN-2026-9999")));
+            QVERIFY(pd->setParameter(QStringLiteral("ScorePt"), QStringLiteral("0.415")));
+            QVERIFY(pd->setParameter(QStringLiteral("RoiXPt"), QStringLiteral("0.31")));
+            QVERIFY(pd->setParameter(QStringLiteral("RoiYPt"), QStringLiteral("0.18")));
+            QCoreApplication::processEvents();
+
+            QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Ng);
+            QCOMPARE(vision->currentSn(), QStringLiteral("SN-2026-9999"));
+            QVERIFY(vision->currentScore().has_value() && qAbs(*vision->currentScore() - 0.415) < 1e-4);
+            QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.31) < 1e-4);
+            QVERIFY(qAbs(vision->currentNormalizedRoi().y() - 0.18) < 1e-4);
+
+            const QJsonObject overlay = vision->buildOverlayJson(1700000000000LL);
+            QCOMPARE(overlay.value(QStringLiteral("verdict")).toString(), QStringLiteral("NG"));
+            QCOMPARE(overlay.value(QStringLiteral("sn")).toString(), QStringLiteral("SN-2026-9999"));
+            const QImage annotated = VisionViewWidget::renderAnnotatedImage(vision->currentFrame(), overlay);
+            QVERIFY(!annotated.isNull());
+            QCOMPARE(annotated.size(), vision->currentFrame().size());
+            QVERIFY(!vision->grab().isNull());
+
+            surface.clear();
+        }
+
+        // 2. Loopback HTTP MJPEG stream delivers decoded QImage via frameReady.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server, [&server, &redJpeg]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    connect(sock, &QTcpSocket::readyRead, sock, [sock, redJpeg]() {
+                        if (sock->property("sent").toBool()) {
+                            return;
+                        }
+                        const QByteArray req = sock->readAll();
+                        if (!req.contains("\r\n\r\n")) {
+                            return;
+                        }
+                        sock->setProperty("sent", true);
+                        QByteArray resp;
+                        resp += "HTTP/1.1 200 OK\r\n"
+                                "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+                                "Cache-Control: no-cache\r\n\r\n";
+                        resp += "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                QByteArray::number(redJpeg.size()) + "\r\n\r\n" + redJpeg + "\r\n";
+                        resp += "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                QByteArray::number(redJpeg.size()) + "\r\n\r\n" + redJpeg + "\r\n";
+                        sock->write(resp);
+                        sock->flush();
+                    });
+                    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                }
+            });
+
+            VisionStreamClient client;
+            QList<QImage> frames;
+            connect(&client, &VisionStreamClient::frameReady, &client,
+                    [&frames](const QImage &img, qint64) { frames.append(img); });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("HTTP MJPEG");
+            cfg.sourceUrl = QStringLiteral("http://127.0.0.1:%1/stream.mjpg").arg(server.serverPort());
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 3000);
+            QCOMPARE(frames.first().size(), QSize(24, 16));
+            client.stop();
+        }
+
+        // 3. Loopback HTTP Snapshot polling delivers decoded QImage via frameReady.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server, [&server, &greenJpeg]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    connect(sock, &QTcpSocket::readyRead, sock, [sock, greenJpeg]() {
+                        if (sock->property("sent").toBool()) {
+                            return;
+                        }
+                        const QByteArray req = sock->readAll();
+                        if (!req.contains("\r\n\r\n")) {
+                            return;
+                        }
+                        sock->setProperty("sent", true);
+                        QByteArray resp;
+                        resp += "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                                QByteArray::number(greenJpeg.size()) + "\r\nConnection: close\r\n\r\n" + greenJpeg;
+                        sock->write(resp);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    });
+                    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                }
+            });
+
+            VisionStreamClient client;
+            QList<QImage> frames;
+            connect(&client, &VisionStreamClient::frameReady, &client,
+                    [&frames](const QImage &img, qint64) { frames.append(img); });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("HTTP 快照轮询");
+            cfg.sourceUrl = QStringLiteral("http://127.0.0.1:%1/snapshot.jpg").arg(server.serverPort());
+            cfg.pollIntervalMs = 150;
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(!frames.isEmpty(), 3000);
+            QCOMPARE(frames.first().size(), QSize(24, 16));
+            client.stop();
+        }
+
+        // 4. Loopback RFC 6455 WebSocket server delivers BOTH a binary JPEG frame and a text JSON base64 frame.
+        const auto buildServerWsFrame = [](quint8 opcode, const QByteArray &payload) -> QByteArray {
+            QByteArray frame;
+            frame.append(char(0x80 | (opcode & 0x0F))); // FIN=1, unmasked server->client
+            const quint64 len = quint64(payload.size());
+            if (len <= 125) {
+                frame.append(char(len));
+            } else if (len <= 65535) {
+                frame.append(char(126));
+                frame.append(char((len >> 8) & 0xFF));
+                frame.append(char(len & 0xFF));
+            } else {
+                frame.append(char(127));
+                for (int shift = 56; shift >= 0; shift -= 8) {
+                    frame.append(char((len >> shift) & 0xFF));
+                }
+            }
+            frame.append(payload);
+            return frame;
+        };
+
+        const auto wsHandshakeResponse = [](const QByteArray &req) -> QByteArray {
+            QByteArray clientKey;
+            for (const QByteArray &line : req.split('\n')) {
+                const QByteArray trimmed = line.trimmed();
+                const int colon = trimmed.indexOf(':');
+                if (colon > 0 && trimmed.left(colon).trimmed().toLower() == "sec-websocket-key") {
+                    clientKey = trimmed.mid(colon + 1).trimmed();
+                    break;
+                }
+            }
+            const QByteArray accept =
+                QCryptographicHash::hash(clientKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                                         QCryptographicHash::Sha1)
+                    .toBase64();
+            return "HTTP/1.1 101 Switching Protocols\r\n"
+                   "Upgrade: websocket\r\n"
+                   "Connection: Upgrade\r\n"
+                   "Sec-WebSocket-Accept: " +
+                   accept + "\r\n\r\n";
+        };
+
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server,
+                    [&server, &redJpeg, &greenJpeg, &buildServerWsFrame, &wsHandshakeResponse]() {
+                        while (QTcpSocket *sock = server.nextPendingConnection()) {
+                            connect(sock, &QTcpSocket::readyRead, sock,
+                                    [sock, redJpeg, greenJpeg, buildServerWsFrame, wsHandshakeResponse]() {
+                                        if (sock->property("upgraded").toBool()) {
+                                            sock->readAll();
+                                            return;
+                                        }
+                                        const QByteArray req = sock->readAll();
+                                        if (!req.contains("\r\n\r\n")) {
+                                            return;
+                                        }
+                                        sock->setProperty("upgraded", true);
+                                        sock->write(wsHandshakeResponse(req));
+                                        // Frame 1: binary JPEG frame (opcode 0x2)
+                                        sock->write(buildServerWsFrame(0x2, redJpeg));
+                                        // Frame 2: text JSON base64 frame (opcode 0x1)
+                                        const QByteArray jsonPayload =
+                                            QByteArray("{\"image\":\"data:image/jpeg;base64,") +
+                                            greenJpeg.toBase64() + "\"}";
+                                        sock->write(buildServerWsFrame(0x1, jsonPayload));
+                                        sock->flush();
+                                    });
+                            connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                        }
+                    });
+
+            VisionStreamClient client;
+            QList<QImage> frames;
+            connect(&client, &VisionStreamClient::frameReady, &client,
+                    [&frames](const QImage &img, qint64) { frames.append(img); });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("WebSocket 帧流");
+            cfg.sourceUrl = QStringLiteral("ws://127.0.0.1:%1/frames").arg(server.serverPort());
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(frames.size() >= 2, 3000);
+            QCOMPARE(frames.at(0).size(), QSize(24, 16));
+            QCOMPARE(frames.at(1).size(), QSize(24, 16));
+            client.stop();
+        }
+
+        // 5. 8 MiB oversize WebSocket frame protection: client disconnects cleanly without OOM/crash.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server, [&server, &wsHandshakeResponse]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    connect(sock, &QTcpSocket::readyRead, sock, [sock, wsHandshakeResponse]() {
+                        if (sock->property("upgraded").toBool()) {
+                            sock->readAll();
+                            return;
+                        }
+                        const QByteArray req = sock->readAll();
+                        if (!req.contains("\r\n\r\n")) {
+                            return;
+                        }
+                        sock->setProperty("upgraded", true);
+                        sock->write(wsHandshakeResponse(req));
+                        // Header advertising a 9 MiB binary frame (exceeds 8 MiB cap).
+                        const quint64 oversizeLen = 9ULL * 1024ULL * 1024ULL;
+                        QByteArray hdr;
+                        hdr.append(char(0x82));
+                        hdr.append(char(127));
+                        for (int shift = 56; shift >= 0; shift -= 8) {
+                            hdr.append(char((oversizeLen >> shift) & 0xFF));
+                        }
+                        sock->write(hdr);
+                        sock->flush();
+                    });
+                    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                }
+            });
+
+            VisionStreamClient client;
+            QStringList seenErrors;
+            connect(&client, &VisionStreamClient::statusChanged, &client,
+                    [&seenErrors](const QString &, bool, const QString &err) {
+                        if (!err.isEmpty()) {
+                            seenErrors.append(err);
+                        }
+                    });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("WebSocket 帧流");
+            cfg.sourceUrl = QStringLiteral("ws://127.0.0.1:%1/oversize").arg(server.serverPort());
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(!seenErrors.isEmpty(), 3000);
+            QVERIFY2(seenErrors.first().contains(QStringLiteral("8 MiB")), qPrintable(seenErrors.first()));
+            QVERIFY(!client.isConnected());
+            client.stop();
+        }
+
+        // 6. RuntimeMode::SelfCheck zero-network isolation: loopback server must receive 0 connections.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            int connectionCount = 0;
+            connect(&server, &QTcpServer::newConnection, &server, [&server, &connectionCount]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    ++connectionCount;
+                    sock->disconnectFromHost();
+                    sock->deleteLater();
+                }
+            });
+
+            Project project;
+            project.appName = QStringLiteral("VisionSelfCheckIsolation");
+            project.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("mjpegCam")},
+                            {QStringLiteral("type"), QStringLiteral("VisionView")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 300},
+                                                                     {QStringLiteral("h"), 200}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("sourceMode"), QStringLiteral("HTTP MJPEG")},
+                                         {QStringLiteral("sourceUrl"),
+                                          QStringLiteral("http://127.0.0.1:%1/mjpg").arg(server.serverPort())}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("wsCam")},
+                            {QStringLiteral("type"), QStringLiteral("VisionView")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 320},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 300},
+                                                                     {QStringLiteral("h"), 200}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("sourceMode"), QStringLiteral("WebSocket 帧流")},
+                                         {QStringLiteral("sourceUrl"),
+                                          QStringLiteral("ws://127.0.0.1:%1/ws").arg(server.serverPort())}}}}};
+
+            RuntimeSurface surface;
+            surface.context()->setRuntimeMode(RuntimeContext::RuntimeMode::SelfCheck);
+            surface.build(project, true);
+            surface.show();
+            QTest::qWait(150);
+            QCoreApplication::processEvents();
+            QCOMPARE(connectionCount, 0);
+            surface.clear();
+        }
+
+        // 7. Raster-only allowlist: HTTP Snapshot and WebSocket must reject SVG payloads (0 frames decoded).
+        const QByteArray svgPayload =
+            R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>)";
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server, [&server, &svgPayload]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    connect(sock, &QTcpSocket::readyRead, sock, [sock, svgPayload]() {
+                        if (sock->property("sent").toBool()) {
+                            return;
+                        }
+                        if (!sock->readAll().contains("\r\n\r\n")) {
+                            return;
+                        }
+                        sock->setProperty("sent", true);
+                        const QByteArray resp =
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: " +
+                            QByteArray::number(svgPayload.size()) + "\r\nConnection: close\r\n\r\n" + svgPayload;
+                        sock->write(resp);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    });
+                    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                }
+            });
+
+            VisionStreamClient client;
+            int decodedCount = 0;
+            QStringList errors;
+            connect(&client, &VisionStreamClient::frameReady, &client,
+                    [&decodedCount](const QImage &, qint64) { ++decodedCount; });
+            connect(&client, &VisionStreamClient::statusChanged, &client,
+                    [&errors](const QString &, bool, const QString &err) {
+                        if (!err.isEmpty()) {
+                            errors.append(err);
+                        }
+                    });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("HTTP 快照轮询");
+            cfg.sourceUrl = QStringLiteral("http://127.0.0.1:%1/evil.svg").arg(server.serverPort());
+            cfg.pollIntervalMs = 200;
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty(), 3000);
+            QCOMPARE(decodedCount, 0);
+            client.stop();
+        }
+
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server,
+                    [&server, &svgPayload, &buildServerWsFrame, &wsHandshakeResponse]() {
+                        while (QTcpSocket *sock = server.nextPendingConnection()) {
+                            connect(sock, &QTcpSocket::readyRead, sock,
+                                    [sock, svgPayload, buildServerWsFrame, wsHandshakeResponse]() {
+                                        if (sock->property("upgraded").toBool()) {
+                                            sock->readAll();
+                                            return;
+                                        }
+                                        const QByteArray req = sock->readAll();
+                                        if (!req.contains("\r\n\r\n")) {
+                                            return;
+                                        }
+                                        sock->setProperty("upgraded", true);
+                                        sock->write(wsHandshakeResponse(req));
+                                        // Send raw SVG binary frame + SVG JSON base64 text frame.
+                                        sock->write(buildServerWsFrame(0x2, svgPayload));
+                                        sock->write(buildServerWsFrame(
+                                            0x1, QByteArray("{\"image\":\"data:image/svg+xml;base64,") +
+                                                     svgPayload.toBase64() + "\"}"));
+                                        sock->flush();
+                                    });
+                            connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                        }
+                    });
+
+            VisionStreamClient client;
+            int decodedCount = 0;
+            connect(&client, &VisionStreamClient::frameReady, &client,
+                    [&decodedCount](const QImage &, qint64) { ++decodedCount; });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("WebSocket 帧流");
+            cfg.sourceUrl = QStringLiteral("ws://127.0.0.1:%1/svgws").arg(server.serverPort());
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(client.isConnected(), 3000);
+            QTest::qWait(120);
+            QCoreApplication::processEvents();
+            QCOMPARE(decodedCount, 0);
+            client.stop();
+        }
+
+        // 8. RFC 6455 §5.1: server-masked WebSocket frame must be rejected and disconnected.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            connect(&server, &QTcpServer::newConnection, &server, [&server, &redJpeg, &wsHandshakeResponse]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    connect(sock, &QTcpSocket::readyRead, sock, [sock, redJpeg, wsHandshakeResponse]() {
+                        if (sock->property("upgraded").toBool()) {
+                            sock->readAll();
+                            return;
+                        }
+                        const QByteArray req = sock->readAll();
+                        if (!req.contains("\r\n\r\n")) {
+                            return;
+                        }
+                        sock->setProperty("upgraded", true);
+                        sock->write(wsHandshakeResponse(req));
+                        // Illegal server->client masked binary frame (MASK bit 0x80 set on byte 1).
+                        const QByteArray tiny = redJpeg.left(16);
+                        const uchar mask[4] = {0x12, 0x34, 0x56, 0x78};
+                        QByteArray frame;
+                        frame.append(char(0x82));
+                        frame.append(char(0x80 | tiny.size()));
+                        frame.append(reinterpret_cast<const char *>(mask), 4);
+                        for (qsizetype i = 0; i < tiny.size(); ++i) {
+                            frame.append(char(uchar(tiny.at(i)) ^ mask[i & 3]));
+                        }
+                        sock->write(frame);
+                        sock->flush();
+                    });
+                    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                }
+            });
+
+            VisionStreamClient client;
+            int decodedCount = 0;
+            QStringList errors;
+            connect(&client, &VisionStreamClient::frameReady, &client,
+                    [&decodedCount](const QImage &, qint64) { ++decodedCount; });
+            connect(&client, &VisionStreamClient::statusChanged, &client,
+                    [&errors](const QString &, bool, const QString &err) {
+                        if (!err.isEmpty()) {
+                            errors.append(err);
+                        }
+                    });
+            VisionStreamClient::Config cfg;
+            cfg.sourceMode = QStringLiteral("WebSocket 帧流");
+            cfg.sourceUrl = QStringLiteral("ws://127.0.0.1:%1/masked").arg(server.serverPort());
+            client.configure(cfg);
+            client.start();
+
+            QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty(), 3000);
+            QVERIFY(!client.isConnected());
+            QCOMPARE(decodedCount, 0);
+            client.stop();
+        }
+
+        // 9. IndustrialWidget in 'bits' mode with 3 states safely sets error state on decoded value 3 (no OOB/crash).
+        {
+            auto &packs = SvgWidgetPackRegistry::instance();
+            const auto cleanup = qScopeGuard([&packs]() { packs.clearDynamicPacksForTest(); });
+            const QJsonObject manifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("packId"), QStringLiteral("acme.bitsbound")},
+                {QStringLiteral("name"), QStringLiteral("Bits Bound Test Pack")},
+                {QStringLiteral("widgets"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("type"), QStringLiteral("TriState")},
+                     {QStringLiteral("name"), QStringLiteral("TriState")},
+                     {QStringLiteral("group"), QStringLiteral("equipment")},
+                     {QStringLiteral("mode"), QStringLiteral("bits")},
+                     {QStringLiteral("states"), QJsonArray{QStringLiteral("S0"), QStringLiteral("S1"), QStringLiteral("S2")}},
+                     {QStringLiteral("svg"),
+                      QStringLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 80 80\">"
+                                     "<rect x=\"8\" y=\"8\" width=\"64\" height=\"64\" fill=\"{{body}}\" stroke=\"{{edge}}\"/>"
+                                     "</svg>")}}}}};
+            QString packErr;
+            QVERIFY2(packs.loadPackJson(manifest, QString(), QStringLiteral("file"), &packErr), qPrintable(packErr));
+
+            RuntimeContext ctx;
+            ctx.setActive(true);
+            std::unique_ptr<HmiWidget> w(
+                createHmiWidget(QStringLiteral("acme.bitsbound.TriState"),
+                                QJsonObject{{QStringLiteral("title"), QStringLiteral("TriState")}}));
+            auto *iw = dynamic_cast<IndustrialWidget *>(w.get());
+            QVERIFY(iw);
+            iw->resize(140, 120);
+            iw->attach(&ctx);
+
+            BindingEntry binding;
+            binding.parseMode = ParseMode::DataPoint;
+            binding.key = QStringLiteral("stateBits");
+            iw->applyBoundValue(QVariant(2), binding);
+            QCOMPARE(iw->reading(), std::optional<double>(2.0));
+            QVERIFY(!iw->grab().isNull());
+
+            // Decoded value 3 is out of range for states.size() == 3 -> must NOT crash/OOB, must clear reading & show error.
+            iw->applyBoundValue(QVariant(3), binding);
+            QVERIFY(!iw->reading().has_value());
+            QVERIFY2(iw->readingText().contains(QStringLiteral("数据异常")), qPrintable(iw->readingText()));
+            QVERIFY(!iw->grab().isNull());
+            iw->detach();
+        }
+    }
+
+    void v016FaultRecorder4DVisionForensicsAndEvidenceBundle()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const auto makeJpeg = [](const QColor &color) -> QByteArray {
+            QImage img(64, 48, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            QImageWriter writer(&buf, "jpg");
+            writer.setQuality(85);
+            writer.write(img);
+            return bytes;
+        };
+
+        const QJsonObject logic{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Temp")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 45.0}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("Score")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 0.98}}}}};
+
+        ProjectData data;
+        CommHub hub;
+        data.configure(logic);
+
+        FaultRecorder recorder(&data, &hub);
+        recorder.configureProject(logic, QStringLiteral("Forensics4DTest"), QStringLiteral("forensics-4d-key"));
+        FaultRecorder::Config cfg;
+        cfg.captureVision = true;
+        cfg.preTriggerSec = 5;
+        cfg.postTriggerSec = 2;
+        cfg.sampleIntervalMs = 200;
+        cfg.outputDir = dir.filePath(QStringLiteral("fault_4d_db"));
+        recorder.setConfig(cfg);
+
+        const qint64 t0 = 1700000100000LL;
+        qint64 fakeNow = t0 - 1500;
+        recorder.setClock([&fakeNow]() { return fakeNow; });
+
+        QString err;
+        QVERIFY2(recorder.setArmed(true, &err), qPrintable(err));
+
+        const auto pushOverlayFrame = [&](qint64 offsetMs, const QColor &color, const QString &verdict, double score) {
+            fakeNow = t0 + offsetMs;
+            recorder.sampleNow();
+            const QJsonObject overlay{
+                {QStringLiteral("title"), QStringLiteral("AOI Top Cam")},
+                {QStringLiteral("timestampMs"), fakeNow},
+                {QStringLiteral("verdict"), verdict},
+                {QStringLiteral("verdictText"), verdict},
+                {QStringLiteral("sn"), QStringLiteral("SN-4D-001")},
+                {QStringLiteral("score"), score},
+                {QStringLiteral("roiEnabled"), true},
+                {QStringLiteral("roiLabel"), QStringLiteral("ROI-A1")},
+                {QStringLiteral("roiX"), 0.2},
+                {QStringLiteral("roiY"), 0.2},
+                {QStringLiteral("roiW"), 0.6},
+                {QStringLiteral("roiH"), 0.6},
+            };
+            recorder.pushVisionFrame(QStringLiteral("camAoi"), QStringLiteral("AOI Top Cam"), fakeNow, makeJpeg(color),
+                                     64, 48, QString::fromUtf8(QJsonDocument(overlay).toJson(QJsonDocument::Compact)));
+        };
+
+        // Pre-trigger frames at -1.5s, -1.0s, and 0.0s.
+        pushOverlayFrame(-1500, QColor(40, 140, 220), QStringLiteral("OK"), 0.99);
+        pushOverlayFrame(-1000, QColor(40, 180, 90), QStringLiteral("OK"), 0.97);
+        QVERIFY(data.setParameter(QStringLiteral("Temp"), QStringLiteral("88.5")));
+        QVERIFY(data.setParameter(QStringLiteral("Score"), QStringLiteral("0.32")));
+        pushOverlayFrame(0, QColor(220, 40, 40), QStringLiteral("NG"), 0.32);
+
+        QVERIFY2(recorder.triggerManual(QStringLiteral("AOI NG Defect"), &err), qPrintable(err));
+
+        // Post-trigger frames at +0.5s, +1.0s, +1.5s.
+        pushOverlayFrame(500, QColor(220, 120, 30), QStringLiteral("NG"), 0.35);
+        pushOverlayFrame(1000, QColor(200, 170, 40), QStringLiteral("NG"), 0.40);
+        pushOverlayFrame(1500, QColor(90, 160, 220), QStringLiteral("OK"), 0.95);
+
+        fakeNow = t0 + 2100;
+        QVERIFY2(recorder.finalizeActiveCapture(&err), qPrintable(err));
+        recorder.flush();
+        QCoreApplication::processEvents();
+
+        const QString dbPath = recorder.effectiveSqlitePath();
+        const auto records = HistoryStore::listFaultRecords(dbPath, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(records.size(), 1);
+        const qint64 faultId = records.first().id;
+        QCOMPARE(records.first().keyframeCount, 3);
+
+        // 1. Verify SQLite fault_keyframes returns -1.0s, 0.0s, and +1.0s keyframes with valid JPEG & overlay.
+        const auto keyframes = HistoryStore::queryFaultKeyframes(dbPath, faultId, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(keyframes.size(), 3);
+        QStringList roleTags;
+        for (const FaultKeyframeRow &kf : keyframes) {
+            roleTags.append(kf.roleTag);
+            QCOMPARE(kf.cameraId, QStringLiteral("camAoi"));
+            QVERIFY(!kf.jpegBytes.isEmpty());
+            const QImage decoded = QImage::fromData(kf.jpegBytes, "JPG");
+            QVERIFY(!decoded.isNull());
+            QCOMPARE(decoded.size(), QSize(64, 48));
+            const QJsonObject ov = QJsonDocument::fromJson(kf.overlayJson.toUtf8()).object();
+            QCOMPARE(ov.value(QStringLiteral("sn")).toString(), QStringLiteral("SN-4D-001"));
+        }
+        QVERIFY(roleTags.contains(QStringLiteral("-1.0s")));
+        QVERIFY(roleTags.contains(QStringLiteral("0.0s")));
+        QVERIFY(roleTags.contains(QStringLiteral("+1.0s")));
+
+        // 2. Verify FaultRecorderView playback shows faultVisionCard, syncs on slider move, and thumbnail click jumps cursor.
+        openFaultRecorderDialog(logic, &recorder, nullptr, 1);
+        QPointer<QWidget> faultWin;
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w->objectName() == QLatin1String("faultRecorderWindow")) {
+                faultWin = w;
+                break;
+            }
+        }
+        QVERIFY(faultWin);
+        QCoreApplication::processEvents();
+
+        auto *visionCard = faultWin->findChild<QWidget *>(QStringLiteral("faultVisionCard"));
+        auto *visionMeta = faultWin->findChild<QLabel *>(QStringLiteral("faultVisionMetaLabel"));
+        auto *playheadLabel = faultWin->findChild<QLabel *>(QStringLiteral("faultPlayheadLabel"));
+        auto *slider = faultWin->findChild<QSlider *>(QStringLiteral("faultTimelineSlider"));
+        QVERIFY(visionCard && visionMeta && playheadLabel && slider);
+        QVERIFY(visionCard->isVisible());
+        QVERIFY2(visionMeta->text().contains(QStringLiteral("0.0s")), qPrintable(visionMeta->text()));
+
+        // Move timeline slider to start (-1.5s) -> vision card switches to -1.0s keyframe.
+        slider->setValue(slider->minimum());
+        QCoreApplication::processEvents();
+        QVERIFY2(visionMeta->text().contains(QStringLiteral("-1.0s")), qPrintable(visionMeta->text()));
+
+        // Click the +1.0s thumbnail button -> jumps playhead cursor & selects +1.0s keyframe.
+        QPushButton *postThumbBtn = nullptr;
+        for (auto *btn : visionCard->findChildren<QPushButton *>()) {
+            if (btn->property("faultKeyframeIndex").isValid() && btn->text().contains(QStringLiteral("+1.0s"))) {
+                postThumbBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(postThumbBtn);
+        postThumbBtn->click();
+        QCoreApplication::processEvents();
+        QVERIFY2(visionMeta->text().contains(QStringLiteral("+1.0s")), qPrintable(visionMeta->text()));
+        QVERIFY2(playheadLabel->text().contains(QStringLiteral("+1.00s")), qPrintable(playheadLabel->text()));
+
+        faultWin->close();
+        QTRY_VERIFY(faultWin.isNull());
+
+        // 3. Verify HistoryStore::exportFaultEvidenceBundle writes manifest.json (verified SHA-256), CSVs, keyframes, and zero-CDN report.html.
+        const QString bundleDir = dir.filePath(QStringLiteral("evidence_bundle"));
+        QVERIFY2(HistoryStore::exportFaultEvidenceBundle(dbPath, faultId, bundleDir, &err), qPrintable(err));
+
+        const QDir bDir(bundleDir);
+        QFile manifestFile(bDir.filePath(QStringLiteral("manifest.json")));
+        QVERIFY(manifestFile.open(QIODevice::ReadOnly));
+        const QJsonObject manifest = QJsonDocument::fromJson(manifestFile.readAll()).object();
+        QCOMPARE(manifest.value(QStringLiteral("version")).toInt(), 1);
+        QCOMPARE(manifest.value(QStringLiteral("fault")).toObject().value(QStringLiteral("id")).toVariant().toLongLong(),
+                 faultId);
+        const QJsonArray files = manifest.value(QStringLiteral("files")).toArray();
+        QVERIFY(files.size() >= 9); // waveforms.csv + events.csv + 3*(jpg + annotated.png) + report.html
+
+        bool sawWaveforms = false;
+        bool sawEvents = false;
+        bool sawReport = false;
+        int rawJpgCount = 0;
+        int annotatedPngCount = 0;
+        for (const QJsonValue &entryVal : files) {
+            const QJsonObject entry = entryVal.toObject();
+            const QString relPath = entry.value(QStringLiteral("path")).toString();
+            const qint64 expectedBytes = entry.value(QStringLiteral("bytes")).toVariant().toLongLong();
+            const QString expectedSha = entry.value(QStringLiteral("sha256")).toString();
+            QFile f(bDir.filePath(relPath));
+            QVERIFY2(f.open(QIODevice::ReadOnly), qPrintable(relPath));
+            const QByteArray payload = f.readAll();
+            QCOMPARE(qint64(payload.size()), expectedBytes);
+            const QString actualSha =
+                QString::fromLatin1(QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+            QCOMPARE(actualSha, expectedSha);
+
+            if (relPath == QLatin1String("waveforms.csv")) {
+                sawWaveforms = true;
+            } else if (relPath == QLatin1String("events.csv")) {
+                sawEvents = true;
+            } else if (relPath == QLatin1String("report.html")) {
+                sawReport = true;
+                const QString html = QString::fromUtf8(payload);
+                QVERIFY(html.contains(QStringLiteral("SN-4D-001")));
+                QVERIFY(!html.contains(QStringLiteral("http://"), Qt::CaseInsensitive));
+                QVERIFY(!html.contains(QStringLiteral("https://"), Qt::CaseInsensitive));
+            } else if (relPath.startsWith(QLatin1String("keyframes/")) && relPath.endsWith(QLatin1String(".jpg"))) {
+                ++rawJpgCount;
+                QVERIFY(!QImage::fromData(payload, "JPG").isNull());
+            } else if (relPath.startsWith(QLatin1String("keyframes/")) &&
+                       relPath.endsWith(QLatin1String("_annotated.png"))) {
+                ++annotatedPngCount;
+                QVERIFY(!QImage::fromData(payload, "PNG").isNull());
+            }
+        }
+        QVERIFY(sawWaveforms && sawEvents && sawReport);
+        QCOMPARE(rawJpgCount, 3);
+        QCOMPARE(annotatedPngCount, 3);
+
+        // 4. Verify HistoryStore::deleteFaultRecord cleans up fault_keyframes rows too.
+        QVERIFY2(HistoryStore::deleteFaultRecord(dbPath, faultId, &err), qPrintable(err));
+        QVERIFY(HistoryStore::queryFaultKeyframes(dbPath, faultId, &err).isEmpty());
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        {
+            const QString checkConn = QStringLiteral("tst_v016_kf_cleanup_check");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), checkConn);
+                db.setDatabaseName(dbPath);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec(QStringLiteral("SELECT COUNT(*) FROM fault_keyframes")));
+                QVERIFY(q.next());
+                QCOMPARE(q.value(0).toInt(), 0);
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(checkConn);
+        }
+
+        recorder.stop();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void v016LineEditExplicitRequiredRoleManualInput()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        RuntimePolicy policy;
+        policy.accessControl.enabled = true;
+        policy.accessControl.defaultRole = AccessRole::Operator;
+        policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321"), 10000));
+
+        Project project;
+        project.appName = QStringLiteral("LineEditExplicitRoleTest");
+        project.runtimePolicy = policy.toJson();
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("engInput")},
+                        {QStringLiteral("type"), QStringLiteral("LineEdit")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 200},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("inputOnly"), true},
+                                     {QStringLiteral("text"), QStringLiteral("SAFE")},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("opSendBtn")},
+                        {QStringLiteral("type"), QStringLiteral("PushButton")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 60},
+                                                                 {QStringLiteral("w"), 140},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("text"), QStringLiteral("Send")},
+                                     {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                     {QStringLiteral("commandTemplate"), QStringLiteral("SET {v}")},
+                                     {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                     {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                     {QStringLiteral("commandInputs"),
+                                      QJsonArray{QJsonObject{{QStringLiteral("inputId"), QStringLiteral("engInput")},
+                                                             {QStringLiteral("variable"), QStringLiteral("v")}}}}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        surface.show();
+        QCoreApplication::processEvents();
+
+        RuntimeContext *ctx = surface.context();
+        QVERIFY(ctx && ctx->accessController() && ctx->auditStore());
+        ctx->auditStore()->configureProject(project.appName, QStringLiteral("lineedit-rbac-key"),
+                                            dir.filePath(QStringLiteral("lineedit_rbac.sqlite")));
+        ctx->accessController()->setPromptHandlerForTest(
+            [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> { return std::nullopt; });
+
+        FakeLink link;
+        link.setConnected(true);
+        ctx->hub()->addLink(&link, QStringLiteral("link1"));
+
+        auto *lineWidget = dynamic_cast<LineEditWidget *>(ctx->registeredWidget(QStringLiteral("engInput")));
+        auto *btnWidget = dynamic_cast<PushButtonWidget *>(ctx->registeredWidget(QStringLiteral("opSendBtn")));
+        QVERIFY(lineWidget && btnWidget);
+        auto *edit = lineWidget->findChild<QLineEdit *>();
+        auto *btn = btnWidget->findChild<QPushButton *>();
+        QVERIFY(edit && btn);
+        QCOMPARE(edit->text(), QStringLiteral("SAFE"));
+        QCOMPARE(lineWidget->inputValue(), std::optional<QVariant>(QStringLiteral("SAFE")));
+
+        // 1. As Operator, typing unauthorized text into the engineer-gated unbound LineEdit must NOT leak via inputValue()
+        //    to an Operator PushButton.
+        edit->setText(QStringLiteral("UNAUTH"));
+        edit->setModified(true);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(lineWidget->inputValue(), std::optional<QVariant>(QStringLiteral("SAFE")));
+        btn->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.last(), QByteArray("SET SAFE"));
+
+        // 2. returnPressed and editingFinished as Operator must revert unauthorized edits back to committed text.
+        emit edit->returnPressed();
+        QCoreApplication::processEvents();
+        QCOMPARE(edit->text(), QStringLiteral("SAFE"));
+
+        edit->setText(QStringLiteral("UNAUTH2"));
+        edit->setModified(true);
+        emit edit->editingFinished();
+        QCoreApplication::processEvents();
+        QCOMPARE(edit->text(), QStringLiteral("SAFE"));
+
+        // 3. After authenticating as Engineer, edits commit and flow to the button.
+        QString loginErr;
+        QVERIFY2(ctx->accessController()->login(AccessRole::Engineer, QStringLiteral("4321"), &loginErr),
+                 qPrintable(loginErr));
+        edit->setText(QStringLiteral("APPROVED"));
+        edit->setModified(true);
+        emit edit->editingFinished();
+        QCoreApplication::processEvents();
+        QCOMPARE(edit->text(), QStringLiteral("APPROVED"));
+        QCOMPARE(lineWidget->inputValue(), std::optional<QVariant>(QStringLiteral("APPROVED")));
+
+        btn->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(link.sent.size(), 2);
+        QCOMPARE(link.sent.last(), QByteArray("SET APPROVED"));
+
+        ctx->hub()->removeLink(&link);
+        surface.clear();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void v016VisionViewPointQualityAndStaleSafety()
+    {
+        Project project;
+        project.appName = QStringLiteral("VisionPointQualitySafetyTest");
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("VerdictPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("SnPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("ScorePt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("RoiXPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}},
+                        QJsonObject{{QStringLiteral("name"), QStringLiteral("DirectVerdictPt")},
+                                    {QStringLiteral("kind"), QStringLiteral("测点")}, // i18n: ignore
+                                    {QStringLiteral("staleAfterMs"), 1500}}}}};
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("cam1")},
+                        {QStringLiteral("type"), QStringLiteral("VisionView")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 420},
+                                                                 {QStringLiteral("h"), 280}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("title"), QStringLiteral("AOI Quality Cam")},
+                                     {QStringLiteral("verdict"), QStringLiteral("OK")},
+                                     {QStringLiteral("roiX"), 0.22},
+                                     {QStringLiteral("sourceMode"), QStringLiteral("本地图像/测试源")},
+                                     {QStringLiteral("sourceUrl"), QStringLiteral("sim://inspection")},
+                                     {QStringLiteral("resultPoint"), QStringLiteral("VerdictPt")},
+                                     {QStringLiteral("snPoint"), QStringLiteral("SnPt")},
+                                     {QStringLiteral("scorePoint"), QStringLiteral("ScorePt")},
+                                     {QStringLiteral("roiXPoint"), QStringLiteral("RoiXPt")}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("camDirect")},
+                        {QStringLiteral("type"), QStringLiteral("VisionView")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 440},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 300},
+                                                                 {QStringLiteral("h"), 220}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("title"), QStringLiteral("Direct Bound Cam")},
+                                     {QStringLiteral("verdict"), QStringLiteral("OK")},
+                                     {QStringLiteral("snPoint"), QStringLiteral("SnPt")},
+                                     {QStringLiteral("sourceMode"), QStringLiteral("本地图像/测试源")},
+                                     {QStringLiteral("sourceUrl"), QStringLiteral("sim://inspection")}}},
+                        {QStringLiteral("binding"),
+                         QJsonObject{{QStringLiteral("parseMode"), ParseMode::DataPoint},
+                                     {QStringLiteral("key"), QStringLiteral("DirectVerdictPt")}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        surface.show();
+        QCoreApplication::processEvents();
+
+        auto *vision = dynamic_cast<VisionViewWidget *>(surface.context()->registeredWidget(QStringLiteral("cam1")));
+        auto *directCam =
+            dynamic_cast<VisionViewWidget *>(surface.context()->registeredWidget(QStringLiteral("camDirect")));
+        auto *pd = surface.context()->projectData();
+        QVERIFY(vision && directCam && pd);
+
+        // 1. Immediately after build (while points are Waiting), BOTH resultPoint and direct-bound VisionView
+        //    must report WAIT and NEVER fall back to static "OK".
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+        QVERIFY(vision->currentSn().isEmpty());
+        QVERIFY(!vision->currentScore().has_value());
+        QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.22) < 1e-4);
+
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(directCam->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+
+        // 2. Feed DataQuality::Current samples -> OK verdict, live SN/score, dynamic ROI X.
+        const DataSource src{QStringLiteral("plc"), 1, {}, {}};
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        pd->setSample(QStringLiteral("VerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("SnPt"), QStringLiteral("SN-FRESH-01"), src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("ScorePt"), 0.965, src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("RoiXPt"), 0.41, src, DataQuality::Current, now);
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, now);
+        pd->evaluate();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Ok);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("OK"));
+        QCOMPARE(vision->currentSn(), QStringLiteral("SN-FRESH-01"));
+        QVERIFY(vision->currentScore().has_value() && qAbs(*vision->currentScore() - 0.965) < 1e-4);
+        QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.41) < 1e-4);
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Ok);
+
+        // 3. Deterministically expire point samples (backdated past staleAfterMs=1500ms) -> next 100ms expiry tick
+        //    transitions them to DataQuality::Old: resets OK -> WAIT, clears SN/score, reverts ROI X.
+        const QDateTime expiredTs = QDateTime::currentDateTimeUtc().addMSecs(-2000);
+        pd->setSample(QStringLiteral("VerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, expiredTs);
+        pd->setSample(QStringLiteral("SnPt"), QStringLiteral("SN-FRESH-01"), src, DataQuality::Current, expiredTs);
+        pd->setSample(QStringLiteral("ScorePt"), 0.965, src, DataQuality::Current, expiredTs);
+        pd->setSample(QStringLiteral("RoiXPt"), 0.41, src, DataQuality::Current, expiredTs);
+        pd->evaluate();
+
+        QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("VerdictPt")).quality, DataQuality::Old, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("SnPt")).quality, DataQuality::Old, 2000);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+        QVERIFY(vision->currentSn().isEmpty());
+        QVERIFY(!vision->currentScore().has_value());
+        QVERIFY(qAbs(vision->currentNormalizedRoi().x() - 0.22) < 1e-4);
+        auto *qualityBadge = vision->findChild<QWidget *>(QStringLiteral("bindingQualityBadge"));
+        QVERIFY(qualityBadge && qualityBadge->isVisible());
+
+        // Direct-bound cam still has a healthy Live primary binding, but its auxiliary SnPt is Old ->
+        // badge must surface the auxiliary point quality warning without losing Live verdict.
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current,
+                      QDateTime::currentDateTimeUtc());
+        pd->evaluate();
+        QCoreApplication::processEvents();
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Ok);
+        auto *directBadge = directCam->findChild<QWidget *>(QStringLiteral("bindingQualityBadge"));
+        QVERIFY(directBadge && directBadge->isVisible());
+
+        // 4. Refresh all points back to Current -> restores OK and clears both warning badges.
+        const QDateTime refreshed = QDateTime::currentDateTimeUtc();
+        pd->setSample(QStringLiteral("VerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("SnPt"), QStringLiteral("SN-FRESH-02"), src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("ScorePt"), 0.99, src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("RoiXPt"), 0.35, src, DataQuality::Current, refreshed);
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current, refreshed);
+        pd->evaluate();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Ok);
+        QCOMPARE(vision->currentSn(), QStringLiteral("SN-FRESH-02"));
+        QVERIFY(!qualityBadge->isVisible());
+        QVERIFY(!directBadge->isVisible());
+
+        // 5. Transition to DataQuality::Invalid -> resets OK -> WAIT and never stamps stale OK in overlay JSON.
+        pd->setProblem(QStringLiteral("VerdictPt"), DataQuality::Invalid, QStringLiteral("sensor fault"));
+        pd->evaluate();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(vision->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(vision->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+        QVERIFY(qualityBadge->isVisible());
+
+        // 6. Direct widget binding expiring to Old/Stale must reset verdict from OK -> WAIT (never static OK).
+        pd->setSample(QStringLiteral("DirectVerdictPt"), QStringLiteral("OK"), src, DataQuality::Current,
+                      QDateTime::currentDateTimeUtc().addMSecs(-2000));
+        pd->evaluate();
+        QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("DirectVerdictPt")).quality, DataQuality::Old, 2000);
+        QCoreApplication::processEvents();
+        QCOMPARE(directCam->currentVerdict(), VisionViewWidget::Verdict::Wait);
+        QCOMPARE(directCam->buildOverlayJson().value(QStringLiteral("verdict")).toString(), QStringLiteral("WAIT"));
+
+        surface.clear();
+    }
+
+    void v016FaultEvidenceRejectsCorruptKeyframeAndErrorSlate()
+    {
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const auto makeJpeg = [](const QColor &color) -> QByteArray {
+            QImage img(48, 32, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            QImageWriter writer(&buf, "jpg");
+            writer.setQuality(85);
+            writer.write(img);
+            return bytes;
+        };
+
+        const QJsonObject logic{
+            {QStringLiteral("points"),
+             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Temp")},
+                                    {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                    {QStringLiteral("initialValue"), 60.0}}}}};
+
+        ProjectData data;
+        CommHub hub;
+        data.configure(logic);
+
+        FaultRecorder recorder(&data, &hub);
+        recorder.configureProject(logic, QStringLiteral("CorruptKeyframeTest"), QStringLiteral("corrupt-kf-key"));
+        FaultRecorder::Config cfg;
+        cfg.captureVision = true;
+        cfg.preTriggerSec = 3;
+        cfg.postTriggerSec = 2;
+        cfg.sampleIntervalMs = 200;
+        cfg.outputDir = dir.filePath(QStringLiteral("fault_corrupt_db"));
+        recorder.setConfig(cfg);
+
+        const qint64 t0 = 1700000200000LL;
+        qint64 fakeNow = t0;
+        recorder.setClock([&fakeNow]() { return fakeNow; });
+
+        QString err;
+        QVERIFY2(recorder.setArmed(true, &err), qPrintable(err));
+        recorder.sampleNow();
+        recorder.pushVisionFrame(QStringLiteral("camCorrupt"), QStringLiteral("AOI Corrupt Cam"), t0,
+                                 makeJpeg(QColor(220, 40, 40)), 48, 32,
+                                 QStringLiteral("{\"verdict\":\"NG\",\"sn\":\"SN-CORRUPT-1\"}"));
+        QVERIFY2(recorder.triggerManual(QStringLiteral("Corrupt Frame Test"), &err), qPrintable(err));
+        fakeNow = t0 + 2100;
+        QVERIFY2(recorder.finalizeActiveCapture(&err), qPrintable(err));
+        recorder.flush();
+        QCoreApplication::processEvents();
+
+        const QString dbPath = recorder.effectiveSqlitePath();
+        const auto records = HistoryStore::listFaultRecords(dbPath, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(records.size(), 1);
+        const qint64 faultId = records.first().id;
+
+        // Corrupt stored fault_keyframes.jpeg_blob directly in SQLite.
+        {
+            const QString connName = QStringLiteral("tst_v016_corrupt_kf_blob");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(dbPath);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                q.prepare(QStringLiteral("UPDATE fault_keyframes SET jpeg_blob = ? WHERE fault_id = ?"));
+                q.addBindValue(QByteArray::fromHex("deadbeef0011223344556677"));
+                q.addBindValue(faultId);
+                QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+                QVERIFY(q.numRowsAffected() >= 1);
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        // 1. exportFaultEvidenceBundle must fail cleanly and leave target dir + staging dirs completely clean.
+        const QString bundleDir = dir.filePath(QStringLiteral("corrupt_bundle"));
+        QString exportErr;
+        QVERIFY(!HistoryStore::exportFaultEvidenceBundle(dbPath, faultId, bundleDir, &exportErr));
+        QVERIFY2(!exportErr.isEmpty(), "Expected error message when keyframe is undecodable");
+        QVERIFY2(exportErr.contains(QStringLiteral("camCorrupt")), qPrintable(exportErr));
+        QVERIFY2(!QFileInfo::exists(bundleDir), "Target bundle directory must remain clean on corrupt keyframe abort");
+        const QStringList leftoverStageDirs =
+            QDir(dir.path()).entryList({QStringLiteral(".tmp_fhmi_bundle_*")},
+                                       QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+        QVERIFY2(leftoverStageDirs.isEmpty(), qPrintable(leftoverStageDirs.join(QStringLiteral(", "))));
+
+        // 1b. Truncated/0-byte keyframe blob (causing queryFaultKeyframes count mismatch with rec->keyframeCount) must also fail.
+        {
+            const QString connName = QStringLiteral("tst_v016_zero_kf_blob");
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+                db.setDatabaseName(dbPath);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                q.prepare(QStringLiteral("UPDATE fault_keyframes SET jpeg_blob = X'' WHERE fault_id = ?"));
+                q.addBindValue(faultId);
+                QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+        QString countErr;
+        QVERIFY(!HistoryStore::exportFaultEvidenceBundle(dbPath, faultId, bundleDir, &countErr));
+        QVERIFY2(!countErr.isEmpty(), "Expected error when keyframe count does not match fault record");
+        QVERIFY2(!QFileInfo::exists(bundleDir), "Target bundle directory must remain clean on truncated keyframes");
+        QVERIFY(QDir(dir.path())
+                    .entryList({QStringLiteral(".tmp_fhmi_bundle_*")}, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)
+                    .isEmpty());
+
+        // 2. renderAnnotatedImage(QImage(), overlay) must render a 640x400 dark forensic error slate, NOT a synthetic PCB scene,
+        //    and top-left HUD status dot must be red (error/disconnected), not green.
+        const QJsonObject overlay{
+            {QStringLiteral("title"), QStringLiteral("AOI Corrupt Cam")},
+            {QStringLiteral("verdict"), QStringLiteral("NG")},
+            {QStringLiteral("sn"), QStringLiteral("SN-CORRUPT-1")},
+            {QStringLiteral("timestampMs"), t0},
+            {QStringLiteral("connected"), true},
+            {QStringLiteral("showHud"), true},
+            {QStringLiteral("showCrosshair"), true},
+            {QStringLiteral("roiEnabled"), true},
+        };
+        const QImage errorSlate = VisionViewWidget::renderAnnotatedImage(QImage(), overlay);
+        QVERIFY(!errorSlate.isNull());
+        QCOMPARE(errorSlate.size(), QSize(640, 400));
+        // Background outside the HUD and dashed border must be #181A1F (dark forensic slate).
+        QCOMPARE(errorSlate.pixelColor(4, 4), QColor(0x18, 0x1A, 0x1F));
+        // Top-left HUD status dot center is at (10 + 11, 10 + 12) = (21, 22) and must be red (error), not green.
+        const QColor hudDot = errorSlate.pixelColor(21, 22);
+        QVERIFY2(hudDot.red() > hudDot.green() + 100,
+                 qPrintable(QStringLiteral("Expected red error HUD dot, got rgb(%1,%2,%3)")
+                                .arg(hudDot.red())
+                                .arg(hudDot.green())
+                                .arg(hudDot.blue())));
+        const QImage synthetic = VisionStreamClient::renderSyntheticInspectionFrame(0, t0, true)
+                                     .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QVERIFY(errorSlate != synthetic);
+
+        recorder.stop();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void v016VisionStreamWebSocketFrameAndDataAliases()
+    {
+        const auto makeTinyJpeg = [](const QColor &color) -> QByteArray {
+            QImage img(24, 16, QImage::Format_RGB32);
+            img.fill(color);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            QImageWriter writer(&buf, "jpg");
+            writer.setQuality(90);
+            writer.write(img);
+            return bytes;
+        };
+
+        const QByteArray redJpeg = makeTinyJpeg(QColor(220, 30, 30));
+        const QByteArray greenJpeg = makeTinyJpeg(QColor(30, 210, 60));
+        QVERIFY(!redJpeg.isEmpty() && !greenJpeg.isEmpty());
+
+        const auto buildServerWsFrame = [](quint8 opcode, const QByteArray &payload) -> QByteArray {
+            QByteArray frame;
+            frame.append(char(0x80 | (opcode & 0x0F)));
+            const quint64 len = quint64(payload.size());
+            if (len <= 125) {
+                frame.append(char(len));
+            } else if (len <= 65535) {
+                frame.append(char(126));
+                frame.append(char((len >> 8) & 0xFF));
+                frame.append(char(len & 0xFF));
+            } else {
+                frame.append(char(127));
+                for (int shift = 56; shift >= 0; shift -= 8) {
+                    frame.append(char((len >> shift) & 0xFF));
+                }
+            }
+            frame.append(payload);
+            return frame;
+        };
+
+        const auto wsHandshakeResponse = [](const QByteArray &req) -> QByteArray {
+            QByteArray clientKey;
+            for (const QByteArray &line : req.split('\n')) {
+                const QByteArray trimmed = line.trimmed();
+                const int colon = trimmed.indexOf(':');
+                if (colon > 0 && trimmed.left(colon).trimmed().toLower() == "sec-websocket-key") {
+                    clientKey = trimmed.mid(colon + 1).trimmed();
+                    break;
+                }
+            }
+            const QByteArray accept =
+                QCryptographicHash::hash(clientKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                                         QCryptographicHash::Sha1)
+                    .toBase64();
+            return "HTTP/1.1 101 Switching Protocols\r\n"
+                   "Upgrade: websocket\r\n"
+                   "Connection: Upgrade\r\n"
+                   "Sec-WebSocket-Accept: " +
+                   accept + "\r\n\r\n";
+        };
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server,
+                [&server, &redJpeg, &greenJpeg, &buildServerWsFrame, &wsHandshakeResponse]() {
+                    while (QTcpSocket *sock = server.nextPendingConnection()) {
+                        connect(sock, &QTcpSocket::readyRead, sock,
+                                [sock, redJpeg, greenJpeg, buildServerWsFrame, wsHandshakeResponse]() {
+                                    if (sock->property("upgraded").toBool()) {
+                                        sock->readAll();
+                                        return;
+                                    }
+                                    QByteArray req = sock->property("reqBuf").toByteArray();
+                                    req.append(sock->readAll());
+                                    sock->setProperty("reqBuf", req);
+                                    if (!req.contains("\r\n\r\n")) {
+                                        return;
+                                    }
+                                    sock->setProperty("upgraded", true);
+                                    sock->write(wsHandshakeResponse(req));
+                                    // Frame 1: documented "frame" JSON alias (raw base64)
+                                    const QByteArray frameAliasPayload =
+                                        QByteArray("{\"frame\":\"") + redJpeg.toBase64() + "\"}";
+                                    sock->write(buildServerWsFrame(0x1, frameAliasPayload));
+                                    // Frame 2: documented "data" JSON alias (data-URI base64)
+                                    const QByteArray dataAliasPayload =
+                                        QByteArray("{\"data\":\"data:image/jpeg;base64,") + greenJpeg.toBase64() +
+                                        "\"}";
+                                    sock->write(buildServerWsFrame(0x1, dataAliasPayload));
+                                    sock->flush();
+                                });
+                        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                    }
+                });
+
+        VisionStreamClient client;
+        QList<QImage> frames;
+        connect(&client, &VisionStreamClient::frameReady, &client,
+                [&frames](const QImage &img, qint64) { frames.append(img); });
+        VisionStreamClient::Config cfg;
+        cfg.sourceMode = QStringLiteral("WebSocket 帧流");
+        cfg.sourceUrl = QStringLiteral("ws://127.0.0.1:%1/aliases").arg(server.serverPort());
+        client.configure(cfg);
+        client.start();
+
+        QTRY_VERIFY_WITH_TIMEOUT(frames.size() >= 2, 3000);
+        QCOMPARE(frames.at(0).size(), QSize(24, 16));
+        QCOMPARE(frames.at(1).size(), QSize(24, 16));
+        const QColor c0 = frames.at(0).pixelColor(12, 8);
+        const QColor c1 = frames.at(1).pixelColor(12, 8);
+        QVERIFY(c0.red() > c0.green() + 80);
+        QVERIFY(c1.green() > c1.red() + 80);
+        client.stop();
     }
 };
 

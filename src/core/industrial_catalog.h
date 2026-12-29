@@ -11,6 +11,7 @@ namespace fhmi {
 // Shared offline catalog and SVG templates are embedded in every player and designer build.
 const QJsonArray &industrialCatalog();
 QJsonObject industrialDefinition(const QString &type);
+WidgetMeta buildIndustrialWidgetMeta(const QJsonObject &definition);
 QList<WidgetMeta> industrialWidgets();
 bool isIndustrialCategory(WidgetCategory category);
 bool usesIndustrialPointInputs(QStringView typeName, const QJsonObject &properties);

@@ -1,0 +1,397 @@
+{
+  "version": "1.6",
+  "requiredFeatures": [
+    "chart.multiAxis.v1",
+    "widget.svgPack.v1",
+    "widget.visionView.v1"
+  ],
+  "appName": "AOI 视觉检测与 4D 故障取证工作站",
+  "canvas": {
+    "width": 1220,
+    "height": 760,
+    "gridSize": 10
+  },
+  "serial": {
+    "baudRate": 115200,
+    "dataBits": 8,
+    "parity": "None",
+    "stopBits": 1,
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "alarmBanner",
+      "type": "AlarmBanner",
+      "geometry": {
+        "x": 20,
+        "y": 10,
+        "w": 1180,
+        "h": 56
+      },
+      "properties": {}
+    },
+    {
+      "id": "aoiVisionView",
+      "type": "VisionView",
+      "geometry": {
+        "x": 20,
+        "y": 80,
+        "w": 560,
+        "h": 360
+      },
+      "properties": {
+        "title": "AOI 焊点视觉工位",
+        "sourceMode": "本地图像/测试源",
+        "sourceUrl": "sim://inspection",
+        "aspectMode": "保持比例",
+        "resultPoint": "检测判定",
+        "snPoint": "工件条码",
+        "scorePoint": "置信度",
+        "showHud": true,
+        "showCrosshair": true,
+        "roiEnabled": true,
+        "roiLabel": "焊点区域 A1",
+        "roiX": 0.22,
+        "roiY": 0.2,
+        "roiW": 0.56,
+        "roiH": 0.56,
+        "roiXPoint": "ROI_X",
+        "roiYPoint": "ROI_Y",
+        "recordToFault": true
+      }
+    },
+    {
+      "id": "ringLight",
+      "type": "fhmi.vision.RingLight",
+      "geometry": {
+        "x": 600,
+        "y": 80,
+        "w": 190,
+        "h": 150
+      },
+      "properties": {
+        "title": "环形视觉光源",
+        "unit": "%",
+        "minimum": 0,
+        "maximum": 100,
+        "decimals": 0,
+        "value": 82
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "光源亮度"
+      }
+    },
+    {
+      "id": "conveyorStopper",
+      "type": "fhmi.vision.ConveyorStopper",
+      "geometry": {
+        "x": 805,
+        "y": 80,
+        "w": 190,
+        "h": 150
+      },
+      "properties": {
+        "title": "工位阻挡器",
+        "value": 1
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "阻挡器状态"
+      }
+    },
+    {
+      "id": "rejectPusher",
+      "type": "fhmi.vision.RejectPusher",
+      "geometry": {
+        "x": 1010,
+        "y": 80,
+        "w": 190,
+        "h": 150
+      },
+      "properties": {
+        "title": "NG 剔除推杆",
+        "value": 0
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "剔除推杆状态"
+      }
+    },
+    {
+      "id": "kpiConfidence",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 600,
+        "y": 245,
+        "w": 190,
+        "h": 90
+      },
+      "properties": {
+        "title": "置信度",
+        "unit": "%",
+        "decimals": "1",
+        "value": "98.6",
+        "fontSize": 26,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#d13438"
+          },
+          {
+            "min": 80,
+            "color": "#ca5010"
+          },
+          {
+            "min": 92,
+            "color": "#107c10"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "置信度"
+      }
+    },
+    {
+      "id": "kpiCycleTime",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 805,
+        "y": 245,
+        "w": 190,
+        "h": 90
+      },
+      "properties": {
+        "title": "单件节拍",
+        "unit": "ms",
+        "decimals": "0",
+        "value": "385",
+        "fontSize": 26
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "节拍时间"
+      }
+    },
+    {
+      "id": "kpiYield",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 1010,
+        "y": 245,
+        "w": 190,
+        "h": 90
+      },
+      "properties": {
+        "title": "工位良率",
+        "unit": "%",
+        "decimals": "1",
+        "value": "99.4",
+        "fontSize": 26
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "良率"
+      }
+    },
+    {
+      "id": "ngDemoSwitch",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 600,
+        "y": 350,
+        "w": 190,
+        "h": 40
+      },
+      "properties": {
+        "switchStyle": "胶囊自锁",
+        "label": "触发 NG 缺陷演示",
+        "checkedLabel": "NG 缺陷激活中",
+        "parameterName": "模拟NG触发",
+        "checked": false
+      }
+    },
+    {
+      "id": "stopperSwitch",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 600,
+        "y": 400,
+        "w": 190,
+        "h": 36
+      },
+      "properties": {
+        "switchStyle": "开关",
+        "label": "工位阻挡夹紧",
+        "parameterName": "工位夹紧使能",
+        "checked": true
+      }
+    },
+    {
+      "id": "lightSetpointInput",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 805,
+        "y": 350,
+        "w": 190,
+        "h": 86
+      },
+      "properties": {
+        "title": "环形光源亮度 (%)",
+        "placeholderText": "0 - 100",
+        "inputType": "integer",
+        "inputMin": "0",
+        "inputMax": "100",
+        "outOfRange": "clamp",
+        "parameterName": "光源亮度",
+        "text": "82",
+        "inputOnly": true
+      }
+    },
+    {
+      "id": "snInput",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 1010,
+        "y": 350,
+        "w": 190,
+        "h": 86
+      },
+      "properties": {
+        "title": "工件条码 / SN",
+        "placeholderText": "输入工件条码",
+        "inputType": "text",
+        "parameterName": "工件条码",
+        "text": "PCB-2026-A0481",
+        "inputOnly": true
+      }
+    },
+    {
+      "id": "visionTrendChart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 20,
+        "y": 455,
+        "w": 1180,
+        "h": 285
+      },
+      "properties": {
+        "title": "AOI 置信度 (左轴) 与 光源亮度 / 偏移量 (右轴) 趋势",
+        "displayPoints": 200,
+        "xAxisMode": "真实时间",
+        "plotMode": "时序曲线",
+        "yAxisLayout": "左右双轴",
+        "curveCount": 3,
+        "_curve_0_name": "置信度 (%)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "置信度",
+        "_curve_0_yAxis": "左轴",
+        "_curve_1_name": "光源亮度 (%)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "光源亮度",
+        "_curve_1_yAxis": "右轴",
+        "_curve_2_name": "偏移量 (mm)",
+        "_curve_2_parseMode": "工程数据点",
+        "_curve_2_key": "偏移量",
+        "_curve_2_yAxis": "右轴"
+      }
+    }
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "视觉工位",
+      "执行机构",
+      "品质统计"
+    ],
+    "points": [
+      {
+        "name": "模拟NG触发",
+        "group": "视觉工位",
+        "initialValue": false
+      },
+      {
+        "name": "工位夹紧使能",
+        "group": "视觉工位",
+        "initialValue": true
+      },
+      {
+        "name": "光源亮度",
+        "group": "视觉工位",
+        "unit": "%",
+        "decimals": 0,
+        "initialValue": 82
+      },
+      {
+        "name": "工件条码",
+        "group": "视觉工位",
+        "initialValue": "PCB-2026-A0481"
+      },
+      {
+        "name": "节拍时间",
+        "group": "品质统计",
+        "unit": "ms",
+        "decimals": 0,
+        "initialValue": 385
+      },
+      {
+        "name": "良率",
+        "group": "品质统计",
+        "unit": "%",
+        "decimals": 1,
+        "initialValue": 99.4
+      },
+      {
+        "name": "检测判定",
+        "group": "视觉工位",
+        "expression": "2 if T[\"模拟NG触发\"] else 1"
+      },
+      {
+        "name": "置信度",
+        "group": "视觉工位",
+        "unit": "%",
+        "decimals": 1,
+        "expression": "61.5 if T[\"模拟NG触发\"] else (92.0 + T[\"光源亮度\"] * 0.08)"
+      },
+      {
+        "name": "偏移量",
+        "group": "视觉工位",
+        "unit": "mm",
+        "decimals": 2,
+        "expression": "0.42 if T[\"模拟NG触发\"] else 0.04"
+      },
+      {
+        "name": "ROI_X",
+        "group": "视觉工位",
+        "expression": "0.28 if T[\"模拟NG触发\"] else 0.22"
+      },
+      {
+        "name": "ROI_Y",
+        "group": "视觉工位",
+        "expression": "0.26 if T[\"模拟NG触发\"] else 0.20"
+      },
+      {
+        "name": "阻挡器状态",
+        "group": "执行机构",
+        "expression": "1 if T[\"工位夹紧使能\"] else 0"
+      },
+      {
+        "name": "剔除推杆状态",
+        "group": "执行机构",
+        "expression": "1 if T[\"检测判定\"] == 2 else 0"
+      }
+    ],
+    "alarms": [
+      {
+        "id": "视觉缺陷 NG 报警",
+        "text": "AOI 焊点检测判定 NG，已触发 NG 剔除推杆并关联 4D 故障录波取证",
+        "condition": "T[\"检测判定\"] == 2",
+        "level": 3,
+        "ackRequired": true
+      }
+    ]
+  }
+}
