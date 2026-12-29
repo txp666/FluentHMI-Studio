@@ -861,6 +861,7 @@
  "串口参数不受支持": "Unsupported serial port parameters",
  "串口参数配置失败: %1": "Failed to configure serial port parameters: %1",
  "串口名": "Serial port",
+ "串口响应持续滞后，正在重新连接同步": "Serial responses remain delayed; reconnecting to resynchronize",
  "串口打开失败: %1": "Failed to open the serial port: %1",
  "串口接收缓冲区": "UART RX buffer",
  "串口读取线程未能停止": "The serial read thread didn't stop",

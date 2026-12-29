@@ -27,11 +27,13 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QHash>
+#include <QtCore/QIODevice>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QScopeGuard>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
 #include <QtCore/QtEndian>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpServer>
@@ -42,6 +44,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 using namespace fhmi;
 
@@ -395,6 +398,70 @@ class MockScpiInstrument : public QObject
     QHash<QTcpSocket *, QByteArray> m_buffers;
     QTcpServer m_server;
     int m_acceptedConnections = 0;
+};
+
+// ---------------------------------------------------------------------------
+// In-process mock serial QIODevice for deterministic cross-platform SCPI Serial tests
+// ---------------------------------------------------------------------------
+class MockSerialScpiDevice : public QIODevice
+{
+    Q_OBJECT
+
+  public:
+    explicit MockSerialScpiDevice(QObject *parent = nullptr) : QIODevice(parent)
+    {
+        open(QIODevice::ReadWrite);
+    }
+
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override { return m_rxBuf.size() + QIODevice::bytesAvailable(); }
+
+    void injectRx(const QByteArray &data)
+    {
+        if (!isOpen() || data.isEmpty())
+            return;
+        m_rxBuf.append(data);
+        emit readyRead();
+    }
+
+    std::function<void(const QString &cmd, MockSerialScpiDevice *dev)> onCommand;
+    QStringList receivedCommands;
+
+  protected:
+    qint64 readData(char *data, qint64 maxSize) override
+    {
+        if (m_rxBuf.isEmpty() || maxSize <= 0)
+            return 0;
+        const qint64 n = std::min<qint64>(maxSize, m_rxBuf.size());
+        std::memcpy(data, m_rxBuf.constData(), size_t(n));
+        m_rxBuf.remove(0, qsizetype(n));
+        return n;
+    }
+
+    qint64 writeData(const char *data, qint64 maxSize) override
+    {
+        m_txBuf.append(data, qsizetype(maxSize));
+        while (true) {
+            const qsizetype nl = m_txBuf.indexOf('\n');
+            if (nl < 0)
+                break;
+            QByteArray line = m_txBuf.left(nl);
+            m_txBuf.remove(0, nl + 1);
+            while (line.endsWith('\r'))
+                line.chop(1);
+            const QString cmd = QString::fromUtf8(line).trimmed();
+            if (cmd.isEmpty())
+                continue;
+            receivedCommands.append(cmd);
+            if (onCommand)
+                onCommand(cmd, this);
+        }
+        return maxSize;
+    }
+
+  private:
+    QByteArray m_rxBuf;
+    QByteArray m_txBuf;
 };
 
 } // namespace
@@ -1111,8 +1178,17 @@ class TestProtocolsV017 : public QObject
             const QString outsideFile = tmp.filePath(QStringLiteral("outside_secret.py"));
             QVERIFY(writeTextFile(outsideFile, QByteArrayLiteral("print('outside')\n")));
             const QString dir = tmp.filePath(QStringLiteral("symlink.fhmiplugin"));
+#ifdef Q_OS_WIN
+            QVERIFY(writeTextFile(
+                dir + QStringLiteral("/plugin.json"),
+                makeManifest({{QStringLiteral("entry"),
+                               QJsonObject{{QStringLiteral("type"), QStringLiteral("python3")},
+                                           {QStringLiteral("command"), QStringLiteral("main.py.lnk")}}}})));
+            QVERIFY(QFile::link(outsideFile, dir + QStringLiteral("/main.py.lnk")));
+#else
             QVERIFY(writeTextFile(dir + QStringLiteral("/plugin.json"), makeManifest()));
             QVERIFY(QFile::link(outsideFile, dir + QStringLiteral("/main.py")));
+#endif
             QVERIFY(!SidecarPluginRegistry::validatePluginDir(dir, QStringLiteral("explicit"), &info, &err));
         }
 
@@ -1153,12 +1229,20 @@ class TestProtocolsV017 : public QObject
             QVERIFY2(SidecarPluginRegistry::validatePluginDir(realDir, QStringLiteral("explicit"), &info, &err),
                      qPrintable(err));
 
+#ifdef Q_OS_WIN
+            const QString symDir = tmp.filePath(QStringLiteral("linked.valid.fhmiplugin.lnk"));
+#else
             const QString symDir = tmp.filePath(QStringLiteral("linked.valid.fhmiplugin"));
+#endif
             QVERIFY(QFile::link(realDir, symDir));
             QVERIFY(!SidecarPluginRegistry::validatePluginDir(symDir, QStringLiteral("explicit"), &info, &err));
 
             // Even an intra-directory symlink inside the plugin dir must be rejected
+#ifdef Q_OS_WIN
+            QVERIFY(QFile::link(realDir + QStringLiteral("/main.py"), realDir + QStringLiteral("/helper_link.py.lnk")));
+#else
             QVERIFY(QFile::link(realDir + QStringLiteral("/main.py"), realDir + QStringLiteral("/helper_link.py")));
+#endif
             QVERIFY(!SidecarPluginRegistry::validatePluginDir(realDir, QStringLiteral("explicit"), &info, &err));
         }
 
@@ -1194,7 +1278,11 @@ class TestProtocolsV017 : public QObject
                 makeManifest({{QStringLiteral("pluginId"), QStringLiteral("test.preserve")},
                               {QStringLiteral("version"), QStringLiteral("2.0.0")}})));
             QVERIFY(writeTextFile(badV2Src + QStringLiteral("/main.py"), QByteArrayLiteral("print('v2')\n")));
+#ifdef Q_OS_WIN
+            QVERIFY(QFile::link(badV2Src + QStringLiteral("/main.py"), badV2Src + QStringLiteral("/bad_link.py.lnk")));
+#else
             QVERIFY(QFile::link(badV2Src + QStringLiteral("/main.py"), badV2Src + QStringLiteral("/bad_link.py")));
+#endif
 
             QVERIFY(!reg.installPluginDir(badV2Src, userDir.path(), nullptr, &err));
 
@@ -2424,6 +2512,466 @@ class TestProtocolsV017 : public QObject
         const QString txtBit0And9 = widget10.readingText();
         QVERIFY2(txtBit0And9.contains(QStringLiteral("Flag0")) && txtBit0And9.contains(QStringLiteral("Flag9")),
                  qPrintable(txtBit0And9));
+    }
+
+    // =======================================================================
+    // 14. PR #88 Finding 1 [P1]: Serial SCPI Resynchronization After Timeout
+    // =======================================================================
+    void scpiSerialResyncAfterTimeout()
+    {
+        // Part A: Late *IDN? reply and late Query A numeric reply arriving after timeout
+        // are drained and discarded during SerialResync (never attributed to Query B),
+        // and polling resumes cleanly after the quiet window.
+        {
+            ScpiClient client;
+            QPointer<MockSerialScpiDevice> mockDev;
+            int voltQueries = 0;
+            int currQueries = 0;
+            bool lateIdnInjected = false;
+            bool lateVoltInjected = false;
+
+            client.setSerialDeviceFactoryForTest(
+                [&](const Scpi::Config &, QObject *parent, QString *) -> QIODevice * {
+                    auto *dev = new MockSerialScpiDevice(parent);
+                    mockDev = dev;
+                    dev->onCommand = [&, dev](const QString &cmd, MockSerialScpiDevice *d) {
+                        QPointer<MockSerialScpiDevice> guard(d);
+                        if (cmd == QLatin1String("*IDN?")) {
+                            // Arrive AFTER timeoutMs (100ms), inside SerialResync quiet drain window.
+                            QTimer::singleShot(125, dev, [&, guard]() {
+                                if (!guard || !guard->isOpen())
+                                    return;
+                                lateIdnInjected = true;
+                                guard->injectRx(QByteArrayLiteral("LATE,IDN,INSTRUMENT,1.0\n"));
+                            });
+                        } else if (cmd == QLatin1String(":MEAS:VOLT:DC?")) {
+                            ++voltQueries;
+                            if (voltQueries == 1) {
+                                // Query A times out at 100ms; late numeric response arrives at 125ms
+                                // while SerialResync is active and MUST NOT be assigned to Query B.
+                                QTimer::singleShot(125, dev, [&, guard]() {
+                                    if (!guard || !guard->isOpen())
+                                        return;
+                                    lateVoltInjected = true;
+                                    guard->injectRx(QByteArrayLiteral("111.111\n"));
+                                });
+                            } else {
+                                QTimer::singleShot(5, dev, [guard]() {
+                                    if (guard && guard->isOpen())
+                                        guard->injectRx(QByteArrayLiteral("12.345\n"));
+                                });
+                            }
+                        } else if (cmd == QLatin1String(":MEAS:CURR:DC?")) {
+                            ++currQueries;
+                            QTimer::singleShot(5, dev, [guard]() {
+                                if (guard && guard->isOpen())
+                                    guard->injectRx(QByteArrayLiteral("222.222\n"));
+                            });
+                        }
+                    };
+                    return dev;
+                });
+
+            const QString id = QStringLiteral("scpiSerialResyncA");
+            client.configure(id, QJsonObject{
+                                     {QStringLiteral("transport"), Scpi::TransportSerial},
+                                     {QStringLiteral("portName"), QStringLiteral("MOCK_COM1")},
+                                     {QStringLiteral("terminator"), Scpi::TerminatorLf},
+                                     {QStringLiteral("queryIdnOnConnect"), true},
+                                     {QStringLiteral("periodMs"), 40},
+                                     {QStringLiteral("timeoutMs"), 100},
+                                     {QStringLiteral("autoConnect"), false},
+                                     {QStringLiteral("autoReconnect"), false},
+                                 });
+
+            auto makeNeed = [&](const QString &cmd) {
+                PointNeed n;
+                n.protocolId = QStringLiteral("scpi");
+                n.sourceCardId = id;
+                n.address = cmd;
+                n.dataType = QStringLiteral("float64");
+                n.periodMs = 40;
+                n.extra = QJsonObject{{QStringLiteral("command"), cmd},
+                                      {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                      {QStringLiteral("periodMs"), 40},
+                                      {QStringLiteral("access"), QStringLiteral("R")}};
+                return n;
+            };
+            client.setNeeds({makeNeed(QStringLiteral(":MEAS:VOLT:DC?")),
+                             makeNeed(QStringLiteral(":MEAS:CURR:DC?"))});
+
+            QList<PointSample> voltGoodSamples;
+            QList<PointSample> currGoodSamples;
+            int voltBadCount = 0;
+            bool currGotWrongValue = false;
+            connect(&client, &IPointSession::samplesReceived, &client, [&](const QList<PointSample> &batch) {
+                for (const PointSample &s : batch) {
+                    if (s.address == QLatin1String(":MEAS:VOLT:DC?")) {
+                        if (s.quality == QLatin1String("good"))
+                            voltGoodSamples.append(s);
+                        else if (s.quality == QLatin1String("bad"))
+                            ++voltBadCount;
+                    } else if (s.address == QLatin1String(":MEAS:CURR:DC?")) {
+                        if (s.quality == QLatin1String("good")) {
+                            currGoodSamples.append(s);
+                            if (std::abs(s.value.toDouble() - 222.222) > 1e-4)
+                                currGotWrongValue = true;
+                        }
+                    }
+                }
+            });
+
+            client.open(id);
+            QVERIFY(client.connected(id));
+            QTRY_VERIFY_WITH_TIMEOUT(lateIdnInjected && lateVoltInjected && !voltGoodSamples.isEmpty() &&
+                                         !currGoodSamples.isEmpty(),
+                                     3000);
+
+            // Late *IDN? reply must have been discarded (identity stays empty).
+            QVERIFY(client.identity(id).isEmpty());
+            // Query A's initial timeout emitted a bad sample.
+            QVERIFY(voltBadCount >= 1);
+            // Query B must NEVER receive Query A's late 111.111 response!
+            QVERIFY2(!currGotWrongValue, "Query B received a mismatched late value from Query A");
+            QVERIFY(std::abs(currGoodSamples.last().value.toDouble() - 222.222) < 1e-4);
+            // Query A eventually recovered with its real value 12.345.
+            QVERIFY(std::abs(voltGoodSamples.last().value.toDouble() - 12.345) < 1e-4);
+            // Verify Query B was only sent after resync finished (lateVoltInjected already discarded).
+            QVERIFY(currQueries >= 1);
+
+            client.close(id);
+        }
+
+        // Part B: Continuous late stream past maxDrainMs triggers handleTransportLost reconnect path.
+        {
+            ScpiClient client;
+            QPointer<QTimer> babbleTimer;
+            client.setSerialDeviceFactoryForTest(
+                [&](const Scpi::Config &, QObject *parent, QString *) -> QIODevice * {
+                    auto *dev = new MockSerialScpiDevice(parent);
+                    dev->onCommand = [&, dev](const QString &, MockSerialScpiDevice *d) {
+                        if (babbleTimer)
+                            return;
+                        auto *t = new QTimer(dev);
+                        babbleTimer = t;
+                        QPointer<MockSerialScpiDevice> guard(d);
+                        // Start babbling right after the 100ms query timeout so SerialResync never sees 50ms silence.
+                        QTimer::singleShot(115, dev, [t, guard]() {
+                            if (!guard || !guard->isOpen())
+                                return;
+                            guard->injectRx(QByteArrayLiteral("999.9\n"));
+                            QObject::connect(t, &QTimer::timeout, guard, [guard]() {
+                                if (guard && guard->isOpen())
+                                    guard->injectRx(QByteArrayLiteral("999.9\n"));
+                            });
+                            t->start(20);
+                        });
+                    };
+                    return dev;
+                });
+
+            const QString id = QStringLiteral("scpiSerialResyncBabble");
+            client.configure(id, QJsonObject{
+                                     {QStringLiteral("transport"), Scpi::TransportSerial},
+                                     {QStringLiteral("portName"), QStringLiteral("MOCK_COM2")},
+                                     {QStringLiteral("terminator"), Scpi::TerminatorLf},
+                                     {QStringLiteral("queryIdnOnConnect"), false},
+                                     {QStringLiteral("periodMs"), 40},
+                                     {QStringLiteral("timeoutMs"), 100},
+                                     {QStringLiteral("autoConnect"), false},
+                                     {QStringLiteral("autoReconnect"), false},
+                                 });
+
+            PointNeed n;
+            n.protocolId = QStringLiteral("scpi");
+            n.sourceCardId = id;
+            n.address = QStringLiteral(":MEAS:VOLT:DC?");
+            n.dataType = QStringLiteral("float64");
+            n.periodMs = 40;
+            n.extra = QJsonObject{{QStringLiteral("command"), QStringLiteral(":MEAS:VOLT:DC?")},
+                                  {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                  {QStringLiteral("periodMs"), 40},
+                                  {QStringLiteral("access"), QStringLiteral("R")}};
+            client.setNeeds({n});
+
+            bool anyGoodSample = false;
+            connect(&client, &IPointSession::samplesReceived, &client, [&](const QList<PointSample> &batch) {
+                for (const PointSample &s : batch) {
+                    if (s.quality == QLatin1String("good"))
+                        anyGoodSample = true;
+                }
+            });
+            QStringList errors;
+            connect(&client, &IPointSession::errorOccurred, &client,
+                    [&](const QString &, const QString &msg) { errors.append(msg); });
+
+            client.open(id);
+            QVERIFY(client.connected(id));
+            QTRY_VERIFY_WITH_TIMEOUT(!client.connected(id), 2000);
+            QVERIFY(!anyGoodSample);
+            bool sawResyncDropErr = false;
+            for (const QString &e : errors) {
+                if (e.contains(QStringLiteral("串口响应持续滞后")))
+                    sawResyncDropErr = true;
+            }
+            QVERIFY2(sawResyncDropErr, qPrintable(errors.join(QStringLiteral(" | "))));
+        }
+    }
+
+    // =======================================================================
+    // 15. PR #88 Finding 2 [P2]: Duplicate Needs Preserve Fastest Effective Period
+    // =======================================================================
+    void duplicateNeedsPreserveFastestPeriod()
+    {
+        // Part A: ProviderHost merges duplicate needs using minimum effective period
+        // in both set_needs payload and poll scheduling.
+        {
+            QTemporaryDir tmp;
+            QTemporaryDir emptyUserDir;
+            QVERIFY(tmp.isValid());
+            QVERIFY(emptyUserDir.isValid());
+
+            const QString pluginDir = tmp.filePath(QStringLiteral("test.periodmerge.fhmiplugin"));
+            const QString rpcLogPath = tmp.filePath(QStringLiteral("rpc_log.jsonl"));
+
+            const QJsonObject manifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("protocolVersion"), QStringLiteral("1.0")},
+                {QStringLiteral("pluginId"), QStringLiteral("test.periodmerge")},
+                {QStringLiteral("name"), QStringLiteral("Period Merge Plugin")},
+                {QStringLiteral("defaultPeriodMs"), 1000},
+                {QStringLiteral("entry"), QJsonObject{{QStringLiteral("type"), QStringLiteral("python3")},
+                                                      {QStringLiteral("command"), QStringLiteral("provider.py")}}},
+            };
+            QVERIFY(writeTextFile(pluginDir + QStringLiteral("/plugin.json"),
+                                  QJsonDocument(manifest).toJson(QJsonDocument::Indented)));
+
+            const QString logLit =
+                QString::fromUtf8(QJsonDocument(QJsonArray{rpcLogPath}).toJson(QJsonDocument::Compact))
+                    .mid(1)
+                    .chopped(1);
+            const QByteArray script =
+                QStringLiteral(
+                    "import json, sys\n"
+                    "log_path = %1\n"
+                    "for line in sys.stdin:\n"
+                    "    line = line.strip()\n"
+                    "    if not line:\n"
+                    "        continue\n"
+                    "    req = json.loads(line)\n"
+                    "    rid = req.get('id')\n"
+                    "    m = req.get('method', '')\n"
+                    "    p = req.get('params') or {}\n"
+                    "    if m in ('set_needs', 'poll', 'read'):\n"
+                    "        with open(log_path, 'a', encoding='utf-8') as f:\n"
+                    "            f.write(json.dumps({'method': m, 'params': p}) + '\\n')\n"
+                    "    if m == 'hello':\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','capabilities':['poll']}}) + '\\n')\n"
+                    "    elif m == 'set_needs':\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+                    "    elif m in ('poll', 'read'):\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'samples':[{'address':'sensor.pv','value':1.23,'quality':'good'}]}}) + '\\n')\n"
+                    "    elif m == 'shutdown':\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+                    "        sys.stdout.flush()\n"
+                    "        break\n"
+                    "    sys.stdout.flush()\n")
+                    .arg(logLit)
+                    .toUtf8();
+            QVERIFY(writeTextFile(pluginDir + QStringLiteral("/provider.py"), script));
+
+            auto &reg = SidecarPluginRegistry::instance();
+            auto guard = qScopeGuard([&]() {
+                reg.clearDynamicPluginsForTest();
+                reg.clearUserPluginDirForTest();
+            });
+            reg.setUserPluginDirForTest(emptyUserDir.path());
+            QString loadErr;
+            QVERIFY2(reg.loadPluginDir(pluginDir, QStringLiteral("explicit"), &loadErr), qPrintable(loadErr));
+
+            ProviderHost host;
+            const QString cardId = QStringLiteral("plugMerge");
+            host.configure(cardId, QJsonObject{{QStringLiteral("pluginId"), QStringLiteral("test.periodmerge")},
+                                               {QStringLiteral("periodMs"), 1000},
+                                               {QStringLiteral("timeoutMs"), 1500},
+                                               {QStringLiteral("autoConnect"), false},
+                                               {QStringLiteral("autoReconnect"), false}});
+
+            auto makeNeed = [&](int periodMs) {
+                PointNeed n;
+                n.protocolId = QStringLiteral("plugin");
+                n.sourceCardId = cardId;
+                n.address = QStringLiteral("sensor.pv");
+                n.dataType = QStringLiteral("float64");
+                n.periodMs = periodMs;
+                return n;
+            };
+
+            auto readSetNeedsRecords = [&]() -> QList<QJsonArray> {
+                QList<QJsonArray> out;
+                QFile f(rpcLogPath);
+                if (!f.open(QIODevice::ReadOnly))
+                    return out;
+                for (const QByteArray &raw : f.readAll().split('\n')) {
+                    if (raw.trimmed().isEmpty())
+                        continue;
+                    const QJsonObject obj = QJsonDocument::fromJson(raw).object();
+                    if (obj.value(QStringLiteral("method")).toString() == QLatin1String("set_needs"))
+                        out.append(obj.value(QStringLiteral("params")).toObject().value(QStringLiteral("points")).toArray());
+                }
+                return out;
+            };
+
+            QList<int> telemetryPeriods;
+            connect(&host, &IPointSession::readSampled, &host,
+                    [&](const PointReadTelemetry &t) { telemetryPeriods.append(t.configuredPeriodMs); });
+
+            // Start with 1000ms binding first
+            host.setNeeds({makeNeed(1000)});
+            host.open(cardId);
+            QTRY_VERIFY_WITH_TIMEOUT(host.connected(cardId), 4000);
+            QTRY_VERIFY_WITH_TIMEOUT(!readSetNeedsRecords().isEmpty(), 3000);
+            QCOMPARE(readSetNeedsRecords().last().size(), 1);
+            QCOMPARE(readSetNeedsRecords().last().at(0).toObject().value(QStringLiteral("periodMs")).toInt(), 1000);
+
+            // Case 1: duplicate need (1000ms followed by 50ms) -> must keep 50ms in set_needs AND poll scheduling!
+            telemetryPeriods.clear();
+            const qsizetype beforeCase1 = readSetNeedsRecords().size();
+            host.setNeeds({makeNeed(1000), makeNeed(50)});
+            QTRY_VERIFY_WITH_TIMEOUT(readSetNeedsRecords().size() > beforeCase1, 3000);
+            const QJsonArray pts1 = readSetNeedsRecords().last();
+            QCOMPARE(pts1.size(), 1);
+            QCOMPARE(pts1.at(0).toObject().value(QStringLiteral("periodMs")).toInt(), 50);
+            QTRY_VERIFY_WITH_TIMEOUT(telemetryPeriods.count(50) >= 2, 3000);
+            QCOMPARE(telemetryPeriods.last(), 50);
+
+            // Case 2: duplicate need (0 [default 1000ms] followed by 20ms) -> must keep 20ms!
+            telemetryPeriods.clear();
+            const qsizetype beforeCase2 = readSetNeedsRecords().size();
+            host.setNeeds({makeNeed(0), makeNeed(20)});
+            QTRY_VERIFY_WITH_TIMEOUT(readSetNeedsRecords().size() > beforeCase2, 3000);
+            const QJsonArray pts2 = readSetNeedsRecords().last();
+            QCOMPARE(pts2.size(), 1);
+            QCOMPARE(pts2.at(0).toObject().value(QStringLiteral("periodMs")).toInt(), 20);
+            QTRY_VERIFY_WITH_TIMEOUT(telemetryPeriods.count(20) >= 2, 3000);
+            QCOMPARE(telemetryPeriods.last(), 20);
+
+            // Case 3: duplicate need (2000ms followed by 0 [default 1000ms]) -> must keep effective 1000ms!
+            const qsizetype beforeCase3 = readSetNeedsRecords().size();
+            host.setNeeds({makeNeed(2000), makeNeed(0)});
+            QTRY_VERIFY_WITH_TIMEOUT(readSetNeedsRecords().size() > beforeCase3, 3000);
+            const QJsonArray pts3 = readSetNeedsRecords().last();
+            QCOMPARE(pts3.size(), 1);
+            QCOMPARE(pts3.at(0).toObject().value(QStringLiteral("periodMs")).toInt(), 1000);
+
+            host.close(cardId);
+        }
+
+        // Part B: ScpiClient merges duplicate needs to a single fastest-period schedule entry.
+        {
+            MockScpiInstrument inst;
+            QVERIFY(inst.start());
+
+            ScpiClient scpi;
+            const QString id = QStringLiteral("scpiMerge");
+            scpi.configure(id, QJsonObject{
+                                   {QStringLiteral("transport"), Scpi::TransportTcpRaw},
+                                   {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+                                   {QStringLiteral("port"), int(inst.port())},
+                                   {QStringLiteral("terminator"), Scpi::TerminatorLf},
+                                   {QStringLiteral("queryIdnOnConnect"), false},
+                                   {QStringLiteral("periodMs"), 1000},
+                                   {QStringLiteral("timeoutMs"), 1000},
+                                   {QStringLiteral("autoConnect"), false},
+                                   {QStringLiteral("autoReconnect"), false},
+                               });
+
+            auto makeScpiNeed = [&](int periodMs) {
+                PointNeed n;
+                n.protocolId = QStringLiteral("scpi");
+                n.sourceCardId = id;
+                n.address = QStringLiteral(":MEAS:VOLT:DC?");
+                n.dataType = QStringLiteral("float64");
+                n.periodMs = periodMs;
+                n.extra = QJsonObject{{QStringLiteral("command"), QStringLiteral(":MEAS:VOLT:DC?")},
+                                      {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                      {QStringLiteral("periodMs"), periodMs},
+                                      {QStringLiteral("access"), QStringLiteral("R")}};
+                return n;
+            };
+
+            QList<int> scpiPeriods;
+            connect(&scpi, &IPointSession::readSampled, &scpi,
+                    [&](const PointReadTelemetry &t) { scpiPeriods.append(t.configuredPeriodMs); });
+
+            scpi.setNeeds({makeScpiNeed(1000), makeScpiNeed(50)});
+            scpi.open(id);
+            QTRY_VERIFY_WITH_TIMEOUT(scpi.connected(id), 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(scpiPeriods.size() >= 3, 2000);
+            for (int p : scpiPeriods)
+                QCOMPARE(p, 50);
+
+            // Also verify 0 (default 1000ms) + 30ms -> 30ms (allow at most one already-in-flight 50ms poll to finish)
+            scpiPeriods.clear();
+            scpi.setNeeds({makeScpiNeed(0), makeScpiNeed(30)});
+            QTRY_VERIFY_WITH_TIMEOUT(scpiPeriods.count(30) >= 3, 2000);
+            bool saw30 = false;
+            for (int p : scpiPeriods) {
+                QVERIFY(p != 1000);
+                if (p == 30)
+                    saw30 = true;
+                else
+                    QVERIFY(!saw30 && p == 50);
+            }
+
+            scpi.close(id);
+        }
+
+        // Part C: McClient merges duplicate needs to a single fastest-period block.
+        {
+            MockMelsecServer plc(false);
+            QVERIFY(plc.start());
+            const quint8 codeD = Mc::findDeviceSpec(u"D")->code;
+            plc.setWord(codeD, 100, 1234);
+
+            McClient mc;
+            const QString id = QStringLiteral("mcMerge");
+            mc.configure(id, QJsonObject{
+                                 {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+                                 {QStringLiteral("port"), int(plc.port())},
+                                 {QStringLiteral("frameType"), Mc::Frame3EBinary},
+                                 {QStringLiteral("periodMs"), 1000},
+                                 {QStringLiteral("timeoutMs"), 1000},
+                                 {QStringLiteral("autoConnect"), false},
+                                 {QStringLiteral("autoReconnect"), false},
+                             });
+
+            auto makeMcNeed = [&](int periodMs) {
+                PointNeed n;
+                n.protocolId = QStringLiteral("mc");
+                n.sourceCardId = id;
+                n.address = QStringLiteral("D100");
+                n.dataType = QStringLiteral("uint16");
+                n.periodMs = periodMs;
+                n.extra = QJsonObject{{QStringLiteral("address"), QStringLiteral("D100")},
+                                      {QStringLiteral("dataType"), QStringLiteral("uint16")},
+                                      {QStringLiteral("periodMs"), periodMs}};
+                return n;
+            };
+
+            QList<int> mcPeriods;
+            connect(&mc, &IPointSession::readSampled, &mc,
+                    [&](const PointReadTelemetry &t) { mcPeriods.append(t.configuredPeriodMs); });
+
+            mc.setNeeds({makeMcNeed(1000), makeMcNeed(50)});
+            mc.open(id);
+            QTRY_VERIFY_WITH_TIMEOUT(mc.connected(id), 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(mcPeriods.size() >= 3, 2000);
+            for (int p : mcPeriods)
+                QCOMPARE(p, 50);
+
+            mc.close(id);
+        }
     }
 };
 

@@ -366,7 +366,11 @@ struct ProviderHost::Impl
     void applyNeedsToSession(const std::shared_ptr<Session> &s)
     {
         QList<PointNeed> next;
-        QSet<QString> seen;
+        QHash<QString, qsizetype> indexByKey;
+        const int defaultPeriodMs = std::max(10, s->config.periodMs);
+        auto effectivePeriod = [defaultPeriodMs](int periodMs) {
+            return periodMs > 0 ? periodMs : defaultPeriodMs;
+        };
         for (const PointNeed &need : std::as_const(allNeeds)) {
             if (need.sourceCardId != s->id)
                 continue;
@@ -375,9 +379,16 @@ struct ProviderHost::Impl
             if (need.extra.value(QStringLiteral("access")).toString() == QLatin1String("W"))
                 continue;
             const QString key = need.matchKey();
-            if (seen.contains(key))
+            const auto it = indexByKey.constFind(key);
+            if (it != indexByKey.constEnd()) {
+                PointNeed &existing = next[*it];
+                const int existingEff = effectivePeriod(existing.periodMs);
+                const int incomingEff = effectivePeriod(need.periodMs);
+                if (incomingEff < existingEff)
+                    existing.periodMs = incomingEff;
                 continue;
-            seen.insert(key);
+            }
+            indexByKey.insert(key, next.size());
             next.append(need);
         }
         const bool changed = !s->needsInitialized || s->needs != next;

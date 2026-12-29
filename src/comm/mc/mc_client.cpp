@@ -4,9 +4,9 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
+#include <QtCore/QHash>
 #include <QtCore/QPointer>
 #include <QtCore/QQueue>
-#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtNetwork/QTcpSocket>
 
@@ -32,7 +32,8 @@ std::optional<Mc::Point> mcPointFromNeed(const PointNeed &need)
         obj.insert(QStringLiteral("address"), need.address);
     if (!obj.contains(QStringLiteral("dataType")) && !need.dataType.isEmpty())
         obj.insert(QStringLiteral("dataType"), need.dataType);
-    if (!obj.contains(QStringLiteral("periodMs")) && need.periodMs > 0)
+    if ((!obj.contains(QStringLiteral("periodMs")) || obj.value(QStringLiteral("periodMs")).toInt(0) <= 0) &&
+        need.periodMs > 0)
         obj.insert(QStringLiteral("periodMs"), need.periodMs);
     return Mc::point(obj);
 }
@@ -133,7 +134,11 @@ struct McClient::Impl
     void applyNeedsToSession(const std::shared_ptr<Session> &s)
     {
         QList<Mc::Point> next;
-        QSet<QString> seen;
+        QHash<QString, qsizetype> indexByKey;
+        const int defaultPeriodMs = std::max(10, s->config.periodMs);
+        auto effectivePeriod = [defaultPeriodMs](int periodMs) {
+            return periodMs > 0 ? periodMs : defaultPeriodMs;
+        };
         for (const PointNeed &need : std::as_const(allNeeds)) {
             if (need.sourceCardId != s->id)
                 continue;
@@ -142,10 +147,18 @@ struct McClient::Impl
             const auto pt = mcPointFromNeed(need);
             if (!pt)
                 continue;
-            const QString dedupKey = pt->key();
-            if (seen.contains(dedupKey))
+            const QString dedupKey = pt->address.canonical + QLatin1Char('|') + pt->dataType + QLatin1Char('|') +
+                                     pt->wordOrder + QLatin1Char('|') + QString::number(pt->stringLen);
+            const auto it = indexByKey.constFind(dedupKey);
+            if (it != indexByKey.constEnd()) {
+                Mc::Point &existing = next[*it];
+                const int existingEff = effectivePeriod(existing.periodMs);
+                const int incomingEff = effectivePeriod(pt->periodMs);
+                if (incomingEff < existingEff)
+                    existing.periodMs = incomingEff;
                 continue;
-            seen.insert(dedupKey);
+            }
+            indexByKey.insert(dedupKey, next.size());
             next.append(*pt);
         }
         if (s->pointsInitialized && s->points == next)

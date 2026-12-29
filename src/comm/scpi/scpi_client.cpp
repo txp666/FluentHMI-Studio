@@ -5,9 +5,9 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QHash>
 #include <QtCore/QPointer>
 #include <QtCore/QQueue>
-#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtNetwork/QTcpSocket>
 #include <QtSerialPort/QSerialPort>
@@ -27,7 +27,8 @@ std::optional<Scpi::Point> scpiPointFromNeed(const PointNeed &need)
         obj.insert(QStringLiteral("command"), need.address);
     if (!obj.contains(QStringLiteral("dataType")) && !need.dataType.isEmpty())
         obj.insert(QStringLiteral("dataType"), need.dataType);
-    if (!obj.contains(QStringLiteral("periodMs")) && need.periodMs > 0)
+    if ((!obj.contains(QStringLiteral("periodMs")) || obj.value(QStringLiteral("periodMs")).toInt(0) <= 0) &&
+        need.periodMs > 0)
         obj.insert(QStringLiteral("periodMs"), need.periodMs);
     return Scpi::point(obj);
 }
@@ -115,6 +116,7 @@ struct ScpiClient::Impl
         IdnQuery,
         PollPoint,
         WriteSystErr,
+        SerialResync,
     };
 
     struct PendingWrite
@@ -137,6 +139,7 @@ struct ScpiClient::Impl
         Scpi::Point point;
         int configuredPeriodMs = 0;
         PendingWrite write;
+        bool fromIdnTimeout = false;
     };
 
     struct Session
@@ -145,8 +148,10 @@ struct ScpiClient::Impl
         Scpi::Config config;
         QPointer<QTcpSocket> tcp;
         QPointer<QSerialPort> serial;
+        QPointer<QIODevice> testSerialDevice;
         QPointer<QTimer> pollTimer;
         QPointer<QTimer> timeoutTimer;
+        QPointer<QTimer> resyncTimer;
         QPointer<QTimer> reconnectTimer;
         QByteArray rxBuffer;
         QString identity;
@@ -154,6 +159,7 @@ struct ScpiClient::Impl
         QList<PointSchedule> schedule;
         QQueue<PendingWrite> writeQueue;
         InFlight inFlight;
+        int resyncQuietMs = 0;
         quint64 sessionGen = 0;
         bool wantOpen = false;
         bool connected = false;
@@ -165,7 +171,7 @@ struct ScpiClient::Impl
         QIODevice *device() const
         {
             if (isSerial())
-                return serial.data();
+                return testSerialDevice ? testSerialDevice.data() : static_cast<QIODevice *>(serial.data());
             return tcp.data();
         }
         QString endpoint() const
@@ -201,7 +207,11 @@ struct ScpiClient::Impl
     void applyNeedsToSession(const std::shared_ptr<Session> &s)
     {
         QList<Scpi::Point> next;
-        QSet<QString> seen;
+        QHash<QString, qsizetype> indexByKey;
+        const int defaultPeriodMs = std::max(10, s->config.periodMs);
+        auto effectivePeriod = [defaultPeriodMs](int periodMs) {
+            return periodMs > 0 ? periodMs : defaultPeriodMs;
+        };
         for (const PointNeed &need : std::as_const(allNeeds)) {
             if (need.sourceCardId != s->id)
                 continue;
@@ -210,11 +220,17 @@ struct ScpiClient::Impl
             const auto pt = scpiPointFromNeed(need);
             if (!pt || !pt->isReadable())
                 continue;
-            const QString dedupKey = pt->sampleAddress() + QLatin1Char('|') + pt->dataType + QLatin1Char('|') +
-                                     QString::number(pt->periodMs);
-            if (seen.contains(dedupKey))
+            const QString dedupKey = pt->sampleAddress() + QLatin1Char('|') + pt->dataType;
+            const auto it = indexByKey.constFind(dedupKey);
+            if (it != indexByKey.constEnd()) {
+                Scpi::Point &existing = next[*it];
+                const int existingEff = effectivePeriod(existing.periodMs);
+                const int incomingEff = effectivePeriod(pt->periodMs);
+                if (incomingEff < existingEff)
+                    existing.periodMs = incomingEff;
                 continue;
-            seen.insert(dedupKey);
+            }
+            indexByKey.insert(dedupKey, next.size());
             next.append(*pt);
         }
         if (s->pointsInitialized && s->points == next)
@@ -266,6 +282,9 @@ struct ScpiClient::Impl
             s->pollTimer->stop();
         if (s->timeoutTimer)
             s->timeoutTimer->stop();
+        if (s->resyncTimer)
+            s->resyncTimer->stop();
+        s->resyncQuietMs = 0;
         s->rxBuffer.clear();
         if (s->tcp) {
             s->tcp->disconnect(q);
@@ -279,6 +298,13 @@ struct ScpiClient::Impl
                 s->serial->close();
             s->serial->deleteLater();
             s->serial.clear();
+        }
+        if (s->testSerialDevice) {
+            s->testSerialDevice->disconnect(q);
+            if (s->testSerialDevice->isOpen())
+                s->testSerialDevice->close();
+            s->testSerialDevice->deleteLater();
+            s->testSerialDevice.clear();
         }
     }
 
@@ -297,6 +323,9 @@ struct ScpiClient::Impl
             s->pollTimer->stop();
         if (s->timeoutTimer)
             s->timeoutTimer->stop();
+        if (s->resyncTimer)
+            s->resyncTimer->stop();
+        s->resyncQuietMs = 0;
 
         if (s->inFlight.kind == InFlightKind::PollPoint) {
             const qint64 rtt = std::max<qint64>(0, clock.elapsed() - s->inFlight.sentAtMs);
@@ -333,6 +362,9 @@ struct ScpiClient::Impl
             return;
         if (s->timeoutTimer)
             s->timeoutTimer->stop();
+        if (s->resyncTimer)
+            s->resyncTimer->stop();
+        s->resyncQuietMs = 0;
         s->connected = true;
         s->sessionGen = ++nextSessionGen;
         s->rxBuffer.clear();
@@ -360,6 +392,30 @@ struct ScpiClient::Impl
         const QString id = s->id;
 
         if (s->isSerial()) {
+            if (serialDeviceFactoryForTest) {
+                QString err;
+                QIODevice *dev = serialDeviceFactoryForTest(s->config, q, &err);
+                if (!dev || !dev->isOpen()) {
+                    if (dev)
+                        dev->deleteLater();
+                    handleTransportLost(
+                        s,
+                        err.isEmpty() ? tr("无法打开 SCPI 串口 %1：%2").arg(s->config.portName, QString()) : err,
+                        true);
+                    return;
+                }
+                s->testSerialDevice = dev;
+                QObject::connect(dev, &QIODevice::readyRead, q, [this, id, dev]() {
+                    auto it = sessions.find(id);
+                    if (it == sessions.end() || it->second->testSerialDevice != dev)
+                        return;
+                    const std::shared_ptr<Session> sess = it->second;
+                    onReadyRead(sess);
+                });
+                onConnectedCommon(s);
+                return;
+            }
+
             auto *port = new QSerialPort(q);
             port->setReadBufferSize(Scpi::MaxBlockBytes + 65536);
             s->serial = port;
@@ -552,10 +608,103 @@ struct ScpiClient::Impl
             s->timeoutTimer->start(std::clamp(s->config.timeoutMs, 50, 60000));
     }
 
+    void startSerialResync(const std::shared_ptr<Session> &s, bool fromIdnTimeout)
+    {
+        if (!isLiveSession(s) || !s->connected || !s->isSerial())
+            return;
+        if (s->pollTimer)
+            s->pollTimer->stop();
+        if (s->timeoutTimer)
+            s->timeoutTimer->stop();
+        if (s->resyncTimer)
+            s->resyncTimer->stop();
+
+        s->rxBuffer.clear();
+        if (s->serial && s->serial->isOpen()) {
+            s->serial->clear(QSerialPort::Input);
+        } else if (s->testSerialDevice && s->testSerialDevice->isOpen()) {
+            qint64 drained = 0;
+            constexpr qint64 kMaxInitialDrain = Scpi::MaxBlockBytes + 65536;
+            while (s->testSerialDevice->bytesAvailable() > 0 && drained < kMaxInitialDrain) {
+                const QByteArray chunk =
+                    s->testSerialDevice->read(std::min<qint64>(4096, kMaxInitialDrain - drained));
+                if (chunk.isEmpty())
+                    break;
+                drained += chunk.size();
+            }
+        }
+
+        const int timeoutMs = std::clamp(s->config.timeoutMs, 50, 60000);
+        const int quietMs = std::clamp(timeoutMs / 2, 40, 400);
+        const int maxDrainMs = std::clamp(timeoutMs * 2, std::max(quietMs * 3, 250), 5000);
+
+        s->inFlight = {};
+        s->inFlight.kind = InFlightKind::SerialResync;
+        s->inFlight.sentAtMs = clock.elapsed();
+        s->inFlight.fromIdnTimeout = fromIdnTimeout;
+        s->resyncQuietMs = quietMs;
+
+        if (s->resyncTimer)
+            s->resyncTimer->start(quietMs);
+        if (s->timeoutTimer)
+            s->timeoutTimer->start(maxDrainMs);
+    }
+
+    void onSerialResyncQuiet(const std::shared_ptr<Session> &s)
+    {
+        if (!isLiveSession(s) || !s->connected || s->inFlight.kind != InFlightKind::SerialResync)
+            return;
+        if (s->device() && s->device()->bytesAvailable() > 0) {
+            onReadyRead(s);
+            return;
+        }
+        if (s->timeoutTimer)
+            s->timeoutTimer->stop();
+        s->rxBuffer.clear();
+        if (s->serial && s->serial->isOpen())
+            s->serial->clear(QSerialPort::Input);
+        s->inFlight = {};
+        s->resyncQuietMs = 0;
+        schedulePump(s, 0);
+    }
+
     void onReadyRead(const std::shared_ptr<Session> &s)
     {
         if (!isLiveSession(s) || !s->device())
             return;
+
+        if (s->inFlight.kind == InFlightKind::SerialResync) {
+            // Drain and discard any late-arriving bytes until the serial line remains silent for resyncQuietMs.
+            bool drainedAny = false;
+            qint64 drainedBytes = 0;
+            constexpr qint64 kMaxDrainPerCall = Scpi::MaxBlockBytes + 65536;
+            while (isLiveSession(s) && s->connected && s->device() && s->device()->bytesAvailable() > 0 &&
+                   drainedBytes < kMaxDrainPerCall) {
+                const QByteArray discarded =
+                    s->device()->read(std::min<qint64>(4096, kMaxDrainPerCall - drainedBytes));
+                if (discarded.isEmpty())
+                    break;
+                drainedAny = true;
+                drainedBytes += discarded.size();
+            }
+            s->rxBuffer.clear();
+            if (!isLiveSession(s) || !s->connected)
+                return;
+            if (s->device() && s->device()->bytesAvailable() > 0) {
+                if (s->resyncTimer)
+                    s->resyncTimer->stop();
+                const bool fromIdn = s->inFlight.fromIdnTimeout;
+                s->inFlight = {};
+                s->resyncQuietMs = 0;
+                if (fromIdn)
+                    s->skipIdnOnNextConnect = true;
+                handleTransportLost(s, tr("串口响应持续滞后，正在重新连接同步"), true);
+                return;
+            }
+            if (drainedAny && s->resyncTimer && s->resyncQuietMs > 0)
+                s->resyncTimer->start(s->resyncQuietMs);
+            return;
+        }
 
         while (isLiveSession(s) && s->connected && s->device() && s->device()->bytesAvailable() > 0) {
             const bool expectBinaryForRead = (s->inFlight.kind == InFlightKind::PollPoint &&
@@ -733,6 +882,17 @@ struct ScpiClient::Impl
         }
         if (s->inFlight.kind == InFlightKind::None)
             return;
+        if (s->inFlight.kind == InFlightKind::SerialResync) {
+            if (s->resyncTimer)
+                s->resyncTimer->stop();
+            const bool fromIdn = s->inFlight.fromIdnTimeout;
+            s->inFlight = {};
+            s->resyncQuietMs = 0;
+            if (fromIdn)
+                s->skipIdnOnNextConnect = true;
+            handleTransportLost(s, tr("串口响应持续滞后，正在重新连接同步"), true);
+            return;
+        }
         const InFlight current = s->inFlight;
         s->inFlight = {};
         const qint64 rtt = std::max<qint64>(0, clock.elapsed() - current.sentAtMs);
@@ -743,10 +903,7 @@ struct ScpiClient::Impl
             if (!isLiveSession(s))
                 return;
             if (s->isSerial()) {
-                s->rxBuffer.clear();
-                if (s->serial && s->serial->isOpen())
-                    s->serial->clear(QSerialPort::Input);
-                schedulePump(s, 0);
+                startSerialResync(s, true);
             } else {
                 // Reconnect TCP once without *IDN? so a late *IDN? reply cannot desync the next query.
                 s->skipIdnOnNextConnect = true;
@@ -778,10 +935,7 @@ struct ScpiClient::Impl
         }
 
         if (s->isSerial()) {
-            s->rxBuffer.clear();
-            if (s->serial && s->serial->isOpen())
-                s->serial->clear(QSerialPort::Input);
-            schedulePump(s, 0);
+            startSerialResync(s, false);
         } else {
             // Reconnect TCP on timeout so late responses never desynchronize subsequent queries.
             handleTransportLost(s, err, false);
@@ -792,6 +946,7 @@ struct ScpiClient::Impl
     QElapsedTimer clock;
     std::map<QString, std::shared_ptr<Session>> sessions;
     QList<PointNeed> allNeeds;
+    SerialDeviceFactory serialDeviceFactoryForTest;
     quint64 nextSessionGen = 0;
     bool isolated = false;
 };
@@ -842,6 +997,16 @@ void ScpiClient::configure(const QString &id, const QJsonObject &properties)
         if (it != d->sessions.end()) {
             const std::shared_ptr<Impl::Session> sess = it->second;
             d->onTimeout(sess);
+        }
+    });
+
+    session->resyncTimer = new QTimer(this);
+    session->resyncTimer->setSingleShot(true);
+    connect(session->resyncTimer, &QTimer::timeout, this, [this, id]() {
+        const auto it = d->sessions.find(id);
+        if (it != d->sessions.end()) {
+            const std::shared_ptr<Impl::Session> sess = it->second;
+            d->onSerialResyncQuiet(sess);
         }
     });
 
@@ -926,6 +1091,10 @@ void ScpiClient::remove(const QString &id)
     if (s->timeoutTimer) {
         s->timeoutTimer->stop();
         s->timeoutTimer->deleteLater();
+    }
+    if (s->resyncTimer) {
+        s->resyncTimer->stop();
+        s->resyncTimer->deleteLater();
     }
     d->resetTransport(s);
     d->failPendingWrites(s, tr("SCPI 会话已移除"));
@@ -1042,6 +1211,11 @@ QString ScpiClient::identity(const QString &id) const
 {
     const auto it = d->sessions.find(id);
     return it != d->sessions.end() ? it->second->identity : QString();
+}
+
+void ScpiClient::setSerialDeviceFactoryForTest(SerialDeviceFactory factory)
+{
+    d->serialDeviceFactoryForTest = std::move(factory);
 }
 
 } // namespace fhmi

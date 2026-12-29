@@ -83,17 +83,23 @@ bool copyTree(const QString &source, const QString &target, QString *error)
     return true;
 }
 
+#if defined(Q_OS_WIN)
+constexpr Qt::CaseSensitivity kFsCase = Qt::CaseInsensitive;
+#else
+constexpr Qt::CaseSensitivity kFsCase = Qt::CaseSensitive;
+#endif
+
 bool isCanonicalInsideRoot(const QString &canonicalRoot, const QString &candidateCanonical)
 {
     if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty()) {
         return false;
     }
-    if (candidateCanonical == canonicalRoot) {
+    if (candidateCanonical.compare(canonicalRoot, kFsCase) == 0) {
         return true;
     }
     const QString prefix =
         canonicalRoot.endsWith(QLatin1Char('/')) ? canonicalRoot : (canonicalRoot + QLatin1Char('/'));
-    return candidateCanonical.startsWith(prefix);
+    return candidateCanonical.startsWith(prefix, kFsCase);
 }
 
 // Copies a validated .fhmiplugin directory while preserving executable permissions and refusing

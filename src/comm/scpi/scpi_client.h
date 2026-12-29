@@ -3,7 +3,10 @@
 #include "comm/point_session_client.h"
 #include "core/scpi.h"
 
+#include <functional>
 #include <memory>
+
+class QIODevice;
 
 namespace fhmi {
 
@@ -12,6 +15,8 @@ class ScpiClient final : public IPointSession
     Q_OBJECT
 
   public:
+    using SerialDeviceFactory = std::function<QIODevice *(const Scpi::Config &, QObject *parent, QString *error)>;
+
     explicit ScpiClient(QObject *parent = nullptr);
     ~ScpiClient() override;
 
@@ -29,6 +34,7 @@ class ScpiClient final : public IPointSession
     void setIsolatedMode(bool isolated) override;
 
     QString identity(const QString &id) const;
+    void setSerialDeviceFactoryForTest(SerialDeviceFactory factory);
 
   signals:
     void identityChanged(const QString &id, const QString &identity);

@@ -68,22 +68,29 @@ bool isWindowsReservedDeviceName(QStringView segment)
     return false;
 }
 
+#if defined(Q_OS_WIN)
+constexpr Qt::CaseSensitivity kFsCase = Qt::CaseInsensitive;
+#else
+constexpr Qt::CaseSensitivity kFsCase = Qt::CaseSensitive;
+#endif
+
 bool isPathStrictlyInside(const QString &canonicalRoot, const QString &candidateCanonical)
 {
     if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty())
         return false;
-    if (candidateCanonical == canonicalRoot)
+    if (candidateCanonical.compare(canonicalRoot, kFsCase) == 0)
         return true;
     const QString prefix = canonicalRoot.endsWith(QLatin1Char('/')) ? canonicalRoot : (canonicalRoot + QLatin1Char('/'));
-    return candidateCanonical.startsWith(prefix);
+    return candidateCanonical.startsWith(prefix, kFsCase);
 }
 
 bool isStrictChildPath(const QString &canonicalRoot, const QString &candidateCanonical)
 {
-    if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty() || candidateCanonical == canonicalRoot)
+    if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty() ||
+        candidateCanonical.compare(canonicalRoot, kFsCase) == 0)
         return false;
     const QString prefix = canonicalRoot.endsWith(QLatin1Char('/')) ? canonicalRoot : (canonicalRoot + QLatin1Char('/'));
-    return candidateCanonical.startsWith(prefix);
+    return candidateCanonical.startsWith(prefix, kFsCase);
 }
 
 bool validateRelativeEntryPath(const QString &rawPath, QString *error)
@@ -152,7 +159,7 @@ bool isSameFilesystemPath(const QString &a, const QString &b)
 {
     const QString na = normalizedFilesystemPath(a);
     const QString nb = normalizedFilesystemPath(b);
-    return !na.isEmpty() && na == nb;
+    return !na.isEmpty() && na.compare(nb, kFsCase) == 0;
 }
 
 bool copyDirectorySafe(const QString &srcCanonical, const QString &dstDir, QString *error)
