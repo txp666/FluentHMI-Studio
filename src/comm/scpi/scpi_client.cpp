@@ -116,6 +116,7 @@ struct ScpiClient::Impl
         IdnQuery,
         PollPoint,
         WriteSystErr,
+        WriteDrain,
         SerialResync,
     };
 
@@ -265,7 +266,7 @@ struct ScpiClient::Impl
 
     void failPendingWrites(const std::shared_ptr<Session> &s, const QString &reason)
     {
-        if (s->inFlight.kind == InFlightKind::WriteSystErr) {
+        if (s->inFlight.kind == InFlightKind::WriteSystErr || s->inFlight.kind == InFlightKind::WriteDrain) {
             const PendingWrite pw = s->inFlight.write;
             s->inFlight = {};
             emit q->writeFinished(s->id, pw.sessionGen, false, reason);
@@ -412,6 +413,13 @@ struct ScpiClient::Impl
                     const std::shared_ptr<Session> sess = it->second;
                     onReadyRead(sess);
                 });
+                QObject::connect(dev, &QIODevice::bytesWritten, q, [this, id, dev](qint64) {
+                    auto it = sessions.find(id);
+                    if (it == sessions.end() || it->second->testSerialDevice != dev)
+                        return;
+                    const std::shared_ptr<Session> sess = it->second;
+                    onBytesWritten(sess);
+                });
                 onConnectedCommon(s);
                 return;
             }
@@ -430,6 +438,13 @@ struct ScpiClient::Impl
                     return;
                 const std::shared_ptr<Session> sess = it->second;
                 onReadyRead(sess);
+            });
+            QObject::connect(port, &QIODevice::bytesWritten, q, [this, id, port](qint64) {
+                auto it = sessions.find(id);
+                if (it == sessions.end() || it->second->serial != port)
+                    return;
+                const std::shared_ptr<Session> sess = it->second;
+                onBytesWritten(sess);
             });
             QObject::connect(port, &QSerialPort::errorOccurred, q,
                              [this, id, port](QSerialPort::SerialPortError code) {
@@ -464,6 +479,13 @@ struct ScpiClient::Impl
                 return;
             const std::shared_ptr<Session> sess = it->second;
             onReadyRead(sess);
+        });
+        QObject::connect(sock, &QIODevice::bytesWritten, q, [this, id, sock](qint64) {
+            auto it = sessions.find(id);
+            if (it == sessions.end() || it->second->tcp != sock)
+                return;
+            const std::shared_ptr<Session> sess = it->second;
+            onBytesWritten(sess);
         });
         QObject::connect(sock, &QTcpSocket::disconnected, q, [this, id, sock]() {
             auto it = sessions.find(id);
@@ -566,6 +588,16 @@ struct ScpiClient::Impl
                     s->timeoutTimer->start(std::clamp(s->config.timeoutMs, 50, 60000));
                 return;
             }
+            QIODevice *dev = s->device();
+            if (dev && dev->bytesToWrite() > 0) {
+                s->inFlight = {};
+                s->inFlight.kind = InFlightKind::WriteDrain;
+                s->inFlight.sentAtMs = clock.elapsed();
+                s->inFlight.write = std::move(pw);
+                if (s->timeoutTimer)
+                    s->timeoutTimer->start(std::clamp(s->config.timeoutMs, 50, 60000));
+                return;
+            }
             emit q->writeFinished(s->id, pw.sessionGen, true, QString());
             schedulePump(s, 0);
             return;
@@ -606,6 +638,22 @@ struct ScpiClient::Impl
         s->inFlight.configuredPeriodMs = periodMs;
         if (s->timeoutTimer)
             s->timeoutTimer->start(std::clamp(s->config.timeoutMs, 50, 60000));
+    }
+
+    void onBytesWritten(const std::shared_ptr<Session> &s)
+    {
+        if (!isLiveSession(s) || !s->connected || s->inFlight.kind != InFlightKind::WriteDrain)
+            return;
+        QIODevice *dev = s->device();
+        if (!dev || dev->bytesToWrite() > 0)
+            return;
+        if (s->timeoutTimer)
+            s->timeoutTimer->stop();
+        const PendingWrite pw = s->inFlight.write;
+        s->inFlight = {};
+        emit q->writeFinished(s->id, pw.sessionGen, true, QString());
+        if (isLiveSession(s) && s->connected)
+            schedulePump(s, 0);
     }
 
     void startSerialResync(const std::shared_ptr<Session> &s, bool fromIdnTimeout)
@@ -790,7 +838,7 @@ struct ScpiClient::Impl
                 }
 
                 s->rxBuffer.remove(0, frame.consumedBytes);
-                if (s->inFlight.kind == InFlightKind::None) {
+                if (s->inFlight.kind == InFlightKind::None || s->inFlight.kind == InFlightKind::WriteDrain) {
                     emit q->logMessage(s->id + QStringLiteral(": ") + tr("忽略未请求的 SCPI 响应"));
                     continue;
                 }
@@ -912,13 +960,17 @@ struct ScpiClient::Impl
             return;
         }
 
-        if (current.kind == InFlightKind::WriteSystErr) {
+        if (current.kind == InFlightKind::WriteSystErr || current.kind == InFlightKind::WriteDrain) {
             emit q->errorOccurred(s->id, err);
             if (!isLiveSession(s))
                 return;
             emit q->writeFinished(s->id, current.write.sessionGen, false, err);
             if (!isLiveSession(s))
                 return;
+            if (current.kind == InFlightKind::WriteDrain) {
+                handleTransportLost(s, err, false);
+                return;
+            }
         } else if (current.kind == InFlightKind::PollPoint) {
             emit q->readSampled(PointReadTelemetry{QStringLiteral("scpi"), s->id, s->endpoint(), current.point.command,
                                                    current.configuredPeriodMs, rtt, false, err});
@@ -1128,7 +1180,9 @@ bool ScpiClient::hasPendingWrites(const QString &id, quint64 session) const
     const Impl::Session *s = it->second.get();
     if (!s->connected || s->sessionGen != session)
         return false;
-    if (s->inFlight.kind == Impl::InFlightKind::WriteSystErr && s->inFlight.write.sessionGen == session)
+    if ((s->inFlight.kind == Impl::InFlightKind::WriteSystErr ||
+         s->inFlight.kind == Impl::InFlightKind::WriteDrain) &&
+        s->inFlight.write.sessionGen == session)
         return true;
     for (const auto &pw : s->writeQueue) {
         if (pw.sessionGen == session)
@@ -1171,11 +1225,18 @@ bool ScpiClient::write(const PointWriteCommand &command, QString *error)
     const QString rawFormatted = command.extra.value(QStringLiteral("formattedCommand")).toString();
     QString formatted = rawFormatted.trimmed();
     if (formatted.isEmpty()) {
-        QString writeTemplate = command.extra.value(QStringLiteral("writeTemplate")).toString();
-        if (writeTemplate.trimmed().isEmpty())
-            writeTemplate = command.extra.value(QStringLiteral("command")).toString();
-        if (writeTemplate.trimmed().isEmpty())
-            writeTemplate = command.address;
+        const QString access = command.extra.value(QStringLiteral("access")).toString();
+        QString writeTemplate = command.extra.value(QStringLiteral("writeTemplate")).toString().trimmed();
+        if (writeTemplate.isEmpty()) {
+            const QString fallbackCmd = command.extra.value(QStringLiteral("command")).toString().trimmed();
+            const QString candidate = fallbackCmd.isEmpty() ? command.address.trimmed() : fallbackCmd;
+            if (access == QLatin1String("RW") || candidate.contains(QLatin1Char('?'))) {
+                if (error)
+                    *error = tr("可读写 SCPI 点位缺少写入命令模板 (writeTemplate)");
+                return false;
+            }
+            writeTemplate = candidate;
+        }
         if (!Scpi::formatWriteCommand(writeTemplate, command.value, &formatted, error))
             return false;
     } else if (containsControlChars(rawFormatted)) {

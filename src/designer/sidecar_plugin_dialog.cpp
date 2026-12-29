@@ -293,7 +293,6 @@ void SidecarPluginDialog::updateSelectionDetails()
 QList<QPair<QString, QString>> SidecarPluginDialog::matchingPluginCards(const QString &pluginId) const
 {
     QList<QPair<QString, QString>> exact;
-    QList<QPair<QString, QString>> fallback;
     visitWidgets(m_projectWidgets, [&](const QJsonObject &widget) {
         if (widget.value(QStringLiteral("type")).toString() != QLatin1String("PluginConfigCard"))
             return true;
@@ -301,14 +300,13 @@ QList<QPair<QString, QString>> SidecarPluginDialog::matchingPluginCards(const QS
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const QString title = props.value(QStringLiteral("title")).toString(id);
         const QString pid = props.value(QStringLiteral("pluginId")).toString().trimmed();
-        const QString label = title == id ? id : QStringLiteral("%1 (%2)").arg(title, id);
-        if (pid == pluginId)
+        if (pid == pluginId) {
+            const QString label = title == id ? id : QStringLiteral("%1 (%2)").arg(title, id);
             exact.append({id, label});
-        else
-            fallback.append({id, label});
+        }
         return true;
     });
-    return !exact.isEmpty() ? exact : fallback;
+    return exact;
 }
 
 void SidecarPluginDialog::importPluginDir()
@@ -447,6 +445,12 @@ void SidecarPluginDialog::importDeclaredPoints()
         return;
 
     const auto cards = matchingPluginCards(info.pluginId);
+    if (cards.isEmpty()) {
+        showToast(this, tr("未找到匹配的协议插件卡片"),
+                  tr("请先在画布中添加或配置插件 ID 为 %1 的协议插件连接卡片，再导入声明点。").arg(info.pluginId),
+                  false, true);
+        return;
+    }
     QString chosenCardId;
     if (cards.size() == 1) {
         chosenCardId = cards.first().first;

@@ -12,6 +12,7 @@
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QQueue>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSet>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
@@ -300,8 +301,10 @@ struct ProviderHost::Impl
                     }
                 }
             }
-            proc->setParent(nullptr);
-            proc->deleteLater();
+            if (processSignalDepth == 0)
+                delete proc;
+            else
+                proc->deleteLater();
         }
         s->stopping = false;
     }
@@ -761,8 +764,13 @@ struct ProviderHost::Impl
         }
         if (rpc.method == QLatin1String("ping")) {
             s->pingInFlight = false;
+            const QString pingErr = tr("协议插件心跳超时 (%1 ms)").arg(s->config.timeoutMs);
             emit q->readSampled(PointReadTelemetry{QStringLiteral("plugin"), s->id, s->endpointLabel(),
-                                                   QStringLiteral("ping"), rpc.configuredPeriodMs, rtt, false, err});
+                                                   QStringLiteral("ping"), rpc.configuredPeriodMs, rtt, false,
+                                                   pingErr});
+            if (!isLiveSession(s))
+                return;
+            handleUnexpectedExit(s, pingErr);
             return;
         }
         if (rpc.method == QLatin1String("write")) {
@@ -1048,6 +1056,7 @@ struct ProviderHost::Impl
         const QString id = s->id;
 
         QObject::connect(proc, &QProcess::started, q, [this, id, proc]() {
+            const QScopedValueRollback<int> depthGuard(processSignalDepth, processSignalDepth + 1);
             auto it = sessions.find(id);
             if (it == sessions.end() || it->second->process != proc)
                 return;
@@ -1064,6 +1073,7 @@ struct ProviderHost::Impl
         });
 
         QObject::connect(proc, &QProcess::readyReadStandardOutput, q, [this, id, proc]() {
+            const QScopedValueRollback<int> depthGuard(processSignalDepth, processSignalDepth + 1);
             auto it = sessions.find(id);
             if (it == sessions.end() || it->second->process != proc)
                 return;
@@ -1072,6 +1082,7 @@ struct ProviderHost::Impl
         });
 
         QObject::connect(proc, &QProcess::readyReadStandardError, q, [this, id, proc]() {
+            const QScopedValueRollback<int> depthGuard(processSignalDepth, processSignalDepth + 1);
             auto it = sessions.find(id);
             if (it == sessions.end() || it->second->process != proc)
                 return;
@@ -1080,6 +1091,7 @@ struct ProviderHost::Impl
         });
 
         QObject::connect(proc, &QProcess::errorOccurred, q, [this, id, proc](QProcess::ProcessError procErr) {
+            const QScopedValueRollback<int> depthGuard(processSignalDepth, processSignalDepth + 1);
             auto it = sessions.find(id);
             if (it == sessions.end() || it->second->process != proc)
                 return;
@@ -1093,6 +1105,7 @@ struct ProviderHost::Impl
 
         QObject::connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), q,
                          [this, id, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+                             const QScopedValueRollback<int> depthGuard(processSignalDepth, processSignalDepth + 1);
                              auto it = sessions.find(id);
                              if (it == sessions.end() || it->second->process != proc)
                                  return;
@@ -1128,6 +1141,7 @@ struct ProviderHost::Impl
     std::map<QString, std::shared_ptr<Session>> sessions;
     QList<PointNeed> allNeeds;
     quint64 nextSessionGen = 0;
+    int processSignalDepth = 0;
     bool isolated = false;
 };
 

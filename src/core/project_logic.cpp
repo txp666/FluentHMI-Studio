@@ -508,10 +508,15 @@ std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, cons
     if (mode == ParseMode::Scpi) {
         if (!binding->scpi || !binding->scpi->isWritable())
             return fail(tr("该数据点为只读"));
+        QString writeTempl = binding->scpi->writeTemplate.trimmed();
+        if (writeTempl.isEmpty()) {
+            if (binding->scpi->isReadable() || binding->scpi->command.contains(QLatin1Char('?')))
+                return fail(tr("可读写 SCPI 点位缺少写入命令模板 (writeTemplate)"));
+            writeTempl = binding->scpi->command.trimmed();
+        }
         auto command = output.value(QStringLiteral("scpiCommand")).toObject();
         command.insert(QStringLiteral("command"), binding->scpi->command);
-        command.insert(QStringLiteral("writeTemplate"),
-                       binding->scpi->writeTemplate.isEmpty() ? binding->scpi->command : binding->scpi->writeTemplate);
+        command.insert(QStringLiteral("writeTemplate"), writeTempl);
         command.insert(QStringLiteral("dataType"), binding->scpi->dataType);
         command.insert(QStringLiteral("fieldIndex"), binding->scpi->fieldIndex);
         command.insert(QStringLiteral("blockElement"), binding->scpi->blockElement);

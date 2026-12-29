@@ -475,6 +475,10 @@ bool SidecarPluginRegistry::writeStarterPluginTemplate(const QString &targetPare
     QDir parent(targetParentDir);
     const QString dirName = id + QStringLiteral(".fhmiplugin");
     const QString pluginPath = parent.filePath(dirName);
+    const QFileInfo destInfo(pluginPath);
+    if (destInfo.exists() || destInfo.isSymLink())
+        return fail(error,
+                    tr("目标插件目录已存在，为避免覆盖现有代码已取消：%1").arg(QDir::toNativeSeparators(pluginPath)));
     if (!QDir().mkpath(pluginPath))
         return fail(error, tr("无法创建插件模板目录：%1").arg(QDir::toNativeSeparators(pluginPath)));
 

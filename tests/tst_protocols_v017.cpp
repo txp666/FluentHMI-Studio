@@ -2,9 +2,11 @@
 #include "comm/plugin/provider_host.h"
 #include "comm/scpi/scpi_client.h"
 #include "core/binding.h"
+#include "core/command_encoder.h"
 #include "core/industrial_catalog.h"
 #include "core/mc_protocol.h"
 #include "core/project.h"
+#include "core/project_logic.h"
 #include "core/scpi.h"
 #include "core/sidecar_plugin.h"
 #include "core/widget_meta.h"
@@ -12,6 +14,7 @@
 #include "player/player_window.h"
 #include "runtime/audit_store.h"
 #include "runtime/comm_diagnostics.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/project_data.h"
 #include "runtime/runtime_context.h"
@@ -22,6 +25,7 @@
 #include "studio/designer_page.h"
 #include "studio/export_service.h"
 #include "studio/preview_page.h"
+#include "studio/update_controller.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -32,6 +36,8 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QScopeGuard>
+#include <QtCore/QSettings>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 #include <QtCore/QtEndian>
@@ -39,10 +45,13 @@
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 #include <QtTest/QtTest>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 
@@ -415,6 +424,7 @@ class MockSerialScpiDevice : public QIODevice
 
     bool isSequential() const override { return true; }
     qint64 bytesAvailable() const override { return m_rxBuf.size() + QIODevice::bytesAvailable(); }
+    qint64 bytesToWrite() const override { return m_pendingTxBytes + QIODevice::bytesToWrite(); }
 
     void injectRx(const QByteArray &data)
     {
@@ -424,6 +434,16 @@ class MockSerialScpiDevice : public QIODevice
         emit readyRead();
     }
 
+    void flushTxDrain()
+    {
+        if (m_pendingTxBytes <= 0)
+            return;
+        const qint64 flushed = m_pendingTxBytes;
+        m_pendingTxBytes = 0;
+        emit bytesWritten(flushed);
+    }
+
+    bool deferTxDrain = false;
     std::function<void(const QString &cmd, MockSerialScpiDevice *dev)> onCommand;
     QStringList receivedCommands;
 
@@ -440,6 +460,8 @@ class MockSerialScpiDevice : public QIODevice
 
     qint64 writeData(const char *data, qint64 maxSize) override
     {
+        if (deferTxDrain && maxSize > 0)
+            m_pendingTxBytes += maxSize;
         m_txBuf.append(data, qsizetype(maxSize));
         while (true) {
             const qsizetype nl = m_txBuf.indexOf('\n');
@@ -462,6 +484,7 @@ class MockSerialScpiDevice : public QIODevice
   private:
     QByteArray m_rxBuf;
     QByteArray m_txBuf;
+    qint64 m_pendingTxBytes = 0;
 };
 
 } // namespace
@@ -470,7 +493,41 @@ class TestProtocolsV017 : public QObject
 {
     Q_OBJECT
 
+    QTemporaryDir m_settings;
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::ShowToParent) {
+            if (auto *dialog = qobject_cast<QDialog *>(watched); dialog && dialog->isModal())
+                QTimer::singleShot(15000, dialog, &QDialog::reject);
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
   private slots:
+    void initTestCase()
+    {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
+        qApp->installEventFilter(this);
+        QCoreApplication::setOrganizationName(QStringLiteral("FluentHMI Tests"));
+        QVERIFY(m_settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+        EndpointOverrides::setBaseDirForTest(m_settings.path());
+        QStandardPaths::setTestModeEnabled(true);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        UpdateController::setCheckAtStartup(false);
+        Q_INIT_RESOURCE(fluentqtwidgets);
+        Q_INIT_RESOURCE(app);
+        Q_INIT_RESOURCE(widget_icons);
+    }
+
+    void cleanup()
+    {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+    }
     // =======================================================================
     // 1. Mitsubishi MC 3E Tests
     // =======================================================================
@@ -2340,6 +2397,7 @@ class TestProtocolsV017 : public QObject
             QVERIFY2(err.isEmpty(), qPrintable(err));
             QCOMPARE(kf.size(), 0);
         }
+        surface.clear();
     }
 
     // =======================================================================
@@ -2971,6 +3029,328 @@ class TestProtocolsV017 : public QObject
                 QCOMPARE(p, 50);
 
             mc.close(id);
+        }
+    }
+
+    // =======================================================================
+    // 16. PR #88 Round-2 Codex P2 Regressions
+    // =======================================================================
+    void pr88Round2Regressions()
+    {
+        // Part A (5089814706): ScpiClient buffered write stays pending until bytesToWrite() == 0 drains.
+        {
+            ScpiClient client;
+            QPointer<MockSerialScpiDevice> mockDev;
+            client.setSerialDeviceFactoryForTest(
+                [&](const Scpi::Config &, QObject *parent, QString *) -> QIODevice * {
+                    auto *dev = new MockSerialScpiDevice(parent);
+                    dev->deferTxDrain = true;
+                    mockDev = dev;
+                    return dev;
+                });
+
+            const QString id = QStringLiteral("scpiWriteDrain");
+            client.configure(id, QJsonObject{
+                                     {QStringLiteral("transport"), Scpi::TransportSerial},
+                                     {QStringLiteral("portName"), QStringLiteral("MOCK_COM_DRAIN")},
+                                     {QStringLiteral("terminator"), Scpi::TerminatorLf},
+                                     {QStringLiteral("queryIdnOnConnect"), false},
+                                     {QStringLiteral("checkSystErr"), false},
+                                     {QStringLiteral("timeoutMs"), 1000},
+                                     {QStringLiteral("autoConnect"), false},
+                                     {QStringLiteral("autoReconnect"), false},
+                                 });
+            client.open(id);
+            QVERIFY(client.connected(id));
+            QVERIFY(mockDev != nullptr);
+
+            const quint64 sess = client.sendSession(id);
+            QVERIFY(sess > 0);
+            QSignalSpy writeSpy(&client, &IPointSession::writeFinished);
+
+            PointWriteCommand cmd;
+            cmd.protocolId = QStringLiteral("scpi");
+            cmd.targetId = id;
+            cmd.address = QStringLiteral(":OUTP ON");
+            cmd.dataType = QStringLiteral("string");
+            cmd.value = QStringLiteral("ON");
+            cmd.extra = QJsonObject{{QStringLiteral("command"), QStringLiteral(":OUTP ON")},
+                                    {QStringLiteral("access"), QStringLiteral("W")}};
+            QString err;
+            QVERIFY2(client.write(cmd, &err), qPrintable(err));
+
+            // Wait for pump() to send bytes into mockDev; write must stay pending while bytesToWrite() > 0!
+            QTRY_VERIFY_WITH_TIMEOUT(!mockDev->receivedCommands.isEmpty(), 2000);
+            QCOMPARE(mockDev->receivedCommands.first(), QStringLiteral(":OUTP ON"));
+            QVERIFY(mockDev->bytesToWrite() > 0);
+            QCOMPARE(writeSpy.count(), 0);
+            QVERIFY(client.hasPendingWrites(id, sess));
+
+            // Now drain the transport buffer -> writeFinished(true) fires and hasPendingWrites clears!
+            mockDev->flushTxDrain();
+            QTRY_COMPARE_WITH_TIMEOUT(writeSpy.count(), 1, 2000);
+            QCOMPARE(writeSpy.at(0).at(2).toBool(), true);
+            QVERIFY(!client.hasPendingWrites(id, sess));
+
+            client.close(id);
+        }
+
+        // Part B (5089814710): RW SCPI point without explicit writeTemplate is rejected instead of sending '?' query.
+        {
+            Scpi::Point rwMissingTpl;
+            rwMissingTpl.command = QStringLiteral(":SOUR:VOLT?");
+            rwMissingTpl.dataType = QStringLiteral("float64");
+            rwMissingTpl.access = QStringLiteral("RW");
+            const QString valProblem = Scpi::writeValueProblem(QJsonObject{}, rwMissingTpl, u"LineEdit");
+            QVERIFY2(!valProblem.isEmpty(), "Scpi::writeValueProblem must reject RW point missing writeTemplate");
+
+            const QJsonArray widgets{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("scpiCard")},
+                    {QStringLiteral("type"), QStringLiteral("ScpiConfigCard")},
+                    {QStringLiteral("properties"), QJsonObject{{QStringLiteral("transport"), Scpi::TransportTcpRaw},
+                                                               {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+                                                               {QStringLiteral("port"), 5025}}},
+                },
+            };
+            const QJsonObject rwPoint{
+                {QStringLiteral("name"), QStringLiteral("bad_rw_volt")},
+                {QStringLiteral("binding"),
+                 QJsonObject{
+                     {QStringLiteral("parseMode"), ParseMode::Scpi},
+                     {QStringLiteral("sourceCardId"), QStringLiteral("scpiCard")},
+                     {QStringLiteral("scpi"),
+                      QJsonObject{{QStringLiteral("command"), QStringLiteral(":SOUR:VOLT?")},
+                                  {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                  {QStringLiteral("access"), QStringLiteral("RW")}}},
+                 }},
+            };
+            QString resolveErr;
+            const auto resolved = resolvePointWritePoint(
+                QJsonObject{{QStringLiteral("commandMode"), ParseMode::Scpi},
+                            {QStringLiteral("scpiWritePoint"), QStringLiteral("bad_rw_volt")}},
+                rwPoint, widgets, {}, &resolveErr, u"LineEdit");
+            QVERIFY(!resolved.has_value());
+            QVERIFY2(resolveErr.contains(QStringLiteral("writeTemplate")), qPrintable(resolveErr));
+
+            const CommandResult enc = CommandEncoder::scpiFromProperties(
+                QJsonObject{
+                    {QStringLiteral("commandTargetId"), QStringLiteral("scpiCard")},
+                    {QStringLiteral("scpiCommand"),
+                     QJsonObject{{QStringLiteral("command"), QStringLiteral(":SOUR:VOLT?")},
+                                 {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                 {QStringLiteral("access"), QStringLiteral("RW")}}},
+                },
+                QStringLiteral("5.0"));
+            QVERIFY(!enc.command.has_value());
+            QVERIFY2(enc.error.contains(QStringLiteral("writeTemplate")), qPrintable(enc.error));
+
+            // Direct ScpiClient::write() also rejects RW point missing writeTemplate instead of sending '?' query.
+            {
+                ScpiClient scpiDirect;
+                QPointer<MockSerialScpiDevice> directDev;
+                scpiDirect.setSerialDeviceFactoryForTest(
+                    [&](const Scpi::Config &, QObject *parent, QString *) -> QIODevice * {
+                        auto *dev = new MockSerialScpiDevice(parent);
+                        directDev = dev;
+                        return dev;
+                    });
+                const QString sid = QStringLiteral("scpiRejectRwNoTpl");
+                scpiDirect.configure(sid, QJsonObject{{QStringLiteral("transport"), Scpi::TransportSerial},
+                                                      {QStringLiteral("portName"), QStringLiteral("MOCK_COM_RW")},
+                                                      {QStringLiteral("queryIdnOnConnect"), false},
+                                                      {QStringLiteral("autoConnect"), false},
+                                                      {QStringLiteral("autoReconnect"), false}});
+                scpiDirect.open(sid);
+                QVERIFY(scpiDirect.connected(sid));
+
+                PointWriteCommand badWrite;
+                badWrite.protocolId = QStringLiteral("scpi");
+                badWrite.targetId = sid;
+                badWrite.address = QStringLiteral(":SOUR:VOLT?");
+                badWrite.dataType = QStringLiteral("float64");
+                badWrite.value = 5.0;
+                badWrite.extra = QJsonObject{{QStringLiteral("command"), QStringLiteral(":SOUR:VOLT?")},
+                                             {QStringLiteral("access"), QStringLiteral("RW")}};
+                QString writeErr;
+                QVERIFY(!scpiDirect.write(badWrite, &writeErr));
+                QVERIFY2(writeErr.contains(QStringLiteral("writeTemplate")), qPrintable(writeErr));
+                QVERIFY(directDev->receivedCommands.isEmpty());
+                scpiDirect.close(sid);
+            }
+
+            // Write-only SCPI point (access:"W" without '?') without separate writeTemplate still encodes cleanly.
+            const CommandResult writeOnlyOk = CommandEncoder::scpiFromProperties(
+                QJsonObject{
+                    {QStringLiteral("commandTargetId"), QStringLiteral("scpiCard")},
+                    {QStringLiteral("scpiCommand"),
+                     QJsonObject{{QStringLiteral("command"), QStringLiteral(":OUTP ON")},
+                                 {QStringLiteral("dataType"), QStringLiteral("string")},
+                                 {QStringLiteral("access"), QStringLiteral("W")}}},
+                },
+                std::nullopt);
+            QVERIFY2(writeOnlyOk.command.has_value(), qPrintable(writeOnlyOk.error));
+        }
+
+        // Part C (5089814726): writeStarterPluginTemplate refuses to overwrite an existing plugin directory.
+        {
+            QTemporaryDir tmp;
+            QVERIFY(tmp.isValid());
+            const QString existingDir = tmp.filePath(QStringLiteral("acme.existing.fhmiplugin"));
+            const QString customScript = existingDir + QStringLiteral("/main.py");
+            const QByteArray sentinel = QByteArrayLiteral("# CUSTOM USER CODE - MUST NOT BE OVERWRITTEN\n");
+            QVERIFY(writeTextFile(customScript, sentinel));
+
+            QString createdDir;
+            QString err;
+            QVERIFY(!SidecarPluginRegistry::writeStarterPluginTemplate(
+                tmp.path(), QStringLiteral("acme.existing"), &createdDir, &err));
+            QVERIFY(!err.isEmpty());
+
+            QFile f(customScript);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), sentinel);
+
+            // Generating a brand-new plugin ID in the same parent dir succeeds cleanly.
+            QVERIFY2(SidecarPluginRegistry::writeStarterPluginTemplate(
+                         tmp.path(), QStringLiteral("acme.fresh"), &createdDir, &err),
+                     qPrintable(err));
+            QVERIFY(QFileInfo::exists(createdDir + QStringLiteral("/plugin.json")));
+            QVERIFY(QFileInfo::exists(createdDir + QStringLiteral("/main.py")));
+        }
+
+        // Part D (5089814734): Push-only sidecar ping timeout invalidates samples and triggers recovery.
+        {
+            QTemporaryDir tmp;
+            QTemporaryDir emptyUserDir;
+            QVERIFY(tmp.isValid());
+            QVERIFY(emptyUserDir.isValid());
+
+            const QString pluginDir = tmp.filePath(QStringLiteral("test.pushhang.fhmiplugin"));
+            const QString spawnLog = tmp.filePath(QStringLiteral("push_spawns.log"));
+            const QJsonObject manifest{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("protocolVersion"), QStringLiteral("1.0")},
+                {QStringLiteral("pluginId"), QStringLiteral("test.pushhang")},
+                {QStringLiteral("name"), QStringLiteral("Push Hang Plugin")},
+                {QStringLiteral("defaultPeriodMs"), 1000},
+                {QStringLiteral("entry"), QJsonObject{{QStringLiteral("type"), QStringLiteral("python3")},
+                                                      {QStringLiteral("command"), QStringLiteral("provider.py")}}},
+            };
+            QVERIFY(writeTextFile(pluginDir + QStringLiteral("/plugin.json"),
+                                  QJsonDocument(manifest).toJson(QJsonDocument::Indented)));
+
+            const QString spawnLit =
+                QString::fromUtf8(QJsonDocument(QJsonArray{spawnLog}).toJson(QJsonDocument::Compact))
+                    .mid(1)
+                    .chopped(1);
+            const QByteArray script =
+                QStringLiteral(
+                    "import json, sys\n"
+                    "with open(%1, 'a', encoding='utf-8') as f:\n"
+                    "    f.write('spawn\\n')\n"
+                    "for line in sys.stdin:\n"
+                    "    line = line.strip()\n"
+                    "    if not line:\n"
+                    "        continue\n"
+                    "    req = json.loads(line)\n"
+                    "    rid = req.get('id')\n"
+                    "    m = req.get('method', '')\n"
+                    "    if m == 'hello':\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','capabilities':['push']}}) + '\\n')\n"
+                    "        sys.stdout.flush()\n"
+                    "    elif m == 'set_needs':\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','method':'samples','params':[{'address':'stream.ch1','value':77.5,'quality':'good'}]}) + '\\n')\n"
+                    "        sys.stdout.flush()\n"
+                    "    elif m == 'ping':\n"
+                    "        # Intentionally hang heartbeat to trigger ping timeout recovery\n"
+                    "        pass\n"
+                    "    elif m == 'shutdown':\n"
+                    "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+                    "        sys.stdout.flush()\n"
+                    "        break\n")
+                    .arg(spawnLit)
+                    .toUtf8();
+            QVERIFY(writeTextFile(pluginDir + QStringLiteral("/provider.py"), script));
+
+            auto &reg = SidecarPluginRegistry::instance();
+            auto guard = qScopeGuard([&]() {
+                reg.clearDynamicPluginsForTest();
+                reg.clearUserPluginDirForTest();
+            });
+            reg.setUserPluginDirForTest(emptyUserDir.path());
+            QString loadErr;
+            QVERIFY2(reg.loadPluginDir(pluginDir, QStringLiteral("explicit"), &loadErr), qPrintable(loadErr));
+
+            Project project;
+            project.appName = QStringLiteral("Push Ping Timeout Test");
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("pushCard")},
+                    {QStringLiteral("type"), QStringLiteral("PluginConfigCard")},
+                    {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 10},
+                                                             {QStringLiteral("w"), 360}, {QStringLiteral("h"), 200}}},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("pluginId"), QStringLiteral("test.pushhang")},
+                                 {QStringLiteral("periodMs"), 1000},
+                                 {QStringLiteral("timeoutMs"), 250},
+                                 {QStringLiteral("autoConnect"), false},
+                                 {QStringLiteral("autoReconnect"), true}}},
+                },
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("stream_pt")},
+                         {QStringLiteral("binding"),
+                          QJsonObject{{QStringLiteral("parseMode"), ParseMode::Plugin},
+                                      {QStringLiteral("sourceCardId"), QStringLiteral("pushCard")},
+                                      {QStringLiteral("plugin"),
+                                       QJsonObject{{QStringLiteral("address"), QStringLiteral("stream.ch1")},
+                                                   {QStringLiteral("dataType"), QStringLiteral("float64")},
+                                                   {QStringLiteral("access"), QStringLiteral("R")}}}}},
+                     },
+                 }},
+            };
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            RuntimeContext *ctx = surface.context();
+            ProviderHost *host = ctx->providerHost();
+            ProjectData *pd = ctx->projectData();
+
+            bool sawFailedPing = false;
+            bool sawCrashedState = false;
+            connect(host, &IPointSession::readSampled, host, [&](const PointReadTelemetry &t) {
+                if (t.blockKey == QLatin1String("ping") && !t.ok)
+                    sawFailedPing = true;
+            });
+            connect(host, &ProviderHost::runtimeStateChanged, host,
+                    [&](const QString &cid, const QString &state, const QString &) {
+                        if (cid == QLatin1String("pushCard") && state == QLatin1String("crashed"))
+                            sawCrashedState = true;
+                    });
+
+            host->open(QStringLiteral("pushCard"));
+            QTRY_COMPARE_WITH_TIMEOUT(pd->sample(QStringLiteral("stream_pt")).quality, DataQuality::Current, 4000);
+            QCOMPARE(pd->sample(QStringLiteral("stream_pt")).value.toDouble(), 77.5);
+
+            // Ping times out after 250ms -> invalidates sample and enters crashed/backoff recovery!
+            QTRY_VERIFY_WITH_TIMEOUT(sawFailedPing && sawCrashedState &&
+                                         pd->sample(QStringLiteral("stream_pt")).quality != DataQuality::Current,
+                                     3000);
+
+            // Recovery restarts the plugin after 500ms backoff -> second spawn occurs!
+            QTRY_VERIFY_WITH_TIMEOUT([&]() {
+                QFile sf(spawnLog);
+                if (!sf.open(QIODevice::ReadOnly))
+                    return false;
+                return QString::fromUtf8(sf.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts).size() >= 2;
+            }(), 4000);
+
+            surface.clear();
         }
     }
 };

@@ -801,7 +801,12 @@ QJsonObject pointJson(const Point &p)
 QString writeValueProblem(const QJsonObject &properties, const Point &pt, QStringView widgetType)
 {
     const auto command = properties.value(QStringLiteral("scpiCommand")).toObject();
-    const QString templ = pt.writeTemplate.isEmpty() ? pt.command : pt.writeTemplate;
+    QString templ = pt.writeTemplate.trimmed();
+    if (templ.isEmpty()) {
+        if (pt.isReadable() || pt.command.contains(QLatin1Char('?')))
+            return tr("可读写 SCPI 点位缺少写入命令模板 (writeTemplate)");
+        templ = pt.command.trimmed();
+    }
     QStringList fields;
     if (widgetType == u"PushButton" && properties.value(QStringLiteral("scpiInputId")).toString().isEmpty())
         fields = {QStringLiteral("value")};

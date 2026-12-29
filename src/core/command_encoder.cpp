@@ -1316,7 +1316,13 @@ CommandResult scpiFromProperties(const QJsonObject &props, const std::optional<Q
     if (!point->isWritable())
         return CommandResult::failure(QCoreApplication::translate("fhmi", "SCPI 只读点不支持写入"));
 
-    const QString writeTempl = point->writeTemplate.isEmpty() ? point->command : point->writeTemplate;
+    QString writeTempl = point->writeTemplate.trimmed();
+    if (writeTempl.isEmpty()) {
+        if (point->isReadable() || point->command.contains(QLatin1Char('?')))
+            return CommandResult::failure(
+                QCoreApplication::translate("fhmi", "可读写 SCPI 点位缺少写入命令模板 (writeTemplate)"));
+        writeTempl = point->command.trimmed();
+    }
     const QVariant raw = value ? QVariant(*value)
                                : settings.value(QStringLiteral("value")).isUndefined()
                                      ? QVariant(QStringLiteral("1"))
