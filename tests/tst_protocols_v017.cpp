@@ -55,6 +55,11 @@
 #include <cstring>
 #include <functional>
 
+#ifdef Q_OS_WIN
+#include <io.h>
+#include <objbase.h>
+#endif
+
 using namespace fhmi;
 
 namespace {
@@ -1230,6 +1235,15 @@ class TestProtocolsV017 : public QObject
             QVERIFY(!SidecarPluginRegistry::validatePluginDir(dir, QStringLiteral("explicit"), &info, &err));
         }
 
+        auto linkTarget = [](const QString &path) -> QString {
+#ifdef Q_OS_WIN
+            const QString canon = QFileInfo(path).canonicalFilePath();
+            return canon.isEmpty() ? path : canon;
+#else
+            return path;
+#endif
+        };
+
         // 2. Reject symlink escaping plugin root
         {
             const QString outsideFile = tmp.filePath(QStringLiteral("outside_secret.py"));
@@ -1241,7 +1255,7 @@ class TestProtocolsV017 : public QObject
                 makeManifest({{QStringLiteral("entry"),
                                QJsonObject{{QStringLiteral("type"), QStringLiteral("python3")},
                                            {QStringLiteral("command"), QStringLiteral("main.py.lnk")}}}})));
-            QVERIFY(QFile::link(outsideFile, dir + QStringLiteral("/main.py.lnk")));
+            QVERIFY(QFile::link(linkTarget(outsideFile), dir + QStringLiteral("/main.py.lnk")));
 #else
             QVERIFY(writeTextFile(dir + QStringLiteral("/plugin.json"), makeManifest()));
             QVERIFY(QFile::link(outsideFile, dir + QStringLiteral("/main.py")));
@@ -1251,7 +1265,7 @@ class TestProtocolsV017 : public QObject
 
         // 3. Reject Windows reserved pluginId in manifest (con.test)
         {
-            const QString dir = tmp.filePath(QStringLiteral("con.test.fhmiplugin"));
+            const QString dir = tmp.filePath(QStringLiteral("reserved_id_case.fhmiplugin"));
             QVERIFY(writeTextFile(dir + QStringLiteral("/plugin.json"),
                                   makeManifest({{QStringLiteral("pluginId"), QStringLiteral("con.test")}})));
             QVERIFY(writeTextFile(dir + QStringLiteral("/main.py"), QByteArrayLiteral("pass\n")));
@@ -1291,12 +1305,13 @@ class TestProtocolsV017 : public QObject
 #else
             const QString symDir = tmp.filePath(QStringLiteral("linked.valid.fhmiplugin"));
 #endif
-            QVERIFY(QFile::link(realDir, symDir));
+            QVERIFY(QFile::link(linkTarget(realDir), symDir));
             QVERIFY(!SidecarPluginRegistry::validatePluginDir(symDir, QStringLiteral("explicit"), &info, &err));
 
             // Even an intra-directory symlink inside the plugin dir must be rejected
 #ifdef Q_OS_WIN
-            QVERIFY(QFile::link(realDir + QStringLiteral("/main.py"), realDir + QStringLiteral("/helper_link.py.lnk")));
+            QVERIFY(QFile::link(linkTarget(realDir + QStringLiteral("/main.py")),
+                                realDir + QStringLiteral("/helper_link.py.lnk")));
 #else
             QVERIFY(QFile::link(realDir + QStringLiteral("/main.py"), realDir + QStringLiteral("/helper_link.py")));
 #endif
@@ -1336,7 +1351,8 @@ class TestProtocolsV017 : public QObject
                               {QStringLiteral("version"), QStringLiteral("2.0.0")}})));
             QVERIFY(writeTextFile(badV2Src + QStringLiteral("/main.py"), QByteArrayLiteral("print('v2')\n")));
 #ifdef Q_OS_WIN
-            QVERIFY(QFile::link(badV2Src + QStringLiteral("/main.py"), badV2Src + QStringLiteral("/bad_link.py.lnk")));
+            QVERIFY(QFile::link(linkTarget(badV2Src + QStringLiteral("/main.py")),
+                                badV2Src + QStringLiteral("/bad_link.py.lnk")));
 #else
             QVERIFY(QFile::link(badV2Src + QStringLiteral("/main.py"), badV2Src + QStringLiteral("/bad_link.py")));
 #endif
@@ -1850,6 +1866,38 @@ class TestProtocolsV017 : public QObject
         QString valErr;
         QVERIFY2(SidecarPluginRegistry::validatePluginDir(copiedPluginDir, QStringLiteral("project"), nullptr, &valErr),
                  qPrintable(valErr));
+
+        // Save As into dirB2 that already contains an IDENTICAL copy of the plugin succeeds.
+        const QString dirB2 = tmp.filePath(QStringLiteral("dirB2"));
+        QVERIFY(QDir().mkpath(dirB2));
+        QVERIFY(copyDirRecursive(examplePath(QStringLiteral("plugins/demo.thermo.chamber.fhmiplugin")),
+                                 dirB2 + QStringLiteral("/plugins/demo.thermo.chamber.fhmiplugin")));
+        const QString projPathB2 = dirB2 + QStringLiteral("/moved_same.uidp");
+        QVERIFY(designer.saveTo(projPathB2));
+
+        // Save As into dirC that already contains the SAME plugin.json but modified chamber_provider.py
+        // must FAIL and leave dirC's existing chamber_provider.py untouched!
+        const QString dirC = tmp.filePath(QStringLiteral("dirC"));
+        QVERIFY(QDir().mkpath(dirC));
+        const QString dirCPlugin = dirC + QStringLiteral("/plugins/demo.thermo.chamber.fhmiplugin");
+        QVERIFY(copyDirRecursive(examplePath(QStringLiteral("plugins/demo.thermo.chamber.fhmiplugin")), dirCPlugin));
+        const QString modifiedPyPath = dirCPlugin + QStringLiteral("/chamber_provider.py");
+        QByteArray modifiedPyBytes;
+        {
+            QFile f(modifiedPyPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            modifiedPyBytes = f.readAll();
+        }
+        modifiedPyBytes.append("\n# local diverged modification\n");
+        QVERIFY(writeTextFile(modifiedPyPath, modifiedPyBytes));
+
+        const QString projPathC = dirC + QStringLiteral("/moved_diverged.uidp");
+        QVERIFY(!designer.saveTo(projPathC));
+        {
+            QFile f(modifiedPyPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), modifiedPyBytes);
+        }
     }
 
     // =======================================================================
@@ -3355,5 +3403,67 @@ class TestProtocolsV017 : public QObject
     }
 };
 
-QTEST_MAIN(TestProtocolsV017)
+int main(int argc, char *argv[])
+{
+#ifdef Q_OS_WIN
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto comGuard = qScopeGuard([comHr]() {
+        if (SUCCEEDED(comHr))
+            CoUninitialize();
+    });
+#endif
+
+    QApplication app(argc, argv);
+    app.setAttribute(Qt::AA_Use96Dpi, true);
+    TestProtocolsV017 tc;
+    QTEST_SET_MAIN_SOURCE_PATH
+
+    QStringList args = QCoreApplication::arguments();
+    bool hasOutputFlag = false;
+    for (int i = 1; i < args.size(); ++i) {
+        if (args.at(i) == QLatin1String("-o")) {
+            hasOutputFlag = true;
+            break;
+        }
+    }
+
+    QTemporaryDir logDir;
+    QString logFilePath;
+    if (!hasOutputFlag && logDir.isValid()) {
+        logFilePath = logDir.filePath(QStringLiteral("qtest.log"));
+        args << QStringLiteral("-o") << (logFilePath + QStringLiteral(",txt"));
+    }
+
+    const int rc = QTest::qExec(&tc, args);
+
+    if (!logFilePath.isEmpty()) {
+        QFile logFile(logFilePath);
+        if (logFile.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = logFile.readAll();
+            if (!bytes.isEmpty()) {
+                const size_t written = std::fwrite(bytes.constData(), 1, size_t(bytes.size()), stdout);
+                std::fflush(stdout);
+#ifdef _WIN32
+                if (written < size_t(bytes.size())) {
+                    const char *ptr = bytes.constData() + written;
+                    size_t rem = size_t(bytes.size()) - written;
+                    while (rem > 0) {
+                        const unsigned int chunk = static_cast<unsigned int>(std::min<size_t>(rem, 65536));
+                        const int n = _write(_fileno(stdout), ptr, chunk);
+                        if (n <= 0)
+                            break;
+                        ptr += n;
+                        rem -= size_t(n);
+                    }
+                }
+#else
+                Q_UNUSED(written);
+#endif
+            }
+        }
+    }
+
+    return rc;
+}
+
 #include "tst_protocols_v017.moc"

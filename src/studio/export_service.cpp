@@ -89,6 +89,11 @@ constexpr Qt::CaseSensitivity kFsCase = Qt::CaseInsensitive;
 constexpr Qt::CaseSensitivity kFsCase = Qt::CaseSensitive;
 #endif
 
+bool isSymLinkOrJunction(const QFileInfo &fi)
+{
+    return fi.isSymLink() || fi.isJunction();
+}
+
 bool isCanonicalInsideRoot(const QString &canonicalRoot, const QString &candidateCanonical)
 {
     if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty()) {
@@ -107,7 +112,7 @@ bool isCanonicalInsideRoot(const QString &canonicalRoot, const QString &candidat
 bool copyValidatedPluginTree(const QString &sourceDir, const QString &targetDir, QString *error)
 {
     const QFileInfo srcFi(sourceDir);
-    if (srcFi.isSymLink()) {
+    if (isSymLinkOrJunction(srcFi)) {
         return fail(error, QCoreApplication::translate("fhmi", "协议插件目录不允许为符号链接: %1")
                                .arg(QDir::toNativeSeparators(sourceDir)));
     }
@@ -126,7 +131,7 @@ bool copyValidatedPluginTree(const QString &sourceDir, const QString &targetDir,
     while (it.hasNext()) {
         it.next();
         const QFileInfo fi = it.fileInfo();
-        if (fi.isSymLink()) {
+        if (isSymLinkOrJunction(fi)) {
             return fail(error, QCoreApplication::translate("fhmi", "协议插件不允许包含符号链接: %1").arg(fi.fileName()));
         }
         const QString entryCanonical = fi.canonicalFilePath();
@@ -1320,7 +1325,7 @@ QString ExportService::exportApplication(const Project &project, const QString &
         }
         if (!project.filePath.trimmed().isEmpty()) {
             const QString projectPluginsDir = pluginRegistry.projectPluginDir(project.filePath);
-            if (QFileInfo(projectPluginsDir).isSymLink()) {
+            if (isSymLinkOrJunction(QFileInfo(projectPluginsDir))) {
                 fail(error, QCoreApplication::translate("fhmi", "导出失败：工程协议插件目录不允许为符号链接: %1")
                                 .arg(QDir::toNativeSeparators(projectPluginsDir)));
                 return QString();
@@ -1329,10 +1334,10 @@ QString ExportService::exportApplication(const Project &project, const QString &
             for (const QString &pluginId : std::as_const(requiredPluginIds)) {
                 const QString candidate = QDir(projectPluginsDir).filePath(pluginId + QStringLiteral(".fhmiplugin"));
                 const QFileInfo candidateFi(candidate);
-                if (candidateFi.exists() || candidateFi.isSymLink()) {
+                if (candidateFi.exists() || isSymLinkOrJunction(candidateFi)) {
                     SidecarPluginInfo projInfo;
                     QString valErr;
-                    if (candidateFi.isSymLink() ||
+                    if (isSymLinkOrJunction(candidateFi) ||
                         !SidecarPluginRegistry::validatePluginDir(candidate, QStringLiteral("project"), &projInfo,
                                                                   &valErr) ||
                         projInfo.pluginId != pluginId) {

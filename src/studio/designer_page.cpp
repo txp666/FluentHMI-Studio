@@ -1796,6 +1796,11 @@ constexpr Qt::CaseSensitivity kFsCase = Qt::CaseInsensitive;
 constexpr Qt::CaseSensitivity kFsCase = Qt::CaseSensitive;
 #endif
 
+bool isSymLinkOrJunction(const QFileInfo &fi)
+{
+    return fi.isSymLink() || fi.isJunction();
+}
+
 bool isPluginPathStrictlyInside(const QString &canonicalRoot, const QString &candidateCanonical)
 {
     if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty())
@@ -1806,10 +1811,84 @@ bool isPluginPathStrictlyInside(const QString &canonicalRoot, const QString &can
     return candidateCanonical.startsWith(prefix, kFsCase);
 }
 
+bool arePluginDirectoriesIdentical(const QString &srcDir, const QString &dstDir)
+{
+    const QFileInfo srcFi(srcDir);
+    const QFileInfo dstFi(dstDir);
+    if (isSymLinkOrJunction(srcFi) || !srcFi.exists() || !srcFi.isDir() ||
+        isSymLinkOrJunction(dstFi) || !dstFi.exists() || !dstFi.isDir())
+        return false;
+    const QString srcCanonical = srcFi.canonicalFilePath();
+    const QString dstCanonical = dstFi.canonicalFilePath();
+    if (srcCanonical.isEmpty() || dstCanonical.isEmpty())
+        return false;
+    if (srcCanonical.compare(dstCanonical, kFsCase) == 0)
+        return true;
+
+    const auto collectTree = [](const QString &rootCanonical, QSet<QString> *dirsOut,
+                                QHash<QString, QString> *filesOut) -> bool {
+        QDir rootDir(rootCanonical);
+        QDirIterator it(rootCanonical, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo fi = it.fileInfo();
+            if (isSymLinkOrJunction(fi))
+                return false;
+            if (!fi.isDir() && !fi.isFile())
+                return false;
+            const QString entryCanonical = fi.canonicalFilePath();
+            if (entryCanonical.isEmpty() || !isPluginPathStrictlyInside(rootCanonical, entryCanonical))
+                return false;
+            QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(entryCanonical));
+#if defined(Q_OS_WIN)
+            rel = rel.toLower();
+#endif
+            if (fi.isDir())
+                dirsOut->insert(rel);
+            else
+                filesOut->insert(rel, entryCanonical);
+        }
+        return true;
+    };
+
+    QSet<QString> srcDirs;
+    QSet<QString> dstDirs;
+    QHash<QString, QString> srcFiles;
+    QHash<QString, QString> dstFiles;
+    if (!collectTree(srcCanonical, &srcDirs, &srcFiles) || !collectTree(dstCanonical, &dstDirs, &dstFiles))
+        return false;
+    if (srcDirs != dstDirs || srcFiles.size() != dstFiles.size())
+        return false;
+
+    for (auto it = srcFiles.constBegin(); it != srcFiles.constEnd(); ++it) {
+        const auto dstIt = dstFiles.constFind(it.key());
+        if (dstIt == dstFiles.constEnd())
+            return false;
+        const QFileInfo sInfo(it.value());
+        const QFileInfo dInfo(dstIt.value());
+        if (sInfo.size() != dInfo.size())
+            return false;
+        QFile sf(it.value());
+        QFile df(dstIt.value());
+        if (!sf.open(QIODevice::ReadOnly) || !df.open(QIODevice::ReadOnly))
+            return false;
+        while (!sf.atEnd() || !df.atEnd()) {
+            const QByteArray sb = sf.read(65536);
+            const QByteArray db = df.read(65536);
+            if (sf.error() != QFileDevice::NoError || df.error() != QFileDevice::NoError || sb != db)
+                return false;
+            if (sb.isEmpty() && db.isEmpty())
+                break;
+        }
+    }
+    return true;
+}
+
 bool copyPluginDirectoryStrictly(const QString &srcDir, const QString &dstDir, QString *error)
 {
     const QFileInfo srcFi(srcDir);
-    if (srcFi.isSymLink()) {
+    if (isSymLinkOrJunction(srcFi)) {
         if (error)
             *error = QCoreApplication::translate("fhmi", "协议插件目录不允许为符号链接：%1")
                          .arg(QDir::toNativeSeparators(srcDir));
@@ -1832,7 +1911,7 @@ bool copyPluginDirectoryStrictly(const QString &srcDir, const QString &dstDir, Q
     while (it.hasNext()) {
         it.next();
         const QFileInfo fi = it.fileInfo();
-        if (fi.isSymLink()) {
+        if (isSymLinkOrJunction(fi)) {
             if (error)
                 *error = QCoreApplication::translate("fhmi", "协议插件不允许包含符号链接：%1").arg(fi.fileName());
             return false;
@@ -1960,7 +2039,7 @@ bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &o
 
     const QString destPluginsRootPath = newBase.filePath(QStringLiteral("plugins"));
     const QFileInfo destRootFi(destPluginsRootPath);
-    if (destRootFi.isSymLink()) {
+    if (isSymLinkOrJunction(destRootFi)) {
         if (error)
             *error = QCoreApplication::translate("fhmi", "目标位置协议插件目录不允许为符号链接：%1")
                          .arg(QDir::toNativeSeparators(destPluginsRootPath));
@@ -1972,7 +2051,7 @@ bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &o
         const QFileInfoList entries =
             destPluginsRoot.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
         for (const QFileInfo &entry : entries) {
-            if (entry.isSymLink())
+            if (isSymLinkOrJunction(entry))
                 continue;
             SidecarPluginInfo info;
             if (SidecarPluginRegistry::validatePluginDir(entry.absoluteFilePath(), QStringLiteral("project"), &info,
@@ -1983,27 +2062,13 @@ bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &o
         }
     }
 
-    const auto readManifestBytes = [](const QString &pluginDir) -> QByteArray {
-        QFile f(QDir(pluginDir).filePath(QStringLiteral("plugin.json")));
-        return f.open(QIODevice::ReadOnly) ? f.read(SidecarPluginRegistry::MaxManifestBytes + 1) : QByteArray();
-    };
-    const auto isCompatiblePlugin = [&](const SidecarPluginInfo &srcInfo, const SidecarPluginInfo &dstInfo) {
-        if (srcInfo.pluginId != dstInfo.pluginId)
-            return false;
-        const QByteArray srcManifest = readManifestBytes(srcInfo.pluginDir);
-        const QByteArray dstManifest = readManifestBytes(dstInfo.pluginDir);
-        if (!srcManifest.isEmpty() && srcManifest == dstManifest)
-            return true;
-        return srcInfo.version == dstInfo.version && srcInfo.entryCommand == dstInfo.entryCommand;
-    };
-
     QStringList missingDestIds;
     for (const QString &pluginId : std::as_const(sortedIds)) {
         if (!pluginsToCopy.contains(pluginId))
             continue;
         const QString destDirPath = destPluginsRoot.filePath(pluginId + QStringLiteral(".fhmiplugin"));
         const QFileInfo destFi(destDirPath);
-        if (destFi.isSymLink()) {
+        if (isSymLinkOrJunction(destFi)) {
             if (error) {
                 *error = QCoreApplication::translate("fhmi", "目标位置已存在同名符号链接 %1，无法覆盖")
                              .arg(destFi.fileName());
@@ -2011,16 +2076,17 @@ bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &o
             return false;
         }
         if (existingDestPlugins.contains(pluginId)) {
-            if (!isCompatiblePlugin(pluginsToCopy.value(pluginId), existingDestPlugins.value(pluginId))) {
+            if (!arePluginDirectoriesIdentical(pluginsToCopy.value(pluginId).pluginDir,
+                                               existingDestPlugins.value(pluginId).pluginDir)) {
                 if (error) {
-                    *error = QCoreApplication::translate("fhmi", "目标位置已存在不兼容的协议插件 %1（版本或入口命令不一致），请先清理目标目录")
+                    *error = QCoreApplication::translate("fhmi", "目标位置已存在内容不一致的协议插件 %1，请先清理目标目录")
                                  .arg(pluginId);
                 }
                 return false;
             }
             continue;
         }
-        if (destFi.exists() || destFi.isSymLink()) {
+        if (destFi.exists() || isSymLinkOrJunction(destFi)) {
             if (error) {
                 *error = QCoreApplication::translate("fhmi", "目标位置已存在同名协议插件目录 %1，无法覆盖")
                              .arg(destFi.fileName());
@@ -2044,7 +2110,7 @@ bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &o
     for (const QString &pluginId : std::as_const(missingDestIds)) {
         const QString destDirPath = destPluginsRoot.filePath(pluginId + QStringLiteral(".fhmiplugin"));
         const QFileInfo destFi(destDirPath);
-        if (destFi.exists() || destFi.isSymLink()) {
+        if (destFi.exists() || isSymLinkOrJunction(destFi)) {
             if (error) {
                 *error = QCoreApplication::translate("fhmi", "目标位置已存在同名协议插件目录 %1，无法覆盖")
                              .arg(destFi.fileName());

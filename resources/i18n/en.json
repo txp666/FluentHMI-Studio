@@ -3663,7 +3663,7 @@
  "目标": "Target",
  "目标 %1 · 未连接": "Target %1 · Disconnected",
  "目标位置协议插件目录不允许为符号链接：%1": "Destination protocol plugin directory must not be a symbolic link: %1",
- "目标位置已存在不兼容的协议插件 %1（版本或入口命令不一致），请先清理目标目录": "Destination already contains an incompatible protocol plugin %1 (version or entry command mismatch); clean the destination directory first",
+ "目标位置已存在内容不一致的协议插件 %1，请先清理目标目录": "Destination already contains a protocol plugin %1 with different contents; clean the destination directory first",
  "目标位置已存在同名协议插件目录 %1，无法覆盖": "A protocol plugin directory named %1 already exists at the destination and cannot be overwritten",
  "目标位置已存在同名控件包文件 %1，无法覆盖": "A widget pack file named %1 already exists at the destination and cannot be overwritten",
  "目标位置已存在同名符号链接 %1，无法覆盖": "Destination already contains a symbolic link %1 with the same name and cannot be overwritten",

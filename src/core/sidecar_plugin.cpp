@@ -74,6 +74,11 @@ constexpr Qt::CaseSensitivity kFsCase = Qt::CaseInsensitive;
 constexpr Qt::CaseSensitivity kFsCase = Qt::CaseSensitive;
 #endif
 
+bool isSymLinkOrJunction(const QFileInfo &fi)
+{
+    return fi.isSymLink() || fi.isJunction();
+}
+
 bool isPathStrictlyInside(const QString &canonicalRoot, const QString &candidateCanonical)
 {
     if (canonicalRoot.isEmpty() || candidateCanonical.isEmpty())
@@ -173,7 +178,7 @@ bool copyDirectorySafe(const QString &srcCanonical, const QString &dstDir, QStri
     while (it.hasNext()) {
         it.next();
         const QFileInfo fi = it.fileInfo();
-        if (fi.isSymLink())
+        if (isSymLinkOrJunction(fi))
             return fail(error, tr("协议插件目录不允许包含符号链接：%1").arg(fi.fileName()));
         if (!fi.isDir() && !fi.isFile())
             return fail(error, tr("协议插件目录不允许包含特殊系统文件：%1").arg(fi.fileName()));
@@ -257,7 +262,7 @@ bool SidecarPluginRegistry::validatePluginDir(const QString &dirPath, const QStr
                                               SidecarPluginInfo *infoOut, QString *error)
 {
     const QFileInfo dirInfo(dirPath);
-    if (dirInfo.isSymLink())
+    if (isSymLinkOrJunction(dirInfo))
         return fail(error, tr("协议插件目录不允许是符号链接：%1").arg(QDir::toNativeSeparators(dirPath)));
     if (!dirInfo.exists() || !dirInfo.isDir())
         return fail(error, tr("找不到协议插件目录：%1").arg(QDir::toNativeSeparators(dirPath)));
@@ -272,7 +277,7 @@ bool SidecarPluginRegistry::validatePluginDir(const QString &dirPath, const QStr
     while (it.hasNext()) {
         it.next();
         const QFileInfo entry = it.fileInfo();
-        if (entry.isSymLink())
+        if (isSymLinkOrJunction(entry))
             return fail(error, tr("协议插件目录不允许包含符号链接：%1").arg(entry.fileName()));
         if (!entry.isDir() && !entry.isFile())
             return fail(error, tr("协议插件目录不允许包含特殊系统文件：%1").arg(entry.fileName()));
@@ -291,7 +296,7 @@ bool SidecarPluginRegistry::validatePluginDir(const QString &dirPath, const QStr
 
     const QString manifestPath = QDir(canonicalDir).filePath(QStringLiteral("plugin.json"));
     const QFileInfo manifestInfo(manifestPath);
-    if (manifestInfo.isSymLink())
+    if (isSymLinkOrJunction(manifestInfo))
         return fail(error, tr("协议插件 plugin.json 不允许是符号链接"));
     if (!manifestInfo.exists() || !manifestInfo.isFile())
         return fail(error, tr("协议插件目录缺少 plugin.json 清单：%1").arg(QDir::toNativeSeparators(dirPath)));
@@ -372,7 +377,7 @@ bool SidecarPluginRegistry::validatePluginDir(const QString &dirPath, const QStr
         if (!validateRelativeEntryPath(relPath, error))
             return false;
         const QFileInfo pInfo(QDir(canonicalDir).filePath(relPath));
-        if (pInfo.isSymLink())
+        if (isSymLinkOrJunction(pInfo))
             return fail(error, tr("协议插件 %1 的 entry.%2 不允许是符号链接").arg(pluginId, key));
         if (pInfo.exists() && !isPathStrictlyInside(canonicalDir, pInfo.canonicalFilePath()))
             return fail(error, tr("协议插件 %1 的 entry.%2 路径越界").arg(pluginId, key));
@@ -435,7 +440,7 @@ bool SidecarPluginRegistry::resolveEntryExecutablePath(const SidecarPluginInfo &
                                                        QString *error)
 {
     const QFileInfo dirInfo(info.pluginDir);
-    if (dirInfo.isSymLink())
+    if (isSymLinkOrJunction(dirInfo))
         return fail(error, tr("协议插件目录不允许是符号链接：%1").arg(QDir::toNativeSeparators(info.pluginDir)));
     if (!dirInfo.exists() || !dirInfo.isDir())
         return fail(error, tr("找不到协议插件目录：%1").arg(QDir::toNativeSeparators(info.pluginDir)));
@@ -452,7 +457,7 @@ bool SidecarPluginRegistry::resolveEntryExecutablePath(const SidecarPluginInfo &
     const QFileInfo fi(absPath);
     if (!fi.exists() || !fi.isFile())
         return fail(error, tr("找不到协议插件入口文件：%1").arg(relCmd));
-    if (fi.isSymLink())
+    if (isSymLinkOrJunction(fi))
         return fail(error, tr("协议插件入口文件不允许是符号链接：%1").arg(relCmd));
     const QString canonicalTarget = fi.canonicalFilePath();
     if (!isPathStrictlyInside(canonicalDir, canonicalTarget))
@@ -476,7 +481,7 @@ bool SidecarPluginRegistry::writeStarterPluginTemplate(const QString &targetPare
     const QString dirName = id + QStringLiteral(".fhmiplugin");
     const QString pluginPath = parent.filePath(dirName);
     const QFileInfo destInfo(pluginPath);
-    if (destInfo.exists() || destInfo.isSymLink())
+    if (destInfo.exists() || isSymLinkOrJunction(destInfo))
         return fail(error,
                     tr("目标插件目录已存在，为避免覆盖现有代码已取消：%1").arg(QDir::toNativeSeparators(pluginPath)));
     if (!QDir().mkpath(pluginPath))
@@ -685,7 +690,7 @@ void SidecarPluginRegistry::scanDirectoryIntoTier(const QString &dirPath, const 
     const QFileInfoList entries =
         dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable | QDir::NoSymLinks, QDir::Name);
     for (const QFileInfo &entry : entries) {
-        if (entry.isSymLink())
+        if (isSymLinkOrJunction(entry))
             continue;
         if (!QFileInfo::exists(QDir(entry.absoluteFilePath()).filePath(QStringLiteral("plugin.json"))))
             continue;
@@ -798,7 +803,7 @@ bool SidecarPluginRegistry::installPluginDir(const QString &srcDir, const QStrin
 
     const QString destPath = targetRoot.filePath(validated.pluginId + QStringLiteral(".fhmiplugin"));
     const QFileInfo destInfo(destPath);
-    if (destInfo.isSymLink())
+    if (isSymLinkOrJunction(destInfo))
         return fail(error, tr("目标协议插件路径不允许是符号链接：%1").arg(QDir::toNativeSeparators(destPath)));
     if (destInfo.exists() && !destInfo.isDir())
         return fail(error, tr("目标协议插件路径已存在且不是目录：%1").arg(QDir::toNativeSeparators(destPath)));
@@ -812,7 +817,9 @@ bool SidecarPluginRegistry::installPluginDir(const QString &srcDir, const QStrin
         const QString backupPath = targetRoot.filePath(QStringLiteral(".backup-") + validated.pluginId);
         const auto removeTempPath = [](const QString &path) {
             const QFileInfo fi(path);
-            if (fi.isSymLink() || (fi.exists() && !fi.isDir()))
+            if (fi.isJunction())
+                QDir().rmdir(path);
+            else if (fi.isSymLink() || (fi.exists() && !fi.isDir()))
                 QFile::remove(path);
             else if (fi.isDir())
                 QDir(path).removeRecursively();
@@ -859,7 +866,7 @@ bool SidecarPluginRegistry::installPluginDir(const QString &srcDir, const QStrin
     const QFileInfoList existing =
         targetRoot.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable | QDir::NoSymLinks, QDir::Name);
     for (const QFileInfo &entry : existing) {
-        if (entry.isSymLink() || isSameFilesystemPath(entry.absoluteFilePath(), destPath))
+        if (isSymLinkOrJunction(entry) || isSameFilesystemPath(entry.absoluteFilePath(), destPath))
             continue;
         const QString name = entry.fileName();
         if (name.startsWith(QLatin1String(".staging-")) || name.startsWith(QLatin1String(".backup-")))
@@ -895,7 +902,7 @@ bool SidecarPluginRegistry::removePlugin(const QString &pluginId, bool deleteFil
                 : (m_activeProjectDir.isEmpty() ? QString()
                                                 : QDir(m_activeProjectDir).filePath(QStringLiteral("plugins")));
         const QFileInfo dirInfo(pluginDir);
-        if (dirInfo.isSymLink())
+        if (isSymLinkOrJunction(dirInfo))
             return fail(error, tr("拒绝删除符号链接插件目录：%1").arg(QDir::toNativeSeparators(pluginDir)));
         if (dirInfo.exists()) {
             const QString canonicalRoot = QFileInfo(tierRoot).canonicalFilePath();

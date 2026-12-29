@@ -591,12 +591,15 @@ if(FHMI_BUILD_TESTS)
     add_executable(tst_protocols_v017 tests/tst_protocols_v017.cpp
         src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
     target_link_libraries(tst_protocols_v017 PRIVATE fhmi_studio Qt6::Test)
+    if(WIN32)
+        target_link_libraries(tst_protocols_v017 PRIVATE ole32)
+    endif()
     target_compile_definitions(tst_protocols_v017 PRIVATE
         FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
         FHMI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     fhmi_warnings(tst_protocols_v017)
     add_dependencies(tst_protocols_v017 FluentHMIRuntime)
-    add_test(NAME protocols_v017 COMMAND tst_protocols_v017 -o -,txt)
+    add_test(NAME protocols_v017 COMMAND tst_protocols_v017)
     set_tests_properties(protocols_v017 PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file modbus_map)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)
