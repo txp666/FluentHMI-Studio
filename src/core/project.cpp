@@ -19,6 +19,7 @@
 #include "core/isotp.h"
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
+#include "core/runtime_policy.h"
 #include "core/widget_meta.h"
 
 #include <QtCore/QCoreApplication>
@@ -35,6 +36,25 @@
 namespace fhmi {
 
 namespace {
+
+int formatMinorVersion(QStringView version)
+{
+    if (version == u"1.0")
+        return 0;
+    if (version == u"1.1")
+        return 1;
+    if (version == u"1.2")
+        return 2;
+    if (version == u"1.3")
+        return 3;
+    if (version == u"1.4")
+        return 4;
+    if (version == u"1.5")
+        return 5;
+    if (version == u"1.6")
+        return 6;
+    return -1;
+}
 
 bool fail(QString *error, const QString &message)
 {
@@ -359,6 +379,13 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
         const auto min = range.toObject().value(QStringLiteral("min"));
         if (!min.isUndefined() && !min.isNull() && !min.isString() && !min.isDouble())
             return fail(error, QCoreApplication::translate("fhmi", "%1 的字段 %2 类型错误").arg(id, QStringLiteral("colorRanges.min")));
+    }
+    if (props.contains(QStringLiteral("requiredRole"))) {
+        const QJsonValue roleVal = props.value(QStringLiteral("requiredRole"));
+        static const QStringList roles = {QString(), QStringLiteral("operator"), QStringLiteral("engineer"),
+                                          QStringLiteral("admin")};
+        if (!roleVal.isString() || !roles.contains(roleVal.toString()))
+            return fail(error, QCoreApplication::translate("fhmi", "控件 %1 的 requiredRole 只能是留空、operator、engineer 或 admin").arg(id));
     }
     if (!bindingFieldTypes(item.value(QStringLiteral("binding")).toObject(), id, error) ||
         !fieldsHaveType(props, QJsonValue::String, {"commandTargetId", "commandEndpoint", "sourceCardId", "sourceEndpoint",
@@ -1074,6 +1101,15 @@ QList<ProjectIssue> widgetProtocolIssues(const QJsonObject &item, const Project 
             result.append({code, ProjectOwnerKind::Widget, id, slot, target, problem});
     };
     const auto tr = [](const char *message) { return QCoreApplication::translate("fhmi", message); };
+    if (props.contains(QStringLiteral("requiredRole"))) {
+        const QJsonValue roleVal = props.value(QStringLiteral("requiredRole"));
+        static const QStringList roles = {QString(), QStringLiteral("operator"), QStringLiteral("engineer"),
+                                          QStringLiteral("admin")};
+        if (!roleVal.isString() || !roles.contains(roleVal.toString())) {
+            add("widget.requiredRole", "requiredRole",
+                tr("控件 %1 的 requiredRole 只能是留空、operator、engineer 或 admin").arg(id));
+        }
+    }
     if (props.value(QStringLiteral("commandMode")).toString() == u"HEX") {
         visitSendExpressions(props, [&](const QString &field, const QJsonValue &expression) {
             add("widget.sendExpression", field, CommandEncoder::valueExpressionProblem(expression));
@@ -1361,11 +1397,53 @@ Project::Project()
     };
 }
 
-QString Project::formatVersion(const QJsonArray &widgets, const QJsonObject &logic, const QJsonObject &frameTemplates,
-                               const QJsonObject &enumTables)
+QStringList Project::requiredFeatures(const QJsonArray &widgets, const QJsonObject &logic,
+                                      const QJsonObject &runtimePolicy)
 {
+    Q_UNUSED(logic);
+    QSet<QString> features;
+    if (requiresAccessControlFeature(RuntimePolicy::fromJson(runtimePolicy))) {
+        features.insert(QLatin1String(RequiredFeatures::AccessControl));
+    }
+    visitWidgets(widgets, [&](const QJsonObject &widget) {
+        const auto props = widget.value(QStringLiteral("properties")).toObject();
+        const auto type = widget.value(QStringLiteral("type")).toString();
+        if (!props.value(QStringLiteral("requiredRole")).toString().trimmed().isEmpty()) {
+            features.insert(QLatin1String(RequiredFeatures::AccessControl));
+        }
+        if (type == u"RealtimeChart") {
+            const QString yAxisLayout = props.value(QStringLiteral("yAxisLayout")).toString();
+            if (yAxisLayout == QStringLiteral("左右双轴") || yAxisLayout == QStringLiteral("独立分栏")) { // i18n: value
+                features.insert(QLatin1String(RequiredFeatures::MultiAxisChart));
+            }
+            const int count = chartCurveCount(type, props);
+            for (int i = 0; i < count; ++i) {
+                const QString axisKey = QStringLiteral("_curve_%1_yAxis").arg(i);
+                const QString legacyAxisKey = QStringLiteral("_curve_%1_curveYAxis").arg(i);
+                if (props.value(axisKey).toString() == QStringLiteral("右轴") || // i18n: value
+                    props.value(legacyAxisKey).toString() == QStringLiteral("右轴")) { // i18n: value
+                    features.insert(QLatin1String(RequiredFeatures::MultiAxisChart));
+                    break;
+                }
+            }
+            if (props.value(QStringLiteral("plotMode")).toString() == QStringLiteral("X-Y 轨迹")) { // i18n: value
+                features.insert(QLatin1String(RequiredFeatures::XyPlotChart));
+            }
+        }
+        return true;
+    });
+    QStringList sorted(features.cbegin(), features.cend());
+    sorted.sort();
+    return sorted;
+}
+
+QString Project::formatVersion(const QJsonArray &widgets, const QJsonObject &logic, const QJsonObject &frameTemplates,
+                               const QJsonObject &enumTables, const QJsonObject &runtimePolicy)
+{
+    if (!requiredFeatures(widgets, logic, runtimePolicy).isEmpty())
+        return QStringLiteral("1.6");
     if (usesV15Features(widgets, logic))
-        return QString::fromLatin1(FormatVersion);
+        return QStringLiteral("1.5");
     if (!enumTables.isEmpty() || usesV14Features(widgets, logic))
         return QStringLiteral("1.4");
     if (!frameTemplates.isEmpty() || !logic.isEmpty() || usesV13Features(widgets) ||
@@ -1459,15 +1537,23 @@ QJsonObject normalizedGroups(QJsonObject logic)
     return logic;
 }
 
-QJsonArray stripTransientOpcUaSecrets(QJsonArray widgets)
+QJsonArray stripTransientSecrets(QJsonArray widgets)
 {
     for (qsizetype i = 0; i < widgets.size(); ++i) {
         QJsonObject widget = widgets.at(i).toObject();
         bool changed = false;
-        if (widget.value(QStringLiteral("type")).toString() == QLatin1String("OpcUaConfigCard")) {
+        const QString type = widget.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("OpcUaConfigCard")) {
             QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
             if (props.contains(QStringLiteral("password"))) {
                 props.remove(QStringLiteral("password"));
+                widget.insert(QStringLiteral("properties"), props);
+                changed = true;
+            }
+        } else if (type == QLatin1String("MqttConfigCard")) {
+            QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
+            if (props.contains(QStringLiteral("defaultPassword"))) {
+                props.remove(QStringLiteral("defaultPassword"));
                 widget.insert(QStringLiteral("properties"), props);
                 changed = true;
             }
@@ -1475,7 +1561,7 @@ QJsonArray stripTransientOpcUaSecrets(QJsonArray widgets)
         const auto childrenVal = widget.value(QStringLiteral("children"));
         if (childrenVal.isArray()) {
             const QJsonArray children = childrenVal.toArray();
-            const QJsonArray stripped = stripTransientOpcUaSecrets(children);
+            const QJsonArray stripped = stripTransientSecrets(children);
             if (stripped != children) {
                 widget.insert(QStringLiteral("children"), stripped);
                 changed = true;
@@ -1491,15 +1577,26 @@ QJsonArray stripTransientOpcUaSecrets(QJsonArray widgets)
 
 QJsonObject Project::toJson() const
 {
+    const QStringList features = requiredFeatures(widgets, logic, runtimePolicy);
     QJsonObject document{
-        {QStringLiteral("version"), formatVersion(widgets, logic, frameTemplates, enumTables)},
+        {QStringLiteral("version"), formatVersion(widgets, logic, frameTemplates, enumTables, runtimePolicy)},
         {QStringLiteral("appName"), appName},
         {QStringLiteral("canvas"), QJsonObject{{QStringLiteral("width"), canvasWidth},
                                                {QStringLiteral("height"), canvasHeight},
                                                {QStringLiteral("gridSize"), gridSize}}},
-        {QStringLiteral("widgets"), stripTransientOpcUaSecrets(projectSendConfiguration(widgets, true))},
+        {QStringLiteral("widgets"), stripTransientSecrets(projectSendConfiguration(widgets, true))},
         {QStringLiteral("serial"), serial},
     };
+    if (!features.isEmpty()) {
+        QJsonArray featureArray;
+        for (const QString &feature : features) {
+            featureArray.append(feature);
+        }
+        document.insert(QStringLiteral("requiredFeatures"), featureArray);
+    }
+    if (!runtimePolicy.isEmpty() && !RuntimePolicy::fromJson(runtimePolicy).isDefault()) {
+        document.insert(QStringLiteral("runtimePolicy"), runtimePolicy);
+    }
     if (!logic.isEmpty())
         document.insert(QStringLiteral("logic"), normalizedGroups(logic));
     if (!frameTemplates.isEmpty())
@@ -1554,9 +1651,38 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     if (editing && !fieldsHaveType(data, QJsonValue::String, {"version", "icon"}, QStringLiteral("UIDP"), error))
         return false;
     const QString version = data.value(QStringLiteral("version")).toString(QStringLiteral("1.0"));
-    if (version != QLatin1String("1.0") && version != QLatin1String("1.1") && version != QLatin1String("1.2") &&
-        version != QLatin1String("1.3") && version != QLatin1String("1.4") && version != QLatin1String("1.5")) {
+    const int minor = formatMinorVersion(version);
+    if (minor < 0) {
         return fail(error, QCoreApplication::translate("fhmi", "不支持的项目版本"));
+    }
+    const QJsonValue requiredFeaturesVal = data.value(QStringLiteral("requiredFeatures"));
+    QStringList declaredFeatures;
+    if (!requiredFeaturesVal.isUndefined()) {
+        if (!requiredFeaturesVal.isArray()) {
+            return fail(error, QCoreApplication::translate("fhmi", "requiredFeatures 必须是字符串列表"));
+        }
+        const QStringList supported = supportedRequiredFeatures();
+        for (const QJsonValue &entry : requiredFeaturesVal.toArray()) {
+            if (!entry.isString()) {
+                return fail(error, QCoreApplication::translate("fhmi", "requiredFeatures 必须是字符串列表"));
+            }
+            const QString feature = entry.toString();
+            if (!supported.contains(feature)) {
+                return fail(error, QCoreApplication::translate("fhmi", "当前版本不支持此工程所需的能力：%1").arg(feature));
+            }
+            declaredFeatures.append(feature);
+        }
+    }
+    const QJsonValue runtimePolicyVal = data.value(QStringLiteral("runtimePolicy"));
+    QJsonObject runtimePolicyObj;
+    if (!runtimePolicyVal.isUndefined()) {
+        if (!runtimePolicyVal.isObject()) {
+            return fail(error, QCoreApplication::translate("fhmi", "runtimePolicy 必须是对象"));
+        }
+        runtimePolicyObj = runtimePolicyVal.toObject();
+        if (const QString policyProblem = runtimePolicyProblem(runtimePolicyObj); !policyProblem.isEmpty()) {
+            return fail(error, policyProblem);
+        }
     }
     const QJsonValue appName = data.value(QStringLiteral("appName"));
     if (!appName.isUndefined() && !appName.isString()) {
@@ -1620,7 +1746,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         widgetList = projectSendConfiguration(widgetList.toArray(), false);
     if (!editing && !widgetList.isUndefined() && !validateWidgets(widgetList, 0, ids, protocol, error))
         return false;
-    const bool legacy = version == QLatin1String("1.0") || version == QLatin1String("1.1");
+    const bool legacy = minor < 2;
     QSet<QString> otherCards;
     if (legacy) {
         visitWidgets(widgetList.toArray(), [&](const QJsonObject &widget) {
@@ -1631,19 +1757,31 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         });
     }
     auto widgets = legacy ? migrateOldS7Fields(widgetList.toArray(), otherCards) : widgetList.toArray();
-    if (S7::usesS7(widgets) && version == QLatin1String("1.0"))
+    if (S7::usesS7(widgets) && minor < 1)
         return fail(error, QCoreApplication::translate("fhmi", "S7 工程需要使用 1.1 格式"));
-    if (usesRouting(widgets) && legacy)
+    if (usesRouting(widgets) && minor < 2)
         return fail(error, QCoreApplication::translate("fhmi", "多通道配置需要使用 1.2 格式"));
     const auto logic = data.value(QStringLiteral("logic"));
     const auto tablesValue = data.value(QStringLiteral("enumTables"));
     const auto tables = tablesValue.toObject();
     if (!tablesValue.isUndefined() && !tablesValue.isObject())
         return fail(error, QCoreApplication::translate("fhmi", "工程枚举表必须是对象"));
-    if (version != u"1.5" && usesV15Features(widgets, logic.toObject()))
+    const QStringList computedFeatures = Project::requiredFeatures(widgets, logic.toObject(), runtimePolicyObj);
+    if (minor < 6 && (!computedFeatures.isEmpty() || !declaredFeatures.isEmpty()))
+        return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.6 格式"));
+    if (minor >= 6 && !computedFeatures.isEmpty()) {
+        if (requiredFeaturesVal.isUndefined()) {
+            return fail(error, QCoreApplication::translate("fhmi", "UIDP 1.6 工程缺少必需的能力声明 requiredFeatures：%1").arg(computedFeatures.join(QStringLiteral(", "))));
+        }
+        for (const QString &feature : computedFeatures) {
+            if (!declaredFeatures.contains(feature)) {
+                return fail(error, QCoreApplication::translate("fhmi", "UIDP 1.6 工程的 requiredFeatures 缺少必需能力：%1").arg(feature));
+            }
+        }
+    }
+    if (minor < 5 && usesV15Features(widgets, logic.toObject()))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.5 格式"));
-    if (version != u"1.5" && version != u"1.4" &&
-        (!tables.isEmpty() || usesV14Features(widgets, logic.toObject())))
+    if (minor < 4 && (!tables.isEmpty() || usesV14Features(widgets, logic.toObject())))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.4 格式"));
     for (auto it = tables.begin(); it != tables.end(); ++it) {
         if (it.key().isEmpty() || it.key() != it.key().trimmed() || !it.value().isString())
@@ -1655,10 +1793,9 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     }
     if (!logic.isUndefined() && !logic.isObject())
         return fail(error, QCoreApplication::translate("fhmi", "工程数据与报警配置必须是对象"));
-    const bool beforeV13 = legacy || version == u"1.2";
-    if (beforeV13 && (!logic.toObject().isEmpty() || !protocol.frameTemplates.isEmpty() || usesV13Features(widgets)))
+    if (minor < 3 && (!logic.toObject().isEmpty() || !protocol.frameTemplates.isEmpty() || usesV13Features(widgets)))
         return fail(error, QCoreApplication::translate("fhmi", "此工程需要使用 UIDP 1.3 格式"));
-    if (beforeV13 && hasNewCanConfiguration(widgets))
+    if (minor < 3 && hasNewCanConfiguration(widgets))
         return fail(error, QCoreApplication::translate("fhmi", "CAN 发送初值或 ZLG 自定义时序需要使用 1.3 格式"));
     const auto groups = logic.toObject().value("dataPointGroups");
     if (!groups.isUndefined()) {
@@ -1831,6 +1968,7 @@ Project Project::fromTrustedJson(const QJsonObject &data)
     project.bitProfiles = data.value(QStringLiteral("bitProfiles")).toObject();
     project.frameTemplates = data.value(QStringLiteral("frameTemplates")).toObject();
     project.enumTables = data.value(QStringLiteral("enumTables")).toObject();
+    project.runtimePolicy = data.value(QStringLiteral("runtimePolicy")).toObject();
     const QJsonObject serialObject = data.value(QStringLiteral("serial")).toObject();
     for (auto it = serialObject.begin(); it != serialObject.end(); ++it) {
         project.serial.insert(it.key(), it.value());

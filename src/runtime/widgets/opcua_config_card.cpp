@@ -2,7 +2,10 @@
 
 #include "comm/opcua/opcua_client.h"
 #include "core/opcua.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
+#include "runtime/audit_store.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/display_widgets.h"
@@ -13,7 +16,9 @@
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 
 #include <QtCore/QPointer>
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QUrl>
 #include <QtGui/QPainter>
 #include <QtGui/QResizeEvent>
 #include <QtWidgets/QDialog>
@@ -24,6 +29,15 @@
 #include <utility>
 
 namespace fhmi {
+namespace {
+
+bool endpointUrlContainsCredentials(const QString &rawUrl)
+{
+    const QUrl url(rawUrl.trimmed());
+    return !url.userInfo().isEmpty() || !url.userName().isEmpty() || !url.password().isEmpty();
+}
+
+} // namespace
 
 OpcUaConfigCardWidget::OpcUaConfigCardWidget(const WidgetMeta &meta, QWidget *parent) : HmiWidget(meta, parent)
 {
@@ -105,6 +119,7 @@ QString OpcUaConfigCardWidget::selectedAuth() const
 
 void OpcUaConfigCardWidget::apply()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
     const QSignalBlocker blockSecurity(m_security);
     const QSignalBlocker blockAuth(m_auth);
 
@@ -127,9 +142,113 @@ void OpcUaConfigCardWidget::apply()
     updateMinimumHeight();
 }
 
+bool OpcUaConfigCardWidget::isConfigLocked() const
+{
+    return context() && context()->accessController() && context()->accessController()->isConnectionConfigLocked();
+}
+
+void OpcUaConfigCardWidget::loadEndpointOverride()
+{
+    if (!context() || !context()->runtimePolicy().deployment.persistLocalEndpoints)
+        return;
+    const QJsonObject ov = EndpointOverrides::loadCardOverride(EndpointOverrides::deploymentKey(context()), id());
+    if (ov.isEmpty())
+        return;
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    const QSignalBlocker blockSecurity(m_security);
+    const QSignalBlocker blockAuth(m_auth);
+    if (ov.contains(QStringLiteral("endpointUrl"))) {
+        const QString urlText = ov.value(QStringLiteral("endpointUrl")).toString().trimmed();
+        if (!endpointUrlContainsCredentials(urlText)) {
+            m_endpoint->setText(urlText);
+        }
+    }
+    if (ov.contains(QStringLiteral("securityPolicy")) || ov.contains(QStringLiteral("securityMode"))) {
+        const QString policy = ov.value(QStringLiteral("securityPolicy")).toString();
+        const QString mode = ov.value(QStringLiteral("securityMode")).toString();
+        if (policy == QLatin1String("Basic256Sha256") && mode == QLatin1String("Sign"))
+            m_security->setCurrentIndex(1);
+        else if (policy == QLatin1String("Basic256Sha256") && mode == QLatin1String("SignAndEncrypt"))
+            m_security->setCurrentIndex(2);
+        else
+            m_security->setCurrentIndex(0);
+    }
+    if (ov.contains(QStringLiteral("authMode")))
+        m_auth->setCurrentIndex(ov.value(QStringLiteral("authMode")).toString() == QLatin1String("Username") ? 1 : 0);
+    if (ov.contains(QStringLiteral("username")))
+        m_username->setText(ov.value(QStringLiteral("username")).toString());
+    // Never load or store password from local overrides.
+}
+
+void OpcUaConfigCardWidget::saveEndpointOverride()
+{
+    if (m_applyingOverride || isConfigLocked() || !context() || !context()->isActive() || context()->isSelfCheck() ||
+        !context()->runtimePolicy().deployment.persistLocalEndpoints)
+        return;
+    const QString endpointText = m_endpoint->text().trimmed();
+    if (endpointUrlContainsCredentials(endpointText)) {
+        return;
+    }
+    const QJsonObject props = effectiveProperties(false);
+    if (!OpcUa::config(props)) {
+        return;
+    }
+    const auto [policy, mode] = selectedSecurity();
+    const QString auth = selectedAuth();
+    const QString defaultPolicy = text("securityPolicy");
+    const QString defaultMode = text("securityMode");
+    const QString defaultAuth = text("authMode") == QLatin1String("Username") ? QStringLiteral("Username")
+                                                                              : QStringLiteral("Anonymous");
+    // Never persist password! Only persist fields that differ from project defaults.
+    QJsonObject diff;
+    if (endpointText != text("endpointUrl").trimmed()) {
+        diff.insert(QStringLiteral("endpointUrl"), endpointText);
+    }
+    if (policy != defaultPolicy || mode != defaultMode) {
+        diff.insert(QStringLiteral("securityPolicy"), policy);
+        diff.insert(QStringLiteral("securityMode"), mode);
+    }
+    if (auth != defaultAuth) {
+        diff.insert(QStringLiteral("authMode"), auth);
+    }
+    if (auth == QLatin1String("Username") && m_username->text() != text("username")) {
+        diff.insert(QStringLiteral("username"), m_username->text());
+    }
+    const QString key = EndpointOverrides::deploymentKey(context());
+    if (diff.isEmpty() && EndpointOverrides::loadCardOverride(key, id()).isEmpty()) {
+        return;
+    }
+    EndpointOverrides::saveCardOverride(key, id(), diff);
+}
+
+QJsonObject OpcUaConfigCardWidget::effectiveProperties(bool forToggle) const
+{
+    QJsonObject props = meta().defaultProperties();
+    for (auto it = properties().begin(); it != properties().end(); ++it)
+        props.insert(it.key(), it.value());
+
+    const auto [policy, mode] = selectedSecurity();
+    const QString auth = selectedAuth();
+    props.insert(QStringLiteral("endpointUrl"), m_endpoint->text().trimmed());
+    props.insert(QStringLiteral("securityPolicy"), policy);
+    props.insert(QStringLiteral("securityMode"), mode);
+    props.insert(QStringLiteral("authMode"), auth);
+    if (auth == QLatin1String("Username")) {
+        props.insert(QStringLiteral("username"), m_username->text());
+        if (!m_password->text().isEmpty() || forToggle)
+            props.insert(QStringLiteral("password"), m_password->text());
+    } else {
+        props.insert(QStringLiteral("username"), QString());
+        props.remove(QStringLiteral("password"));
+    }
+    if (forToggle)
+        props.insert(QStringLiteral("autoConnect"), false);
+    return props;
+}
+
 void OpcUaConfigCardWidget::refresh()
 {
-    const bool editable = !m_open;
+    const bool editable = !m_open && !isConfigLocked();
     const bool showCredentials = isUsernameAuth();
 
     m_endpoint->setEnabled(editable);
@@ -240,6 +359,17 @@ void OpcUaConfigCardWidget::onAttached()
         return;
     }
 
+    if (auto *ac = context()->accessController()) {
+        live(connect(ac, &AccessController::roleChanged, this, [this](AccessRole) { refresh(); }));
+        live(connect(ac, &AccessController::policyChanged, this, [this]() { refresh(); }));
+    }
+    live(connect(m_endpoint, &QLineEdit::editingFinished, this, &OpcUaConfigCardWidget::saveEndpointOverride));
+    live(connect(m_security, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &OpcUaConfigCardWidget::saveEndpointOverride));
+    live(connect(m_auth, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &OpcUaConfigCardWidget::saveEndpointOverride));
+    live(connect(m_username, &QLineEdit::editingFinished, this, &OpcUaConfigCardWidget::saveEndpointOverride));
+
     live(connect(client, &OpcUaClient::statusChanged, this,
                  [this](const QString &source, bool connected, const QString &status) {
                      if (source != id())
@@ -262,21 +392,33 @@ void OpcUaConfigCardWidget::onAttached()
                          promptUntrustedCertificate(thumbprint, subject, derBytes);
                  }));
 
+    loadEndpointOverride();
+    if (context()->isSelfCheck()) {
+        m_open = false;
+        refresh();
+        updateMinimumHeight();
+        return;
+    }
+    if (endpointUrlContainsCredentials(m_endpoint->text())) {
+        m_open = false;
+        showFailure(tr("端点地址不能包含用户名或密码"));
+        refresh();
+        updateMinimumHeight();
+        return;
+    }
+    const QJsonObject props = effectiveProperties(false);
     QString error;
-    if (!OpcUa::config(properties(), &error)) {
+    if (!OpcUa::config(props, &error)) {
         m_open = false;
         showFailure(error);
         refresh();
         return;
     }
 
-    QJsonObject props = properties();
-    if (!m_password->text().isEmpty())
-        props.insert(QStringLiteral("password"), m_password->text());
-
     m_open = flag("autoConnect");
     client->configure(id(), props);
     refresh();
+    updateMinimumHeight();
 }
 
 void OpcUaConfigCardWidget::onDetached()
@@ -293,7 +435,7 @@ void OpcUaConfigCardWidget::onDetached()
 
 void OpcUaConfigCardWidget::toggle()
 {
-    if (!context())
+    if (!context() || context()->isSelfCheck())
         return;
     auto *client = context()->opcuaClient();
     if (!client)
@@ -303,24 +445,11 @@ void OpcUaConfigCardWidget::toggle()
         m_open = false;
         client->close(id());
     } else {
-        QJsonObject props = meta().defaultProperties();
-        for (auto it = properties().begin(); it != properties().end(); ++it)
-            props.insert(it.key(), it.value());
-
-        const auto [policy, mode] = selectedSecurity();
-        const QString auth = selectedAuth();
-        props.insert(QStringLiteral("endpointUrl"), m_endpoint->text().trimmed());
-        props.insert(QStringLiteral("securityPolicy"), policy);
-        props.insert(QStringLiteral("securityMode"), mode);
-        props.insert(QStringLiteral("authMode"), auth);
-        if (auth == QLatin1String("Username")) {
-            props.insert(QStringLiteral("username"), m_username->text());
-            props.insert(QStringLiteral("password"), m_password->text());
-        } else {
-            props.insert(QStringLiteral("username"), QString());
-            props.remove(QStringLiteral("password"));
+        if (endpointUrlContainsCredentials(m_endpoint->text())) {
+            showFailure(tr("端点地址不能包含用户名或密码"));
+            return;
         }
-        props.insert(QStringLiteral("autoConnect"), false);
+        const QJsonObject props = effectiveProperties(true);
 
         QString error;
         if (!OpcUa::config(props, &error)) {
@@ -328,6 +457,7 @@ void OpcUaConfigCardWidget::toggle()
             return;
         }
 
+        saveEndpointOverride();
         client->configure(id(), props);
         m_open = true;
         client->open(id());
@@ -410,11 +540,28 @@ void OpcUaConfigCardWidget::promptUntrustedCertificate(const QString &thumbprint
     if (!context() || !context()->opcuaClient())
         return;
 
+    if (context()->accessController() && context()->accessController()->isEnabled()) {
+        if (!context()->authorizeRoleAction(AccessRole::Engineer, QStringLiteral("opcua_trust_cert"), id(),
+                                            tr("信任 OPC UA 服务端证书：%1").arg(thumbprint.left(16)), this)) {
+            if (self) {
+                m_open = false;
+                if (context() && context()->opcuaClient())
+                    context()->opcuaClient()->close(id());
+                refresh();
+            }
+            return;
+        }
+        if (!self || !context() || !context()->opcuaClient())
+            return;
+    }
+
     QString trustError;
     if (!context()->opcuaClient()->trustServerCertificate(id(), derBytes, &trustError)) {
         showFailure(trustError.isEmpty() ? tr("保存服务端证书失败") : trustError);
         return;
     }
+    context()->recordAuditEvent(QStringLiteral("opcua_trust_cert"), id(), {}, thumbprint, WriteOutcome::Acknowledged,
+                                tr("信任 OPC UA 服务端证书"));
     m_open = true;
     context()->opcuaClient()->open(id());
     refresh();

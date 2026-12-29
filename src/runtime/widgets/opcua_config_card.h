@@ -43,6 +43,10 @@ class OpcUaConfigCardWidget final : public HmiWidget
     void refresh();
     void showFailure(const QString &reason);
     void promptUntrustedCertificate(const QString &thumbprint, const QString &subject, const QByteArray &derBytes);
+    bool isConfigLocked() const;
+    void loadEndpointOverride();
+    void saveEndpointOverride();
+    QJsonObject effectiveProperties(bool forToggle) const;
     bool isUsernameAuth() const;
     std::pair<QString, QString> selectedSecurity() const;
     QString selectedAuth() const;
@@ -64,6 +68,7 @@ class OpcUaConfigCardWidget final : public HmiWidget
     QGridLayout *m_layout = nullptr;
     QPointer<AppDialog> m_certDialog;
     bool m_open = false;
+    bool m_applyingOverride = false;
     ConnectionErrorNotice m_errorNotice;
 };
 

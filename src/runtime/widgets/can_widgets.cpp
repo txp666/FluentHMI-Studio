@@ -1,9 +1,11 @@
 #include "runtime/widgets/can_widgets.h"
 #include "runtime/receive_frame_preview.h"
 #include "comm/can/can_discovery.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
 #include "runtime/can_channels_view.h"
 #include "runtime/can_recorder.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/widgets/can_timing_dialog.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QThread>
@@ -313,6 +315,8 @@ QWidget *CanConfigCardWidget::row(std::initializer_list<QPair<QWidget *, int>> w
 
 void CanConfigCardWidget::apply()
 {
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    syncAutoConnectProperties();
     const auto configured = configuredCanChannels(properties());
     const bool changed = configured != m_configuredChannels;
     if (changed) {
@@ -481,7 +485,7 @@ void CanConfigCardWidget::updateAdapterUi()
     m_zlgChannelCaption->setVisible(!multi);
     m_zlgModel->setVisible(zlg);
     m_detect->setVisible(zlg || (multi && adapter == CanAdapter::Pcan));
-    const bool editable = !hasActiveChannel(); // shared settings are locked while any channel is active
+    const bool editable = !hasActiveChannel() && !isConfigLocked(); // shared settings are locked while any channel is active or config locked
     const auto showRow = [](QWidget *row, QWidget *caption, bool visible) {
         row->setVisible(visible);
         if (caption)
@@ -623,10 +627,13 @@ void CanConfigCardWidget::refreshChannels(bool announce)
                     dialog.viewLayout()->addWidget(models);
                     model = dialog.exec() == QDialog::Accepted ? models->currentText() : QString();
                 }
-                if (!model.isEmpty())
+                if (!model.isEmpty()) {
+                    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
                     selectValue(m_zlgModel, model);
+                }
             }
         } else {
+            const QScopedValueRollback<bool> guard(m_applyingOverride, true);
             m_channel->clear();
             for (const auto &channel : result->channels)
                 m_channel->addItem(channel.label, QIcon(), channel.id);
@@ -646,6 +653,10 @@ void CanConfigCardWidget::refreshChannels(bool announce)
             if (!message.isEmpty())
                 context()->notify(tr("CAN 设备"), message, NotifyType::Info, 4000);
         }
+        if (std::exchange(m_pendingAutoConnect, false) && m_attached && context() && context()->isActive() &&
+            !context()->isSelfCheck() && !m_manualDisconnect) {
+            attemptReconnect();
+        }
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start();
@@ -653,6 +664,9 @@ void CanConfigCardWidget::refreshChannels(bool announce)
 
 void CanConfigCardWidget::showTimingCalculator()
 {
+    if (isConfigLocked()) {
+        return;
+    }
     const CanSettings current = settings();
     const QByteArray name = current.zlgModel.toLatin1();
     const auto *model = zlg::findModel(name.constData(), name.size());
@@ -664,24 +678,217 @@ void CanConfigCardWidget::showTimingCalculator()
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(this, &QObject::destroyed, dialog, &QObject::deleteLater);
     connect(dialog, &QDialog::accepted, this, [this, dialog, current]() {
-        if (selectedValue(m_adapter) == CanAdapter::Zlg && selectedValue(m_zlgModel) == current.zlgModel &&
-            !hasActiveChannel()) {
+        if (!isConfigLocked() && selectedValue(m_adapter) == CanAdapter::Zlg &&
+            selectedValue(m_zlgModel) == current.zlgModel && !hasActiveChannel()) {
             m_customTiming->setText(dialog->selectedTiming());
         }
     });
     dialog->open();
 }
 
+void CanConfigCardWidget::loadEndpointOverride()
+{
+    const QJsonObject ov = loadLocalEndpointOverride();
+    if (ov.isEmpty()) {
+        return;
+    }
+    const QScopedValueRollback<bool> guard(m_applyingOverride, true);
+    const QSignalBlocker adapterBlock(m_adapter), modelBlock(m_zlgModel), tpBlock(m_transport);
+    if (const QString adapter = ov.value(QStringLiteral("adapter")).toString(); !adapter.isEmpty()) {
+        selectValue(m_adapter, adapter);
+    }
+    if (const QString model = ov.value(QStringLiteral("zlgModel")).toString(); !model.isEmpty()) {
+        selectValue(m_zlgModel, model);
+    }
+    resetAdapterOptions(false);
+    resetSamplePointOptions();
+    if (ov.contains(QStringLiteral("deviceIndex"))) {
+        selectValue(m_device, QString::number(std::clamp(ov.value(QStringLiteral("deviceIndex")).toInt(0), 0, 15)));
+    }
+    if (isMultiChannel()) {
+        const QJsonArray arr = ov.value(QStringLiteral("channels")).toArray();
+        if (!arr.isEmpty()) {
+            auto edited = m_channels;
+            for (const QJsonValue &entry : arr) {
+                const QJsonObject item = entry.toObject();
+                const QString id = item.value(QStringLiteral("id")).toString();
+                for (auto &ch : edited) {
+                    if (ch.id == id) {
+                        if (item.contains(QStringLiteral("channel"))) {
+                            ch.channel = item.value(QStringLiteral("channel")).toString();
+                        }
+                        if (item.contains(QStringLiteral("zlgChannel")) &&
+                            !item.value(QStringLiteral("zlgChannel")).isNull()) {
+                            ch.zlgChannel = item.value(QStringLiteral("zlgChannel")).toInt(ch.zlgChannel.value_or(0));
+                        }
+                        if (item.contains(QStringLiteral("bitrate"))) {
+                            ch.bitrate = item.value(QStringLiteral("bitrate")).toString();
+                        }
+                        if (item.contains(QStringLiteral("canFd")) && !item.value(QStringLiteral("canFd")).isNull()) {
+                            ch.canFd = item.value(QStringLiteral("canFd")).toBool(ch.canFd.value_or(false));
+                        }
+                        if (item.contains(QStringLiteral("dataBitrate"))) {
+                            ch.dataBitrate = item.value(QStringLiteral("dataBitrate")).toString();
+                        }
+                        break;
+                    }
+                }
+            }
+            auto cardProperties = properties();
+            cardProperties.insert(QStringLiteral("defaultAdapter"), selectedValue(m_adapter));
+            cardProperties.insert(QStringLiteral("zlgModel"), selectedValue(m_zlgModel));
+            if (normalizeCanChannels(edited, cardProperties).isEmpty()) {
+                m_channels = std::move(edited);
+            }
+        }
+        updateAdapterUi();
+        return;
+    }
+    if (ov.contains(QStringLiteral("channel"))) {
+        const QString ch = ov.value(QStringLiteral("channel")).toString().trimmed();
+        if (!ch.isEmpty()) {
+            m_channel->setCurrentText(ch);
+        }
+    }
+    if (ov.contains(QStringLiteral("zlgChannel"))) {
+        selectValue(m_zlgChannel, QString::number(std::clamp(ov.value(QStringLiteral("zlgChannel")).toInt(0), 0, 7)));
+    }
+    if (const QString bitrate = ov.value(QStringLiteral("bitrate")).toString(); !bitrate.isEmpty()) {
+        selectValue(m_bitrate, bitrate);
+    }
+    if (const QString samplePoint = ov.value(QStringLiteral("samplePoint")).toString(); !samplePoint.isEmpty()) {
+        selectValue(m_samplePoint, samplePoint);
+    }
+    if (ov.contains(QStringLiteral("fd"))) {
+        m_fd->setChecked(ov.value(QStringLiteral("fd")).toBool(m_fd->isChecked()));
+    }
+    if (const QString dataBitrate = ov.value(QStringLiteral("dataBitrate")).toString(); !dataBitrate.isEmpty()) {
+        selectValue(m_dataBitrate, dataBitrate);
+    }
+    if (const QString dataSamplePoint = ov.value(QStringLiteral("dataSamplePoint")).toString();
+        !dataSamplePoint.isEmpty()) {
+        selectValue(m_dataSamplePoint, dataSamplePoint);
+    }
+    if (ov.contains(QStringLiteral("customTiming"))) {
+        m_customTiming->setText(ov.value(QStringLiteral("customTiming")).toString());
+    }
+    if (const QString transport = ov.value(QStringLiteral("transport")).toString(); !transport.isEmpty()) {
+        selectValue(m_transport, transport);
+    }
+    if (const QString role = ov.value(QStringLiteral("isoTpRole")).toString(); !role.isEmpty()) {
+        selectValue(m_isoTpRole, role);
+    }
+    if (ov.contains(QStringLiteral("localAddress"))) {
+        m_localAddress->setCurrentText(ov.value(QStringLiteral("localAddress")).toString());
+    }
+    updateAdapterUi();
+}
+
+void CanConfigCardWidget::saveEndpointOverride()
+{
+    if (m_applyingOverride || isConfigLocked()) {
+        return;
+    }
+    const QString adapter = selectedValue(m_adapter);
+    const QString defaultAdapter = text("defaultAdapter");
+    const QString defaultTransport = text("canTransport").isEmpty() ? CanTransportMode::Off : text("canTransport");
+    QJsonObject current{
+        {QStringLiteral("adapter"), adapter},
+        {QStringLiteral("zlgModel"), selectedValue(m_zlgModel)},
+        {QStringLiteral("deviceIndex"), selectedValue(m_device).toInt()},
+    };
+    QJsonObject defaults{
+        {QStringLiteral("adapter"), defaultAdapter},
+        {QStringLiteral("zlgModel"), text("zlgModel")},
+        {QStringLiteral("deviceIndex"), std::clamp(integer("defaultDeviceIndex"), 0, 15)},
+    };
+    if (isMultiChannel()) {
+        const auto channelsToJson = [](const QList<CanChannelTarget> &list) {
+            QJsonArray arr;
+            for (const auto &ch : list) {
+                QJsonObject chObj{
+                    {QStringLiteral("id"), ch.id},
+                    {QStringLiteral("channel"), ch.channel},
+                    {QStringLiteral("bitrate"), ch.bitrate},
+                    {QStringLiteral("dataBitrate"), ch.dataBitrate},
+                };
+                if (ch.zlgChannel.has_value()) {
+                    chObj.insert(QStringLiteral("zlgChannel"), *ch.zlgChannel);
+                }
+                if (ch.canFd.has_value()) {
+                    chObj.insert(QStringLiteral("canFd"), *ch.canFd);
+                }
+                arr.append(chObj);
+            }
+            return arr;
+        };
+        current.insert(QStringLiteral("channels"), channelsToJson(m_channels));
+        defaults.insert(QStringLiteral("channels"), channelsToJson(m_configuredChannels));
+    } else {
+        const char *sampleField = adapter == CanAdapter::Zlg ? "zlgSamplePoint" : "defaultSamplePoint";
+        current.insert(QStringLiteral("channel"), m_channel->currentText().trimmed());
+        current.insert(QStringLiteral("zlgChannel"), selectedValue(m_zlgChannel).toInt());
+        current.insert(QStringLiteral("bitrate"), selectedValue(m_bitrate));
+        current.insert(QStringLiteral("samplePoint"), selectedValue(m_samplePoint));
+        current.insert(QStringLiteral("fd"), m_fd->isChecked());
+        current.insert(QStringLiteral("dataBitrate"), selectedValue(m_dataBitrate));
+        current.insert(QStringLiteral("dataSamplePoint"), selectedValue(m_dataSamplePoint));
+        current.insert(QStringLiteral("customTiming"), m_customTiming->text().trimmed());
+        current.insert(QStringLiteral("transport"), selectedValue(m_transport));
+        current.insert(QStringLiteral("isoTpRole"), selectedValue(m_isoTpRole));
+        current.insert(QStringLiteral("localAddress"), m_localAddress->currentText().trimmed());
+
+        defaults.insert(QStringLiteral("channel"), QString());
+        defaults.insert(QStringLiteral("zlgChannel"), integer("defaultChannel"));
+        defaults.insert(QStringLiteral("bitrate"), text("defaultBitrate"));
+        defaults.insert(QStringLiteral("samplePoint"), text(sampleField));
+        defaults.insert(QStringLiteral("fd"), flag("canFd"));
+        defaults.insert(QStringLiteral("dataBitrate"), text("defaultDataBitrate"));
+        defaults.insert(QStringLiteral("dataSamplePoint"), text("defaultDataSamplePoint"));
+        defaults.insert(QStringLiteral("customTiming"), text("zlgCustomTiming").trimmed());
+        defaults.insert(QStringLiteral("transport"), defaultTransport);
+        defaults.insert(QStringLiteral("isoTpRole"), text("canIsoTpRole"));
+        defaults.insert(QStringLiteral("localAddress"), text("canLocalAddress").trimmed());
+    }
+    saveLocalEndpointOverride(diffEndpointOverrides(current, defaults));
+}
+
 void CanConfigCardWidget::onAttached()
 {
     createLinks();
-    refreshChannels();
     live(connect(m_connect, &QPushButton::clicked, this, &CanConfigCardWidget::toggleConnection));
     live(connect(m_manage, &QPushButton::clicked, this, [this] {
         if (!m_channelManager)
             m_channelManager = openCanChannelsDialog(this);
     }));
+    live(connect(m_adapter, &FluentQt::ComboBox::currentIndexChanged, this, &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_zlgModel, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_device, &FluentQt::ComboBox::currentIndexChanged, this, &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_zlgChannel, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_channel, &FluentQt::EditableComboBox::currentTextChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_bitrate, &FluentQt::ComboBox::currentIndexChanged, this, &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_samplePoint, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_fd, &QCheckBox::toggled, this, &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_dataBitrate, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_dataSamplePoint, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_customTiming, &QLineEdit::textChanged, this, &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_transport, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_isoTpRole, &FluentQt::ComboBox::currentIndexChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
+    live(connect(m_localAddress, &FluentQt::EditableComboBox::currentTextChanged, this,
+                 &CanConfigCardWidget::saveEndpointOverride));
     LinkCardBase::onAttached();
+    loadEndpointOverride();
+    if (!context()->isSelfCheck()) {
+        refreshChannels();
+    }
     if (isMultiChannel())
         showChannels();
 }
@@ -693,13 +900,27 @@ void CanConfigCardWidget::createLinks()
     if (isMultiChannel()) {
         for (int row = 0; row < m_channels.size(); ++row) {
             auto *link = new CanLink(this, m_channels.at(row).id);
-            m_sessions.append(ChannelSession{link, {}});
+            m_sessions.append(ChannelSession{link, {}, false, false});
             hub->addLink(link, id);
-            connect(link, &CanLink::lifecycleChanged, this, &CanConfigCardWidget::updateAdapterUi);
+            connect(link, &CanLink::lifecycleChanged, this, [this, link, row] {
+                if (!link->isBusy() && !link->isConnected() && m_attached && !m_manualDisconnect &&
+                    row < m_sessions.size() && m_sessions.at(row).desiredConnected &&
+                    !m_sessions.at(row).manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+                    scheduleReconnect();
+                }
+                updateAdapterUi();
+            });
             connect(link, &CanLink::busStateChanged, this, &CanConfigCardWidget::showChannels);
             connect(link, &Link::errorOccurred, this, [this, link, row](const QString &message) {
                 if (!link->isConnected()) {
-                    m_sessions[row].error = message;
+                    if (row < m_sessions.size()) {
+                        m_sessions[row].error = message;
+                        if (!link->isBusy() && m_attached && !m_manualDisconnect &&
+                            m_sessions.at(row).desiredConnected && !m_sessions.at(row).manualDisconnect &&
+                            m_autoReconnect && context() && context()->isActive()) {
+                            scheduleReconnect();
+                        }
+                    }
                     showChannels();
                 }
                 notifyError(tr("CAN 错误"), canChannelLabel(m_channels.at(row)) + QStringLiteral(" · ") + message);
@@ -713,10 +934,19 @@ void CanConfigCardWidget::createLinks()
     connect(m_link, &Link::connectedChanged, this, [this](bool connected) {
         setFieldsEnabled(!connected);
         if (connected) {
+            cancelReconnect();
             m_statusTimer->start();
         } else {
             m_statusTimer->stop();
-            setConnectedUi(false, tr("未连接"));
+            if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+                scheduleReconnect();
+            }
+            if (isReconnectPending()) {
+                setConnectedUi(false, tr("重连中..."), m_connectionError);
+                m_connect->setText(tr("取消"));
+            } else {
+                setConnectedUi(false, tr("未连接"));
+            }
             showCounters(QString());
         }
         showConnection();
@@ -724,10 +954,20 @@ void CanConfigCardWidget::createLinks()
     connect(m_link, &CanLink::lifecycleChanged, this, [this] {
         updateAdapterUi();
         m_connect->setEnabled(!m_link->isBusy());
-        if (m_link->isBusy()) setConnectedUi(false, m_link->isClosing() ? tr("正在断开") : tr("正在连接"));
-        else if (!m_link->isConnected()) {
-            if (m_connectionError.isEmpty()) setConnectedUi(false, tr("未连接"));
-            else showFailure(m_connectionError);
+        if (m_link->isBusy()) {
+            setConnectedUi(false, m_link->isClosing() ? tr("正在断开") : tr("正在连接"));
+        } else if (!m_link->isConnected()) {
+            if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+                scheduleReconnect();
+            }
+            if (isReconnectPending()) {
+                setConnectedUi(false, tr("重连中..."), m_connectionError);
+                m_connect->setText(tr("取消"));
+            } else if (m_connectionError.isEmpty()) {
+                setConnectedUi(false, tr("未连接"));
+            } else {
+                showFailure(m_connectionError);
+            }
         }
     });
     connect(m_link, &CanLink::busStateChanged, this, &CanConfigCardWidget::showConnection);
@@ -735,6 +975,10 @@ void CanConfigCardWidget::createLinks()
         // Keep a concise connection state; the flyout carries the full driver error.
         if (!m_link->isConnected()) {
             showFailure(message);
+            if (!m_link->isBusy() && m_attached && !m_manualDisconnect && m_autoReconnect && context() &&
+                context()->isActive()) {
+                scheduleReconnect();
+            }
         }
         notifyError(tr("CAN 错误"), message);
     });
@@ -777,8 +1021,81 @@ Link *CanConfigCardWidget::currentLink() const
     return m_link;
 }
 
+void CanConfigCardWidget::attemptAutoConnect()
+{
+    if (!context() || context()->isSelfCheck()) {
+        return;
+    }
+    if (isMultiChannel()) {
+        for (int row = 0; row < m_sessions.size(); ++row) {
+            if (!m_sessions.at(row).manualDisconnect) {
+                m_sessions[row].desiredConnected = true;
+            }
+        }
+    }
+    attemptReconnect();
+}
+
+void CanConfigCardWidget::attemptReconnect()
+{
+    if (!context() || context()->isSelfCheck()) {
+        return;
+    }
+    if (isMultiChannel()) {
+        bool deferredForScan = false;
+        for (int row = 0; row < m_sessions.size(); ++row) {
+            if (!m_sessions.at(row).desiredConnected || m_sessions.at(row).manualDisconnect) {
+                continue;
+            }
+            if (canConnectChannel(row)) {
+                connectChannel(row);
+            } else if (m_scanning) {
+                deferredForScan = true;
+            }
+        }
+        if (deferredForScan) {
+            m_pendingAutoConnect = true;
+        }
+        return;
+    }
+    if (m_link && !m_link->isConnected() && !m_link->isBusy() && !m_manualDisconnect) {
+        if (m_scanning && selectedValue(m_adapter) != CanAdapter::Zlg &&
+            selectedValue(m_adapter) != CanAdapter::Virtual && m_channel->currentText().trimmed().isEmpty()) {
+            m_pendingAutoConnect = true;
+            return;
+        }
+        openSingleConnection();
+    }
+}
+
+void CanConfigCardWidget::onConfigLockChanged()
+{
+    updateAdapterUi();
+}
+
+void CanConfigCardWidget::onReconnectStateChanged()
+{
+    if (isMultiChannel()) {
+        showChannels();
+        return;
+    }
+    if (m_link && !m_link->isConnected() && !m_link->isBusy()) {
+        if (isReconnectPending()) {
+            setConnectedUi(false, tr("重连中..."), m_connectionError);
+            m_connect->setText(tr("取消"));
+        } else if (m_connectionError.isEmpty()) {
+            setConnectedUi(false, tr("未连接"));
+        } else {
+            showFailure(m_connectionError);
+        }
+    }
+}
+
 void CanConfigCardWidget::onDetached()
 {
+    m_attached = false;
+    m_pendingAutoConnect = false;
+    cancelReconnect();
     closeChannelManager();
     dropLinks();
     if (isMultiChannel()) {
@@ -801,23 +1118,51 @@ void CanConfigCardWidget::toggleConnection()
     if (isMultiChannel()) {
         const bool allConnected = std::all_of(m_sessions.cbegin(), m_sessions.cend(),
                                               [](const ChannelSession &session) { return session.link->isConnected(); });
-        for (int row = 0; row < m_sessions.size(); ++row) {
-            if (allConnected)
+        if (allConnected || isReconnectPending()) {
+            m_manualDisconnect = true;
+            cancelReconnect();
+            for (int row = 0; row < m_sessions.size(); ++row) {
                 disconnectChannel(row);
-            else
+            }
+        } else {
+            m_manualDisconnect = false;
+            cancelReconnect();
+            for (int row = 0; row < m_sessions.size(); ++row) {
                 connectChannel(row);
+            }
         }
         return;
     }
-    m_connectionError.clear();
-    if (m_link->isConnected()) {
-        m_link->close();
+    if ((m_link && (m_link->isConnected() || m_link->isBusy())) || isReconnectPending()) {
+        m_manualDisconnect = true;
+        cancelReconnect();
+        if (m_link && (m_link->isConnected() || m_link->isBusy())) {
+            m_link->close();
+        }
+        if (m_link && !m_link->isConnected() && !m_link->isBusy()) {
+            setConnectedUi(false, tr("未连接"));
+        }
         return;
     }
+    m_manualDisconnect = false;
+    cancelReconnect();
+    openSingleConnection();
+}
+
+void CanConfigCardWidget::openSingleConnection()
+{
+    if (!m_link || m_link->isConnected() || m_link->isBusy() || !context() || context()->isSelfCheck()) {
+        return;
+    }
+    m_connectionError.clear();
+    saveEndpointOverride();
     const auto dbc = absoluteDbcPath(text("dbcFile").trimmed());
     QString error;
     if (!m_link->openAsync(settings(), dbc, text("canSignals"), text("canFilter"), &error)) {
         showFailure(error); // the link has logged it and toasted it too
+        if (m_attached && !m_manualDisconnect && m_autoReconnect && context() && context()->isActive()) {
+            scheduleReconnect();
+        }
     }
 }
 
@@ -897,9 +1242,12 @@ bool CanConfigCardWidget::canConnectChannel(int row) const
 
 void CanConfigCardWidget::connectChannel(int row)
 {
-    if (!canConnectChannel(row))
+    if (!context() || context()->isSelfCheck() || !canConnectChannel(row))
         return;
+    m_manualDisconnect = false;
     auto &session = m_sessions[row];
+    session.manualDisconnect = false;
+    session.desiredConnected = true;
     session.error.clear();
     const auto dbc = absoluteDbcPath(effectiveCanChannelDbc(properties(), m_channels.at(row)));
     session.link->openAsync(channelSettings(row), dbc, text("canSignals"), text("canFilter"), nullptr);
@@ -908,6 +1256,8 @@ void CanConfigCardWidget::connectChannel(int row)
 void CanConfigCardWidget::disconnectChannel(int row)
 {
     if (row >= 0 && row < m_sessions.size()) {
+        m_sessions[row].manualDisconnect = true;
+        m_sessions[row].desiredConnected = false;
         const auto state = channelState(row);
         if (state == ChannelState::Connected || state == ChannelState::Connecting)
             m_sessions.at(row).link->close();
@@ -916,6 +1266,8 @@ void CanConfigCardWidget::disconnectChannel(int row)
 
 QString CanConfigCardWidget::setChannelParameters(int row, const CanChannelTarget &target)
 {
+    if (isConfigLocked())
+        return tr("当前角色无权修改连接配置");
     if (row < 0 || row >= m_sessions.size())
         return tr("通道配置已更改");
     const auto state = channelState(row);
@@ -935,6 +1287,7 @@ QString CanConfigCardWidget::setChannelParameters(int row, const CanChannelTarge
         return error;
     m_channels = std::move(channels);
     m_sessions[row].error.clear();
+    saveEndpointOverride();
     showChannels();
     return {};
 }

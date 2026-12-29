@@ -4,6 +4,7 @@
 #include "core/command_encoder.h"
 #include "core/frame_templates.h"
 #include "core/i18n.h"
+#include "core/runtime_policy.h"
 #include "core/value_text.h"
 #include "core/widget_meta.h"
 
@@ -69,10 +70,15 @@ QJsonArray promptWidgets(QJsonArray widgets)
 {
     for (qsizetype i = 0; i < widgets.size(); ++i) {
         auto widget = widgets.at(i).toObject();
-        if (widget.value(QStringLiteral("type")) == QLatin1String("MqttConfigCard")) {
+        const QString type = widget.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("MqttConfigCard")) {
             auto props = widget.value(QStringLiteral("properties")).toObject();
             props.remove(QStringLiteral("defaultUsername"));
             props.remove(QStringLiteral("defaultPassword"));
+            widget.insert(QStringLiteral("properties"), props);
+        } else if (type == QLatin1String("OpcUaConfigCard")) {
+            auto props = widget.value(QStringLiteral("properties")).toObject();
+            props.remove(QStringLiteral("password"));
             widget.insert(QStringLiteral("properties"), props);
         }
         if (widget.contains(QStringLiteral("children"))) {
@@ -1448,6 +1454,15 @@ QString AiService::buildSystemPrompt(const Project &project, const QStringList &
 
     auto context = project.toJson();
     context.insert(QStringLiteral("widgets"), promptWidgets(project.widgets));
+    if (context.value(QStringLiteral("runtimePolicy")).isObject()) {
+        QJsonObject policyObj = context.value(QStringLiteral("runtimePolicy")).toObject();
+        if (policyObj.value(QStringLiteral("accessControl")).isObject()) {
+            QJsonObject accessObj = policyObj.value(QStringLiteral("accessControl")).toObject();
+            accessObj.remove(QStringLiteral("rolePins"));
+            policyObj.insert(QStringLiteral("accessControl"), accessObj);
+        }
+        context.insert(QStringLiteral("runtimePolicy"), policyObj);
+    }
     const QString projectJson = QString::fromUtf8(QJsonDocument(context).toJson(QJsonDocument::Compact));
     const QString selectedText = selectedWidgetIds.isEmpty() ? QStringLiteral("none") : selectedWidgetIds.join(QStringLiteral(", "));
 
@@ -1511,6 +1526,45 @@ bool AiService::applyPatchObject(const Project &currentProject, const QJsonObjec
                                  QStringList *summaryLines, QStringList *touchedWidgetIds, QString *error,
                                  const Project *previewBase)
 {
+    if (patch.contains(QStringLiteral("version"))) {
+        static const QStringList kSupportedVersions{QStringLiteral("1.0"), QStringLiteral("1.1"),
+                                                    QStringLiteral("1.2"), QStringLiteral("1.3"),
+                                                    QStringLiteral("1.4"), QStringLiteral("1.5"),
+                                                    QStringLiteral("1.6")};
+        const QJsonValue verVal = patch.value(QStringLiteral("version"));
+        if (!verVal.isString() || !kSupportedVersions.contains(verVal.toString())) {
+            if (error) {
+                *error = tr("不支持的项目版本");
+            }
+            return false;
+        }
+    }
+    if (patch.contains(QStringLiteral("requiredFeatures"))) {
+        const QJsonValue featVal = patch.value(QStringLiteral("requiredFeatures"));
+        if (!featVal.isArray()) {
+            if (error) {
+                *error = tr("requiredFeatures 必须是字符串列表");
+            }
+            return false;
+        }
+        const QStringList supported = supportedRequiredFeatures();
+        for (const QJsonValue &entry : featVal.toArray()) {
+            if (!entry.isString()) {
+                if (error) {
+                    *error = tr("requiredFeatures 必须是字符串列表");
+                }
+                return false;
+            }
+            const QString feature = entry.toString();
+            if (!supported.contains(feature)) {
+                if (error) {
+                    *error = tr("当前版本不支持此工程所需的能力：%1").arg(feature);
+                }
+                return false;
+            }
+        }
+    }
+
     QJsonObject doc = currentProject.toJson();
     QStringList summaries;
     QStringList touched;
@@ -1729,7 +1783,20 @@ bool AiService::applyPatchObject(const Project &currentProject, const QJsonObjec
         doc.insert(QStringLiteral("logic"), logic);
     }
 
-    doc.insert(QStringLiteral("version"), Project::formatVersion(widgets, logic, doc.value(QStringLiteral("frameTemplates")).toObject(), tables));
+    const QJsonObject policy = doc.value(QStringLiteral("runtimePolicy")).toObject();
+    const QStringList features = Project::requiredFeatures(widgets, logic, policy);
+    if (features.isEmpty()) {
+        doc.remove(QStringLiteral("requiredFeatures"));
+    } else {
+        QJsonArray featureArray;
+        for (const QString &feature : features) {
+            featureArray.append(feature);
+        }
+        doc.insert(QStringLiteral("requiredFeatures"), featureArray);
+    }
+    doc.insert(QStringLiteral("version"),
+               Project::formatVersion(widgets, logic, doc.value(QStringLiteral("frameTemplates")).toObject(), tables,
+                                      policy));
 
     Project validated;
     QString validationError;

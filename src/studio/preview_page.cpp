@@ -1,8 +1,12 @@
 #include "studio/preview_page.h"
 
+#include "core/runtime_policy.h"
+#include "runtime/access_control.h"
+#include "runtime/audit_log_view.h"
 #include "runtime/comm_diagnostics_view.h"
 #include "runtime/data_recorder.h"
 #include "runtime/data_recorder_view.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/fault_recorder_view.h"
 #include "runtime/point_simulator.h"
@@ -22,6 +26,7 @@
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/ScrollArea.h>
 
+#include <QtCore/QFileInfo>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QVBoxLayout>
@@ -73,6 +78,11 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     m_recipeBtn->hide();
     m_commDiag = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh), tr("通信诊断"), this);
     m_commDiag->setObjectName(QStringLiteral("openCommDiagnostics"));
+    m_auditBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::QuickNote), tr("操作审计"), this);
+    m_auditBtn->setObjectName(QStringLiteral("openAuditLog"));
+    m_roleBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::People), tr("角色"), this);
+    m_roleBtn->setObjectName(QStringLiteral("switchAccessRole"));
+    m_roleBtn->hide();
     m_simulatorBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::DeveloperTools), tr("数据模拟"), this);
     m_simulatorBtn->setObjectName(QStringLiteral("openPointSimulator"));
     m_simulatorBtn->hide();
@@ -83,17 +93,19 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     bar->addWidget(m_faultRecorderBtn);
     bar->addWidget(m_recipeBtn);
     bar->addWidget(m_commDiag);
+    bar->addWidget(m_auditBtn);
     bar->addWidget(m_simulatorBtn);
-    bar->addSpacing(12);
-    bar->addWidget(m_status);
-    bar->addStretch();
 
     auto *scroll = new FluentQt::ScrollArea(this);
     scroll->setWidgetResizable(false);
     scroll->setAlignment(Qt::AlignCenter);
     scroll->setFrameShape(QFrame::NoFrame);
     m_surface = new RuntimeSurface;
-    bar->insertWidget(8, createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
+    bar->addWidget(createPeriodicTasksButton(m_surface->context()->periodicSender(), this));
+    bar->addWidget(m_roleBtn);
+    bar->addSpacing(12);
+    bar->addWidget(m_status);
+    bar->addStretch();
     scroll->setWidget(m_surface);
     scroll->enableTransparentBackground();
 
@@ -138,6 +150,17 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     connect(m_commDiag, &QPushButton::clicked, this, [this] {
         openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), window());
     });
+    connect(m_auditBtn, &QPushButton::clicked, this, [this] {
+        openAuditLogDialog(m_surface->context()->auditStore(), window());
+    });
+    connect(m_roleBtn, &QPushButton::clicked, this, [this] {
+        if (auto *ac = m_surface->context()->accessController())
+            ac->showRoleSwitchDialog(window());
+    });
+    if (auto *ac = m_surface->context()->accessController()) {
+        connect(ac, &AccessController::roleChanged, this, [this](AccessRole) { updateAccessRoleUi(); });
+        connect(ac, &AccessController::policyChanged, this, &PreviewPage::updateAccessRoleUi);
+    }
     connect(m_simulatorBtn, &QPushButton::clicked, this, [this] {
         openPointSimulatorDialog(m_project.logic, m_surface->context()->pointSimulator(), window());
     });
@@ -191,6 +214,8 @@ PreviewPage::~PreviewPage()
                 fault->disconnect(this);
             if (auto *recipe = ctx->recipeManager())
                 recipe->disconnect(this);
+            if (auto *ac = ctx->accessController())
+                ac->disconnect(this);
         }
     }
 }
@@ -214,6 +239,8 @@ void PreviewPage::invalidate()
 void PreviewPage::start()
 {
     emit previewStarting();
+    const QString depDir = m_project.filePath.isEmpty() ? QString() : QFileInfo(m_project.filePath).absolutePath();
+    m_surface->context()->setProperty("fhmiDeploymentKey", EndpointOverrides::deploymentKey(m_project, depDir));
     m_surface->build(m_project);
     m_running = true;
     m_run->setText(tr("停止预览"));
@@ -229,6 +256,7 @@ void PreviewPage::start()
     updateRecorderUi();
     updateFaultRecorderUi();
     updateRecipeUi();
+    updateAccessRoleUi();
 }
 
 void PreviewPage::stop()
@@ -243,10 +271,12 @@ void PreviewPage::stop()
     m_faultRecorderBtn->hide();
     m_recipeBtn->hide();
     m_simulatorBtn->hide();
+    m_roleBtn->hide();
     updateSimulatorUi();
     updateRecorderUi();
     updateFaultRecorderUi();
     updateRecipeUi();
+    updateAccessRoleUi();
 }
 
 void PreviewPage::updateSimulatorUi()
@@ -295,6 +325,16 @@ void PreviewPage::updateRecipeUi()
     auto *recipe = m_surface ? m_surface->context()->recipeManager() : nullptr;
     const bool applying = m_running && recipe && recipe->isApplying();
     m_recipeBtn->setText(applying ? tr("参数配方 (写入中)") : tr("参数配方"));
+}
+
+void PreviewPage::updateAccessRoleUi()
+{
+    auto *ac = m_surface ? m_surface->context()->accessController() : nullptr;
+    const bool enabled = m_running && ac && ac->isEnabled();
+    m_roleBtn->setVisible(enabled);
+    if (enabled) {
+        m_roleBtn->setText(tr("角色：%1").arg(roleDisplayName(ac->currentRole())));
+    }
 }
 
 void PreviewPage::showNotification(const QString &title, const QString &content, const QString &type, int durationMs)

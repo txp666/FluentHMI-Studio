@@ -53,6 +53,10 @@ class DataRecorder : public QObject
         qint64 sessionId = 0;
         quint64 recordedRows = 0;
         quint64 recordedSamples = 0;
+        quint64 writtenSamples = 0;
+        quint64 droppedSamples = 0;
+        int pendingQueueDepth = 0;
+        qint64 maxCommitLatencyMs = 0;
         int csvVolumeIndex = 0;
         QString currentSqlitePath;
         QString currentCsvPath;
@@ -69,7 +73,7 @@ class DataRecorder : public QObject
     bool start(QString *error = nullptr);
     void stop();
     bool isRecording() const { return m_status.recording; }
-    Status status() const { return m_status; }
+    Status status() const;
 
     QString defaultOutputDir() const;
     QString effectiveOutputDir() const;
@@ -133,6 +137,9 @@ class DataRecorder : public QObject
     Config m_activeConfig;
     Status m_status;
     bool m_csvFailed = false;
+    quint64 m_sessionGeneration = 0;
+    quint64 m_csvWrittenSamples = 0;
+    bool m_hasSqliteSession = false;
 
     QHash<QString, LastPointState> m_lastRecorded;
     bool m_lastConditionActive = false;

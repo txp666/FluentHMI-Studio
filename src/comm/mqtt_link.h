@@ -45,6 +45,7 @@ class MqttLink : public Link
     // Checks the settings and starts connecting; connectedChanged(true) follows once the
     // broker accepts. Returns false, with *error set, for unusable settings.
     bool connectTo(const MqttSettings &settings, QString *error = nullptr);
+    void setAutoReconnectEnabled(bool enabled, int intervalMs = 1000);
     void close() override;
 
     QString description() const override;
@@ -105,6 +106,8 @@ class MqttLink : public Link
     QTimer m_reconnectTimer;
     QElapsedTimer m_clock;
     QElapsedTimer m_sinceReceived;
+    bool m_autoReconnect = true;
+    int m_baseReconnectDelayMs = 1000;
     int m_reconnectDelayMs = 1000;
 };
 

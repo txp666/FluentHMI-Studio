@@ -4,10 +4,12 @@
 
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QPaintEvent>
 #include <QtWidgets/QApplication>
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 
 namespace fhmi {
 
@@ -47,6 +49,111 @@ void ChartViewport::hideCursor()
     m_cursor.reset();
     m_draggingCursor = false;
     update();
+}
+
+bool ChartViewport::isAxisRangeSafeForBasePlot(qreal minVal, qreal maxVal)
+{
+    if (!std::isfinite(minVal) || !std::isfinite(maxVal)) {
+        return false;
+    }
+    const double span = double(maxVal) - double(minVal);
+    if (!std::isfinite(span) || span <= 0.0) {
+        return false;
+    }
+    const double maxAbs = std::max(std::abs(double(minVal)), std::abs(double(maxVal)));
+    // Upstream FluentQt::RealtimePlotWidget computes `for (qreal k = first; k <= last; ++k)`,
+    // which stalls once |min / step| reaches 2^53. Guard well before double integer precision loss.
+    return maxAbs < span * 1.0e12;
+}
+
+void ChartViewport::paintBasePlotSafe(QPaintEvent *event)
+{
+    if (isAxisRangeSafeForBasePlot(xMinimum(), xMaximum()) && isAxisRangeSafeForBasePlot(yMinimum(), yMaximum())) {
+        RealtimePlotWidget::paintEvent(event);
+        return;
+    }
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    const bool dark = isDarkTheme();
+    const QColor panelColor = dark ? QColor(32, 32, 32) : QColor(251, 251, 251);
+    const QColor plotColor = dark ? QColor(26, 26, 26) : QColor(255, 255, 255);
+    const QColor gridColor = dark ? QColor(255, 255, 255, 24) : QColor(0, 0, 0, 20);
+    const QColor textColor = dark ? QColor(225, 225, 225) : QColor(50, 50, 50);
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(panelColor);
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+
+    const QRectF plot = plotArea();
+    if (plot.width() <= 2.0 || plot.height() <= 2.0) {
+        return;
+    }
+    painter.setBrush(plotColor);
+    painter.setPen(QPen(gridColor, 1.0));
+    painter.drawRect(plot);
+
+    const double xMin = double(xMinimum());
+    const double xMax = double(xMaximum());
+    const double yMin = double(yMinimum());
+    const double yMax = double(yMaximum());
+    const double xSpan = (std::isfinite(xMax - xMin) && (xMax - xMin) > 0.0) ? (xMax - xMin) : 1.0;
+    const double ySpan = (std::isfinite(yMax - yMin) && (yMax - yMin) > 0.0) ? (yMax - yMin) : 1.0;
+
+    // Integer-bounded min/max axis labels (guaranteed termination regardless of float magnitude).
+    const QFontMetricsF fm(font());
+    painter.setFont(font());
+    painter.setPen(textColor);
+    const auto fmtVal = [](double v) {
+        return std::isfinite(v) ? QString::number(v, 'g', 6) : QStringLiteral("--");
+    };
+    painter.drawText(QRectF(4.0, plot.top() - fm.height() * 0.5, plot.left() - 10.0, fm.height()),
+                     Qt::AlignRight | Qt::AlignVCenter, fmtVal(yMax));
+    painter.drawText(QRectF(4.0, plot.bottom() - fm.height() * 0.5, plot.left() - 10.0, fm.height()),
+                     Qt::AlignRight | Qt::AlignVCenter, fmtVal(yMin));
+    painter.drawText(QRectF(plot.left() - 30.0, plot.bottom() + 6.0, 60.0, fm.height()),
+                     Qt::AlignHCenter | Qt::AlignVCenter, fmtVal(xMin));
+    painter.drawText(QRectF(plot.right() - 30.0, plot.bottom() + 6.0, 60.0, fm.height()),
+                     Qt::AlignHCenter | Qt::AlignVCenter, fmtVal(xMax));
+
+    painter.save();
+    painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
+    for (int i = 0; i < seriesCount(); ++i) {
+        if (!isSeriesVisible(i)) {
+            continue;
+        }
+        const QVector<QPointF> pts = points(i);
+        if (pts.isEmpty()) {
+            continue;
+        }
+        QPolygonF poly;
+        poly.reserve(pts.size());
+        for (const QPointF &pt : pts) {
+            if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                continue;
+            }
+            const qreal px = plot.left() + (double(pt.x()) - xMin) / xSpan * plot.width();
+            const qreal py = plot.bottom() - (double(pt.y()) - yMin) / ySpan * plot.height();
+            poly.append(QPointF(px, py));
+        }
+        const QColor color = seriesColor(i).isValid() ? seriesColor(i) : chartSeriesColor(i);
+        if (poly.size() >= 2) {
+            painter.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPolyline(poly);
+        } else if (poly.size() == 1) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(color);
+            painter.drawEllipse(poly.constFirst(), 2.5, 2.5);
+        }
+    }
+    painter.restore();
+}
+
+void ChartViewport::paintEvent(QPaintEvent *event)
+{
+    paintBasePlotSafe(event);
 }
 
 void ChartViewport::drawCursor(QPainter &painter, const QRectF &plot, const QColor &color) const

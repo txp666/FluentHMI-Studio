@@ -1,11 +1,16 @@
 #include "player/player_window.h"
 
+#include "core/runtime_policy.h"
+#include "runtime/access_control.h"
+#include "runtime/audit_log_view.h"
 #include "runtime/comm_diagnostics_view.h"
 #include "runtime/data_recorder.h"
 #include "runtime/data_recorder_view.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/fault_recorder_view.h"
 #include "runtime/periodic_task_view.h"
+#include "runtime/point_simulator.h"
 #include "runtime/project_data_view.h"
 #include "runtime/recipe_manager.h"
 #include "runtime/recipe_manager_view.h"
@@ -20,7 +25,16 @@
 #include <FluentQtWidgets/Widgets/InfoBar.h>
 #include <FluentQtWidgets/Window/FluentTitleBar.h>
 
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QSaveFile>
+#include <QtCore/QSettings>
+#include <QtGui/QCloseEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
@@ -107,10 +121,43 @@ class CanvasView : public QGraphicsView
     QWidget *m_canvas;
 };
 
+QJsonObject readJsonObjectFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    return doc.isObject() ? doc.object() : QJsonObject{};
+}
+
+bool writeJsonObjectAtomic(const QString &path, const QJsonObject &obj)
+{
+    const QString dirPath = QFileInfo(path).absolutePath();
+    if (!QDir().mkpath(dirPath)) {
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
 } // namespace
 
-PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRuntime) : FluentQt::FluentWidget(parent)
+PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRuntime, bool kioskMode,
+                           bool forceWriteIsolation, RuntimeContext::RuntimeMode runtimeMode)
+    : FluentQt::FluentWidget(parent)
 {
+    const bool selfCheck = runtimeMode == RuntimeContext::RuntimeMode::SelfCheck;
+    const RuntimePolicy policy = RuntimePolicy::fromJson(project.runtimePolicy);
+    m_kioskMode = !selfCheck && (kioskMode || policy.kiosk.fullscreen);
     // FluentWidget enables Windows 11 Mica by default; follow the studio setting (default off)
     // so DWM transparent compositing does not stall QGraphicsView + dialog repaints.
     setMicaEffectEnabled(FluentQt::FluentConfig::instance()->isMicaEnabled());
@@ -200,11 +247,40 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
             openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), this);
         });
         toolsLayout->addWidget(commDiag);
+
+        auto *auditBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::QuickNote),
+                                                             tr("操作审计"), tools);
+        auditBtn->setObjectName(QStringLiteral("playerAuditLogButton"));
+        auditBtn->setFixedHeight(26);
+        connect(auditBtn, &QPushButton::clicked, this, [this]() {
+            openAuditLogDialog(m_surface->context()->auditStore(), this);
+        });
+        toolsLayout->addWidget(auditBtn);
+
         QPushButton *periodic = createPeriodicTasksButton(m_surface->context()->periodicSender(), tools);
         periodic->setFixedHeight(26);
         toolsLayout->addWidget(periodic);
+
+        auto *roleBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::People),
+                                                            tr("角色"), tools);
+        roleBtn->setObjectName(QStringLiteral("playerAccessRoleButton"));
+        roleBtn->setFixedHeight(26);
+        roleBtn->hide();
+        connect(roleBtn, &QPushButton::clicked, this, [this]() {
+            if (auto *ac = m_surface->context()->accessController()) {
+                ac->showRoleSwitchDialog(this);
+            }
+        });
+        toolsLayout->addWidget(roleBtn);
+        m_roleButton = roleBtn;
+
         const int insertAt = std::max(0, barLayout->count() - 1);
         barLayout->insertWidget(insertAt, tools, 0, Qt::AlignVCenter);
+    }
+
+    if (auto *ac = m_surface->context()->accessController()) {
+        connect(ac, &AccessController::roleChanged, this, [this](AccessRole) { updateAccessRoleUi(); });
+        connect(ac, &AccessController::policyChanged, this, &PlayerWindow::updateAccessRoleUi);
     }
 
     connect(m_surface, &RuntimeSurface::notificationRequested, this,
@@ -218,13 +294,164 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                 show(title, content, Qt::Horizontal, true, duration > 0 ? duration : 2000, InfoBarPosition::TopRight,
                      this);
             });
+
+    const QString deploymentDir =
+        (!selfCheck && !project.filePath.isEmpty()) ? QFileInfo(project.filePath).absolutePath() : QString();
+    const QString deploymentKey = selfCheck ? QString() : EndpointOverrides::deploymentKey(project, deploymentDir);
+    m_surface->context()->setRuntimeMode(runtimeMode);
+    m_surface->context()->setDeploymentDir(deploymentDir);
+    m_surface->context()->setProperty("fhmiDeploymentKey", deploymentKey);
+    if (forceWriteIsolation || selfCheck) {
+        m_surface->context()->pointSimulator()->setWriteIsolationEnabled(true);
+    }
+
     m_surface->build(project, startRuntime);
+
+    if (forceWriteIsolation || selfCheck) {
+        m_surface->context()->pointSimulator()->setWriteIsolationEnabled(true);
+    }
+    if (startRuntime && !selfCheck) {
+        hydrateDeploymentSeeds(project, deploymentDir, deploymentKey);
+        if (policy.deployment.autoStartDataRecorder) {
+            auto *recorder = m_surface->context()->dataRecorder();
+            if (recorder && !recorder->allPointNames().isEmpty()) {
+                QString err;
+                recorder->start(&err);
+            }
+        }
+        auto *faultRecorder = m_surface->context()->faultRecorder();
+        if (faultRecorder && (policy.deployment.autoArmFaultRecorder || faultRecorder->config().autoArmOnStart)) {
+            QString err;
+            faultRecorder->setArmed(true, &err);
+        }
+    }
+    updateAccessRoleUi();
 
     QSize size(project.canvasWidth + 24, project.canvasHeight + titleBar()->height() + 24);
     if (QScreen *screen = QGuiApplication::primaryScreen()) {
         size = size.boundedTo(screen->availableGeometry().size() * 0.95);
     }
     resize(size);
+}
+
+PlayerWindow::~PlayerWindow()
+{
+    if (m_surface) {
+        m_surface->disconnect(this);
+        if (auto *ctx = m_surface->context()) {
+            ctx->disconnect(this);
+            if (auto *ac = ctx->accessController()) {
+                ac->disconnect(this);
+            }
+        }
+    }
+}
+
+void PlayerWindow::hydrateDeploymentSeeds(const Project &project, const QString &deploymentDir,
+                                          const QString &deploymentKey)
+{
+    if (deploymentDir.isEmpty()) {
+        return;
+    }
+    const QDir defaultsDir(QDir(deploymentDir).filePath(QStringLiteral("defaults")));
+    if (!defaultsDir.exists()) {
+        return;
+    }
+
+    const QString markerPath =
+        QDir(EndpointOverrides::deploymentDataDir(deploymentKey)).filePath(QStringLiteral("seed_state.json"));
+    QJsonObject state = readJsonObjectFile(markerPath);
+    bool stateChanged = false;
+
+    // 1. First-run recipes seed
+    const QString seedRecipesPath = defaultsDir.filePath(QStringLiteral("recipes.json"));
+    if (!state.value(QStringLiteral("recipes")).toBool(false) && QFileInfo(seedRecipesPath).isFile()) {
+        if (auto *recipes = m_surface->context()->recipeManager()) {
+            const QString localStore = recipes->storageFilePath();
+            bool seededOk = QFileInfo::exists(localStore);
+            if (!seededOk) {
+                QString err;
+                seededOk = recipes->importRecipesFromFile(seedRecipesPath, &err);
+            }
+            if (seededOk) {
+                state.insert(QStringLiteral("recipes"), true);
+                stateChanged = true;
+            }
+        }
+    }
+
+    // Compute exact QSettings digest used by DataRecorder / FaultRecorder so we never overwrite saved field edits.
+    const QString canonicalPath =
+        project.filePath.isEmpty() ? QString() : QFileInfo(project.filePath).canonicalFilePath();
+    const QString explicitLogicId = project.logic.value(QStringLiteral("id")).toString().trimmed();
+    const QString simKey = !explicitLogicId.isEmpty() ? explicitLogicId : canonicalPath;
+    const QString digestStr =
+        simKey.isEmpty()
+            ? QString()
+            : QString::fromLatin1(QCryptographicHash::hash(simKey.toUtf8(), QCryptographicHash::Sha256).toHex());
+    QSettings settings;
+
+    // 2. First-run DataRecorder config seed
+    const QString seedRecorderPath = defaultsDir.filePath(QStringLiteral("recorder.json"));
+    if (!state.value(QStringLiteral("recorder")).toBool(false) && QFileInfo(seedRecorderPath).isFile()) {
+        if (auto *recorder = m_surface->context()->dataRecorder()) {
+            const bool hasExisting =
+                !digestStr.isEmpty() && !settings.value(QStringLiteral("dataRecorder/") + digestStr).toString().isEmpty();
+            bool seededOk = hasExisting;
+            if (!hasExisting) {
+                QJsonObject obj = readJsonObjectFile(seedRecorderPath);
+                if (!obj.isEmpty()) {
+                    obj.insert(QStringLiteral("outputDir"), QString());
+                    recorder->setConfig(DataRecorder::Config::fromJson(obj));
+                    seededOk = true;
+                }
+            }
+            if (seededOk) {
+                state.insert(QStringLiteral("recorder"), true);
+                stateChanged = true;
+            }
+        }
+    }
+
+    // 3. First-run FaultRecorder config seed
+    const QString seedFaultPath = defaultsDir.filePath(QStringLiteral("fault-recorder.json"));
+    if (!state.value(QStringLiteral("faultRecorder")).toBool(false) && QFileInfo(seedFaultPath).isFile()) {
+        if (auto *faultRecorder = m_surface->context()->faultRecorder()) {
+            const bool hasExisting =
+                !digestStr.isEmpty() &&
+                !settings.value(QStringLiteral("faultRecorder/") + digestStr).toString().isEmpty();
+            bool seededOk = hasExisting;
+            if (!hasExisting) {
+                QJsonObject obj = readJsonObjectFile(seedFaultPath);
+                if (!obj.isEmpty()) {
+                    obj.insert(QStringLiteral("outputDir"), QString());
+                    faultRecorder->setConfig(FaultRecorder::Config::fromJson(obj));
+                    seededOk = true;
+                }
+            }
+            if (seededOk) {
+                state.insert(QStringLiteral("faultRecorder"), true);
+                stateChanged = true;
+            }
+        }
+    }
+
+    if (stateChanged) {
+        writeJsonObjectAtomic(markerPath, state);
+    }
+}
+
+void PlayerWindow::updateAccessRoleUi()
+{
+    if (!m_roleButton) {
+        return;
+    }
+    auto *ac = m_surface ? m_surface->context()->accessController() : nullptr;
+    const bool enabled = ac && ac->isEnabled();
+    m_roleButton->setVisible(enabled);
+    if (enabled) {
+        m_roleButton->setText(tr("角色：%1").arg(roleDisplayName(ac->currentRole())));
+    }
 }
 
 void PlayerWindow::resizeEvent(QResizeEvent *event)
@@ -236,6 +463,21 @@ void PlayerWindow::resizeEvent(QResizeEvent *event)
             overlay->raise();
         }
     }
+}
+
+void PlayerWindow::closeEvent(QCloseEvent *event)
+{
+    if (auto *ctx = m_surface ? m_surface->context() : nullptr) {
+        const auto &policy = ctx->runtimePolicy();
+        auto *ac = ctx->accessController();
+        if (!ctx->isSelfCheck() && policy.kiosk.requirePinToExit && ac && ac->isEnabled()) {
+            if (!ac->verifyPinForRole(AccessRole::Engineer, tr("退出运行器"), this)) {
+                event->ignore();
+                return;
+            }
+        }
+    }
+    FluentQt::FluentWidget::closeEvent(event);
 }
 
 } // namespace fhmi

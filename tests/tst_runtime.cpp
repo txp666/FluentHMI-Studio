@@ -14,6 +14,7 @@
 #include "core/project_logic.h"
 #include "core/project_diagnostics.h"
 #include "core/project_route_migration.h"
+#include "core/runtime_policy.h"
 #include "designer/canvas_item.h"
 #include "designer/can_signal_editor.h"
 #include "designer/command_inputs_editor.h"
@@ -30,13 +31,18 @@
 #include "designer/project_logic_dialog.h"
 #include "designer/project_logic_workspace.h"
 #include "player/player_window.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
 #include "runtime/appearance.h"
+#include "runtime/audit_store.h"
 #include "runtime/can_recorder.h"
 #include "runtime/comm_diagnostics.h"
 #include "runtime/data_recorder.h"
+#include "runtime/data_recorder_view.h"
 #include "runtime/date_time_input.h"
+#include "runtime/endpoint_overrides.h"
 #include "runtime/fault_recorder.h"
+#include "runtime/fault_recorder_view.h"
 #include "runtime/field_help.h"
 #include "runtime/history_store.h"
 #include "runtime/hmi_widget.h"
@@ -2355,6 +2361,7 @@ class TestRuntime : public QObject
         QVERIFY(m_settingsDir.isValid());
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
+        EndpointOverrides::setBaseDirForTest(m_settingsDir.path());
         Q_INIT_RESOURCE(fluentqtwidgets);
     }
 
@@ -15370,6 +15377,1093 @@ class TestRuntime : public QObject
             const auto records = HistoryStore::listFaultRecords(rec.effectiveSqlitePath(), &err);
             QVERIFY2(err.isEmpty(), qPrintable(err));
             QCOMPARE(records.size(), 2);
+        }
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void chartsMultiAxisStackedAndXyEnvelope()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const auto flushChartRefresh = [](RealtimeChartWidget *chart) {
+            if (auto *timer = chart->findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (timer->isActive()) {
+                    QMetaObject::invokeMethod(timer, "timeout");
+                }
+            }
+        };
+
+        // 1. Dual Y-Axis (左右双轴): Left=380.0, Right=0.041, NaN/Inf safe, exact cursor readout for both curves.
+        {
+            RuntimeContext context;
+            context.setActive(true);
+            const QJsonObject props{
+                {QStringLiteral("title"), QStringLiteral("DualYTest")},
+                {QStringLiteral("displayPoints"), 50},
+                {QStringLiteral("plotMode"), QStringLiteral("时序曲线")}, // i18n: ignore
+                {QStringLiteral("yAxisLayout"), QStringLiteral("左右双轴")}, // i18n: ignore
+                {QStringLiteral("curveCount"), 2},
+                {QStringLiteral("_curve_0_name"), QStringLiteral("HV")},
+                {QStringLiteral("_curve_0_yAxis"), QStringLiteral("左轴")}, // i18n: ignore
+                {QStringLiteral("_curve_1_name"), QStringLiteral("Leak")},
+                {QStringLiteral("_curve_1_yAxis"), QStringLiteral("右轴")}, // i18n: ignore
+            };
+            std::unique_ptr<HmiWidget> widget(createHmiWidget(QStringLiteral("RealtimeChart"), props));
+            auto *chart = dynamic_cast<RealtimeChartWidget *>(widget.get());
+            QVERIFY(chart);
+            widget->resize(560, 360);
+            widget->attach(&context);
+            widget->show();
+            QCoreApplication::processEvents();
+
+            QCOMPARE(chart->yAxisLayout(), QStringLiteral("左右双轴")); // i18n: ignore
+            chart->appendSample(0, 380.0);
+            chart->appendSample(1, 0.041);
+            // NaN / Inf must be ignored safely without corrupting plot state or crashing.
+            chart->appendSample(0, std::numeric_limits<double>::quiet_NaN());
+            chart->appendSample(1, std::numeric_limits<double>::infinity());
+            chart->appendSample(1, -std::numeric_limits<double>::infinity());
+            flushChartRefresh(chart);
+            QVERIFY(!widget->grab().isNull());
+
+            auto *plot = widget->findChild<FluentQt::RealtimePlotWidget *>();
+            QVERIFY(plot);
+            const QPoint center = plot->rect().center();
+            QTest::mouseClick(plot, Qt::LeftButton, Qt::NoModifier, center);
+            QCoreApplication::processEvents();
+            const QStringList cursorReadings = chart->headerReadings();
+            QCOMPARE(cursorReadings.size(), 2);
+            QCOMPARE(cursorReadings.at(0), QStringLiteral("380"));
+            QCOMPARE(cursorReadings.at(1), QStringLiteral("0.041"));
+
+            QTest::mouseDClick(plot, Qt::LeftButton, Qt::NoModifier, center);
+            QCoreApplication::processEvents();
+
+            // 2. Stacked Subplots (独立分栏): switch cleanly and render without crash.
+            chart->setYAxisLayout(QStringLiteral("独立分栏")); // i18n: ignore
+            QCOMPARE(chart->yAxisLayout(), QStringLiteral("独立分栏")); // i18n: ignore
+            chart->appendSample(0, 382.5);
+            chart->appendSample(1, 0.043);
+            flushChartRefresh(chart);
+            QVERIFY(!widget->grab().isNull());
+        }
+
+        // 3. X-Y Trajectory (X-Y 轨迹) + Pass/Fail Envelope [0..100] x [0..50].
+        {
+            RuntimeContext context;
+            context.setActive(true);
+            const QJsonObject props{
+                {QStringLiteral("title"), QStringLiteral("XyEnvelopeTest")},
+                {QStringLiteral("displayPoints"), 100},
+                {QStringLiteral("plotMode"), QStringLiteral("X-Y 轨迹")}, // i18n: ignore
+                {QStringLiteral("xyEnvelopeEnabled"), true},
+                {QStringLiteral("xyEnvelopeXMin"), 0.0},
+                {QStringLiteral("xyEnvelopeXMax"), 100.0},
+                {QStringLiteral("xyEnvelopeYMin"), 0.0},
+                {QStringLiteral("xyEnvelopeYMax"), 50.0},
+                {QStringLiteral("curveCount"), 2},
+                {QStringLiteral("_curve_0_name"), QStringLiteral("Pos")},
+                {QStringLiteral("_curve_1_name"), QStringLiteral("Force")},
+            };
+            std::unique_ptr<HmiWidget> widget(createHmiWidget(QStringLiteral("RealtimeChart"), props));
+            auto *chart = dynamic_cast<RealtimeChartWidget *>(widget.get());
+            QVERIFY(chart);
+            widget->resize(560, 360);
+            widget->attach(&context);
+            widget->show();
+            QCoreApplication::processEvents();
+
+            QCOMPARE(chart->plotMode(), QStringLiteral("X-Y 轨迹")); // i18n: ignore
+            QVERIFY(chart->isXyEnvelopeEnabled());
+            QCOMPARE(chart->xyPointCount(1), qsizetype(0));
+            QVERIFY(!chart->isXyEnvelopeViolated());
+
+            // (50, 25) -> inside envelope
+            chart->appendSample(0, 50.0);
+            chart->appendSample(1, 25.0);
+            flushChartRefresh(chart);
+            QCOMPARE(chart->xyPointCount(1), qsizetype(1));
+            QVERIFY(!chart->isXyEnvelopeViolated());
+            QVERIFY(!widget->grab().isNull());
+
+            // (120, 25) -> violates X upper bound (each finite arrival pairs with latest finite value on the other channel)
+            chart->appendSample(0, 120.0);
+            chart->appendSample(1, 25.0);
+            flushChartRefresh(chart);
+            QCOMPARE(chart->xyPointCount(1), qsizetype(3));
+            QVERIFY(chart->isXyEnvelopeViolated());
+            QVERIFY(!widget->grab().isNull());
+
+            // (40, 20) -> back inside envelope
+            chart->appendSample(0, 40.0);
+            chart->appendSample(1, 20.0);
+            flushChartRefresh(chart);
+            QCOMPARE(chart->xyPointCount(1), qsizetype(5));
+            QVERIFY(!chart->isXyEnvelopeViolated());
+            QVERIFY(!widget->grab().isNull());
+
+            // Non-finite samples must not add invalid points.
+            chart->appendSample(0, std::numeric_limits<double>::quiet_NaN());
+            chart->appendSample(1, std::numeric_limits<double>::infinity());
+            QCOMPARE(chart->xyPointCount(1), qsizetype(5));
+        }
+
+        // 4. DataRecorderWindow & FaultRecorderWindow stacked axis toggle.
+        {
+            const QJsonObject logic{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("Voltage")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 380.0}},
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("Current")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 0.041}}}}};
+            ProjectData data;
+            CommHub hub;
+            data.configure(logic);
+
+            DataRecorder recorder(&data);
+            recorder.configureProject(logic, QStringLiteral("StackedAxisHistTest"));
+            DataRecorder::Config recCfg;
+            recCfg.outputDir = dir.filePath(QStringLiteral("hist_stacked"));
+            recorder.setConfig(recCfg);
+            openDataRecorderDialog(logic, &recorder, nullptr, 1);
+            QPointer<QWidget> recWin;
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == QLatin1String("dataRecorderWindow")) {
+                    recWin = w;
+                    break;
+                }
+            }
+            QVERIFY(recWin);
+            QVERIFY(!isDataRecorderStackedAxisMode(recWin));
+            setDataRecorderStackedAxisMode(recWin, true);
+            QVERIFY(isDataRecorderStackedAxisMode(recWin));
+            QVERIFY(!recWin->grab().isNull());
+            setDataRecorderStackedAxisMode(recWin, false);
+            QVERIFY(!isDataRecorderStackedAxisMode(recWin));
+            recWin->close();
+            QTRY_VERIFY(recWin.isNull());
+
+            FaultRecorder faultRecorder(&data, &hub);
+            faultRecorder.configureProject(logic, QStringLiteral("StackedAxisFaultTest"));
+            FaultRecorder::Config faultCfg;
+            faultCfg.outputDir = dir.filePath(QStringLiteral("fault_stacked"));
+            faultRecorder.setConfig(faultCfg);
+            openFaultRecorderDialog(logic, &faultRecorder, nullptr, 1);
+            QPointer<QWidget> faultWin;
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == QLatin1String("faultRecorderWindow")) {
+                    faultWin = w;
+                    break;
+                }
+            }
+            QVERIFY(faultWin);
+            QVERIFY(!isFaultRecorderStackedAxisMode(faultWin));
+            setFaultRecorderStackedAxisMode(faultWin, true);
+            QVERIFY(isFaultRecorderStackedAxisMode(faultWin));
+            QVERIFY(!faultWin->grab().isNull());
+            setFaultRecorderStackedAxisMode(faultWin, false);
+            QVERIFY(!isFaultRecorderStackedAxisMode(faultWin));
+            faultWin->close();
+            QTRY_VERIFY(faultWin.isNull());
+        }
+    }
+
+    void accessControlAuditAndAutomationBypass()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+
+        RuntimePolicy policy;
+        policy.accessControl.enabled = true;
+        policy.accessControl.defaultRole = AccessRole::Observer;
+        policy.accessControl.autoLockMinutes = 5;
+        policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321")));
+
+        Project project;
+        project.appName = QStringLiteral("AccessAuditTest");
+        project.runtimePolicy = policy.toJson();
+        project.widgets = QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("engBtn")},
+                        {QStringLiteral("type"), QStringLiteral("PushButton")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 10},
+                                                                 {QStringLiteral("w"), 120},
+                                                                 {QStringLiteral("h"), 36}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("text"), QStringLiteral("Start")},
+                                     {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                     {QStringLiteral("command"), QStringLiteral("ENG_START")},
+                                     {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                     {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("engSend")},
+                        {QStringLiteral("type"), QStringLiteral("DataSendCard")},
+                        {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                 {QStringLiteral("y"), 60},
+                                                                 {QStringLiteral("w"), 360},
+                                                                 {QStringLiteral("h"), 150}}},
+                        {QStringLiteral("properties"),
+                         QJsonObject{{QStringLiteral("title"), QStringLiteral("ManualSend")},
+                                     {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                     {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                     {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                     {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}}};
+        project.logic = QJsonObject{
+            {QStringLiteral("points"),
+             QJsonArray{
+                 QJsonObject{{QStringLiteral("name"), QStringLiteral("SensorTrip")},
+                             {QStringLiteral("binding"),
+                              QJsonObject{{QStringLiteral("parseMode"), ParseMode::KeyValue},
+                                          {QStringLiteral("key"), QStringLiteral("trip")}}}},
+                 QJsonObject{{QStringLiteral("name"), QStringLiteral("AutoValue")},
+                             {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                             {QStringLiteral("initialValue"), 0.0}}}},
+            {QStringLiteral("rules"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("id"), QStringLiteral("autoRule")},
+                 {QStringLiteral("enabled"), true},
+                 {QStringLiteral("trigger"), AutomationTrigger::ConditionRising},
+                 {QStringLiteral("condition"), QStringLiteral("T['SensorTrip'] > 0")},
+                 {QStringLiteral("actions"),
+                  QJsonArray{QJsonObject{{QStringLiteral("kind"), AutomationActionKind::SetParameter},
+                                         {QStringLiteral("target"), QStringLiteral("AutoValue")},
+                                         {QStringLiteral("expression"), QStringLiteral("99")}},
+                             QJsonObject{{QStringLiteral("kind"), AutomationActionKind::TriggerButton},
+                                         {QStringLiteral("target"), QStringLiteral("engBtn")}}}}}}}};
+
+        RuntimeSurface surface;
+        surface.build(project, true);
+        RuntimeContext *ctx = surface.context();
+        QVERIFY(ctx && ctx->accessController() && ctx->auditStore());
+
+        const QString auditDbPath = dir.filePath(QStringLiteral("audit.sqlite"));
+        ctx->auditStore()->configureProject(project.appName, QStringLiteral("access-audit-test"), auditDbPath);
+
+        qint64 clockMs = 1000;
+        ctx->accessController()->setClock([&clockMs]() { return clockMs; });
+
+        FakeLink link;
+        ctx->hub()->addLink(&link, QStringLiteral("link1"));
+
+        auto *engBtnWidget = ctx->registeredWidget(QStringLiteral("engBtn"));
+        auto *engSendWidget = ctx->registeredWidget(QStringLiteral("engSend"));
+        QVERIFY(engBtnWidget && engSendWidget);
+        auto *pushBtn = engBtnWidget->findChild<QPushButton *>();
+        auto *sendInput = engSendWidget->findChild<QLineEdit *>();
+        auto *sendBtn = buttonFor(engSendWidget, QStringLiteral("发送"));
+        QVERIFY(pushBtn && sendInput && sendBtn);
+        sendInput->setText(QStringLiteral("MANUAL_PAYLOAD"));
+
+        // 1. Denied at Observer: neither PushButton nor DataSendCard sends bytes; both log Denied in AuditStore.
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+        ctx->accessController()->setPromptHandlerForTest(
+            [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> { return std::nullopt; });
+
+        pushBtn->click();
+        sendBtn->click();
+        QCOMPARE(link.sent.size(), 0);
+
+        ctx->auditStore()->flush();
+        QString auditErr;
+        auto logs = AuditStore::queryLogs(auditDbPath, {}, {}, QStringLiteral("Denied"), 100, &auditErr);
+        QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+        QCOMPARE(logs.size(), 2);
+
+        // 2. Providing Engineer PIN "4321" elevates to Engineer, allows both sends, and logs Submitted.
+        ctx->accessController()->setPromptHandlerForTest(
+            [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> {
+                return QPair<AccessRole, QString>{AccessRole::Engineer, QStringLiteral("4321")};
+            });
+
+        pushBtn->click();
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.at(0), QByteArray("ENG_START"));
+
+        sendBtn->click();
+        QCOMPARE(link.sent.size(), 2);
+        QCOMPARE(link.sent.at(1), QByteArray("MANUAL_PAYLOAD"));
+
+        ctx->auditStore()->flush();
+        const auto submittedLogs =
+            AuditStore::queryLogs(auditDbPath, {}, QStringLiteral("engineer"), QStringLiteral("Submitted"), 100, &auditErr);
+        QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+        QVERIFY(submittedLogs.size() >= 2);
+
+        // 3. Advance injected clock by 5 minutes -> auto-lock back to Observer.
+        clockMs += 5LL * 60000LL;
+        ctx->accessController()->checkInactivityTimeout();
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+
+        // 4. While locked at Observer (with denying prompt handler), AutomationEngine still writes & triggers engBtn!
+        ctx->accessController()->setPromptHandlerForTest(
+            [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> { return std::nullopt; });
+        ctx->projectData()->setSample(QStringLiteral("SensorTrip"), 1.0, DataSource{QStringLiteral("link1"), 0, {}},
+                                      DataQuality::Current);
+        ctx->projectData()->evaluate();
+
+        QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+        QCOMPARE(ctx->projectData()->sample(QStringLiteral("AutoValue")).value.toDouble(), 99.0);
+        QCOMPARE(link.sent.size(), 3);
+        QCOMPARE(link.sent.at(2), QByteArray("ENG_START"));
+
+        ctx->auditStore()->flush();
+        const auto allLogs = AuditStore::queryLogs(auditDbPath, {}, {}, {}, 100, &auditErr);
+        QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+        int automationEntries = 0;
+        for (const auto &entry : allLogs) {
+            if (entry.actorSource == QLatin1String("Automation")) {
+                ++automationEntries;
+            }
+        }
+        QVERIFY(automationEntries >= 2);
+
+        ctx->hub()->removeLink(&link);
+        surface.clear();
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void historyStoreDropTelemetryPropagation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+
+        // 1. Direct HistoryStore burst exceeding setMaxPendingSamplesForTest(5).
+        {
+            HistoryStore store;
+            store.setMaxPendingSamplesForTest(5);
+            const QString dbPath = dir.filePath(QStringLiteral("drop_direct.sqlite"));
+            QString err;
+            QVERIFY2(store.openSession(dbPath, QStringLiteral("DropTest"), QStringLiteral("Periodic"), 1700000000000LL,
+                                       {}, &err),
+                     qPrintable(err));
+
+            QList<HistorySample> burst;
+            burst.reserve(15);
+            for (int i = 0; i < 15; ++i) {
+                burst.append(HistorySample{1700000000000LL + i * 10, QStringLiteral("Ch0"), double(i), QString(),
+                                           int(DataQuality::Current)});
+            }
+            store.enqueueSamples(std::move(burst));
+            store.flush();
+            QCOMPARE(store.droppedSamples(), quint64(10));
+            QCOMPARE(store.writtenSamples(), quint64(5));
+            QCOMPARE(store.pendingQueueDepth(), 0);
+            store.closeSession(1700000001000LL);
+        }
+
+        // 2. Propagation through DataRecorder::status().droppedSamples and DataRecorderWindow status banner.
+        {
+            QJsonArray points;
+            for (int i = 0; i < 8; ++i) {
+                points.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("P%1").arg(i)},
+                                          {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                          {QStringLiteral("initialValue"), double(i)}});
+            }
+            const QJsonObject logic{{QStringLiteral("points"), points}};
+            ProjectData data;
+            data.configure(logic);
+
+            DataRecorder recorder(&data);
+            qint64 clockMs = 1700000010000LL;
+            recorder.setClock([&clockMs]() { return clockMs; });
+            recorder.configureProject(logic, QStringLiteral("DropPropTest"));
+            auto *store = recorder.findChild<HistoryStore *>();
+            QVERIFY(store);
+            store->setMaxPendingSamplesForTest(3);
+
+            DataRecorder::Config cfg;
+            cfg.enableSqlite = true;
+            cfg.enableCsv = false;
+            cfg.recordAllPoints = true;
+            cfg.outputDir = dir.filePath(QStringLiteral("drop_rec"));
+            recorder.setConfig(cfg);
+
+            QString err;
+            QVERIFY2(recorder.start(&err), qPrintable(err));
+            // Capturing 8 points in one row exceeds the limit of 3 -> drops 5 samples deterministically.
+            recorder.recordNow();
+            recorder.flush();
+            QVERIFY(recorder.status().droppedSamples >= quint64(5));
+
+            openDataRecorderDialog(logic, &recorder, nullptr, 0);
+            QPointer<QWidget> win;
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                if (w->objectName() == QLatin1String("dataRecorderWindow")) {
+                    win = w;
+                    break;
+                }
+            }
+            QVERIFY(win);
+            auto *statusLabel = win->findChild<QLabel *>(QStringLiteral("recorderStatusLabel"));
+            QVERIFY(statusLabel);
+            QVERIFY2(statusLabel->text().contains(QStringLiteral("丢弃")) ||
+                         statusLabel->text().contains(QStringLiteral("Dropped")),
+                     qPrintable(statusLabel->text()));
+            win->close();
+            QTRY_VERIFY(win.isNull());
+            recorder.stop();
+        }
+
+        QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);
+    }
+
+    void autoConnectAutoReconnectAndEndpointOverrides()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString prevBaseDir = EndpointOverrides::baseDir();
+        const auto restoreBaseDir = qScopeGuard([prevBaseDir]() { EndpointOverrides::setBaseDirForTest(prevBaseDir); });
+        EndpointOverrides::setBaseDirForTest(dir.filePath(QStringLiteral("overrides")));
+
+        // 1. EndpointOverrides persistence & secret stripping.
+        {
+            const QString key = QStringLiteral("line-a-station-01");
+            const QJsonObject input{
+                {QStringLiteral("host"), QStringLiteral("10.20.30.40")},
+                {QStringLiteral("port"), 1883},
+                {QStringLiteral("username"), QStringLiteral("operator")},
+                {QStringLiteral("password"), QStringLiteral("TopSecret123")},
+                {QStringLiteral("nested"), QJsonObject{{QStringLiteral("password"), QStringLiteral("NestedSecret")},
+                                                       {QStringLiteral("apiToken"), QStringLiteral("tok-999")},
+                                                       {QStringLiteral("endpoint"), QStringLiteral("opc.tcp://plc:4840")}}},
+            };
+            QVERIFY(EndpointOverrides::saveCardOverride(key, QStringLiteral("mqtt1"), input));
+
+            const QJsonObject loaded = EndpointOverrides::loadCardOverride(key, QStringLiteral("mqtt1"));
+            QCOMPARE(loaded.value(QStringLiteral("host")).toString(), QStringLiteral("10.20.30.40"));
+            QCOMPARE(loaded.value(QStringLiteral("port")).toInt(), 1883);
+            QCOMPARE(loaded.value(QStringLiteral("username")).toString(), QStringLiteral("operator"));
+            QVERIFY(!loaded.contains(QStringLiteral("password")));
+            const QJsonObject nested = loaded.value(QStringLiteral("nested")).toObject();
+            QCOMPARE(nested.value(QStringLiteral("endpoint")).toString(), QStringLiteral("opc.tcp://plc:4840"));
+            QVERIFY(!nested.contains(QStringLiteral("password")));
+            QVERIFY(!nested.contains(QStringLiteral("apiToken")));
+
+            QFile rawFile(EndpointOverrides::filePath(key));
+            QVERIFY(rawFile.open(QIODevice::ReadOnly));
+            const QByteArray rawBytes = rawFile.readAll();
+            QVERIFY(!rawBytes.contains("TopSecret123"));
+            QVERIFY(!rawBytes.contains("NestedSecret"));
+            QVERIFY(!rawBytes.contains("tok-999"));
+        }
+
+        // 2. TcpConfigCardWidget autoConnect, autoReconnect on server drop, and manual disconnect cancellation.
+        {
+            QTcpServer server;
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+            QList<QPointer<QTcpSocket>> acceptedSockets;
+            QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+                while (QTcpSocket *sock = server.nextPendingConnection()) {
+                    acceptedSockets.append(sock);
+                }
+            });
+
+            Project project;
+            project.appName = QStringLiteral("AutoReconnectTcpTest");
+            project.widgets = QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("tcpAuto")},
+                {QStringLiteral("type"), QStringLiteral("TcpConfigCard")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                         {QStringLiteral("y"), 10},
+                                                         {QStringLiteral("w"), 360},
+                                                         {QStringLiteral("h"), 240}}},
+                {QStringLiteral("properties"),
+                 QJsonObject{{QStringLiteral("mode"), QStringLiteral("TCP客户端")}, // i18n: ignore
+                             {QStringLiteral("defaultHost"), QStringLiteral("127.0.0.1")},
+                             {QStringLiteral("defaultPort"), int(server.serverPort())},
+                             {QStringLiteral("autoConnect"), true},
+                             {QStringLiteral("autoReconnect"), true},
+                             {QStringLiteral("reconnectIntervalMs"), 200}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            auto *card = dynamic_cast<TcpConfigCardWidget *>(
+                surface.context()->registeredWidget(QStringLiteral("tcpAuto")));
+            QVERIFY(card);
+
+            // Auto-connects automatically on attach/activate.
+            QTRY_VERIFY_WITH_TIMEOUT(acceptedSockets.size() >= 1 &&
+                                         card->connectionState(0) == TcpConfigCardWidget::State::Connected,
+                                     3000);
+            const int firstCount = int(acceptedSockets.size());
+
+            // Drop client socket on server side -> card reconnects automatically.
+            QVERIFY(acceptedSockets.last());
+            acceptedSockets.last()->disconnectFromHost();
+            acceptedSockets.last()->close();
+            QTRY_VERIFY_WITH_TIMEOUT(acceptedSockets.size() > firstCount &&
+                                         card->connectionState(0) == TcpConfigCardWidget::State::Connected,
+                                     3000);
+            const int reconnectedCount = int(acceptedSockets.size());
+
+            // Manual disconnect stops reconnect timer and does NOT reconnect.
+            auto *disconnectBtn = buttonFor(card, QStringLiteral("断开"));
+            QVERIFY(disconnectBtn);
+            disconnectBtn->click();
+            QTRY_COMPARE_WITH_TIMEOUT(card->connectionState(0), TcpConfigCardWidget::State::Disconnected, 2000);
+
+            bool anyActiveReconnectTimer = false;
+            for (QTimer *t : card->findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (t->isActive()) {
+                    anyActiveReconnectTimer = true;
+                }
+            }
+            QVERIFY(!anyActiveReconnectTimer);
+            QTest::qWait(350);
+            QCOMPARE(acceptedSockets.size(), reconnectedCount);
+            QCOMPARE(card->connectionState(0), TcpConfigCardWidget::State::Disconnected);
+
+            surface.clear();
+        }
+    }
+
+    void v015AdversarialRegressionSuite()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QStringList initialConnections = QSqlDatabase::connectionNames();
+
+        const auto flushChartRefresh = [](RealtimeChartWidget *chart) {
+            if (auto *timer = chart->findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (timer->isActive()) {
+                    QMetaObject::invokeMethod(timer, "timeout");
+                }
+            }
+        };
+
+        // 1. P0-09 Tick Infinite-Loop Regression: extreme large floats 1e16 and 1e16 + 2.0 across
+        //    RealtimeChart (Dual-Y, Stacked, X-Y) and DataRecorderWindow / FaultRecorderWindow stacked mode.
+        {
+            RuntimeContext context;
+            context.setActive(true);
+            const double bigA = 1e16;
+            const double bigB = 1e16 + 2.0;
+
+            // Dual-Y and Stacked RealtimeChart
+            {
+                const QJsonObject props{
+                    {QStringLiteral("title"), QStringLiteral("LargeFloatChart")},
+                    {QStringLiteral("displayPoints"), 20},
+                    {QStringLiteral("plotMode"), QStringLiteral("时序曲线")}, // i18n: ignore
+                    {QStringLiteral("yAxisLayout"), QStringLiteral("左右双轴")}, // i18n: ignore
+                    {QStringLiteral("curveCount"), 2},
+                    {QStringLiteral("_curve_0_name"), QStringLiteral("LeftBig")},
+                    {QStringLiteral("_curve_0_yAxis"), QStringLiteral("左轴")}, // i18n: ignore
+                    {QStringLiteral("_curve_1_name"), QStringLiteral("RightBig")},
+                    {QStringLiteral("_curve_1_yAxis"), QStringLiteral("右轴")}, // i18n: ignore
+                };
+                std::unique_ptr<HmiWidget> widget(createHmiWidget(QStringLiteral("RealtimeChart"), props));
+                auto *chart = dynamic_cast<RealtimeChartWidget *>(widget.get());
+                QVERIFY(chart);
+                widget->resize(560, 360);
+                widget->attach(&context);
+                widget->show();
+                QCoreApplication::processEvents();
+
+                chart->appendSample(0, bigA);
+                chart->appendSample(0, bigB);
+                chart->appendSample(1, bigA);
+                chart->appendSample(1, bigB);
+                flushChartRefresh(chart);
+                QVERIFY(!widget->grab().isNull());
+
+                chart->setYAxisLayout(QStringLiteral("独立分栏")); // i18n: ignore
+                flushChartRefresh(chart);
+                QVERIFY(!widget->grab().isNull());
+            }
+
+            // X-Y Trajectory RealtimeChart with extreme floats
+            {
+                const QJsonObject props{
+                    {QStringLiteral("title"), QStringLiteral("LargeFloatXy")},
+                    {QStringLiteral("displayPoints"), 20},
+                    {QStringLiteral("plotMode"), QStringLiteral("X-Y 轨迹")}, // i18n: ignore
+                    {QStringLiteral("xyEnvelopeEnabled"), true},
+                    {QStringLiteral("xyEnvelopeXMin"), bigA},
+                    {QStringLiteral("xyEnvelopeXMax"), bigB},
+                    {QStringLiteral("xyEnvelopeYMin"), bigA},
+                    {QStringLiteral("xyEnvelopeYMax"), bigB},
+                    {QStringLiteral("curveCount"), 2},
+                    {QStringLiteral("_curve_0_name"), QStringLiteral("BigX")},
+                    {QStringLiteral("_curve_1_name"), QStringLiteral("BigY")},
+                };
+                std::unique_ptr<HmiWidget> widget(createHmiWidget(QStringLiteral("RealtimeChart"), props));
+                auto *chart = dynamic_cast<RealtimeChartWidget *>(widget.get());
+                QVERIFY(chart);
+                widget->resize(560, 360);
+                widget->attach(&context);
+                widget->show();
+                QCoreApplication::processEvents();
+
+                chart->appendSample(0, bigA);
+                chart->appendSample(1, bigA);
+                chart->appendSample(0, bigB);
+                chart->appendSample(1, bigB);
+                flushChartRefresh(chart);
+                QVERIFY(!widget->grab().isNull());
+            }
+
+            // DataRecorderWindow & FaultRecorderWindow stacked mode with 1e16 and 1e16 + 2.0
+            {
+                const QJsonObject logic{
+                    {QStringLiteral("points"),
+                     QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("HugeA")},
+                                            {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                            {QStringLiteral("initialValue"), bigA}},
+                                QJsonObject{{QStringLiteral("name"), QStringLiteral("HugeB")},
+                                            {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                            {QStringLiteral("initialValue"), bigB}}}}};
+                ProjectData data;
+                CommHub hub;
+                data.configure(logic);
+
+                DataRecorder recorder(&data);
+                qint64 recClock = 1700010000000LL;
+                recorder.setClock([&recClock]() { return recClock; });
+                recorder.configureProject(logic, QStringLiteral("LargeFloatRecTest"));
+                DataRecorder::Config recCfg;
+                recCfg.enableSqlite = true;
+                recCfg.enableCsv = false;
+                recCfg.recordAllPoints = true;
+                recCfg.outputDir = dir.filePath(QStringLiteral("large_float_rec"));
+                recorder.setConfig(recCfg);
+                QString err;
+                QVERIFY2(recorder.start(&err), qPrintable(err));
+                recorder.recordNow();
+                recClock += 1000;
+                QVERIFY(data.setParameter(QStringLiteral("HugeA"), QString::number(bigB, 'g', 17)));
+                QVERIFY(data.setParameter(QStringLiteral("HugeB"), QString::number(bigA, 'g', 17)));
+                recorder.recordNow();
+                recorder.flush();
+                recorder.stop();
+
+                openDataRecorderDialog(logic, &recorder, nullptr, 1);
+                QPointer<QWidget> recWin;
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (w->objectName() == QLatin1String("dataRecorderWindow")) {
+                        recWin = w;
+                        break;
+                    }
+                }
+                QVERIFY(recWin);
+                setDataRecorderStackedAxisMode(recWin, true);
+                QCoreApplication::processEvents();
+                QVERIFY(!recWin->grab().isNull());
+                recWin->close();
+                QTRY_VERIFY(recWin.isNull());
+
+                FaultRecorder faultRec(&data, &hub);
+                qint64 faultClock = 1700020000000LL;
+                faultRec.setClock([&faultClock]() { return faultClock; });
+                faultRec.configureProject(logic, QStringLiteral("LargeFloatFaultTest"));
+                FaultRecorder::Config faultCfg;
+                faultCfg.preTriggerSec = 5;
+                faultCfg.postTriggerSec = 2;
+                faultCfg.sampleIntervalMs = 500;
+                faultCfg.recordAllPoints = true;
+                faultCfg.outputDir = dir.filePath(QStringLiteral("large_float_fault"));
+                faultRec.setConfig(faultCfg);
+                QVERIFY2(faultRec.setArmed(true, &err), qPrintable(err));
+                faultRec.sampleNow();
+                faultClock += 500;
+                QVERIFY(data.setParameter(QStringLiteral("HugeA"), QString::number(bigA, 'g', 17)));
+                QVERIFY(data.setParameter(QStringLiteral("HugeB"), QString::number(bigB, 'g', 17)));
+                faultRec.sampleNow();
+                QVERIFY2(faultRec.triggerManual(QStringLiteral("HugeFloatTrigger"), &err), qPrintable(err));
+                faultClock += 3000;
+                faultRec.sampleNow();
+                faultRec.stepCapture();
+                faultRec.stop();
+
+                openFaultRecorderDialog(logic, &faultRec, nullptr, 1);
+                QPointer<QWidget> faultWin;
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (w->objectName() == QLatin1String("faultRecorderWindow")) {
+                        faultWin = w;
+                        break;
+                    }
+                }
+                QVERIFY(faultWin);
+                setFaultRecorderStackedAxisMode(faultWin, true);
+                QCoreApplication::processEvents();
+                QVERIFY(!faultWin->grab().isNull());
+                faultWin->close();
+                QTRY_VERIFY(faultWin.isNull());
+            }
+        }
+
+        // 2. P0-02 Momentary Button, P0-03 ModbusSlaveTableWidget, P0-05 Periodic role-drop,
+        //    P0-06 Automation ignoring unsubmitted LineEdit draft, P0-07 verifyPinForRole.
+        {
+            RuntimePolicy policy;
+            policy.accessControl.enabled = true;
+            policy.accessControl.defaultRole = AccessRole::Observer;
+            policy.accessControl.autoLockMinutes = 5;
+            policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("4321"), 10000));
+
+            Project project;
+            project.appName = QStringLiteral("AdversarialSecurityTest");
+            project.runtimePolicy = policy.toJson();
+            project.widgets = QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("link1")},
+                            {QStringLiteral("type"), QStringLiteral("SerialConfigCard")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 560},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 220},
+                                                                     {QStringLiteral("h"), 120}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("plc")},
+                            {QStringLiteral("type"), QStringLiteral("TcpConfigCard")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 240},
+                                                                     {QStringLiteral("h"), 120}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("defaultParser"), QStringLiteral("modbus_tcp")},
+                                         {QStringLiteral("modbusRole"), QStringLiteral("从站")}, // i18n: ignore
+                                         {QStringLiteral("modbusSlave"), 1},
+                                         {QStringLiteral("slaveHrCount"), 8},
+                                         {QStringLiteral("slaveInit"), QStringLiteral("hr0=10")}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("slaveTbl")},
+                            {QStringLiteral("type"), QStringLiteral("ModbusSlaveTable")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 260},
+                                                                     {QStringLiteral("y"), 10},
+                                                                     {QStringLiteral("w"), 280},
+                                                                     {QStringLiteral("h"), 180}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("sourceCardId"), QStringLiteral("plc")},
+                                         {QStringLiteral("mbArea"), QStringLiteral("保持寄存器")}, // i18n: ignore
+                                         {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("jogBtn")},
+                            {QStringLiteral("type"), QStringLiteral("PushButton")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 140},
+                                                                     {QStringLiteral("w"), 120},
+                                                                     {QStringLiteral("h"), 36}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("text"), QStringLiteral("Jog")},
+                                         {QStringLiteral("triggerMode"), QStringLiteral("按住点动")}, // i18n: ignore
+                                         {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                         {QStringLiteral("command"), QStringLiteral("JOG_ON")},
+                                         {QStringLiteral("releaseCommand"), QStringLiteral("JOG_OFF")},
+                                         {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                         {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                         {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("periodicBtn")},
+                            {QStringLiteral("type"), QStringLiteral("PushButton")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 140},
+                                                                     {QStringLiteral("y"), 140},
+                                                                     {QStringLiteral("w"), 120},
+                                                                     {QStringLiteral("h"), 36}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("text"), QStringLiteral("Heartbeat")},
+                                         {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                         {QStringLiteral("command"), QStringLiteral("PING")},
+                                         {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                         {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                         {QStringLiteral("sendIntervalMs"), 50},
+                                         {QStringLiteral("requiredRole"), QStringLiteral("engineer")}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("draftEdit")},
+                            {QStringLiteral("type"), QStringLiteral("LineEdit")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                                     {QStringLiteral("y"), 190},
+                                                                     {QStringLiteral("w"), 160},
+                                                                     {QStringLiteral("h"), 36}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("inputOnly"), true},
+                                         {QStringLiteral("text"), QStringLiteral("SAFE")}}}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("autoBtn")},
+                            {QStringLiteral("type"), QStringLiteral("PushButton")},
+                            {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 180},
+                                                                     {QStringLiteral("y"), 190},
+                                                                     {QStringLiteral("w"), 120},
+                                                                     {QStringLiteral("h"), 36}}},
+                            {QStringLiteral("properties"),
+                             QJsonObject{{QStringLiteral("text"), QStringLiteral("AutoSend")},
+                                         {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: ignore
+                                         {QStringLiteral("commandTemplate"), QStringLiteral("VAL={v}")},
+                                         {QStringLiteral("commandNewline"), QStringLiteral("无")}, // i18n: ignore
+                                         {QStringLiteral("commandTargetId"), QStringLiteral("link1")},
+                                         {QStringLiteral("commandInputs"),
+                                          QJsonArray{QJsonObject{{QStringLiteral("inputId"), QStringLiteral("draftEdit")},
+                                                                 {QStringLiteral("variable"), QStringLiteral("v")}}}}}}},
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("RunAuto")},
+                                        {QStringLiteral("kind"), QStringLiteral("参数")}, // i18n: ignore
+                                        {QStringLiteral("initialValue"), 0.0}}}},
+                {QStringLiteral("rules"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("id"), QStringLiteral("draftRule")},
+                     {QStringLiteral("name"), QStringLiteral("DraftRule")},
+                     {QStringLiteral("enabled"), true},
+                     {QStringLiteral("trigger"), AutomationTrigger::ConditionRising},
+                     {QStringLiteral("condition"), QStringLiteral("T['RunAuto'] > 0")},
+                     {QStringLiteral("actions"),
+                      QJsonArray{QJsonObject{{QStringLiteral("kind"), AutomationActionKind::TriggerButton},
+                                             {QStringLiteral("target"), QStringLiteral("autoBtn")}}}}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            surface.show();
+            QCoreApplication::processEvents();
+            RuntimeContext *ctx = surface.context();
+            QVERIFY(ctx && ctx->accessController() && ctx->auditStore() && ctx->periodicSender());
+
+            const QString auditDbPath = dir.filePath(QStringLiteral("adv_audit.sqlite"));
+            ctx->auditStore()->configureProject(project.appName, QStringLiteral("adv-reg-test"), auditDbPath);
+
+            FakeLink link;
+            ctx->hub()->addLink(&link, QStringLiteral("link1"));
+
+            // --- P0-03: ModbusSlaveTableWidget blocked at Observer (reverts cell + logs Denied), allowed at Engineer (logs Acknowledged) ---
+            auto *slaveWidget = ctx->registeredWidget(QStringLiteral("slaveTbl"));
+            QVERIFY(slaveWidget);
+            auto *table = slaveWidget->findChild<QTableWidget *>();
+            QVERIFY(table && table->rowCount() >= 1 && table->columnCount() >= 2);
+            const auto slaves = ctx->hub()->modbusSlaves({QStringLiteral("plc"), {}});
+            QCOMPARE(slaves.size(), 1);
+            ModbusSlave *slave = slaves.first();
+            QCOMPARE(slave->store().value(QStringLiteral("hr"), 0), quint16(10));
+
+            QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+            ctx->accessController()->setPromptHandlerForTest(
+                [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> { return std::nullopt; });
+            table->item(0, 1)->setText(QStringLiteral("77"));
+            QCOMPARE(slave->store().value(QStringLiteral("hr"), 0), quint16(10));
+            QCOMPARE(table->item(0, 1)->text(), QStringLiteral("10"));
+
+            ctx->auditStore()->flush();
+            QString auditErr;
+            const auto deniedSlaveLogs =
+                AuditStore::queryLogs(auditDbPath, QStringLiteral("modbus_slave_write"), {}, QStringLiteral("Denied"), 50, &auditErr);
+            QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+            QCOMPARE(deniedSlaveLogs.size(), 1);
+
+            ctx->accessController()->setPromptHandlerForTest(
+                [](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> {
+                    return QPair<AccessRole, QString>{AccessRole::Engineer, QStringLiteral("4321")};
+                });
+            table->item(0, 1)->setText(QStringLiteral("77"));
+            QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+            QCOMPARE(slave->store().value(QStringLiteral("hr"), 0), quint16(77));
+            QCOMPARE(table->item(0, 1)->text(), QStringLiteral("77"));
+
+            ctx->auditStore()->flush();
+            const auto ackSlaveLogs = AuditStore::queryLogs(auditDbPath, QStringLiteral("modbus_slave_write"),
+                                                            QStringLiteral("engineer"), QStringLiteral("Acknowledged"), 50, &auditErr);
+            QVERIFY2(auditErr.isEmpty(), qPrintable(auditErr));
+            QCOMPARE(ackSlaveLogs.size(), 1);
+
+            // --- P0-07: verifyPinForRole MUST still prompt & check PIN even when already Engineer ---
+            QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+            int promptInvocations = 0;
+            ctx->accessController()->setPromptHandlerForTest(
+                [&promptInvocations](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> {
+                    ++promptInvocations;
+                    return QPair<AccessRole, QString>{AccessRole::Engineer, QStringLiteral("0000")};
+                });
+            QVERIFY(!ctx->accessController()->verifyPinForRole(AccessRole::Engineer, QStringLiteral("ExitKiosk")));
+            QCOMPARE(promptInvocations, 1);
+
+            ctx->accessController()->setPromptHandlerForTest(
+                [&promptInvocations](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> {
+                    ++promptInvocations;
+                    return std::nullopt;
+                });
+            QVERIFY(!ctx->accessController()->verifyPinForRole(AccessRole::Engineer, QStringLiteral("ExitKiosk")));
+            QCOMPARE(promptInvocations, 2);
+
+            ctx->accessController()->setPromptHandlerForTest(
+                [&promptInvocations](AccessRole, const QString &) -> std::optional<QPair<AccessRole, QString>> {
+                    ++promptInvocations;
+                    return QPair<AccessRole, QString>{AccessRole::Engineer, QStringLiteral("4321")};
+                });
+            QVERIFY(ctx->accessController()->verifyPinForRole(AccessRole::Engineer, QStringLiteral("ExitKiosk")));
+            QCOMPARE(promptInvocations, 3);
+
+            // --- P0-02: Momentary button unlocks role WITHOUT latching m_momentaryActive or sending press/release ---
+            ctx->accessController()->logoutToDefault();
+            QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+            auto *jogWidget = ctx->registeredWidget(QStringLiteral("jogBtn"));
+            QVERIFY(jogWidget);
+            auto *jogPush = jogWidget->findChild<QPushButton *>();
+            QVERIFY(jogPush);
+
+            QSignalSpy notices(ctx, &RuntimeContext::notificationRequested);
+            link.sent.clear();
+            QTest::mousePress(jogPush, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Engineer);
+            QCOMPARE(link.sent.size(), 0);
+            QVERIFY(!notices.isEmpty());
+            // Releasing after modal unlock must NOT send releaseCommand (not latched).
+            QTest::mouseRelease(jogPush, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QCOMPARE(link.sent.size(), 0);
+
+            // Pressing again now that Engineer is active sends JOG_ON, releasing sends JOG_OFF.
+            QTest::mousePress(jogPush, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QCOMPARE(link.sent.size(), 1);
+            QCOMPARE(link.sent.at(0), QByteArray("JOG_ON"));
+            QTest::mouseRelease(jogPush, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            QCOMPARE(link.sent.size(), 2);
+            QCOMPARE(link.sent.at(1), QByteArray("JOG_OFF"));
+
+            // --- P0-05: Active periodic send stops automatically when role drops Engineer -> Observer ---
+            auto *periodicWidget = ctx->registeredWidget(QStringLiteral("periodicBtn"));
+            QVERIFY(periodicWidget);
+            auto *periodicPush = periodicWidget->findChild<QPushButton *>();
+            QVERIFY(periodicPush);
+            link.sent.clear();
+            periodicPush->click();
+            QCOMPARE(ctx->periodicSender()->count(), qsizetype(1));
+            QTRY_VERIFY(link.sent.size() >= 1);
+
+            ctx->accessController()->logoutToDefault();
+            QCOMPARE(ctx->accessController()->currentRole(), AccessRole::Observer);
+            QCOMPARE(ctx->periodicSender()->count(), qsizetype(0));
+            const int countAfterDrop = int(link.sent.size());
+            QTest::qWait(130);
+            QCOMPARE(int(link.sent.size()), countAfterDrop);
+
+            // --- P0-06: AutomationEngine ignores unsubmitted draft text in LineEdit ---
+            auto *draftWidget = ctx->registeredWidget(QStringLiteral("draftEdit"));
+            QVERIFY(draftWidget);
+            auto *lineEdit = draftWidget->findChild<QLineEdit *>();
+            QVERIFY(lineEdit);
+            link.sent.clear();
+
+            // Committed value "SAFE" is sent by automation rule.
+            QVERIFY(ctx->projectData()->setParameter(QStringLiteral("RunAuto"), QStringLiteral("1")));
+            QCOMPARE(link.sent.size(), 1);
+            QCOMPARE(link.sent.at(0), QByteArray("VAL=SAFE"));
+
+            // Reset edge, then enter unsubmitted draft text without pressing Enter.
+            QVERIFY(ctx->projectData()->setParameter(QStringLiteral("RunAuto"), QStringLiteral("0")));
+            lineEdit->setFocus();
+            lineEdit->selectAll();
+            QTest::keyClicks(lineEdit, QStringLiteral("UNSUBMITTED_DRAFT"));
+            QCOMPARE(lineEdit->text(), QStringLiteral("UNSUBMITTED_DRAFT"));
+
+            // Trigger automation again: unsubmitted draft MUST be ignored (no bytes sent).
+            QVERIFY(ctx->projectData()->setParameter(QStringLiteral("RunAuto"), QStringLiteral("1")));
+            QCOMPARE(link.sent.size(), 1);
+
+            ctx->hub()->removeLink(&link);
+            surface.clear();
+        }
+
+        // 3. P2-06 X-Y Quality Gate: invalidating Y curve (DataQuality::Old / Invalid) clears latest finite pairing
+        //    and prevents "合格" state.
+        {
+            Project project;
+            project.appName = QStringLiteral("XyQualityGateTest");
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("Pos")},
+                                 {QStringLiteral("binding"),
+                                  QJsonObject{{QStringLiteral("parseMode"), ParseMode::KeyValue},
+                                              {QStringLiteral("key"), QStringLiteral("pos")}}}},
+                     QJsonObject{{QStringLiteral("name"), QStringLiteral("Force")},
+                                 {QStringLiteral("binding"),
+                                  QJsonObject{{QStringLiteral("parseMode"), ParseMode::KeyValue},
+                                              {QStringLiteral("key"), QStringLiteral("force")}}}}}}};
+            project.widgets = QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("xyChart")},
+                {QStringLiteral("type"), QStringLiteral("RealtimeChart")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10},
+                                                         {QStringLiteral("y"), 10},
+                                                         {QStringLiteral("w"), 520},
+                                                         {QStringLiteral("h"), 320}}},
+                {QStringLiteral("properties"),
+                 QJsonObject{{QStringLiteral("title"), QStringLiteral("XyQuality")},
+                             {QStringLiteral("displayPoints"), 50},
+                             {QStringLiteral("plotMode"), QStringLiteral("X-Y 轨迹")}, // i18n: ignore
+                             {QStringLiteral("xyEnvelopeEnabled"), true},
+                             {QStringLiteral("xyEnvelopeXMin"), 0.0},
+                             {QStringLiteral("xyEnvelopeXMax"), 100.0},
+                             {QStringLiteral("xyEnvelopeYMin"), 0.0},
+                             {QStringLiteral("xyEnvelopeYMax"), 50.0},
+                             {QStringLiteral("curveCount"), 2},
+                             {QStringLiteral("_curve_0_name"), QStringLiteral("Pos")},
+                             {QStringLiteral("_curve_0_parseMode"), ParseMode::DataPoint},
+                             {QStringLiteral("_curve_0_key"), QStringLiteral("Pos")},
+                             {QStringLiteral("_curve_1_name"), QStringLiteral("Force")},
+                             {QStringLiteral("_curve_1_parseMode"), ParseMode::DataPoint},
+                             {QStringLiteral("_curve_1_key"), QStringLiteral("Force")}}}}};
+
+            RuntimeSurface surface;
+            surface.build(project, true);
+            surface.show();
+            QCoreApplication::processEvents();
+            RuntimeContext *ctx = surface.context();
+            auto *chart = dynamic_cast<RealtimeChartWidget *>(ctx->registeredWidget(QStringLiteral("xyChart")));
+            QVERIFY(chart);
+            QLabel *modeLabel = nullptr;
+            for (QLabel *lbl : chart->findChildren<QLabel *>()) {
+                if (dynamic_cast<FluentQt::CaptionLabel *>(lbl)) {
+                    modeLabel = lbl;
+                    break;
+                }
+            }
+            QVERIFY(modeLabel);
+
+            const DataSource src{QStringLiteral("sim"), 0, {}};
+            ctx->projectData()->setSample(QStringLiteral("Pos"), 50.0, src, DataQuality::Current);
+            ctx->projectData()->setSample(QStringLiteral("Force"), 25.0, src, DataQuality::Current);
+            ctx->projectData()->evaluate();
+            flushChartRefresh(chart);
+            QVERIFY(chart->xyPointCount(1) >= 1);
+            QVERIFY(!chart->isXyEnvelopeViolated());
+            QCOMPARE(modeLabel->text(), QStringLiteral("合格")); // i18n: ignore
+
+            const qsizetype countBeforeStale = chart->xyPointCount(1);
+
+            // Invalidate Y curve with DataQuality::Old -> clears latest finite pairing & prevents "合格".
+            ctx->projectData()->setSample(QStringLiteral("Force"), 25.0, src, DataQuality::Old);
+            ctx->projectData()->evaluate();
+            flushChartRefresh(chart);
+            QVERIFY(modeLabel->text() != QStringLiteral("合格")); // i18n: ignore
+            QCOMPARE(modeLabel->text(), QStringLiteral("数据无效")); // i18n: ignore
+
+            // New X sample must NOT pair with the stale Y value.
+            ctx->projectData()->setSample(QStringLiteral("Pos"), 60.0, src, DataQuality::Current);
+            ctx->projectData()->evaluate();
+            flushChartRefresh(chart);
+            QCOMPARE(chart->xyPointCount(1), countBeforeStale);
+            QCOMPARE(modeLabel->text(), QStringLiteral("数据无效")); // i18n: ignore
+
+            // Restore Current Y -> returns to "合格", then invalidate with DataQuality::Invalid -> blocks "合格" again.
+            ctx->projectData()->setSample(QStringLiteral("Force"), 20.0, src, DataQuality::Current);
+            ctx->projectData()->evaluate();
+            flushChartRefresh(chart);
+            QCOMPARE(modeLabel->text(), QStringLiteral("合格")); // i18n: ignore
+            const qsizetype countBeforeInvalid = chart->xyPointCount(1);
+
+            ctx->projectData()->setSample(QStringLiteral("Force"), 20.0, src, DataQuality::Invalid);
+            ctx->projectData()->evaluate();
+            flushChartRefresh(chart);
+            QVERIFY(modeLabel->text() != QStringLiteral("合格")); // i18n: ignore
+            QCOMPARE(modeLabel->text(), QStringLiteral("数据无效")); // i18n: ignore
+
+            ctx->projectData()->setSample(QStringLiteral("Pos"), 70.0, src, DataQuality::Current);
+            ctx->projectData()->evaluate();
+            flushChartRefresh(chart);
+            QCOMPARE(chart->xyPointCount(1), countBeforeInvalid);
+            QCOMPARE(modeLabel->text(), QStringLiteral("数据无效")); // i18n: ignore
+
+            surface.clear();
         }
 
         QCOMPARE(QSqlDatabase::connectionNames(), initialConnections);

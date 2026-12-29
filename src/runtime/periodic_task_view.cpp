@@ -1,7 +1,11 @@
 #include "runtime/periodic_task_view.h"
 
+#include "core/runtime_policy.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
+#include "runtime/audit_store.h"
 #include "runtime/periodic_sender.h"
+#include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Views/ItemViews.h>
@@ -10,6 +14,7 @@
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QPointer>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QTimer>
 #include <QtWidgets/QHeaderView>
@@ -145,14 +150,50 @@ void openPeriodicTasks(PeriodicSender *sender, QWidget *window)
         selection();
     };
     QObject::connect(table, &QTableWidget::itemSelectionChanged, dialog, selection);
-    QObject::connect(stop, &QPushButton::clicked, dialog, [sender, table, selected] {
-        if (const auto *item = selected()) {
-            const auto token = item->data(Qt::UserRole).toULongLong();
-            table->selectionModel()->clear();
-            sender->stopTask(token);
+    QPointer<PeriodicSender> senderGuard(sender);
+    QPointer<AppDialog> dialogGuard(dialog);
+    QPointer<RuntimeContext> contextGuard(qobject_cast<RuntimeContext *>(sender->parent()));
+    QObject::connect(stop, &QPushButton::clicked, dialog, [senderGuard, dialogGuard, contextGuard, table, selected] {
+        if (!senderGuard || !dialogGuard)
+            return;
+        const auto *item = selected();
+        if (!item)
+            return;
+        const auto token = item->data(Qt::UserRole).toULongLong();
+        const QString taskTitle = item->text();
+        if (contextGuard && contextGuard->accessController() && contextGuard->accessController()->isEnabled()) {
+            if (!contextGuard->authorizeRoleAction(AccessRole::Operator, QStringLiteral("periodic_stop"), taskTitle,
+                                                   tr("停止周期任务：%1").arg(taskTitle), dialogGuard)) {
+                return;
+            }
+            if (!senderGuard || !dialogGuard)
+                return;
+        }
+        table->selectionModel()->clear();
+        senderGuard->stopTask(token);
+        if (contextGuard) {
+            contextGuard->recordAuditEvent(QStringLiteral("periodic_stop"), taskTitle, {}, {},
+                                           WriteOutcome::Acknowledged, tr("停止周期任务"));
         }
     });
-    QObject::connect(stopAll, &QPushButton::clicked, sender, &PeriodicSender::stopAll);
+    QObject::connect(stopAll, &QPushButton::clicked, dialog, [senderGuard, dialogGuard, contextGuard] {
+        if (!senderGuard || !dialogGuard)
+            return;
+        if (contextGuard && contextGuard->accessController() && contextGuard->accessController()->isEnabled()) {
+            if (!contextGuard->authorizeRoleAction(AccessRole::Operator, QStringLiteral("periodic_stop_all"),
+                                                   QStringLiteral("periodic_tasks"), tr("停止全部周期任务"),
+                                                   dialogGuard)) {
+                return;
+            }
+            if (!senderGuard || !dialogGuard)
+                return;
+        }
+        senderGuard->stopAll();
+        if (contextGuard) {
+            contextGuard->recordAuditEvent(QStringLiteral("periodic_stop_all"), QStringLiteral("periodic_tasks"), {}, {},
+                                           WriteOutcome::Acknowledged, tr("停止全部周期任务"));
+        }
+    });
     QObject::connect(sender, &PeriodicSender::changed, dialog, refresh);
     auto *updates = new QTimer(dialog);
     QObject::connect(updates, &QTimer::timeout, dialog, refresh);

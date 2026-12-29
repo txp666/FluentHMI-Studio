@@ -30,6 +30,10 @@ class S7ConfigCardWidget final : public HmiWidget
     void toggle();
     void refresh();
     void showFailure(const QString &reason);
+    bool isConfigLocked() const;
+    void loadEndpointOverride();
+    void saveEndpointOverride();
+    QJsonObject effectiveProperties(bool forToggle) const;
     QString id() const { return property("fhmiWidgetId").toString(); }
     FluentQt::LineEdit *m_host;
     FluentQt::SpinBox *m_port, *m_rack, *m_slot;
@@ -40,6 +44,7 @@ class S7ConfigCardWidget final : public HmiWidget
     QGridLayout *m_layout;
     QList<FluentQt::CaptionLabel *> m_labels;
     bool m_open = false;
+    bool m_applyingOverride = false;
     ConnectionErrorNotice m_errorNotice;
 };
 } // namespace fhmi

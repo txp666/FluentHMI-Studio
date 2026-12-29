@@ -23,6 +23,9 @@ class ChartViewport : public FluentQt::RealtimePlotWidget
     qreal toPixelX(qreal x, const QRectF &plot) const;
     std::optional<qreal> cursorPosition() const { return m_cursor; }
     void drawCursor(QPainter &painter, const QRectF &plot, const QColor &color) const;
+    static bool isAxisRangeSafeForBasePlot(qreal minVal, qreal maxVal);
+    void paintBasePlotSafe(QPaintEvent *event);
+    void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;

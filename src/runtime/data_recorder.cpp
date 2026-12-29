@@ -223,7 +223,12 @@ DataRecorder::DataRecorder(ProjectData *data, QObject *parent)
     m_csvFlushTimer.setSingleShot(true);
     m_csvFlushTimer.setInterval(int(kCsvFlushMsInterval));
     connect(&m_csvFlushTimer, &QTimer::timeout, this, &DataRecorder::flushPendingCsv);
-    connect(m_store, &HistoryStore::storageError, this, &DataRecorder::reportError);
+    connect(m_store, &HistoryStore::storageError, this, [this](const QString &message) {
+        if (!m_status.recording || !m_activeConfig.enableSqlite || !m_store || !m_store->isOpen()) {
+            return;
+        }
+        reportError(message);
+    });
     if (m_data) {
         connect(m_data, &ProjectData::valuesChanged, this, &DataRecorder::onValuesChanged);
     }
@@ -251,6 +256,12 @@ void DataRecorder::configureProject(const QJsonObject &logic, const QString &pro
 
     m_config = Config{};
     m_status = Status{};
+    ++m_sessionGeneration;
+    m_csvWrittenSamples = 0;
+    m_hasSqliteSession = false;
+    if (m_store) {
+        m_store->resetStats();
+    }
     if (!m_storageKey.isEmpty()) {
         loadFromSettings();
     }
@@ -319,6 +330,12 @@ bool DataRecorder::start(QString *error)
     m_lastConditionActive = false;
 
     m_status = Status{};
+    ++m_sessionGeneration;
+    m_csvWrittenSamples = 0;
+    m_hasSqliteSession = false;
+    if (m_store) {
+        m_store->resetStats();
+    }
     m_csvOutputDir = outDir;
     m_csvSessionBase = uniqueCsvSessionBase(outDir, sanitizePrefix(m_activeConfig.filePrefix), startedAtMs);
     m_csvRowsInVolume = 0;
@@ -333,6 +350,7 @@ bool DataRecorder::start(QString *error)
         if (!m_store->openSession(sqlitePath, m_projectName, modeLabel(m_activeConfig.mode), startedAtMs, {}, &storeErr)) {
             return fail(storeErr.isEmpty() ? tr("无法启动 SQLite 历史记录会话") : storeErr);
         }
+        m_hasSqliteSession = true;
         m_status.sessionId = m_store->activeSessionId();
         m_status.currentSqlitePath = sqlitePath;
     }
@@ -377,6 +395,23 @@ void DataRecorder::stop()
     if (wasRecording) {
         emit stateChanged();
     }
+}
+
+DataRecorder::Status DataRecorder::status() const
+{
+    Status out = m_status;
+    if (m_hasSqliteSession && m_store) {
+        out.writtenSamples = m_store->writtenSamples();
+        out.droppedSamples = m_store->droppedSamples();
+        out.pendingQueueDepth = m_store->pendingQueueDepth();
+        out.maxCommitLatencyMs = m_store->maxCommitLatencyMs();
+    } else if (m_activeConfig.enableCsv) {
+        out.writtenSamples = m_csvWrittenSamples;
+        out.droppedSamples = 0;
+        out.pendingQueueDepth = 0;
+        out.maxCommitLatencyMs = 0;
+    }
+    return out;
 }
 
 QString DataRecorder::defaultOutputDir() const
@@ -714,6 +749,7 @@ void DataRecorder::captureRow(qint64 timestampMs)
         QString csvErr;
         if (writeCsvRow(timestampMs, csvValues, &csvErr)) {
             csvOk = true;
+            m_csvWrittenSamples += quint64(m_activePoints.size());
         } else {
             m_csvFailed = true;
             closeCsvVolume();

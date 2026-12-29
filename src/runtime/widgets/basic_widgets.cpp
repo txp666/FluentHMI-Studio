@@ -3,6 +3,9 @@
 
 #include "core/frame_templates.h"
 #include "core/project_logic.h"
+#include "core/runtime_policy.h"
+#include "runtime/access_control.h"
+#include "runtime/audit_store.h"
 #include "runtime/runtime_context.h"
 
 #include <FluentQtWidgets/Navigation/SegmentedWidget.h>
@@ -60,6 +63,78 @@ Qt::Alignment alignment(const QString &name)
         return Qt::AlignRight | Qt::AlignVCenter;
     }
     return Qt::AlignLeft | Qt::AlignVCenter;
+}
+
+QString widgetCurrentRoleId(RuntimeContext *ctx)
+{
+    if (ctx && ctx->accessController()) {
+        return roleToId(ctx->accessController()->currentRole());
+    }
+    return roleToId(AccessRole::Operator);
+}
+
+void recordWidgetAudit(RuntimeContext *ctx, const QString &actorSource, const QString &actionKind,
+                       const QString &target, const QString &oldValue, const QString &newValue,
+                       WriteOutcome outcome, const QString &detail)
+{
+    if (!ctx || !ctx->auditStore()) {
+        return;
+    }
+    AuditLogEntry entry;
+    entry.operationId = ctx->auditStore()->nextOperationId();
+    entry.actorRole = widgetCurrentRoleId(ctx);
+    entry.actorSource = actorSource;
+    entry.actionKind = actionKind;
+    entry.target = target;
+    entry.oldValue = oldValue;
+    entry.newValue = newValue;
+    entry.outcome = outcome;
+    entry.detail = detail;
+    ctx->auditStore()->record(entry);
+}
+
+bool authorizeWidgetWrite(HmiWidget *widget, const QString &summary, const QString &actorSource,
+                          const QString &actionKind, const QString &target, const QString &oldValue,
+                          const QString &newValue)
+{
+    QPointer<HmiWidget> widgetGuard(widget);
+    QPointer<RuntimeContext> ctx(widget ? widget->context() : nullptr);
+    if (!ctx) {
+        return true;
+    }
+    if (ctx->authorizeWidgetAction(widget, summary, widget)) {
+        return !widgetGuard.isNull() && !ctx.isNull() && widgetGuard->context() == ctx;
+    }
+    if (ctx) {
+        recordWidgetAudit(ctx, actorSource, actionKind, target, oldValue, newValue, WriteOutcome::Denied,
+                          QCoreApplication::translate("fhmi", "权限不足：%1").arg(summary));
+        ctx->notify(QCoreApplication::translate("fhmi", "权限不足"),
+                    QCoreApplication::translate("fhmi", "当前角色无权执行此操作"), NotifyType::Warning);
+    }
+    return false;
+}
+
+AccessRole requiredRoleForWidget(const HmiWidget *widget)
+{
+    if (widget) {
+        const QString roleId = widget->properties().value(QStringLiteral("requiredRole")).toString().trimmed();
+        if (!roleId.isEmpty()) {
+            if (const auto parsed = roleFromId(roleId)) {
+                return *parsed;
+            }
+        }
+    }
+    return AccessRole::Operator;
+}
+
+QString sampleValueText(const DataPointSample &sample)
+{
+    if (!sample.value.isValid() || sample.value.isNull()) {
+        return {};
+    }
+    return sample.value.typeId() == QMetaType::Bool
+               ? (sample.value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+               : dataPointCommandText(sample.value);
 }
 
 } // namespace
@@ -172,11 +247,12 @@ void PushButtonWidget::sendCommand()
     notify();
 }
 
-CommandResult PushButtonWidget::pressCommand() const
+CommandResult PushButtonWidget::pressCommand(bool forAutomation) const
 {
-    return encodeWidgetCommand(*this, [this](const QJsonObject &props) {
-        return CommandEncoder::buttonFromProperties(props,
-            [this](const QString &id) { return context()->inputValue(id); }, nullptr, frameTemplates());
+    return encodeWidgetCommand(*this, [this, forAutomation](const QJsonObject &props) {
+        return CommandEncoder::buttonFromProperties(
+            props, [this, forAutomation](const QString &id) { return context()->inputValue(id, forAutomation); },
+            nullptr, frameTemplates());
     });
 }
 
@@ -184,10 +260,10 @@ bool PushButtonWidget::triggerProgrammatically()
 {
     if (!context())
         return false;
-    auto command = pressCommand();
+    auto command = pressCommand(true);
     if (command.command && command.command->kind == EncodedCommand::Kind::Can)
         command.command->can.cycleMs = 0;
-    return context()->send(command);
+    return context()->sendFromAutomation(command);
 }
 
 void PushButtonWidget::notifyPress()
@@ -205,6 +281,25 @@ void PushButtonWidget::buttonPressed()
     if (trigger == ButtonTrigger::Momentary) {
         if (!command.error.isEmpty()) {
             requestSend(command);
+            return;
+        }
+        const QString summary = m_caption.trimmed().isEmpty() ? typeName() : m_caption.trimmed();
+        auto *ac = context()->accessController();
+        if (ac && ac->isEnabled() && !ac->isAuthorized(requiredRoleForWidget(this))) {
+            QPointer<PushButtonWidget> self(this);
+            QPointer<RuntimeContext> ctx(context());
+            const bool elevated = authorizeWidgetWrite(this, summary, QStringLiteral("UI"),
+                                                       QStringLiteral("momentary_press"), summary, {}, {});
+            if (!self) {
+                return;
+            }
+            if (m_button) {
+                m_button->setDown(false);
+            }
+            if (elevated && ctx && self->context() == ctx) {
+                // Modal elevation may consume the mouse release; never latch momentary active across exec().
+                ctx->notify(tr("权限已解锁"), tr("权限已解锁，请重新按住按钮"), NotifyType::Info, 3000);
+            }
             return;
         }
         // Arm before dispatch: a synchronous device update can hide or disable this widget.
@@ -323,6 +418,7 @@ void LineEditWidget::apply()
     m_edit->setPlaceholderText(text("placeholderText"));
     m_inputRules = LineInputRules(properties());
     m_edit->setText(text("text"));
+    m_committedText = m_edit->text();
     m_draft = Draft::None;
     m_edit->setInputMethodHints(m_inputRules.isText() ? Qt::ImhNone : Qt::ImhFormattedNumbersOnly);
     m_edit->setReadOnly(flag("inputOnly") && flag("readOnly"));
@@ -336,6 +432,7 @@ void LineEditWidget::applyBoundValue(const QVariant &value, const BindingEntry &
 {
     const QSignalBlocker blocker(m_edit);
     m_edit->setText(m_inputRules.isText() ? displayString(value) : dataPointCommandText(value));
+    m_committedText = m_edit->text();
     m_draft = Draft::None;
     updateInputFeedback();
 }
@@ -402,6 +499,31 @@ std::optional<QVariant> LineEditWidget::inputValue() const
     return value ? std::optional<QVariant>(*value) : std::nullopt;
 }
 
+std::optional<QVariant> LineEditWidget::committedInputValue() const
+{
+    const QString parameter = text("parameterName");
+    if (context() && !parameter.isEmpty()) {
+        const auto shared = context()->inputValue(pointInputId(parameter));
+        if (!shared)
+            return std::nullopt;
+        if (m_inputRules.isText()) {
+            if (m_edit->isModified() || m_edit->text() != m_committedText)
+                return std::nullopt;
+            return shared->value;
+        }
+        if (m_draft != Draft::None)
+            return std::nullopt;
+        const auto value = readNumericInput(dataPointCommandText(shared->value), false);
+        return value ? std::optional<QVariant>(*value) : std::nullopt;
+    }
+    if (m_draft != Draft::None || m_edit->text() != m_committedText)
+        return std::nullopt;
+    if (m_inputRules.isText())
+        return m_committedText;
+    const auto value = readNumericInput(m_committedText, false);
+    return value ? std::optional<QVariant>(*value) : std::nullopt;
+}
+
 void LineEditWidget::syncNumericParameter(const DataPointSample &sample)
 {
     if (m_draft != Draft::None)
@@ -412,31 +534,60 @@ void LineEditWidget::syncNumericParameter(const DataPointSample &sample)
     }
     const QSignalBlocker blocker(m_edit);
     m_edit->setText(dataPointCommandText(sample.value));
+    m_committedText = m_edit->text();
     updateInputFeedback();
 }
 
 void LineEditWidget::commitNumericParameter(const QString &parameter)
 {
+    if (m_authorizing || !context())
+        return;
     auto *data = context()->projectData();
     if (m_draft == Draft::Rejected ||
         (m_draft == Draft::None && data->sample(parameter).quality != DataQuality::Current))
         return;
-    const auto input = m_inputRules.check(m_edit->text());
+    const QString rawText = m_edit->text();
+    const auto input = m_inputRules.check(rawText);
+    const QString oldValue = sampleValueText(data->sample(parameter));
+    const QString intendedValue = input.text ? *input.text : rawText;
+
+    // Clear draft/modified BEFORE modal auth so focus loss to the PIN dialog cannot re-enter editingFinished.
+    m_draft = Draft::None;
+    m_edit->setModified(false);
+    const QScopedValueRollback<bool> authGuard(m_authorizing, true);
+    QPointer<LineEditWidget> self(this);
+    QPointer<RuntimeContext> ctx(context());
+    QPointer<ProjectData> dataGuard(data);
+    if (!authorizeWidgetWrite(this, tr("修改参数 %1").arg(parameter), QStringLiteral("Parameter"),
+                              QStringLiteral("set_parameter"), parameter, oldValue, intendedValue)) {
+        if (!self || !ctx || !dataGuard || self->context() != ctx)
+            return;
+        m_draft = Draft::None;
+        syncNumericParameter(dataGuard->sample(parameter));
+        return;
+    }
+    if (!self || !ctx || !dataGuard || self->context() != ctx)
+        return;
     if (!input.text) {
         m_draft = Draft::Rejected;
-        data->invalidateParameter(parameter, input.feedback);
+        dataGuard->invalidateParameter(parameter, input.feedback);
         showInputFeedback(input.feedback, true, true);
         return;
     }
     // Parameter consumers may read during valuesChanged, after the new sample has been published.
     m_draft = Draft::None;
-    if (!data->setParameter(parameter, *input.text, true, &m_inputRules)) {
+    if (!dataGuard->setParameter(parameter, *input.text, true, &m_inputRules)) {
         m_draft = Draft::Rejected;
-        const auto detail = data->sample(parameter).detail;
+        const auto detail = dataGuard->sample(parameter).detail;
+        recordWidgetAudit(ctx, QStringLiteral("Parameter"), QStringLiteral("set_parameter"), parameter, oldValue,
+                          *input.text, WriteOutcome::Failed, detail);
         showInputFeedback(detail.isEmpty() ? tr("工程参数的值与类型不匹配") : detail, true, true);
         return;
     }
-    syncNumericParameter(data->sample(parameter));
+    recordWidgetAudit(ctx, QStringLiteral("Parameter"), QStringLiteral("set_parameter"), parameter, oldValue,
+                      sampleValueText(dataGuard->sample(parameter)), WriteOutcome::Acknowledged,
+                      tr("修改参数 %1").arg(parameter));
+    syncNumericParameter(dataGuard->sample(parameter));
     if (!input.feedback.isEmpty()) {
         const auto applied = m_edit->text();
         showInputFeedback(applied == *input.text ? input.feedback : tr("工程参数实际值为 %1").arg(applied), false, true);
@@ -456,8 +607,11 @@ void LineEditWidget::onAttached()
             }
             const bool valid = sample.quality == DataQuality::Current;
             m_edit->setError(!valid);
-            if (valid && (!m_edit->hasFocus() || !m_edit->isModified()))
+            if (valid && (!m_edit->hasFocus() || !m_edit->isModified())) {
+                const QSignalBlocker blocker(m_edit);
                 m_edit->setText(displayString(sample.value));
+                m_committedText = m_edit->text();
+            }
         };
         sync();
         live(connect(data, &ProjectData::valuesChanged, this, [parameter, sync](const Message &changes) {
@@ -469,30 +623,67 @@ void LineEditWidget::onAttached()
                 commitNumericParameter(parameter);
         }));
         live(connect(m_edit, &QLineEdit::editingFinished, this, [this, data, parameter, sync] {
+            if (m_authorizing)
+                return;
             if (m_draft == Draft::Edited) {
                 commitNumericParameter(parameter);
-            } else if (m_inputRules.isText() && m_edit->isModified() &&
-                       data->setParameter(parameter, m_edit->text(), true)) {
+            } else if (m_inputRules.isText() && m_edit->isModified()) {
+                const QString oldValue = sampleValueText(data->sample(parameter));
+                const QString newValue = m_edit->text();
                 m_edit->setModified(false);
-                sync();
+                const QScopedValueRollback<bool> authGuard(m_authorizing, true);
+                QPointer<LineEditWidget> self(this);
+                QPointer<RuntimeContext> ctx(context());
+                QPointer<ProjectData> dataGuard(data);
+                if (!authorizeWidgetWrite(this, tr("修改参数 %1").arg(parameter), QStringLiteral("Parameter"),
+                                          QStringLiteral("set_parameter"), parameter, oldValue, newValue)) {
+                    if (!self || !ctx || !dataGuard || self->context() != ctx)
+                        return;
+                    sync();
+                    return;
+                }
+                if (!self || !ctx || !dataGuard || self->context() != ctx)
+                    return;
+                if (dataGuard->setParameter(parameter, newValue, true)) {
+                    recordWidgetAudit(ctx, QStringLiteral("Parameter"), QStringLiteral("set_parameter"),
+                                      parameter, oldValue, sampleValueText(dataGuard->sample(parameter)),
+                                      WriteOutcome::Acknowledged, tr("修改参数 %1").arg(parameter));
+                    m_committedText = m_edit->text();
+                    sync();
+                }
             }
         }));
         return;
     }
     live(connect(m_edit, &QLineEdit::returnPressed, this, [this] {
+        const bool canCommitInput = !context() || !context()->accessController() ||
+                                    !context()->accessController()->isEnabled() ||
+                                    context()->accessController()->isAuthorized(requiredRoleForWidget(this));
         if (m_inputRules.isText()) {
-            sendValue(m_edit->text().trimmed());
+            const QString trimmed = m_edit->text().trimmed();
+            if (canCommitInput)
+                m_committedText = m_edit->text();
+            sendValue(trimmed);
             return;
         }
         m_draft = Draft::None;
-        if (const auto value = readNumericInput(m_edit->text(), true))
+        if (const auto value = readNumericInput(m_edit->text(), true)) {
+            if (canCommitInput)
+                m_committedText = *value;
             sendValue(*value);
+        }
     }));
     live(connect(m_edit, &QLineEdit::editingFinished, this, [this] {
         if (m_draft != Draft::Edited)
             return;
         m_draft = Draft::None;
-        readNumericInput(m_edit->text(), true);
+        if (const auto value = readNumericInput(m_edit->text(), true)) {
+            const bool canCommitInput = !context() || !context()->accessController() ||
+                                        !context()->accessController()->isEnabled() ||
+                                        context()->accessController()->isAuthorized(requiredRoleForWidget(this));
+            if (canCommitInput)
+                m_committedText = *value;
+        }
     }));
 }
 
@@ -509,9 +700,14 @@ void LineEditWidget::sendValue(const QString &value)
         if (field.isEmpty() || !settings || !FrameTemplates::requiredFields(*settings).contains(field))
             return;
     }
-    requestSend(encodeWidgetCommand(*this, [this, &value](const QJsonObject &effective) {
-        return CommandEncoder::encode(effective, value, nullptr, frameTemplates());
-    }));
+    requestSend(
+        encodeWidgetCommand(*this, [this, &value](const QJsonObject &effective) {
+            return CommandEncoder::encode(effective, value, nullptr, frameTemplates());
+        }),
+        [self = QPointer<LineEditWidget>(this), value] {
+            if (self)
+                self->m_committedText = value;
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -701,6 +897,29 @@ void ComboBoxWidget::selectIndex(int index)
         });
         return;
     }
+    if (sends && !confirmsSend()) {
+        const QString summary = m_options.at(index).label;
+        const QString oldLabel =
+            (m_currentIndex >= 0 && m_currentIndex < m_options.size()) ? m_options.at(m_currentIndex).label : QString();
+        QPointer<ComboBoxWidget> self(this);
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"),
+                                  property("fhmiWidgetId").toString(), oldLabel, summary)) {
+            if (!self)
+                return;
+            const int previous = m_currentIndex;
+            if (m_segmented && previous < 0) {
+                QMetaObject::invokeMethod(this, [this] {
+                    if (m_currentIndex < 0)
+                        setCurrentIndex(-1);
+                }, Qt::QueuedConnection);
+            } else {
+                setCurrentIndex(previous);
+            }
+            return;
+        }
+        if (!self || index >= m_options.size())
+            return;
+    }
     m_currentIndex = index;
     ensureSelectionVisible();
     if (sends)
@@ -888,9 +1107,24 @@ void ToggleSwitchWidget::checkedEdited(bool checked)
     const QString parameter = text("parameterName");
     if (!parameter.isEmpty()) {
         auto *data = context()->projectData();
-        if (data->parameterSample(parameter).value.typeId() == QMetaType::Bool &&
-            data->setParameter(parameter, checked ? QStringLiteral("true") : QStringLiteral("false")))
+        const auto prevSample = data->parameterSample(parameter);
+        const QString oldValue = sampleValueText(prevSample);
+        const QString newValue = checked ? QStringLiteral("true") : QStringLiteral("false");
+        QPointer<ToggleSwitchWidget> self(this);
+        QPointer<ProjectData> dataGuard(data);
+        if (!authorizeWidgetWrite(this, tr("修改参数 %1").arg(parameter), QStringLiteral("Parameter"),
+                                  QStringLiteral("set_parameter"), parameter, oldValue, newValue)) {
+            if (self)
+                syncParameter();
+            return;
+        }
+        if (!self || !dataGuard || !context())
+            return;
+        if (prevSample.value.typeId() == QMetaType::Bool && dataGuard->setParameter(parameter, newValue)) {
+            recordWidgetAudit(context(), QStringLiteral("Parameter"), QStringLiteral("set_parameter"), parameter,
+                              oldValue, newValue, WriteOutcome::Acknowledged, tr("修改参数 %1").arg(parameter));
             notify();
+        }
         syncParameter();
         return;
     }
@@ -907,6 +1141,19 @@ void ToggleSwitchWidget::checkedEdited(bool checked)
             notify();
         });
         return;
+    }
+    if ((sends || !text("requiredRole").trimmed().isEmpty()) && !confirmsSend()) {
+        const QString summary = text("label").trimmed().isEmpty() ? typeName() : text("label").trimmed();
+        QPointer<ToggleSwitchWidget> self(this);
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"),
+                                  property("fhmiWidgetId").toString(), m_checked ? QStringLiteral("true") : QStringLiteral("false"),
+                                  checked ? QStringLiteral("true") : QStringLiteral("false"))) {
+            if (self)
+                setChecked(m_checked);
+            return;
+        }
+        if (!self || !context())
+            return;
     }
     setChecked(checked);
     context()->writeModbusSlaves(this, checked ? 1 : 0, sends);
@@ -1019,6 +1266,19 @@ void SliderWidget::sendValue(int value)
                 setValue(value);
         });
         return;
+    }
+    if ((sends || !text("requiredRole").trimmed().isEmpty()) && !confirmsSend()) {
+        const QString id = property("fhmiWidgetId").toString();
+        const QString summary = id.isEmpty() ? typeName() : id;
+        QPointer<SliderWidget> self(this);
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"), summary,
+                                  QString::number(m_value), QString::number(value))) {
+            if (self)
+                setValue(m_value);
+            return;
+        }
+        if (!self || !context())
+            return;
     }
     m_value = value;
     context()->writeModbusSlaves(this, value, sends);
@@ -1137,6 +1397,19 @@ void SpinBoxWidget::valueEdited(double value)
                 setValue(value);
         });
         return;
+    }
+    if (context() && (sends || !text("requiredRole").trimmed().isEmpty()) && !confirmsSend()) {
+        const QString id = property("fhmiWidgetId").toString();
+        const QString summary = id.isEmpty() ? typeName() : id;
+        QPointer<SpinBoxWidget> self(this);
+        if (!authorizeWidgetWrite(this, summary, QStringLiteral("UI"), QStringLiteral("command_send"), summary,
+                                  QString::number(m_value, 'g', QLocale::FloatingPointShortest), number)) {
+            if (self)
+                setValue(m_value);
+            return;
+        }
+        if (!self || !context())
+            return;
     }
     m_value = value;
     if (!context())

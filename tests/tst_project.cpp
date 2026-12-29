@@ -1,5 +1,6 @@
 #include "core/binding.h"
 #include "core/project.h"
+#include "core/runtime_policy.h"
 #include "core/project_diagnostics.h"
 #include "core/project_route_migration.h"
 #include "core/command_encoder.h"
@@ -2435,7 +2436,7 @@ class TestProject : public QObject
 
     void realtimeChartXAxisModeMetadataAndUidp15Gating()
     {
-        QCOMPARE(QString::fromLatin1(Project::FormatVersion), QStringLiteral("1.5"));
+        QCOMPARE(QString::fromLatin1(Project::FormatVersion), QStringLiteral("1.6"));
 
         const WidgetMeta *meta = WidgetRegistry::instance().find(QStringLiteral("RealtimeChart"));
         QVERIFY(meta);
@@ -2546,6 +2547,570 @@ class TestProject : public QObject
             QVERIFY(!Project::fromJson(doc, &loaded, &error));
             QVERIFY2(error.contains(QStringLiteral("UIDP 1.5")), qPrintable(error));
         }
+    }
+
+    void runtimePolicyPinHashingAndValidation()
+    {
+        // Role helpers.
+        QCOMPARE(roleToId(AccessRole::Observer), QStringLiteral("observer"));
+        QCOMPARE(roleToId(AccessRole::Operator), QStringLiteral("operator"));
+        QCOMPARE(roleToId(AccessRole::Engineer), QStringLiteral("engineer"));
+        QCOMPARE(roleToId(AccessRole::Admin), QStringLiteral("admin"));
+
+        QCOMPARE(roleFromId(u"observer"), std::optional<AccessRole>(AccessRole::Observer));
+        QCOMPARE(roleFromId(u"operator"), std::optional<AccessRole>(AccessRole::Operator));
+        QCOMPARE(roleFromId(u"engineer"), std::optional<AccessRole>(AccessRole::Engineer));
+        QCOMPARE(roleFromId(u"admin"), std::optional<AccessRole>(AccessRole::Admin));
+        QCOMPARE(roleFromId(u""), std::nullopt);
+        QCOMPARE(roleFromId(u"superuser"), std::nullopt);
+        QCOMPARE(roleFromId(u"Admin"), std::nullopt);
+
+        QCOMPARE(roleRank(AccessRole::Observer), 0);
+        QCOMPARE(roleRank(AccessRole::Operator), 1);
+        QCOMPARE(roleRank(AccessRole::Engineer), 2);
+        QCOMPARE(roleRank(AccessRole::Admin), 3);
+
+        QCOMPARE(roleDisplayName(AccessRole::Observer), QStringLiteral("观察员"));
+        QCOMPARE(roleDisplayName(AccessRole::Operator), QStringLiteral("操作员"));
+        QCOMPARE(roleDisplayName(AccessRole::Engineer), QStringLiteral("工程师"));
+        QCOMPARE(roleDisplayName(AccessRole::Admin), QStringLiteral("管理员"));
+
+        // PBKDF2-HMAC-SHA256 salted PIN hashing & constant-time verification.
+        QVERIFY(!PinCredential{}.isConfigured());
+        QVERIFY(!hashPin(QString()).isConfigured());
+
+        const PinCredential cred1 = hashPin(QStringLiteral("2468"), 12000);
+        const PinCredential cred2 = hashPin(QStringLiteral("2468"), 12000);
+        QVERIFY(cred1.isConfigured());
+        QVERIFY(cred2.isConfigured());
+        QCOMPARE(cred1.saltHex.size(), 32);
+        QCOMPARE(cred1.hashHex.size(), 64);
+        QCOMPARE(cred1.iterations, 12000);
+        QVERIFY(cred1.saltHex != cred2.saltHex);
+        QVERIFY(cred1.hashHex != cred2.hashHex);
+        QVERIFY(verifyPin(QStringLiteral("2468"), cred1));
+        QVERIFY(verifyPin(QStringLiteral("2468"), cred2));
+        QVERIFY(!verifyPin(QStringLiteral("2469"), cred1));
+        QVERIFY(!verifyPin(QString(), cred1));
+
+        // Independent RFC 2898 / NIST SP 800-132 PBKDF2-HMAC-SHA256 reference vector (10000 iterations, dkLen=32).
+        const PinCredential rfcVector{
+            QStringLiteral("00112233445566778899aabbccddeeff"),
+            QStringLiteral("12ec9b9b239028150d4d9adefb731c31e9701a79afbfb1aa0b9a44070145fb0b"),
+            10000,
+        };
+        QVERIFY(rfcVector.isConfigured());
+        QVERIFY(verifyPin(QStringLiteral("password"), rfcVector));
+        QVERIFY(!verifyPin(QStringLiteral("Password"), rfcVector));
+
+        // Iterations clamping (MinIterations = 10000).
+        const PinCredential lowIter = hashPin(QStringLiteral("1111"), 10);
+        QCOMPARE(lowIter.iterations, PinCredential::MinIterations);
+        QCOMPARE(lowIter.iterations, 10000);
+        QVERIFY(verifyPin(QStringLiteral("1111"), lowIter));
+        const PinCredential defaultIter = hashPin(QStringLiteral("1234"));
+        QCOMPARE(defaultIter.iterations, 100000);
+        QVERIFY(verifyPin(QStringLiteral("1234"), defaultIter));
+
+        // Tampered / malformed credentials fail verification.
+        PinCredential tampered = cred1;
+        tampered.hashHex[0] = (tampered.hashHex[0] == QLatin1Char('0')) ? QLatin1Char('1') : QLatin1Char('0');
+        QVERIFY(!verifyPin(QStringLiteral("2468"), tampered));
+        PinCredential badHex = cred1;
+        badHex.saltHex[0] = QLatin1Char('z');
+        QVERIFY(!badHex.isConfigured());
+        QVERIFY(!verifyPin(QStringLiteral("2468"), badHex));
+
+        // RuntimePolicy defaults, serialization round-trip, and requiresAccessControlFeature.
+        const RuntimePolicy defaults;
+        QVERIFY(defaults.isDefault());
+        QVERIFY(!requiresAccessControlFeature(defaults));
+        QCOMPARE(RuntimePolicy::fromJson(QJsonObject{}), defaults);
+        QCOMPARE(RuntimePolicy::fromJson(defaults.toJson()), defaults);
+        QVERIFY(runtimePolicyProblem(QJsonObject{}).isEmpty());
+        QVERIFY(runtimePolicyProblem(defaults.toJson()).isEmpty());
+
+        // Non-gating policy tweaks do not require access control feature.
+        {
+            RuntimePolicy nonGating;
+            nonGating.deployment.deploymentId = QStringLiteral("line-01");
+            nonGating.deployment.persistLocalEndpoints = false;
+            nonGating.kiosk.singleInstance = false;
+            nonGating.accessControl.autoLockMinutes = 15;
+            QVERIFY(!nonGating.isDefault());
+            QVERIFY(!requiresAccessControlFeature(nonGating));
+        }
+
+        // Each of the 6 gating booleans triggers requiresAccessControlFeature.
+        {
+            RuntimePolicy p;
+            p.accessControl.enabled = true;
+            QVERIFY(requiresAccessControlFeature(p));
+        }
+        {
+            RuntimePolicy p;
+            p.kiosk.fullscreen = true;
+            QVERIFY(requiresAccessControlFeature(p));
+        }
+        {
+            RuntimePolicy p;
+            p.kiosk.requirePinToExit = true;
+            QVERIFY(requiresAccessControlFeature(p));
+        }
+        {
+            RuntimePolicy p;
+            p.kiosk.lockExternalProjectArg = true;
+            QVERIFY(requiresAccessControlFeature(p));
+        }
+        {
+            RuntimePolicy p;
+            p.deployment.autoStartDataRecorder = true;
+            QVERIFY(requiresAccessControlFeature(p));
+        }
+        {
+            RuntimePolicy p;
+            p.deployment.autoArmFaultRecorder = true;
+            QVERIFY(requiresAccessControlFeature(p));
+        }
+
+        // Full round-trip with PIN credentials.
+        RuntimePolicy full;
+        full.accessControl.enabled = true;
+        full.accessControl.defaultRole = AccessRole::Observer;
+        full.accessControl.autoLockMinutes = 30;
+        full.accessControl.lockConnectionConfig = false;
+        full.accessControl.rolePins.insert(AccessRole::Engineer, cred1);
+        full.accessControl.rolePins.insert(AccessRole::Admin, lowIter);
+        full.kiosk.fullscreen = true;
+        full.kiosk.requirePinToExit = true;
+        full.kiosk.lockExternalProjectArg = true;
+        full.kiosk.singleInstance = false;
+        full.deployment.deploymentId = QStringLiteral("cell-test-bay-3");
+        full.deployment.persistLocalEndpoints = false;
+        full.deployment.autoStartDataRecorder = true;
+        full.deployment.autoArmFaultRecorder = true;
+
+        const QJsonObject fullJson = full.toJson();
+        QVERIFY2(runtimePolicyProblem(fullJson).isEmpty(), qPrintable(runtimePolicyProblem(fullJson)));
+        const QJsonObject engPinJson = fullJson.value(QStringLiteral("accessControl"))
+                                           .toObject()
+                                           .value(QStringLiteral("rolePins"))
+                                           .toObject()
+                                           .value(QStringLiteral("engineer"))
+                                           .toObject();
+        QCOMPARE(engPinJson.value(QStringLiteral("algorithm")).toString(), QStringLiteral("pbkdf2-sha256"));
+        QCOMPARE(engPinJson.value(QStringLiteral("salt")).toString(), cred1.saltHex);
+        QCOMPARE(engPinJson.value(QStringLiteral("hash")).toString(), cred1.hashHex);
+        QCOMPARE(engPinJson.value(QStringLiteral("iterations")).toInt(), 12000);
+        const RuntimePolicy restored = RuntimePolicy::fromJson(fullJson);
+        QCOMPARE(restored, full);
+        QVERIFY(verifyPin(QStringLiteral("2468"), restored.accessControl.rolePins.value(AccessRole::Engineer)));
+        QVERIFY(verifyPin(QStringLiteral("1111"), restored.accessControl.rolePins.value(AccessRole::Admin)));
+
+        // Plaintext secret rejection (at any nesting depth or casing).
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"pin", "1234"}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"password", "secret"}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"passphrase", "open-sesame"}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"deployment", QJsonObject{{"token", "tok-1234"}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"admin", QJsonObject{{"PIN", "9999"}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"deployment", QJsonObject{{"Password", "abc"}}}}).isEmpty());
+
+        // Range, role, algorithm, and kiosk dependency validation.
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"autoLockMinutes", -1}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"autoLockMinutes", 481}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"autoLockMinutes", 1.5}}}}).isEmpty());
+        QVERIFY(runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"autoLockMinutes", 0}}}}).isEmpty());
+        QVERIFY(runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"autoLockMinutes", 480}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"defaultRole", "root"}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"defaultRole", ""}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"defaultRole", "engineer"}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"defaultRole", "admin"}}}}).isEmpty());
+        QVERIFY(runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"defaultRole", "observer"}}}}).isEmpty());
+        QVERIFY(runtimePolicyProblem(QJsonObject{{"accessControl", QJsonObject{{"defaultRole", "operator"}}}}).isEmpty());
+
+        // requirePinToExit requires accessControl.enabled == true AND Engineer or Admin PIN.
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{{"enabled", false}}},
+            {"kiosk", QJsonObject{{"requirePinToExit", true}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"enabled", false},
+                {"rolePins", QJsonObject{{"engineer", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 10000}}}}}}},
+            {"kiosk", QJsonObject{{"requirePinToExit", true}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"enabled", true},
+                {"rolePins", QJsonObject{{"operator", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 10000}}}}}}},
+            {"kiosk", QJsonObject{{"requirePinToExit", true}}}}).isEmpty());
+        QVERIFY(runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"enabled", true},
+                {"rolePins", QJsonObject{{"engineer", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 10000}}}}}}},
+            {"kiosk", QJsonObject{{"requirePinToExit", true}}}}).isEmpty());
+
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"ghost", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 10000}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"admin", QJsonObject{
+                    {"algorithm", "sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 10000}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"admin", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", "abcd"}, {"hash", cred1.hashHex}, {"iterations", 10000}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"admin", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", "deadbeef"}, {"iterations", 10000}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"admin", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 9999}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{
+            {"accessControl", QJsonObject{
+                {"rolePins", QJsonObject{{"admin", QJsonObject{
+                    {"algorithm", "pbkdf2-sha256"}, {"salt", cred1.saltHex}, {"hash", cred1.hashHex}, {"iterations", 2000000}}}}}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"kiosk", QJsonObject{{"fullscreen", "yes"}}}}).isEmpty());
+        QVERIFY(!runtimePolicyProblem(QJsonObject{{"deployment", QJsonObject{{"deploymentId", 42}}}}).isEmpty());
+    }
+
+    void uidp16RequiredFeaturesAndVersionOrdering()
+    {
+        // Existing 1.0..1.5 projects keep their exact minimum format versions and never emit requiredFeatures.
+        {
+            Project v10;
+            v10.widgets = QJsonArray{QJsonObject{{"id", "lbl"}, {"type", "Label"}}};
+            const QJsonObject doc = v10.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.0"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+            QVERIFY(!doc.contains("runtimePolicy"));
+        }
+        {
+            Project v11;
+            v11.widgets = QJsonArray{QJsonObject{{"id", "plc"}, {"type", "S7ConfigCard"}}};
+            const QJsonObject doc = v11.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.1"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+        }
+        {
+            Project v12;
+            v12.widgets = QJsonArray{
+                QJsonObject{{"id", "com1"}, {"type", "SerialConfigCard"}},
+                QJsonObject{{"id", "btn"}, {"type", "PushButton"},
+                            {"properties", QJsonObject{{"commandTargetId", "com1"}, {"command", "PING"}}}},
+            };
+            const QJsonObject doc = v12.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.2"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+        }
+        {
+            Project v13;
+            v13.logic = QJsonObject{{"points", QJsonArray{QJsonObject{{"name", "temp"}, {"initialValue", 20.0}}}}};
+            const QJsonObject doc = v13.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.3"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+        }
+        {
+            Project v14;
+            v14.enumTables = QJsonObject{{"mode", "0=Off\n1=On"}};
+            const QJsonObject doc = v14.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.4"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+        }
+        {
+            Project v15;
+            v15.widgets = QJsonArray{
+                QJsonObject{{"id", "chart"}, {"type", "RealtimeChart"},
+                            {"properties", QJsonObject{{"xAxisMode", QStringLiteral("相对时间")}}}},
+            };
+            const QJsonObject doc = v15.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.5"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+        }
+
+        // Default RuntimePolicy does not emit runtimePolicy or bump version to 1.6.
+        {
+            Project p;
+            p.runtimePolicy = RuntimePolicy{}.toJson();
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.0"));
+            QVERIFY(!doc.contains("runtimePolicy"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+        }
+
+        // AccessControl policy emits 1.6 + runtime.accessControl.v1 + runtimePolicy, and round-trips everywhere.
+        {
+            RuntimePolicy policy;
+            policy.accessControl.enabled = true;
+            policy.accessControl.defaultRole = AccessRole::Observer;
+            policy.accessControl.rolePins.insert(AccessRole::Admin, hashPin(QStringLiteral("4321"), 10000));
+
+            Project p;
+            p.runtimePolicy = policy.toJson();
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value("requiredFeatures").toArray(),
+                     QJsonArray{QLatin1String(RequiredFeatures::AccessControl)});
+            QVERIFY(doc.contains("runtimePolicy"));
+
+            Project validated, loaded, draft;
+            QString error;
+            QVERIFY2(Project::validate(doc, &error, false, &validated), qPrintable(error));
+            QCOMPARE(RuntimePolicy::fromJson(validated.runtimePolicy), policy);
+            QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+            QCOMPARE(RuntimePolicy::fromJson(loaded.runtimePolicy), policy);
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QCOMPARE(RuntimePolicy::fromJson(draft.runtimePolicy), policy);
+            QCOMPARE(Project::fromTrustedJson(doc).runtimePolicy, doc.value("runtimePolicy").toObject());
+
+            // Downgrading to 1.5 fails.
+            QJsonObject downgraded = doc;
+            downgraded.insert("version", "1.5");
+            error.clear();
+            QVERIFY(!Project::validate(downgraded, &error));
+            QVERIFY2(error.contains(QStringLiteral("UIDP 1.6")), qPrintable(error));
+            error.clear();
+            QVERIFY(!Project::fromJson(downgraded, &loaded, &error));
+            QVERIFY2(error.contains(QStringLiteral("UIDP 1.6")), qPrintable(error));
+            error.clear();
+            QVERIFY(!Project::fromJsonForEditing(downgraded, &draft, &error));
+            QVERIFY2(error.contains(QStringLiteral("UIDP 1.6")), qPrintable(error));
+        }
+
+        // Widget requiredRole (nested) triggers runtime.accessControl.v1.
+        {
+            Project p;
+            p.widgets = QJsonArray{QJsonObject{
+                {"id", "group"}, {"type", "GroupBox"},
+                {"children", QJsonArray{QJsonObject{
+                    {"id", "btn"}, {"type", "PushButton"},
+                    {"properties", QJsonObject{{"requiredRole", "engineer"}}}}}}}};
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value("requiredFeatures").toArray(),
+                     QJsonArray{QLatin1String(RequiredFeatures::AccessControl)});
+            QString error;
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+        }
+
+        // RealtimeChart multiAxis (yAxisLayout, _curve_i_yAxis, and legacy _curve_i_curveYAxis bounded by curveCount).
+        for (const QJsonObject &chartProps : {
+                 QJsonObject{{"yAxisLayout", QStringLiteral("左右双轴")}},
+                 QJsonObject{{"yAxisLayout", QStringLiteral("独立分栏")}},
+                 QJsonObject{{"curveCount", 2}, {"_curve_1_yAxis", QStringLiteral("右轴")}},
+                 QJsonObject{{"curveCount", 2}, {"_curve_1_curveYAxis", QStringLiteral("右轴")}},
+             }) {
+            Project p;
+            p.widgets = QJsonArray{QJsonObject{
+                {"id", "box"}, {"type", "CardContainer"},
+                {"children", QJsonArray{QJsonObject{
+                    {"id", "chart"}, {"type", "RealtimeChart"}, {"properties", chartProps}}}}}};
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value("requiredFeatures").toArray(),
+                     QJsonArray{QLatin1String(RequiredFeatures::MultiAxisChart)});
+            QString error;
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+        }
+
+        // Dormant _curve_1_yAxis beyond chartCurveCount (default 1) must NOT trigger MultiAxisChart or bump to 1.6.
+        {
+            Project p;
+            p.widgets = QJsonArray{QJsonObject{
+                {"id", "chart"}, {"type", "RealtimeChart"},
+                {"properties", QJsonObject{{"curveCount", 1}, {"_curve_1_yAxis", QStringLiteral("右轴")}}}}};
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.0"));
+            QVERIFY(!doc.contains("requiredFeatures"));
+            QString error;
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+        }
+
+        // Reject ToggleSwitch with parameterName + requiredRole: "observer".
+        {
+            Project p;
+            p.logic = QJsonObject{{"points", QJsonArray{QJsonObject{
+                {"name", "PumpEnable"}, {"kind", QStringLiteral("参数")}, {"initialValue", false}}}}};
+            p.widgets = QJsonArray{QJsonObject{
+                {"id", "sw1"}, {"type", "ToggleSwitch"},
+                {"properties", QJsonObject{{"parameterName", "PumpEnable"}, {"requiredRole", "observer"}}}}};
+            const QJsonObject doc = p.toJson();
+            QString error;
+            QVERIFY(!Project::validate(doc, &error));
+            QVERIFY2(error.contains(QStringLiteral("requiredRole")), qPrintable(error));
+            Project loaded;
+            QVERIFY(!Project::fromJson(doc, &loaded, &error));
+        }
+
+        {
+            Project p;
+            p.widgets = QJsonArray{QJsonObject{
+                {"id", "chart"}, {"type", "RealtimeChart"},
+                {"properties", QJsonObject{{"plotMode", QStringLiteral("X-Y 轨迹")}}}}};
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value("requiredFeatures").toArray(),
+                     QJsonArray{QLatin1String(RequiredFeatures::XyPlotChart)});
+            QString error;
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+        }
+
+        // Combined v1.4 + v1.5 + v1.6 features validate cleanly under UIDP 1.6 (version ordering check).
+        {
+            RuntimePolicy policy;
+            policy.kiosk.fullscreen = true;
+            Project p;
+            p.enumTables = QJsonObject{{"state", "0=Idle\n1=Run"}};
+            p.runtimePolicy = policy.toJson();
+            p.widgets = QJsonArray{
+                QJsonObject{{"id", "edit"}, {"type", "LineEdit"},
+                            {"properties", QJsonObject{{"inputType", "integer"}, {"inputOnly", true},
+                                                       {"requiredRole", "operator"}}}},
+                QJsonObject{{"id", "chart1"}, {"type", "RealtimeChart"},
+                            {"properties", QJsonObject{{"xAxisMode", QStringLiteral("相对时间")},
+                                                       {"yAxisLayout", QStringLiteral("左右双轴")}}}},
+                QJsonObject{{"id", "chart2"}, {"type", "RealtimeChart"},
+                            {"properties", QJsonObject{{"plotMode", QStringLiteral("X-Y 轨迹")}}}},
+            };
+            const QJsonObject doc = p.toJson();
+            QCOMPARE(doc.value("version").toString(), QStringLiteral("1.6"));
+            QCOMPARE(doc.value("requiredFeatures").toArray(),
+                     QJsonArray({QLatin1String(RequiredFeatures::MultiAxisChart),
+                                 QLatin1String(RequiredFeatures::XyPlotChart),
+                                 QLatin1String(RequiredFeatures::AccessControl)}));
+
+            Project loaded, draft;
+            QString error;
+            QVERIFY2(Project::validate(doc, &error), qPrintable(error));
+            QVERIFY2(Project::fromJson(doc, &loaded, &error), qPrintable(error));
+            QCOMPARE(loaded.toJson(), doc);
+            QVERIFY2(Project::fromJsonForEditing(doc, &draft, &error), qPrintable(error));
+            QCOMPARE(draft.toJson(), doc);
+
+            // UIDP 1.6 requiredFeatures subset consistency: omitting requiredFeatures or missing any computed capability fails.
+            {
+                QJsonObject missingArray = doc;
+                missingArray.remove(QStringLiteral("requiredFeatures"));
+                error.clear();
+                QVERIFY(!Project::validate(missingArray, &error));
+                QVERIFY2(error.contains(QStringLiteral("requiredFeatures")), qPrintable(error));
+                QVERIFY(!Project::fromJson(missingArray, &loaded, &error));
+            }
+            {
+                QJsonObject incomplete = doc;
+                incomplete.insert(QStringLiteral("requiredFeatures"),
+                                  QJsonArray{QLatin1String(RequiredFeatures::AccessControl)});
+                error.clear();
+                QVERIFY(!Project::validate(incomplete, &error));
+                QVERIFY2(error.contains(QStringLiteral("requiredFeatures")), qPrintable(error));
+                QVERIFY(!Project::fromJson(incomplete, &loaded, &error));
+            }
+        }
+
+        // Fail-closed rejection for unknown requiredFeatures.
+        {
+            Project base;
+            QJsonObject doc = base.toJson();
+            doc.insert("version", "1.6");
+            doc.insert("requiredFeatures", QJsonArray{"future.capability.v99"});
+            Project loaded, draft;
+            QString error;
+            QVERIFY(!Project::validate(doc, &error));
+            QVERIFY2(error.contains(QStringLiteral("future.capability.v99")), qPrintable(error));
+            error.clear();
+            QVERIFY(!Project::fromJson(doc, &loaded, &error));
+            QVERIFY2(error.contains(QStringLiteral("future.capability.v99")), qPrintable(error));
+            error.clear();
+            QVERIFY(!Project::fromJsonForEditing(doc, &draft, &error));
+            QVERIFY2(error.contains(QStringLiteral("future.capability.v99")), qPrintable(error));
+        }
+
+        // Plaintext PIN inside project.runtimePolicy is rejected by validate/fromJson/fromJsonForEditing.
+        {
+            Project base;
+            QJsonObject doc = base.toJson();
+            doc.insert("version", "1.6");
+            doc.insert("runtimePolicy", QJsonObject{{"accessControl", QJsonObject{{"enabled", true}, {"pin", "1234"}}}});
+            Project loaded, draft;
+            QString error;
+            QVERIFY(!Project::validate(doc, &error));
+            QVERIFY2(error.contains(QStringLiteral("pin")), qPrintable(error));
+            QVERIFY(!Project::fromJson(doc, &loaded, &error));
+            QVERIFY(!Project::fromJsonForEditing(doc, &draft, &error));
+        }
+    }
+
+    void v015WidgetMetadataContracts()
+    {
+        const auto &reg = WidgetRegistry::instance();
+
+        // Connection cards autoConnect / autoReconnect / reconnectIntervalMs.
+        for (const char *type : {"SerialConfigCard", "TcpConfigCard", "UdpConfigCard", "MqttConfigCard", "CanConfigCard"}) {
+            const WidgetMeta *meta = reg.find(QLatin1String(type));
+            QVERIFY2(meta, type);
+            const PropDef *ac = meta->prop(QStringLiteral("autoConnect"));
+            const PropDef *ar = meta->prop(QStringLiteral("autoReconnect"));
+            const PropDef *ri = meta->prop(QStringLiteral("reconnectIntervalMs"));
+            QVERIFY2(ac && ac->type == PropType::Bool && ac->defaultValue == QJsonValue(false), type);
+            QVERIFY2(ar && ar->type == PropType::Bool && ar->defaultValue == QJsonValue(false), type);
+            QVERIFY2(ri && ri->type == PropType::Int && ri->defaultValue == QJsonValue(2000), type);
+            QCOMPARE(ri->minimum, std::optional<double>(200));
+            QCOMPARE(ri->maximum, std::optional<double>(60000));
+            QCOMPARE(ri->visibilityProperty, QStringLiteral("autoReconnect"));
+        }
+
+        // Interactive command widgets + DataSendCard requiredRole.
+        const QStringList expectedRoleOptions{QString(), QStringLiteral("operator"), QStringLiteral("engineer"),
+                                              QStringLiteral("admin")};
+        for (const char *type : {"PushButton", "LineEdit", "ComboBox", "ToggleSwitch", "Slider", "SpinBox", "DataSendCard"}) {
+            const WidgetMeta *meta = reg.find(QLatin1String(type));
+            QVERIFY2(meta, type);
+            const PropDef *rr = meta->prop(QStringLiteral("requiredRole"));
+            QVERIFY2(rr && rr->type == PropType::Enum && rr->defaultValue == QJsonValue(QString()), type);
+            QCOMPARE(rr->options, expectedRoleOptions);
+        }
+
+        // RealtimeChart v0.15 properties.
+        const WidgetMeta *chart = reg.find(QStringLiteral("RealtimeChart"));
+        QVERIFY(chart);
+        const PropDef *plotMode = chart->prop(QStringLiteral("plotMode"));
+        QVERIFY(plotMode && plotMode->type == PropType::Enum);
+        QCOMPARE(plotMode->defaultValue, QJsonValue(QStringLiteral("时序曲线")));
+        QCOMPARE(plotMode->options, QStringList({QStringLiteral("时序曲线"), QStringLiteral("X-Y 轨迹")}));
+
+        const PropDef *yLayout = chart->prop(QStringLiteral("yAxisLayout"));
+        QVERIFY(yLayout && yLayout->type == PropType::Enum);
+        QCOMPARE(yLayout->defaultValue, QJsonValue(QStringLiteral("单轴")));
+        QCOMPARE(yLayout->options, QStringList({QStringLiteral("单轴"), QStringLiteral("左右双轴"), QStringLiteral("独立分栏")}));
+        QCOMPARE(yLayout->visibilityProperty, QStringLiteral("plotMode"));
+
+        const PropDef *envEnabled = chart->prop(QStringLiteral("xyEnvelopeEnabled"));
+        QVERIFY(envEnabled && envEnabled->type == PropType::Bool && envEnabled->defaultValue == QJsonValue(false));
+        QCOMPARE(envEnabled->visibilityProperty, QStringLiteral("plotMode"));
+
+        for (const char *bound : {"xyEnvelopeXMin", "xyEnvelopeXMax", "xyEnvelopeYMin", "xyEnvelopeYMax"}) {
+            const PropDef *p = chart->prop(QLatin1String(bound));
+            QVERIFY2(p && p->type == PropType::Float && !p->minimum.has_value() && !p->maximum.has_value(), bound);
+            QCOMPARE(p->visibilityProperty, QStringLiteral("xyEnvelopeEnabled"));
+        }
+
+        const PropDef *curveYAxis = chart->prop(QStringLiteral("curveYAxis"));
+        QVERIFY(curveYAxis && curveYAxis->type == PropType::Enum);
+        QCOMPARE(curveYAxis->defaultValue, QJsonValue(QStringLiteral("左轴")));
+        QCOMPARE(curveYAxis->options, QStringList({QStringLiteral("左轴"), QStringLiteral("右轴")}));
+
+        // DigitalTimingChart must NOT get curveYAxis.
+        const WidgetMeta *timing = reg.find(QStringLiteral("DigitalTimingChart"));
+        QVERIFY(timing);
+        QVERIFY(!timing->prop(QStringLiteral("curveYAxis")));
     }
 };
 

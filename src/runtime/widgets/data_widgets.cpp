@@ -7,6 +7,8 @@
 #include "core/hex_utils.h"
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
+#include "runtime/access_control.h"
+#include "runtime/audit_store.h"
 #include "runtime/point_simulator.h"
 #include "runtime/runtime_context.h"
 #include "runtime/receive_frame_preview.h"
@@ -195,6 +197,321 @@ QString normalizeXAxisMode(const QString &mode)
     return QStringLiteral("采样序号"); // i18n: value
 }
 
+QString normalizePlotMode(const QString &mode)
+{
+    if (mode == QStringLiteral("X-Y 轨迹")) // i18n: value
+        return mode;
+    return QStringLiteral("时序曲线"); // i18n: value
+}
+
+QString normalizeYAxisLayout(const QString &layout)
+{
+    if (layout == QStringLiteral("左右双轴") || layout == QStringLiteral("独立分栏")) // i18n: value
+        return layout;
+    return QStringLiteral("单轴"); // i18n: value
+}
+
+QColor chartWithAlpha(QColor color, int alpha)
+{
+    color.setAlpha(alpha);
+    return color;
+}
+
+QColor chartPanelColor()
+{
+    return isDarkTheme() ? QColor(32, 32, 32) : QColor(255, 255, 255);
+}
+
+QColor chartPlotColor()
+{
+    return isDarkTheme() ? QColor(18, 18, 18) : QColor(248, 250, 252);
+}
+
+QColor chartTextColor()
+{
+    return isDarkTheme() ? QColor(243, 243, 243, 190) : QColor(31, 31, 31, 170);
+}
+
+QColor chartGridColor()
+{
+    return isDarkTheme() ? QColor(255, 255, 255, 24) : QColor(0, 0, 0, 20);
+}
+
+QColor chartStackedTickTextColor()
+{
+    return isDarkTheme() ? QColor(0xE6, 0xE6, 0xE6) : QColor(0x2B, 0x2B, 0x2B);
+}
+
+qreal chartNiceTickStep(qreal span, int count)
+{
+    const qreal raw = span / std::max(1, count);
+    if (!std::isfinite(raw) || raw <= 1.0e-12) {
+        return 0.0;
+    }
+    const qreal magnitude = std::pow(10.0, std::floor(std::log10(raw)));
+    if (!std::isfinite(magnitude) || magnitude <= 0.0) {
+        return 0.0;
+    }
+    const qreal fraction = raw / magnitude;
+    const qreal nice = fraction < 1.4142 ? 1.0 : fraction < 3.1623 ? 2.0 : fraction < 7.0711 ? 5.0 : 10.0;
+    const qreal step = nice * magnitude;
+    return std::isfinite(step) && step > 0.0 ? step : 0.0;
+}
+
+QVector<qreal> chartTickValues(qreal minimum, qreal maximum, qreal step)
+{
+    QVector<qreal> values;
+    if (!std::isfinite(minimum) || !std::isfinite(maximum) || maximum < minimum) {
+        return values;
+    }
+    const double span = double(maximum) - double(minimum);
+    if (!std::isfinite(span)) {
+        return {minimum, maximum};
+    }
+    if (!std::isfinite(step) || step <= 0.0) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    if (double(minimum) + double(step) == double(minimum) || double(maximum) - double(step) == double(maximum)) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    constexpr int kMaxTicks = 12;
+    constexpr double kSlack = 1.0e-9;
+    double effectiveStep = double(step);
+    if (span / effectiveStep > double(kMaxTicks)) {
+        const double recomputed = chartNiceTickStep(span, kMaxTicks - 2);
+        if (!std::isfinite(recomputed) || recomputed <= 0.0 ||
+            double(minimum) + recomputed == double(minimum)) {
+            return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+        }
+        effectiveStep = recomputed;
+    }
+    const double firstIdx = std::ceil(double(minimum) / effectiveStep - kSlack);
+    if (!std::isfinite(firstIdx)) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    const double startVal = firstIdx * effectiveStep;
+    if (!std::isfinite(startVal)) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    for (int i = 0; i <= kMaxTicks; ++i) {
+        const double raw = startVal + double(i) * effectiveStep;
+        if (!std::isfinite(raw) || raw > double(maximum) + effectiveStep * kSlack) {
+            break;
+        }
+        if (raw < double(minimum) - effectiveStep * kSlack) {
+            continue;
+        }
+        const qreal value = std::abs(raw) < effectiveStep * kSlack ? 0.0 : qreal(raw);
+        if (!values.isEmpty() && !(value > values.last())) {
+            break;
+        }
+        values.append(value);
+    }
+    if (values.isEmpty()) {
+        return maximum > minimum ? QVector<qreal>{minimum, maximum} : QVector<qreal>{minimum};
+    }
+    return values;
+}
+
+QString chartTickText(qreal value, qreal step)
+{
+    if (!std::isfinite(value)) {
+        return QStringLiteral("--");
+    }
+    const qreal absVal = std::abs(value);
+    if (absVal > 0.0 && (absVal >= 1.0e6 || absVal < 1.0e-4)) {
+        return QString::number(value, 'g', 4);
+    }
+    const qreal absStep = std::abs(step);
+    int precision = 2;
+    if (!std::isfinite(absStep) || absStep <= 1.0e-12) {
+        precision = 4;
+    } else if (absStep >= 2.0) {
+        precision = 0;
+    } else if (absStep >= 1.0) {
+        precision = 1;
+    } else {
+        precision = std::clamp(int(std::ceil(-std::log10(absStep))) + 1, 0, 6);
+    }
+    QString text = QString::number(value, 'f', precision);
+    while (text.contains(QLatin1Char('.')) && text.endsWith(QLatin1Char('0'))) {
+        text.chop(1);
+    }
+    if (text.endsWith(QLatin1Char('.'))) {
+        text.chop(1);
+    }
+    if (text == QLatin1String("-0")) {
+        return QStringLiteral("0");
+    }
+    return text;
+}
+
+void computeNiceRange(double low, double high, qreal *outMin, qreal *outMax, bool clampZero)
+{
+    if (!std::isfinite(low) || !std::isfinite(high) || !(low <= high)) {
+        *outMin = -1.0;
+        *outMax = 1.0;
+        return;
+    }
+    const double span = high - low;
+    if (span < 1.0e-9) {
+        const double pad = std::abs(low) > 1.0e-9 ? std::abs(low) * 0.12 : 0.5;
+        *outMin = low - pad;
+        *outMax = high + pad;
+        return;
+    }
+    const double pad = span * 0.12;
+    double yLow = low - pad;
+    double yHigh = high + pad;
+    if (clampZero) {
+        if (low >= 0.0) {
+            yLow = std::max(0.0, yLow);
+        } else if (high <= 0.0) {
+            yHigh = std::min(0.0, yHigh);
+        }
+    }
+    if (yHigh - yLow < 1.0e-9) {
+        yLow -= 0.5;
+        yHigh += 0.5;
+    }
+    *outMin = yLow;
+    *outMax = yHigh;
+}
+
+QPolygonF buildIndexedPolyline(const QList<double> &values, const QRectF &rect, qreal xMin, qreal xMax, qreal yMin,
+                               qreal yMax)
+{
+    QPolygonF line;
+    if (values.isEmpty() || rect.width() <= 1.0 || rect.height() <= 1.0) {
+        return line;
+    }
+    const qreal xRange = std::max<qreal>(1.0e-9, xMax - xMin);
+    const qreal yRange = std::max<qreal>(1.0e-9, yMax - yMin);
+    const auto pxX = [&](qreal x) { return rect.left() + (x - xMin) / xRange * rect.width(); };
+    const auto pxY = [&](qreal y) { return rect.bottom() - (y - yMin) / yRange * rect.height(); };
+
+    const qsizetype last = values.size() - 1;
+    const qsizetype from = std::clamp<qsizetype>(qsizetype(std::floor(xMin)) - 1, 0, last);
+    const qsizetype to = std::clamp<qsizetype>(qsizetype(std::ceil(xMax)) + 1, 0, last);
+    if (to - from + 1 <= qsizetype(2.0 * rect.width())) {
+        line.reserve(int(to - from + 1));
+        for (qsizetype i = from; i <= to; ++i) {
+            const double v = values.at(i);
+            if (std::isfinite(v)) {
+                line << QPointF(pxX(qreal(i)), pxY(v));
+            }
+        }
+        return line;
+    }
+
+    int column = -1;
+    double low = 0.0;
+    double high = 0.0;
+    bool hasCol = false;
+    const auto flush = [&]() {
+        if (hasCol) {
+            line << QPointF(column, pxY(low));
+            if (high != low) {
+                line << QPointF(column, pxY(high));
+            }
+        }
+    };
+    for (qsizetype i = from; i <= to; ++i) {
+        const double v = values.at(i);
+        if (!std::isfinite(v)) {
+            continue;
+        }
+        const int at = int(std::floor(pxX(qreal(i))));
+        if (!hasCol || at != column) {
+            flush();
+            column = at;
+            low = high = v;
+            hasCol = true;
+        } else {
+            low = std::min(low, v);
+            high = std::max(high, v);
+        }
+    }
+    flush();
+    return line;
+}
+
+QPolygonF buildTimedPolyline(const QList<QPointF> &points, const QRectF &rect, qreal xMin, qreal xMax, qreal yMin,
+                             qreal yMax)
+{
+    QPolygonF line;
+    if (points.isEmpty() || rect.width() <= 1.0 || rect.height() <= 1.0) {
+        return line;
+    }
+    const qreal xRange = std::max<qreal>(1.0e-9, xMax - xMin);
+    const qreal yRange = std::max<qreal>(1.0e-9, yMax - yMin);
+    const auto pxX = [&](qreal x) { return rect.left() + (x - xMin) / xRange * rect.width(); };
+    const auto pxY = [&](qreal y) { return rect.bottom() - (y - yMin) / yRange * rect.height(); };
+
+    // Collect indices overlapping [xMin, xMax] plus one adjacent point on each side.
+    qsizetype first = -1;
+    qsizetype last = -1;
+    for (qsizetype i = 0; i < points.size(); ++i) {
+        const QPointF &pt = points.at(i);
+        if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+            continue;
+        }
+        if (pt.x() >= xMin && pt.x() <= xMax) {
+            if (first < 0) {
+                first = std::max<qsizetype>(0, i - 1);
+            }
+            last = std::min<qsizetype>(points.size() - 1, i + 1);
+        }
+    }
+    if (first < 0) {
+        // Handle zoomed range falling strictly between two points.
+        first = 0;
+        last = points.size() - 1;
+    }
+
+    if (last - first + 1 <= qsizetype(2.0 * rect.width())) {
+        line.reserve(int(last - first + 1));
+        for (qsizetype i = first; i <= last; ++i) {
+            const QPointF &pt = points.at(i);
+            if (std::isfinite(pt.x()) && std::isfinite(pt.y())) {
+                line << QPointF(pxX(pt.x()), pxY(pt.y()));
+            }
+        }
+        return line;
+    }
+
+    int column = -1;
+    double low = 0.0;
+    double high = 0.0;
+    bool hasCol = false;
+    const auto flush = [&]() {
+        if (hasCol) {
+            line << QPointF(column, pxY(low));
+            if (high != low) {
+                line << QPointF(column, pxY(high));
+            }
+        }
+    };
+    for (qsizetype i = first; i <= last; ++i) {
+        const QPointF &pt = points.at(i);
+        if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+            continue;
+        }
+        const int at = int(std::floor(pxX(pt.x())));
+        if (!hasCol || at != column) {
+            flush();
+            column = at;
+            low = high = pt.y();
+            hasCol = true;
+        } else {
+            low = std::min(low, double(pt.y()));
+            high = std::max(high, double(pt.y()));
+        }
+    }
+    flush();
+    return line;
+}
+
 } // namespace
 
 // The chart's plot: RealtimePlotWidget with what the Python chart's plot has besides, drawn over it: a
@@ -204,6 +521,14 @@ QString normalizeXAxisMode(const QString &mode)
 class ChartPlot : public ChartViewport
 {
   public:
+    enum class RenderMode
+    {
+        SingleAxis,
+        DualYAxis,
+        StackedSubplots,
+        XyTrajectory,
+    };
+
     explicit ChartPlot(QWidget *parent) : ChartViewport(parent)
     {
         connect(this, &RealtimePlotWidget::rangeChanged, this, [this]() {
@@ -225,6 +550,79 @@ class ChartPlot : public ChartViewport
         fitView();
     }
 
+    void setRenderMode(RenderMode mode)
+    {
+        m_renderMode = mode;
+        syncUnderlyingSeriesVisibility();
+        fitView();
+    }
+
+    RenderMode renderMode() const { return m_renderMode; }
+
+    void resetCurveVisibility() { m_curveVisible.clear(); }
+
+    void setCurveMetadata(const QStringList &names, const QList<bool> &rightAxisFlags, bool resetVisibility = false)
+    {
+        m_curveNames = names;
+        m_rightAxisFlags = rightAxisFlags;
+        if (resetVisibility) {
+            m_curveVisible.fill(true, names.size());
+        } else {
+            const qsizetype prev = m_curveVisible.size();
+            m_curveVisible.resize(names.size());
+            for (qsizetype i = prev; i < m_curveVisible.size(); ++i) {
+                m_curveVisible[i] = true;
+            }
+        }
+        syncUnderlyingSeriesVisibility();
+    }
+
+    void setXyEnvelope(bool enabled, double xMin, double xMax, double yMin, double yMax)
+    {
+        m_xyEnvelopeEnabled = enabled;
+        m_xyEnvXMin = xMin;
+        m_xyEnvXMax = xMax;
+        m_xyEnvYMin = yMin;
+        m_xyEnvYMax = yMax;
+        if (m_renderMode == RenderMode::XyTrajectory) {
+            fitView();
+        }
+    }
+
+    void setCustomXTickFormatter(std::function<QString(qreal)> formatter)
+    {
+        m_xTickFormatter = std::move(formatter);
+        update();
+    }
+
+    bool isCurveVisible(int index) const
+    {
+        if (index < 0) {
+            return false;
+        }
+        if (index < m_curveVisible.size()) {
+            return m_curveVisible.at(index);
+        }
+        return RealtimePlotWidget::isSeriesVisible(index);
+    }
+
+    void setCurveVisible(int index, bool visible)
+    {
+        if (index < 0) {
+            return;
+        }
+        if (index >= m_curveVisible.size()) {
+            const qsizetype prev = m_curveVisible.size();
+            m_curveVisible.resize(index + 1);
+            for (qsizetype i = prev; i < m_curveVisible.size(); ++i) {
+                m_curveVisible[i] = true;
+            }
+        }
+        m_curveVisible[index] = visible;
+        syncUnderlyingSeriesVisibility();
+        fitView();
+    }
+
     // Each series' window of samples, and the dashed curves', all starting at x = 0.
     void showWindows(const QList<QList<double>> &live, const QList<QList<double>> &references,
                      const QList<QColor> &referenceColors)
@@ -234,9 +632,13 @@ class ChartPlot : public ChartViewport
         m_live = live;
         m_references = references;
         m_referenceColors = referenceColors;
-        for (int i = 0; i < seriesCount() && i < live.size(); ++i) {
-            setSamples(i, live.at(i));
+        {
+            const QSignalBlocker blocker(this);
+            for (int i = 0; i < seriesCount() && i < live.size(); ++i) {
+                setSamples(i, live.at(i));
+            }
         }
+        syncUnderlyingSeriesVisibility();
         fitView();
     }
 
@@ -258,6 +660,13 @@ class ChartPlot : public ChartViewport
                 }
             }
         }
+        syncUnderlyingSeriesVisibility();
+        fitView();
+    }
+
+    void showXyTrajectories(const QList<QList<QPointF>> &trajectories)
+    {
+        m_xyTrajectories = trajectories;
         fitView();
     }
 
@@ -279,29 +688,713 @@ class ChartPlot : public ChartViewport
   protected:
     void paintEvent(QPaintEvent *event) override
     {
-        RealtimePlotWidget::paintEvent(event);
+        if (m_renderMode == RenderMode::SingleAxis) {
+            paintBasePlotSafe(event);
+            const QRectF plot = plotArea();
+            if (plot.width() <= 2 || plot.height() <= 2) {
+                return;
+            }
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setClipRect(plot.adjusted(1, 1, -1, -1));
+            if (!m_timedMode) {
+                for (int i = 0; i < m_references.size(); ++i) {
+                    if (!m_referenceHidden.value(i)) {
+                        painter.setPen(QPen(m_referenceColors.value(i), 2, Qt::DashLine));
+                        painter.drawPolyline(polyline(m_references.at(i), plot));
+                    }
+                }
+            }
+            drawCursor(painter, plot, QColor(255, 0, 0, 180));
+            return;
+        }
+
+        if (m_renderMode == RenderMode::DualYAxis) {
+            paintBasePlotSafe(event);
+            paintDualYOverlay();
+            return;
+        }
+
+        if (m_renderMode == RenderMode::StackedSubplots) {
+            paintStackedSubplots();
+            return;
+        }
+
+        paintXyTrajectory();
+    }
+
+  private:
+    bool isRightAxisCurve(int index) const { return m_rightAxisFlags.value(index, false); }
+
+    void syncUnderlyingSeriesVisibility()
+    {
+        const QSignalBlocker blocker(this);
+        for (int i = 0; i < seriesCount(); ++i) {
+            const bool logical = isCurveVisible(i);
+            const bool underlying =
+                (m_renderMode == RenderMode::DualYAxis) ? (logical && !isRightAxisCurve(i)) : logical;
+            RealtimePlotWidget::setSeriesVisible(i, underlying);
+        }
+    }
+
+    qreal toPixelY(qreal y, const QRectF &plot) const
+    {
+        return plot.bottom() - (y - yMinimum()) / std::max(1e-9, yMaximum() - yMinimum()) * plot.height();
+    }
+
+    static qreal mapToRectY(qreal y, const QRectF &rect, qreal yMin, qreal yMax)
+    {
+        return rect.bottom() - (y - yMin) / std::max(1e-9, yMax - yMin) * rect.height();
+    }
+
+    bool curveRangeInWindow(int index, bool restrictToViewX, qreal *outMin, qreal *outMax) const
+    {
+        double low = std::numeric_limits<double>::max();
+        double high = std::numeric_limits<double>::lowest();
+        const qreal xLo = xMinimum();
+        const qreal xHi = xMaximum();
+        if (m_timedMode) {
+            if (index >= 0 && index < m_liveTimed.size()) {
+                for (const QPointF &pt : m_liveTimed.at(index)) {
+                    if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                        continue;
+                    }
+                    if (restrictToViewX && (pt.x() < xLo || pt.x() > xHi)) {
+                        continue;
+                    }
+                    low = std::min(low, double(pt.y()));
+                    high = std::max(high, double(pt.y()));
+                }
+            }
+        } else {
+            if (index >= 0 && index < m_live.size()) {
+                const auto &vals = m_live.at(index);
+                const qsizetype start = restrictToViewX
+                                            ? std::clamp<qsizetype>(qsizetype(std::floor(xLo)), 0, vals.size())
+                                            : 0;
+                const qsizetype end = restrictToViewX
+                                          ? std::clamp<qsizetype>(qsizetype(std::ceil(xHi)) + 1, 0, vals.size())
+                                          : vals.size();
+                for (qsizetype j = start; j < end; ++j) {
+                    const double v = vals.at(j);
+                    if (!std::isfinite(v)) {
+                        continue;
+                    }
+                    low = std::min(low, v);
+                    high = std::max(high, v);
+                }
+            }
+        }
+        if (low <= high) {
+            computeNiceRange(low, high, outMin, outMax, true);
+            return true;
+        }
+        return false;
+    }
+
+    bool rightAxisRange(bool restrictToViewX, qreal *outMin, qreal *outMax) const
+    {
+        double low = std::numeric_limits<double>::max();
+        double high = std::numeric_limits<double>::lowest();
+        const qreal xLo = xMinimum();
+        const qreal xHi = xMaximum();
+        const int count = int(std::max<qsizetype>(m_live.size(), m_liveTimed.size()));
+        for (int i = 0; i < count; ++i) {
+            if (!isCurveVisible(i) || !isRightAxisCurve(i)) {
+                continue;
+            }
+            if (m_timedMode) {
+                if (i < m_liveTimed.size()) {
+                    for (const QPointF &pt : m_liveTimed.at(i)) {
+                        if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                            continue;
+                        }
+                        if (restrictToViewX && (pt.x() < xLo || pt.x() > xHi)) {
+                            continue;
+                        }
+                        low = std::min(low, double(pt.y()));
+                        high = std::max(high, double(pt.y()));
+                    }
+                }
+            } else {
+                if (i < m_live.size()) {
+                    const auto &vals = m_live.at(i);
+                    const qsizetype start = restrictToViewX
+                                                ? std::clamp<qsizetype>(qsizetype(std::floor(xLo)), 0, vals.size())
+                                                : 0;
+                    const qsizetype end = restrictToViewX
+                                              ? std::clamp<qsizetype>(qsizetype(std::ceil(xHi)) + 1, 0, vals.size())
+                                              : vals.size();
+                    for (qsizetype j = start; j < end; ++j) {
+                        const double v = vals.at(j);
+                        if (!std::isfinite(v)) {
+                            continue;
+                        }
+                        low = std::min(low, v);
+                        high = std::max(high, v);
+                    }
+                }
+            }
+        }
+        if (low <= high) {
+            computeNiceRange(low, high, outMin, outMax, true);
+            return true;
+        }
+        *outMin = -1.0;
+        *outMax = 1.0;
+        return false;
+    }
+
+    void paintDualYOverlay()
+    {
         const QRectF plot = plotArea();
-        if (plot.width() <= 2 || plot.height() <= 2) {
+        if (plot.width() <= 2.0 || plot.height() <= 2.0) {
             return;
         }
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setClipRect(plot.adjusted(1, 1, -1, -1));
+
+        // Draw dashed comparison curves on primary left Y axis when not in timed mode.
         if (!m_timedMode) {
+            painter.save();
+            painter.setClipRect(plot.adjusted(1, 1, -1, -1));
             for (int i = 0; i < m_references.size(); ++i) {
                 if (!m_referenceHidden.value(i)) {
                     painter.setPen(QPen(m_referenceColors.value(i), 2, Qt::DashLine));
                     painter.drawPolyline(polyline(m_references.at(i), plot));
                 }
             }
+            painter.restore();
         }
+
+        // Compute independent Y2 range for right-axis curves.
+        qreal y2Min = m_y2Min;
+        qreal y2Max = m_y2Max;
+        if (!m_autoView) {
+            if (!rightAxisRange(true, &y2Min, &y2Max)) {
+                rightAxisRange(false, &y2Min, &y2Max);
+            }
+        }
+
+        const int curveCount = std::max(seriesCount(), int(m_rightAxisFlags.size()));
+        bool hasVisibleRight = false;
+        QColor rulerColor = chartTextColor();
+        for (int i = 0; i < curveCount; ++i) {
+            if (isCurveVisible(i) && isRightAxisCurve(i)) {
+                if (!hasVisibleRight) {
+                    rulerColor = chartSeriesColor(i);
+                }
+                hasVisibleRight = true;
+            }
+        }
+
+        // Draw right-axis curves clipped to plotArea().
+        if (hasVisibleRight) {
+            painter.save();
+            painter.setClipRect(plot.adjusted(1, 1, -1, -1));
+            for (int i = 0; i < curveCount; ++i) {
+                if (!isCurveVisible(i) || !isRightAxisCurve(i)) {
+                    continue;
+                }
+                const QPolygonF line = m_timedMode
+                                           ? (i < m_liveTimed.size()
+                                                  ? buildTimedPolyline(m_liveTimed.at(i), plot, xMinimum(), xMaximum(),
+                                                                       y2Min, y2Max)
+                                                  : QPolygonF())
+                                           : (i < m_live.size()
+                                                  ? buildIndexedPolyline(m_live.at(i), plot, xMinimum(), xMaximum(),
+                                                                         y2Min, y2Max)
+                                                  : QPolygonF());
+                const QColor color = chartSeriesColor(i);
+                if (line.size() >= 2) {
+                    painter.setPen(QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPolyline(line);
+                } else if (line.size() == 1) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(color);
+                    painter.drawEllipse(line.constFirst(), 2.6, 2.6);
+                }
+            }
+            painter.restore();
+
+            // Draw right-edge Y2 axis line and tick ruler inside the right edge of plotArea().
+            painter.save();
+            QFont tickFont = font();
+            tickFont.setPointSizeF(std::max<qreal>(8.0, tickFont.pointSizeF() - 0.5));
+            painter.setFont(tickFont);
+            const QFontMetricsF fm(tickFont);
+
+            painter.setPen(QPen(chartWithAlpha(rulerColor, 185), 1.3));
+            painter.drawLine(QPointF(plot.right(), plot.top()), QPointF(plot.right(), plot.bottom()));
+
+            const qreal y2Step = chartNiceTickStep(y2Max - y2Min, 5);
+            QVector<qreal> y2Ticks = chartTickValues(y2Min, y2Max, y2Step);
+            if (y2Ticks.isEmpty()) {
+                y2Ticks = {y2Min, y2Max};
+            }
+            qreal lastLabelY = -1.0e9;
+            for (const qreal val : y2Ticks) {
+                const qreal py = mapToRectY(val, plot, y2Min, y2Max);
+                if (py < plot.top() + 2.0 || py > plot.bottom() - 2.0) {
+                    continue;
+                }
+                painter.setPen(QPen(chartWithAlpha(rulerColor, 185), 1.1));
+                painter.drawLine(QPointF(plot.right() - 4.0, py), QPointF(plot.right(), py));
+
+                if (std::abs(py - lastLabelY) < fm.height() * 0.9) {
+                    continue;
+                }
+                lastLabelY = py;
+                const QString label = chartTickText(val, y2Step);
+                const qreal labelW = fm.horizontalAdvance(label) + 6.0;
+                const qreal labelH = fm.height();
+                const qreal pillTop =
+                    std::clamp(py - labelH * 0.5, plot.top() + 2.0, std::max(plot.top() + 2.0, plot.bottom() - labelH - 2.0));
+                const QRectF pillRect(plot.right() - 6.0 - labelW, pillTop, labelW, labelH);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(chartWithAlpha(chartPlotColor(), 220));
+                painter.drawRoundedRect(pillRect, 3.0, 3.0);
+                painter.setPen(chartStackedTickTextColor());
+                painter.drawText(pillRect.adjusted(2.0, 0.0, -3.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, label);
+            }
+            painter.restore();
+        }
+
+        // Draw shared vertical cursor across both axes.
+        painter.save();
+        painter.setClipRect(plot.adjusted(1, 1, -1, -1));
         drawCursor(painter, plot, QColor(255, 0, 0, 180));
+        painter.restore();
     }
 
-  private:
-    qreal toPixelY(qreal y, const QRectF &plot) const
+    void paintStackedSubplots()
     {
-        return plot.bottom() - (y - yMinimum()) / std::max(1e-6, yMaximum() - yMinimum()) * plot.height();
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(chartPanelColor());
+        painter.drawRoundedRect(outer, 8, 8);
+
+        const QRectF plot = plotArea();
+        if (plot.width() <= 2.0 || plot.height() <= 2.0) {
+            return;
+        }
+
+        const qreal xMin = xMinimum();
+        const qreal xMax = xMaximum();
+        const qreal xStep = chartNiceTickStep(xMax - xMin, 6);
+        const QVector<qreal> xTicks = chartTickValues(xMin, xMax, xStep);
+
+        const int curveCount = std::max(seriesCount(), int(m_curveNames.size()));
+        QList<int> visibleCurves;
+        for (int i = 0; i < curveCount; ++i) {
+            if (isCurveVisible(i)) {
+                visibleCurves.append(i);
+            }
+        }
+
+        const QFontMetricsF metrics(font());
+        painter.setFont(font());
+
+        if (visibleCurves.isEmpty()) {
+            painter.setBrush(chartPlotColor());
+            painter.setPen(QPen(chartGridColor(), 1.0));
+            painter.drawRect(plot);
+            painter.setPen(QPen(chartWithAlpha(chartTextColor(), 55), 1.2, Qt::DashLine, Qt::RoundCap));
+            painter.drawLine(QPointF(plot.left() + 8.0, plot.center().y()),
+                             QPointF(plot.right() - 8.0, plot.center().y()));
+        } else {
+            const int laneCount = int(visibleCurves.size());
+            qreal gap = laneCount > 1 ? 6.0 : 0.0;
+            if (laneCount > 1 && plot.height() - gap * (laneCount - 1) < laneCount * 14.0) {
+                gap = std::max<qreal>(0.0, (plot.height() - laneCount * 10.0) / (laneCount - 1));
+            }
+            const qreal laneH = std::max<qreal>(4.0, (plot.height() - gap * (laneCount - 1)) / laneCount);
+
+            QFont laneTickFont = font();
+            laneTickFont.setPointSizeF(std::max<qreal>(7.5, laneTickFont.pointSizeF() - 1.0));
+            const QFontMetricsF laneFm(laneTickFont);
+
+            const QColor tickTextColor = chartStackedTickTextColor();
+            for (int lane = 0; lane < laneCount; ++lane) {
+                const int curveIdx = visibleCurves.at(lane);
+                const QRectF laneRect(plot.left(), plot.top() + lane * (laneH + gap), plot.width(), laneH);
+                const QColor color = chartSeriesColor(curveIdx);
+                const bool tightLane = laneH < 36.0;
+
+                painter.setBrush(chartPlotColor());
+                painter.setPen(QPen(chartGridColor(), 1.0));
+                painter.drawRect(laneRect);
+
+                qreal laneYMin = -1.0;
+                qreal laneYMax = 1.0;
+                const bool hasData = curveRangeInWindow(curveIdx, !m_autoView, &laneYMin, &laneYMax) ||
+                                     curveRangeInWindow(curveIdx, false, &laneYMin, &laneYMax);
+
+                std::optional<double> latestVal;
+                if (m_timedMode) {
+                    if (curveIdx < m_liveTimed.size()) {
+                        const auto &pts = m_liveTimed.at(curveIdx);
+                        for (qsizetype j = pts.size() - 1; j >= 0; --j) {
+                            if (std::isfinite(pts.at(j).y())) {
+                                latestVal = pts.at(j).y();
+                                break;
+                            }
+                        }
+                    }
+                } else if (curveIdx < m_live.size()) {
+                    const auto &vals = m_live.at(curveIdx);
+                    for (qsizetype j = vals.size() - 1; j >= 0; --j) {
+                        if (std::isfinite(vals.at(j))) {
+                            latestVal = vals.at(j);
+                            break;
+                        }
+                    }
+                }
+
+                qreal yStep = laneYMax - laneYMin;
+                QVector<qreal> yTicks;
+                if (tightLane) {
+                    yTicks = {laneYMin, laneYMax};
+                } else {
+                    const int ySteps = laneH >= 96.0 ? 4 : (laneH >= 52.0 ? 3 : 2);
+                    yStep = chartNiceTickStep(laneYMax - laneYMin, ySteps);
+                    yTicks = chartTickValues(laneYMin, laneYMax, yStep);
+                    if (yTicks.isEmpty()) {
+                        yTicks = {laneYMin, laneYMax};
+                    }
+                }
+
+                // Gridlines inside lane.
+                painter.save();
+                painter.setClipRect(laneRect.adjusted(1.0, 1.0, -1.0, -1.0));
+                painter.setPen(QPen(chartGridColor(), 1.0));
+                for (const qreal xv : xTicks) {
+                    const qreal px = toPixelX(xv, laneRect);
+                    painter.drawLine(QPointF(px, laneRect.top()), QPointF(px, laneRect.bottom()));
+                }
+                if (!tightLane) {
+                    for (const qreal yv : yTicks) {
+                        const qreal py = mapToRectY(yv, laneRect, laneYMin, laneYMax);
+                        painter.drawLine(QPointF(laneRect.left(), py), QPointF(laneRect.right(), py));
+                    }
+                }
+
+                // Curve polyline inside lane.
+                const QPolygonF line =
+                    m_timedMode
+                        ? (curveIdx < m_liveTimed.size()
+                               ? buildTimedPolyline(m_liveTimed.at(curveIdx), laneRect, xMin, xMax, laneYMin, laneYMax)
+                               : QPolygonF())
+                        : (curveIdx < m_live.size()
+                               ? buildIndexedPolyline(m_live.at(curveIdx), laneRect, xMin, xMax, laneYMin, laneYMax)
+                               : QPolygonF());
+                if (line.size() >= 2) {
+                    painter.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawPolyline(line);
+                } else if (line.size() == 1) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(color);
+                    painter.drawEllipse(line.constFirst(), 2.5, 2.5);
+                } else if (!hasData) {
+                    painter.setPen(QPen(chartWithAlpha(chartTextColor(), 50), 1.0, Qt::DashLine));
+                    painter.drawLine(QPointF(laneRect.left() + 8.0, laneRect.center().y()),
+                                     QPointF(laneRect.right() - 8.0, laneRect.center().y()));
+                }
+
+                // Lane title badge with crisp color swatch pill and high-contrast text.
+                const QString title = m_curveNames.value(curveIdx);
+                if (!title.isEmpty() && laneH >= laneFm.height() + 2.0) {
+                    painter.setFont(laneTickFont);
+                    QString badgeText = title;
+                    if (tightLane) {
+                        if (latestVal.has_value()) {
+                            badgeText = QStringLiteral("%1 · %2").arg(title, chartTickText(*latestVal, yStep));
+                        } else if (hasData) {
+                            badgeText = QStringLiteral("%1 [%2, %3]")
+                                            .arg(title, chartTickText(laneYMin, yStep), chartTickText(laneYMax, yStep));
+                        }
+                    }
+                    constexpr qreal kSwatchW = 4.0;
+                    constexpr qreal kSwatchGap = 5.0;
+                    const qreal badgeH = std::min(laneRect.height() - 2.0, laneFm.height() + 2.0);
+                    const qreal badgeW = std::min(laneRect.width() - 12.0,
+                                                  laneFm.horizontalAdvance(badgeText) + kSwatchW + kSwatchGap + 12.0);
+                    const qreal badgeTop = tightLane ? (laneRect.center().y() - badgeH * 0.5) : (laneRect.top() + 3.0);
+                    const QRectF badgeRect(laneRect.left() + 6.0, badgeTop, badgeW, badgeH);
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(chartWithAlpha(chartPanelColor(), 220));
+                    painter.drawRoundedRect(badgeRect, 3.0, 3.0);
+                    const qreal swatchH = std::min<qreal>(10.0, std::max<qreal>(4.0, badgeH - 4.0));
+                    const QRectF swatchRect(badgeRect.left() + 4.0, badgeRect.center().y() - swatchH * 0.5, kSwatchW,
+                                            swatchH);
+                    painter.setBrush(color);
+                    painter.drawRoundedRect(swatchRect, 2.0, 2.0);
+                    painter.setPen(tickTextColor);
+                    const QRectF textRect = badgeRect.adjusted(4.0 + kSwatchW + kSwatchGap, 0.0, -5.0, 0.0);
+                    if (textRect.width() > 4.0) {
+                        painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+                                         laneFm.elidedText(badgeText, Qt::ElideRight, int(textRect.width())));
+                    }
+                }
+                painter.restore();
+
+                // Left axis accent bar in curve color & high-contrast numeric Y ticks.
+                painter.setPen(QPen(chartWithAlpha(color, 195), 1.6));
+                painter.drawLine(QPointF(laneRect.left(), laneRect.top()), QPointF(laneRect.left(), laneRect.bottom()));
+
+                painter.setFont(laneTickFont);
+                painter.setPen(tickTextColor);
+                if (laneH < laneFm.height() * 0.9) {
+                    continue;
+                }
+                if (tightLane) {
+                    if (laneH >= laneFm.height() * 1.9) {
+                        painter.drawText(QRectF(4.0, laneRect.top(), plot.left() - 10.0, laneFm.height()),
+                                         Qt::AlignRight | Qt::AlignVCenter, chartTickText(laneYMax, yStep));
+                        painter.drawText(
+                            QRectF(4.0, laneRect.bottom() - laneFm.height(), plot.left() - 10.0, laneFm.height()),
+                            Qt::AlignRight | Qt::AlignVCenter, chartTickText(laneYMin, yStep));
+                    } else {
+                        const qreal displayVal = latestVal.has_value() ? *latestVal : laneYMax;
+                        painter.drawText(QRectF(4.0, laneRect.center().y() - laneFm.height() * 0.5, plot.left() - 10.0,
+                                                laneFm.height()),
+                                         Qt::AlignRight | Qt::AlignVCenter, chartTickText(displayVal, yStep));
+                    }
+                } else {
+                    qreal lastLabelY = -1.0e9;
+                    for (const qreal yv : yTicks) {
+                        const qreal py = mapToRectY(yv, laneRect, laneYMin, laneYMax);
+                        if (py < laneRect.top() - 1.0 || py > laneRect.bottom() + 1.0) {
+                            continue;
+                        }
+                        const qreal clampedY = std::clamp(py, laneRect.top() + laneFm.height() * 0.5,
+                                                          std::max(laneRect.top() + laneFm.height() * 0.5,
+                                                                   laneRect.bottom() - laneFm.height() * 0.5));
+                        if (std::abs(clampedY - lastLabelY) < laneFm.height() * 0.95) {
+                            continue;
+                        }
+                        lastLabelY = clampedY;
+                        painter.drawText(
+                            QRectF(4.0, clampedY - laneFm.height() * 0.5, plot.left() - 10.0, laneFm.height()),
+                            Qt::AlignRight | Qt::AlignVCenter, chartTickText(yv, yStep));
+                    }
+                }
+            }
+        }
+
+        // Shared bottom X-axis line and tick labels.
+        painter.setFont(font());
+        painter.setPen(QPen(chartWithAlpha(chartTextColor(), 145), 1.2));
+        painter.drawLine(QPointF(plot.left(), plot.bottom()), QPointF(plot.right(), plot.bottom()));
+        painter.setPen(chartStackedTickTextColor());
+        qreal lastXLabelRight = -1.0e9;
+        for (const qreal xv : xTicks) {
+            const qreal px = toPixelX(xv, plot);
+            const QString label = m_xTickFormatter ? m_xTickFormatter(xv) : chartTickText(xv, xStep);
+            const qreal halfW = std::max<qreal>(36.0, metrics.horizontalAdvance(label) * 0.5 + 4.0);
+            if (px - halfW < lastXLabelRight + 4.0) {
+                continue;
+            }
+            lastXLabelRight = px + halfW;
+            painter.drawText(QRectF(px - halfW, plot.bottom() + 7.0, halfW * 2.0, metrics.height()),
+                             Qt::AlignHCenter | Qt::AlignVCenter, label);
+        }
+
+        // Shared vertical red cursor across all lanes.
+        painter.save();
+        painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
+        drawCursor(painter, plot, QColor(255, 0, 0, 180));
+        painter.restore();
+    }
+
+    void paintXyTrajectory()
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const QRectF outer = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(chartPanelColor());
+        painter.drawRoundedRect(outer, 8, 8);
+
+        const QRectF plot = plotArea();
+        if (plot.width() <= 2.0 || plot.height() <= 2.0) {
+            return;
+        }
+
+        painter.setBrush(chartPlotColor());
+        painter.setPen(QPen(chartGridColor(), 1.0));
+        painter.drawRect(plot);
+
+        const qreal xMin = xMinimum();
+        const qreal xMax = xMaximum();
+        const qreal yMin = yMinimum();
+        const qreal yMax = yMaximum();
+
+        const qreal xStep = chartNiceTickStep(xMax - xMin, 6);
+        const qreal yStep = chartNiceTickStep(yMax - yMin, 5);
+        const QVector<qreal> xTicks = chartTickValues(xMin, xMax, xStep);
+        const QVector<qreal> yTicks = chartTickValues(yMin, yMax, yStep);
+        const QFontMetricsF metrics(font());
+        painter.setFont(font());
+
+        // Gridlines.
+        painter.save();
+        painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
+        painter.setPen(QPen(chartGridColor(), 1.0));
+        for (const qreal xv : xTicks) {
+            const qreal px = toPixelX(xv, plot);
+            painter.drawLine(QPointF(px, plot.top()), QPointF(px, plot.bottom()));
+        }
+        for (const qreal yv : yTicks) {
+            const qreal py = toPixelY(yv, plot);
+            painter.drawLine(QPointF(plot.left(), py), QPointF(plot.right(), py));
+        }
+        painter.restore();
+
+        // Axis ticks & labels.
+        painter.setPen(chartWithAlpha(chartTextColor(), 190));
+        for (const qreal yv : yTicks) {
+            const qreal py = toPixelY(yv, plot);
+            painter.drawText(QRectF(4.0, py - metrics.height() * 0.5, plot.left() - 10.0, metrics.height()),
+                             Qt::AlignRight | Qt::AlignVCenter, chartTickText(yv, yStep));
+        }
+        for (const qreal xv : xTicks) {
+            const qreal px = toPixelX(xv, plot);
+            painter.drawText(QRectF(px - 36.0, plot.bottom() + 7.0, 72.0, metrics.height()),
+                             Qt::AlignHCenter | Qt::AlignVCenter, chartTickText(xv, xStep));
+        }
+        painter.setPen(QPen(chartWithAlpha(chartTextColor(), 145), 1.2));
+        painter.drawLine(QPointF(plot.left(), plot.top()), QPointF(plot.left(), plot.bottom()));
+        painter.drawLine(QPointF(plot.left(), plot.bottom()), QPointF(plot.right(), plot.bottom()));
+
+        // Subtle X-axis channel title near bottom-right when available.
+        if (!m_curveNames.isEmpty() && !m_curveNames.at(0).isEmpty()) {
+            QFont axisFont = font();
+            axisFont.setPointSizeF(std::max<qreal>(8.0, axisFont.pointSizeF() - 1.0));
+            painter.setFont(axisFont);
+            const QFontMetricsF afm(axisFont);
+            const QString xLabel = QStringLiteral("X: %1").arg(m_curveNames.at(0));
+            const qreal lw = std::min(plot.width() * 0.45, afm.horizontalAdvance(xLabel) + 8.0);
+            painter.setPen(chartWithAlpha(chartTextColor(), 165));
+            painter.drawText(QRectF(plot.right() - lw, plot.bottom() - afm.height() - 3.0, lw - 4.0, afm.height()),
+                             Qt::AlignRight | Qt::AlignVCenter,
+                             afm.elidedText(xLabel, Qt::ElideRight, int(std::max<qreal>(8.0, lw - 4.0))));
+        }
+
+        // Clip to plot interior for envelope box & trajectory polylines.
+        painter.save();
+        painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
+
+        const double envXLo = std::min(m_xyEnvXMin, m_xyEnvXMax);
+        const double envXHi = std::max(m_xyEnvXMin, m_xyEnvXMax);
+        const double envYLo = std::min(m_xyEnvYMin, m_xyEnvYMax);
+        const double envYHi = std::max(m_xyEnvYMin, m_xyEnvYMax);
+        const bool validEnv = m_xyEnvelopeEnabled && std::isfinite(envXLo) && std::isfinite(envXHi) &&
+                              std::isfinite(envYLo) && std::isfinite(envYHi);
+        const bool dark = isDarkTheme();
+
+        auto pointViolatesEnv = [&](const QPointF &pt) -> bool {
+            if (!m_xyEnvelopeEnabled) {
+                return false;
+            }
+            if (!validEnv || !std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                return true;
+            }
+            return pt.x() < envXLo || pt.x() > envXHi || pt.y() < envYLo || pt.y() > envYHi;
+        };
+
+        bool anyViolated = false;
+        for (int i = 1; i < m_xyTrajectories.size(); ++i) {
+            if (!isCurveVisible(i) || m_xyTrajectories.at(i).isEmpty()) {
+                continue;
+            }
+            if (pointViolatesEnv(m_xyTrajectories.at(i).constLast())) {
+                anyViolated = true;
+                break;
+            }
+        }
+
+        // Draw Pass/Fail Envelope box when enabled and finite.
+        if (validEnv) {
+            QRectF envRect(QPointF(toPixelX(envXLo, plot), toPixelY(envYHi, plot)),
+                           QPointF(toPixelX(envXHi, plot), toPixelY(envYLo, plot)));
+            envRect = envRect.normalized();
+            if (envRect.width() < 2.0) {
+                envRect.adjust(-1.0, 0.0, 1.0, 0.0);
+            }
+            if (envRect.height() < 2.0) {
+                envRect.adjust(0.0, -1.0, 0.0, 1.0);
+            }
+            const QColor fillColor = anyViolated ? QColor(239, 68, 68, dark ? 44 : 34)
+                                                 : QColor(22, 163, 74, dark ? 38 : 28);
+            const QColor borderColor = anyViolated ? (dark ? QColor(255, 107, 107, 230) : QColor(209, 52, 56, 230))
+                                                   : (dark ? QColor(108, 203, 95, 220) : QColor(16, 124, 16, 220));
+            painter.setBrush(fillColor);
+            painter.setPen(QPen(borderColor, anyViolated ? 1.8 : 1.5, Qt::DashLine));
+            painter.drawRect(envRect);
+        }
+
+        // Draw trajectory polylines and latest operating point markers.
+        bool hasAnyPoint = false;
+        for (int i = 1; i < m_xyTrajectories.size(); ++i) {
+            if (!isCurveVisible(i)) {
+                continue;
+            }
+            const auto &pts = m_xyTrajectories.at(i);
+            if (pts.isEmpty()) {
+                continue;
+            }
+            QPolygonF poly;
+            poly.reserve(pts.size());
+            std::optional<QPointF> latestData;
+            for (const QPointF &pt : pts) {
+                if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                    continue;
+                }
+                poly << QPointF(toPixelX(pt.x(), plot), toPixelY(pt.y(), plot));
+                latestData = pt;
+            }
+            if (poly.isEmpty()) {
+                continue;
+            }
+            hasAnyPoint = true;
+            const QColor color = chartSeriesColor(i);
+            if (poly.size() >= 2) {
+                painter.setPen(QPen(color, 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawPolyline(poly);
+            }
+
+            // Highlighted latest operating point marker.
+            const QPointF latestPx = poly.constLast();
+            const bool violated = latestData.has_value() && pointViolatesEnv(*latestData);
+            const QColor errColor = dark ? QColor(255, 107, 107) : QColor(209, 52, 56);
+            if (violated) {
+                painter.setPen(QPen(errColor, 2.0));
+                painter.setBrush(QColor(239, 68, 68, 68));
+                painter.drawEllipse(latestPx, 7.5, 7.5);
+            } else {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(chartWithAlpha(color, 58));
+                painter.drawEllipse(latestPx, 7.0, 7.0);
+            }
+            painter.setPen(QPen(chartPlotColor(), 1.8));
+            painter.setBrush(violated ? errColor : color);
+            painter.drawEllipse(latestPx, 4.2, 4.2);
+        }
+
+        if (!hasAnyPoint && !validEnv) {
+            painter.setPen(QPen(chartWithAlpha(chartTextColor(), 55), 1.2, Qt::DashLine, Qt::RoundCap));
+            painter.drawLine(QPointF(plot.left() + 8.0, plot.center().y()),
+                             QPointF(plot.right() - 8.0, plot.center().y()));
+        }
+        painter.restore();
     }
 
     // The visible stretch of a dashed curve; where a pixel column holds many samples, their lowest and
@@ -351,22 +1444,75 @@ class ChartPlot : public ChartViewport
             update();
             return;
         }
+
+        if (m_renderMode == RenderMode::XyTrajectory) {
+            double minX = std::numeric_limits<double>::max();
+            double maxX = std::numeric_limits<double>::lowest();
+            double minY = std::numeric_limits<double>::max();
+            double maxY = std::numeric_limits<double>::lowest();
+            for (int i = 1; i < m_xyTrajectories.size(); ++i) {
+                if (!isCurveVisible(i)) {
+                    continue;
+                }
+                for (const QPointF &pt : m_xyTrajectories.at(i)) {
+                    if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                        continue;
+                    }
+                    minX = std::min(minX, double(pt.x()));
+                    maxX = std::max(maxX, double(pt.x()));
+                    minY = std::min(minY, double(pt.y()));
+                    maxY = std::max(maxY, double(pt.y()));
+                }
+            }
+            if (m_xyEnvelopeEnabled) {
+                if (std::isfinite(m_xyEnvXMin) && std::isfinite(m_xyEnvXMax)) {
+                    minX = std::min(minX, std::min(m_xyEnvXMin, m_xyEnvXMax));
+                    maxX = std::max(maxX, std::max(m_xyEnvXMin, m_xyEnvXMax));
+                }
+                if (std::isfinite(m_xyEnvYMin) && std::isfinite(m_xyEnvYMax)) {
+                    minY = std::min(minY, std::min(m_xyEnvYMin, m_xyEnvYMax));
+                    maxY = std::max(maxY, std::max(m_xyEnvYMin, m_xyEnvYMax));
+                }
+            }
+            qreal xLow = -1.0, xHigh = 1.0;
+            qreal yLow = -1.0, yHigh = 1.0;
+            computeNiceRange(minX, maxX, &xLow, &xHigh, false);
+            computeNiceRange(minY, maxY, &yLow, &yHigh, false);
+            m_fitting = true;
+            setXRange(xLow, xHigh);
+            setYRange(yLow, yHigh);
+            m_fitting = false;
+            m_fitted[0] = xMinimum();
+            m_fitted[1] = xMaximum();
+            m_fitted[2] = yMinimum();
+            m_fitted[3] = yMaximum();
+            update();
+            return;
+        }
+
         double low = std::numeric_limits<double>::max();
         double high = std::numeric_limits<double>::lowest();
         qreal xMin = 0;
         qreal xMax = 1;
+        const bool dualY = (m_renderMode == RenderMode::DualYAxis);
         if (m_timedMode) {
             double minX = std::numeric_limits<double>::max();
             double maxX = std::numeric_limits<double>::lowest();
             for (int i = 0; i < m_liveTimed.size(); ++i) {
-                if (!isSeriesVisible(i)) {
+                if (!isCurveVisible(i)) {
                     continue;
                 }
+                const bool includeInPrimaryY = !dualY || !isRightAxisCurve(i);
                 for (const QPointF &pt : m_liveTimed.at(i)) {
+                    if (!std::isfinite(pt.x()) || !std::isfinite(pt.y())) {
+                        continue;
+                    }
                     minX = std::min(minX, double(pt.x()));
                     maxX = std::max(maxX, double(pt.x()));
-                    low = std::min(low, double(pt.y()));
-                    high = std::max(high, double(pt.y()));
+                    if (includeInPrimaryY) {
+                        low = std::min(low, double(pt.y()));
+                        high = std::max(high, double(pt.y()));
+                    }
                 }
             }
             if (minX <= maxX) {
@@ -375,37 +1521,53 @@ class ChartPlot : public ChartViewport
             }
         } else {
             qsizetype count = 0;
-            const auto take = [&](const QList<double> &values) {
+            const auto take = [&](const QList<double> &values, bool includeInPrimaryY) {
                 count = std::max(count, values.size());
+                if (!includeInPrimaryY) {
+                    return;
+                }
                 for (const double value : values) {
+                    if (!std::isfinite(value)) {
+                        continue;
+                    }
                     low = std::min(low, value);
                     high = std::max(high, value);
                 }
             };
             for (int i = 0; i < m_live.size(); ++i) {
-                if (isSeriesVisible(i)) {
-                    take(m_live.at(i));
+                if (isCurveVisible(i)) {
+                    take(m_live.at(i), !dualY || !isRightAxisCurve(i));
                 }
             }
-            for (int i = 0; i < m_references.size(); ++i) {
-                if (!m_referenceHidden.value(i)) {
-                    take(m_references.at(i));
+            if (m_renderMode != RenderMode::StackedSubplots) {
+                for (int i = 0; i < m_references.size(); ++i) {
+                    if (!m_referenceHidden.value(i)) {
+                        take(m_references.at(i), true);
+                    }
                 }
             }
             xMin = 0;
             xMax = qreal(std::max<qsizetype>(1, count - 1));
         }
+
         qreal yLow = -1, yHigh = 1; // the plot's range while it has no data
         if (low <= high) {
-            const qreal padding = std::max(0.2, std::max(1e-6, high - low) * 0.12);
-            yLow = low - padding;
-            yHigh = high + padding;
-            // As the plot's own auto range: no negative axis for readings that are never negative.
-            if (low >= 0) {
-                yLow = std::max<qreal>(0, yLow);
-            } else if (high <= 0) {
-                yHigh = std::min<qreal>(0, yHigh);
+            if (m_renderMode == RenderMode::SingleAxis) {
+                const qreal padding = std::max(0.2, std::max(1e-6, high - low) * 0.12);
+                yLow = low - padding;
+                yHigh = high + padding;
+                // As the plot's own auto range: no negative axis for readings that are never negative.
+                if (low >= 0) {
+                    yLow = std::max<qreal>(0, yLow);
+                } else if (high <= 0) {
+                    yHigh = std::min<qreal>(0, yHigh);
+                }
+            } else {
+                computeNiceRange(low, high, &yLow, &yHigh, true);
             }
+        }
+        if (dualY) {
+            rightAxisRange(false, &m_y2Min, &m_y2Max);
         }
         m_fitting = true;
         setXRange(xMin, xMax);
@@ -418,12 +1580,25 @@ class ChartPlot : public ChartViewport
         update();
     }
 
+    RenderMode m_renderMode = RenderMode::SingleAxis;
     bool m_timedMode = false;
     QList<QList<double>> m_live;
     QList<QList<QPointF>> m_liveTimed;
     QList<QList<double>> m_references;
     QList<QColor> m_referenceColors;
     QList<bool> m_referenceHidden; // dashed curves hidden from the header
+    QList<bool> m_curveVisible;
+    QList<bool> m_rightAxisFlags;
+    QStringList m_curveNames;
+    QList<QList<QPointF>> m_xyTrajectories;
+    bool m_xyEnvelopeEnabled = false;
+    double m_xyEnvXMin = 0.0;
+    double m_xyEnvXMax = 100.0;
+    double m_xyEnvYMin = 0.0;
+    double m_xyEnvYMax = 100.0;
+    std::function<QString(qreal)> m_xTickFormatter;
+    qreal m_y2Min = -1.0;
+    qreal m_y2Max = 1.0;
     bool m_autoView = true;
     bool m_fitting = false;
     qreal m_fitted[4] = {};
@@ -484,6 +1659,8 @@ class ChartHeader : public QWidget
         }
         update();
     }
+
+    const QList<Entry> &entries() const { return m_entries; }
 
     // The entries from `first` on belong to new curves (rebuilt, or a run loaded or cleared).
     void renew(int first)
@@ -616,6 +1793,8 @@ class ChartHeader : public QWidget
 
 RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent)
     : HmiWidget(meta, parent), m_xAxisMode(QStringLiteral("采样序号")), // i18n: value
+      m_plotMode(QStringLiteral("时序曲线")),                           // i18n: value
+      m_yAxisLayout(QStringLiteral("单轴")),                            // i18n: value
       m_emptyEpochMs(QDateTime::currentMSecsSinceEpoch())
 {
     auto *root = new QVBoxLayout(this);
@@ -651,7 +1830,21 @@ RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent
     m_xAxisCombo->setCurrentIndex(0);
     fluentToolTip(m_xAxisCombo, tr("时间轴模式"));
     toolbar->addWidget(m_xAxisCombo);
-    // 实时, the cursor's sample, or what went wrong saving, loading or recording.
+
+    m_yLayoutCombo = new FluentQt::ComboBox(this);
+    m_yLayoutCombo->setObjectName(QStringLiteral("chartYAxisLayout"));
+    m_yLayoutCombo->setAccessibleName(tr("纵轴布局"));
+    m_yLayoutCombo->setFixedHeight(26);
+    m_yLayoutCombo->setMinimumWidth(84);
+    m_yLayoutCombo->setMaximumWidth(104);
+    m_yLayoutCombo->addItem(tr("单轴"), {}, QStringLiteral("单轴"));         // i18n: value
+    m_yLayoutCombo->addItem(tr("左右双轴"), {}, QStringLiteral("左右双轴")); // i18n: value
+    m_yLayoutCombo->addItem(tr("独立分栏"), {}, QStringLiteral("独立分栏")); // i18n: value
+    m_yLayoutCombo->setCurrentIndex(0);
+    fluentToolTip(m_yLayoutCombo, tr("纵轴布局"));
+    toolbar->addWidget(m_yLayoutCombo);
+
+    // 实时, the cursor's sample, envelope status, or what went wrong saving, loading or recording.
     m_mode = new FluentQt::CaptionLabel(tr("实时"), this);
     m_mode->setTextColor(QColor(QStringLiteral("#0078d4")), QColor(QStringLiteral("#4aa3df")));
     m_mode->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -689,24 +1882,30 @@ RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent
         m_pause->setIcon(FluentQt::icon(paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
         m_pause->setToolTip(paused ? tr("恢复实时") : tr("暂停刷新"));
         if (!m_cursorMode) {
-            m_mode->setText(paused ? tr("已暂停") : tr("实时"));
+            updateModeLabel();
         }
     });
     connect(clearBtn, &QToolButton::clicked, this, [this]() {
         for (const auto &history : m_histories) {
             history->clear();
         }
+        clearXyTrajectories();
         m_emptyEpochMs = QDateTime::currentMSecsSinceEpoch();
         m_cursorMode = false;
         m_plot->hideCursor();
         m_plot->resetAutoView();
-        m_mode->setText(m_paused ? tr("已暂停") : tr("实时"));
+        updateModeLabel();
         refresh();
     });
     connect(m_xAxisCombo, &FluentQt::ComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0)
             return;
         setXAxisMode(m_xAxisCombo->itemData(index).toString());
+    });
+    connect(m_yLayoutCombo, &FluentQt::ComboBox::currentIndexChanged, this, [this](int index) {
+        if (index < 0)
+            return;
+        setYAxisLayout(m_yLayoutCombo->itemData(index).toString());
     });
     connect(m_displayEdit, &QLineEdit::editingFinished, this, [this]() {
         bool ok = false;
@@ -739,13 +1938,18 @@ RealtimeChartWidget::RealtimeChartWidget(const WidgetMeta &meta, QWidget *parent
         refresh();
     });
     m_plot->cursorMoved = [this](double x) {
+        if (isXyMode()) {
+            m_plot->hideCursor();
+            return;
+        }
         m_cursorMode = true;
         m_cursorX = x;
+        m_mode->setTextColor(QColor(QStringLiteral("#0078d4")), QColor(QStringLiteral("#4aa3df")));
         showCursorValues();
     };
     m_plot->cursorCleared = [this]() {
         m_cursorMode = false;
-        m_mode->setText(m_paused ? tr("已暂停") : tr("实时"));
+        updateModeLabel();
         showLiveValues();
     };
     connect(FluentQt::ThemeManager::instance(), &FluentQt::ThemeManager::effectiveThemeChanged, this,
@@ -762,7 +1966,12 @@ std::vector<RealtimeChartWidget::Curve> RealtimeChartWidget::curvesFromPropertie
         const QJsonObject binding = chartCurveBinding(props, i);
         auto entry = BindingEntry::fromWidget(
             QJsonObject{{QStringLiteral("type"), QStringLiteral("RealtimeChart")}, {QStringLiteral("binding"), binding}});
-        curves.push_back({chartCurveName(props, i), std::move(entry), {}});
+        QString yAxis = props.value(QStringLiteral("_curve_%1_yAxis").arg(i)).toString().trimmed();
+        if (yAxis.isEmpty()) {
+            yAxis = props.value(QStringLiteral("_curve_%1_curveYAxis").arg(i)).toString().trimmed();
+        }
+        const bool rightAxis = yAxis == QStringLiteral("右轴"); // i18n: value
+        curves.push_back({chartCurveName(props, i), std::move(entry), {}, DataQuality::Waiting, rightAxis});
     }
     return curves;
 }
@@ -780,6 +1989,23 @@ void RealtimeChartWidget::apply()
             m_xAxisCombo->setCurrentIndex(idx);
         }
     }
+    m_plotMode = normalizePlotMode(text("plotMode"));
+    m_yAxisLayout = normalizeYAxisLayout(text("yAxisLayout"));
+    {
+        const QSignalBlocker blocker(m_yLayoutCombo);
+        const int idx = m_yLayoutCombo->findData(m_yAxisLayout);
+        if (idx >= 0) {
+            m_yLayoutCombo->setCurrentIndex(idx);
+        }
+    }
+    m_xAxisCombo->setVisible(!isXyMode());
+    m_yLayoutCombo->setVisible(!isXyMode());
+    m_xyEnvelopeEnabled = flag("xyEnvelopeEnabled");
+    m_xyEnvelopeXMin = real("xyEnvelopeXMin");
+    m_xyEnvelopeXMax = real("xyEnvelopeXMax");
+    m_xyEnvelopeYMin = real("xyEnvelopeYMin");
+    m_xyEnvelopeYMax = real("xyEnvelopeYMax");
+
     updatePlotFormatters();
     m_curves = curvesFromProperties(properties());
     rebuildCurves();
@@ -804,9 +2030,276 @@ void RealtimeChartWidget::setXAxisMode(const QString &mode)
     m_cursorMode = false;
     m_plot->hideCursor();
     m_plot->resetAutoView();
-    m_mode->setText(m_paused ? tr("已暂停") : tr("实时"));
+    updateModeLabel();
     updatePlotFormatters();
     refresh();
+}
+
+QString RealtimeChartWidget::plotMode() const { return m_plotMode; }
+
+void RealtimeChartWidget::setPlotMode(const QString &mode)
+{
+    const QString normalized = normalizePlotMode(mode);
+    if (m_plotMode == normalized) {
+        if (m_xAxisCombo) {
+            m_xAxisCombo->setVisible(!isXyMode());
+        }
+        if (m_yLayoutCombo) {
+            m_yLayoutCombo->setVisible(!isXyMode());
+        }
+        return;
+    }
+    m_plotMode = normalized;
+    if (m_xAxisCombo) {
+        m_xAxisCombo->setVisible(!isXyMode());
+    }
+    if (m_yLayoutCombo) {
+        m_yLayoutCombo->setVisible(!isXyMode());
+    }
+    m_cursorMode = false;
+    m_plot->hideCursor();
+    m_plot->resetAutoView();
+    m_header->renew(0);
+    syncPlotConfiguration();
+    updatePlotFormatters();
+    updateModeLabel();
+    refresh();
+}
+
+QString RealtimeChartWidget::yAxisLayout() const { return m_yAxisLayout; }
+
+void RealtimeChartWidget::setYAxisLayout(const QString &layout)
+{
+    const QString normalized = normalizeYAxisLayout(layout);
+    if (m_yLayoutCombo) {
+        const QSignalBlocker blocker(m_yLayoutCombo);
+        const int idx = m_yLayoutCombo->findData(normalized);
+        if (idx >= 0 && m_yLayoutCombo->currentIndex() != idx) {
+            m_yLayoutCombo->setCurrentIndex(idx);
+        }
+    }
+    if (m_yAxisLayout == normalized) {
+        return;
+    }
+    m_yAxisLayout = normalized;
+    m_plot->resetAutoView();
+    m_header->renew(0);
+    syncPlotConfiguration();
+    updateModeLabel();
+    refresh();
+}
+
+bool RealtimeChartWidget::isXyEnvelopeEnabled() const { return m_xyEnvelopeEnabled; }
+
+RealtimeChartWidget::XyEnvelopeState RealtimeChartWidget::xyEnvelopeState() const
+{
+    if (m_curves.size() < 2 || m_latestFinite.size() < 2 || m_xyTrajectories.size() < 2) {
+        return XyEnvelopeState::Waiting;
+    }
+
+    const auto isErrorQuality = [](DataQuality q) {
+        return q != DataQuality::Current && q != DataQuality::Waiting;
+    };
+
+    const double xLo = std::min(m_xyEnvelopeXMin, m_xyEnvelopeXMax);
+    const double xHi = std::max(m_xyEnvelopeXMin, m_xyEnvelopeXMax);
+    const double yLo = std::min(m_xyEnvelopeYMin, m_xyEnvelopeYMax);
+    const double yHi = std::max(m_xyEnvelopeYMin, m_xyEnvelopeYMax);
+    const bool validBox = std::isfinite(xLo) && std::isfinite(xHi) && std::isfinite(yLo) && std::isfinite(yHi);
+
+    bool anyViolated = false;
+    bool anyInvalid = false;
+    bool anyWaiting = false;
+    int visibleYCount = 0;
+
+    const DataQuality xQuality = m_curves[0].quality;
+    const bool xValid = (xQuality == DataQuality::Current) && m_latestFinite[0].has_value() &&
+                        std::isfinite(*m_latestFinite[0]);
+    if (isErrorQuality(xQuality)) {
+        anyInvalid = true;
+    } else if (!xValid) {
+        anyWaiting = true;
+    }
+
+    for (size_t i = 1; i < m_curves.size() && i < m_latestFinite.size() && i < m_xyTrajectories.size(); ++i) {
+        if (!m_plot->isCurveVisible(int(i))) {
+            continue;
+        }
+        ++visibleYCount;
+        const DataQuality yQuality = m_curves[i].quality;
+        if (isErrorQuality(yQuality)) {
+            anyInvalid = true;
+            continue;
+        }
+        const bool yValid = (yQuality == DataQuality::Current) && m_latestFinite[i].has_value() &&
+                            std::isfinite(*m_latestFinite[i]);
+        if (!yValid || m_xyTrajectories[i].empty()) {
+            anyWaiting = true;
+            continue;
+        }
+        if (xValid) {
+            const QPointF &pt = m_xyTrajectories[i].back();
+            if (!validBox || !std::isfinite(pt.x()) || !std::isfinite(pt.y()) || pt.x() < xLo || pt.x() > xHi ||
+                pt.y() < yLo || pt.y() > yHi) {
+                anyViolated = true;
+            }
+        }
+    }
+
+    if (anyViolated) {
+        return XyEnvelopeState::Violated;
+    }
+    if (anyInvalid) {
+        return XyEnvelopeState::Invalid;
+    }
+    if (visibleYCount == 0 || anyWaiting) {
+        return XyEnvelopeState::Waiting;
+    }
+    return XyEnvelopeState::Qualified;
+}
+
+bool RealtimeChartWidget::isXyEnvelopeViolated() const
+{
+    if (!isXyMode() || !m_xyEnvelopeEnabled) {
+        return false;
+    }
+    return xyEnvelopeState() == XyEnvelopeState::Violated;
+}
+
+qsizetype RealtimeChartWidget::xyPointCount(int yCurveIndex) const
+{
+    if (yCurveIndex < 1 || yCurveIndex >= int(m_xyTrajectories.size())) {
+        return 0;
+    }
+    return qsizetype(m_xyTrajectories[size_t(yCurveIndex)].size());
+}
+
+QStringList RealtimeChartWidget::headerReadings() const
+{
+    QStringList values;
+    if (!m_header) {
+        return values;
+    }
+    const auto &items = m_header->entries();
+    values.reserve(items.size());
+    for (const auto &entry : items) {
+        values.append(entry.value);
+    }
+    return values;
+}
+
+bool RealtimeChartWidget::isXyMode() const
+{
+    return m_plotMode == QStringLiteral("X-Y 轨迹"); // i18n: value
+}
+
+bool RealtimeChartWidget::isDualYMode() const
+{
+    return !isXyMode() && m_yAxisLayout == QStringLiteral("左右双轴"); // i18n: value
+}
+
+bool RealtimeChartWidget::hasAnyVisibleXyPoint() const
+{
+    for (size_t i = 1; i < m_xyTrajectories.size(); ++i) {
+        if (m_plot->isCurveVisible(int(i)) && !m_xyTrajectories[i].empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void RealtimeChartWidget::syncPlotConfiguration()
+{
+    QStringList names;
+    QList<bool> rightFlags;
+    names.reserve(qsizetype(m_curves.size()));
+    rightFlags.reserve(qsizetype(m_curves.size()));
+    for (const Curve &curve : m_curves) {
+        names.append(curve.name);
+        rightFlags.append(curve.rightAxis);
+    }
+    m_plot->setCurveMetadata(names, rightFlags);
+    if (isXyMode() && m_plot->seriesCount() > 0 && !m_plot->isCurveVisible(0)) {
+        m_plot->setCurveVisible(0, true);
+    }
+    m_plot->setXyEnvelope(m_xyEnvelopeEnabled, m_xyEnvelopeXMin, m_xyEnvelopeXMax, m_xyEnvelopeYMin, m_xyEnvelopeYMax);
+
+    ChartPlot::RenderMode renderMode = ChartPlot::RenderMode::SingleAxis;
+    if (isXyMode()) {
+        renderMode = ChartPlot::RenderMode::XyTrajectory;
+    } else if (m_yAxisLayout == QStringLiteral("左右双轴")) { // i18n: value
+        renderMode = ChartPlot::RenderMode::DualYAxis;
+    } else if (m_yAxisLayout == QStringLiteral("独立分栏")) { // i18n: value
+        renderMode = ChartPlot::RenderMode::StackedSubplots;
+    }
+    m_plot->setRenderMode(renderMode);
+}
+
+void RealtimeChartWidget::updateModeLabel()
+{
+    if (!m_mode || m_cursorMode) {
+        return;
+    }
+    if (m_paused) {
+        m_mode->setTextColor(QColor(QStringLiteral("#0078d4")), QColor(QStringLiteral("#4aa3df")));
+        m_mode->setText(tr("已暂停"));
+        return;
+    }
+    if (isXyMode() && m_xyEnvelopeEnabled) {
+        switch (xyEnvelopeState()) {
+        case XyEnvelopeState::Violated:
+            m_mode->setTextColor(QColor(QStringLiteral("#d13438")), QColor(QStringLiteral("#ff6b6b")));
+            m_mode->setText(tr("包络越界"));
+            return;
+        case XyEnvelopeState::Invalid:
+            m_mode->setTextColor(QColor(QStringLiteral("#c45c00")), QColor(QStringLiteral("#ffb900")));
+            m_mode->setText(tr("数据无效"));
+            return;
+        case XyEnvelopeState::Waiting:
+            m_mode->setTextColor(QColor(QStringLiteral("#666666")), QColor(QStringLiteral("#b3b3b3")));
+            m_mode->setText(tr("等待数据"));
+            return;
+        case XyEnvelopeState::Qualified:
+            m_mode->setTextColor(QColor(QStringLiteral("#107c10")), QColor(QStringLiteral("#6ccb5f")));
+            m_mode->setText(tr("合格"));
+            return;
+        }
+    }
+    m_mode->setTextColor(QColor(QStringLiteral("#0078d4")), QColor(QStringLiteral("#4aa3df")));
+    m_mode->setText(tr("实时"));
+}
+
+void RealtimeChartWidget::clearXyTrajectories()
+{
+    m_latestFinite.assign(m_curves.size(), std::nullopt);
+    m_xyTrajectories.assign(m_curves.size(), {});
+}
+
+void RealtimeChartWidget::recordXySample(int curve, double value)
+{
+    if (!std::isfinite(value) || curve < 0 || curve >= int(m_latestFinite.size())) {
+        return;
+    }
+    m_latestFinite[size_t(curve)] = value;
+    const auto pushPair = [&](size_t yIdx, double x, double y) {
+        if (yIdx == 0 || yIdx >= m_xyTrajectories.size()) {
+            return;
+        }
+        auto &traj = m_xyTrajectories[yIdx];
+        if (int(traj.size()) >= kHistoryLimit) {
+            traj.pop_front();
+        }
+        traj.emplace_back(x, y);
+    };
+    if (curve == 0) {
+        for (size_t i = 1; i < m_latestFinite.size(); ++i) {
+            if (m_latestFinite[i].has_value()) {
+                pushPair(i, value, *m_latestFinite[i]);
+            }
+        }
+    } else if (!m_latestFinite.empty() && m_latestFinite[0].has_value()) {
+        pushPair(size_t(curve), *m_latestFinite[0], value);
+    }
 }
 
 bool RealtimeChartWidget::isTimedAxis() const
@@ -834,7 +2327,7 @@ double RealtimeChartWidget::currentXSpan() const
         double minX = std::numeric_limits<double>::max();
         double maxX = std::numeric_limits<double>::lowest();
         for (size_t i = 0; i < m_histories.size(); ++i) {
-            if (!m_plot->isSeriesVisible(int(i))) {
+            if (!m_plot->isCurveVisible(int(i))) {
                 continue;
             }
             const auto samples = m_histories[i]->timedTail(m_displayPoints);
@@ -906,12 +2399,15 @@ QString RealtimeChartWidget::formatCursorX(double x) const
 
 void RealtimeChartWidget::updatePlotFormatters()
 {
-    if (!isTimedAxis()) {
+    if (!isTimedAxis() || isXyMode()) {
         m_plot->setXAxisValueFormatter({});
         m_plot->setCrosshairXValueFormatter({});
+        m_plot->setCustomXTickFormatter({});
         return;
     }
-    m_plot->setXAxisValueFormatter([this](qreal x) { return formatXAxisTick(double(x)); });
+    auto formatter = [this](qreal x) { return formatXAxisTick(double(x)); };
+    m_plot->setXAxisValueFormatter(formatter);
+    m_plot->setCustomXTickFormatter(formatter);
     m_plot->setCrosshairXValueFormatter([this](qreal x) { return formatCursorX(double(x)); });
 }
 
@@ -932,14 +2428,17 @@ void RealtimeChartWidget::rebuildCurves()
     while (m_histories.size() < m_curves.size()) {
         m_histories.push_back(std::make_unique<ChartHistory>(kHistoryLimit));
     }
+    clearXyTrajectories();
     m_plot->clearSeries();
+    m_plot->resetCurveVisibility();
     for (size_t i = 0; i < m_curves.size(); ++i) {
         m_plot->addSeries(m_curves[i].name, chartSeriesColor(int(i)));
     }
+    syncPlotConfiguration();
     m_header->renew(0);
     m_cursorMode = false;
     m_plot->hideCursor();
-    m_mode->setText(tr("实时"));
+    updateModeLabel();
     applyTheme();
 }
 
@@ -964,12 +2463,22 @@ void RealtimeChartWidget::appendSampleAt(int curve, double value, qint64 timesta
     if (m_paused || curve < 0 || curve >= int(m_histories.size())) {
         return;
     }
+    if (!std::isfinite(value)) {
+        return;
+    }
     QString error;
     if (!m_histories[size_t(curve)]->append(value, timestampMs, &error)) {
         if (!error.isEmpty()) {
             m_mode->setText(tr("记录失败: %1").arg(error));
         }
         return;
+    }
+    if (size_t(curve) < m_curves.size()) {
+        m_curves[size_t(curve)].quality = DataQuality::Current;
+    }
+    recordXySample(curve, value);
+    if (isXyMode() && m_xyEnvelopeEnabled && !m_cursorMode) {
+        updateModeLabel();
     }
     if (!m_refreshTimer->isActive()) {
         m_refreshTimer->start();
@@ -988,6 +2497,25 @@ qint64 RealtimeChartWidget::windowStart() const
 void RealtimeChartWidget::refresh()
 {
     m_refreshTimer->stop();
+    if (isXyMode()) {
+        QList<QList<QPointF>> trajectories;
+        trajectories.reserve(qsizetype(m_xyTrajectories.size()));
+        for (const auto &traj : m_xyTrajectories) {
+            const qsizetype total = qsizetype(traj.size());
+            const qsizetype skip = std::max<qsizetype>(0, total - m_displayPoints);
+            QList<QPointF> tail;
+            tail.reserve(total - skip);
+            for (qsizetype i = skip; i < total; ++i) {
+                tail.append(traj[size_t(i)]);
+            }
+            trajectories.append(std::move(tail));
+        }
+        m_plot->showXyTrajectories(trajectories);
+        updateModeLabel();
+        showLiveValues();
+        return;
+    }
+
     // A loaded run lines up sample for sample with the live window.
     const qint64 start = windowStart();
     QList<QList<double>> references;
@@ -1021,6 +2549,7 @@ void RealtimeChartWidget::refresh()
     if (m_cursorMode) {
         showCursorValues();
     } else {
+        updateModeLabel();
         showLiveValues();
     }
 }
@@ -1050,13 +2579,38 @@ void RealtimeChartWidget::receiveCurve(int index, const QVariant &value, const D
 
 void RealtimeChartWidget::updateCurve(int index, const DataPointSample &sample)
 {
+    if (index < 0 || index >= int(m_curves.size())) {
+        return;
+    }
     auto &curve = m_curves[size_t(index)];
     const bool changed = curve.quality != sample.quality;
     curve.quality = sample.quality;
-    if (sample.quality == DataQuality::Current)
-        appendSample(index, sample.value.toDouble());
-    else if (changed && !m_refreshTimer->isActive())
-        m_refreshTimer->start();
+    if (sample.quality == DataQuality::Current) {
+        const double value = sample.value.toDouble();
+        if (std::isfinite(value)) {
+            appendSample(index, value);
+        } else {
+            if (size_t(index) < m_latestFinite.size()) {
+                m_latestFinite[size_t(index)].reset();
+            }
+            if (isXyMode() && m_xyEnvelopeEnabled && !m_cursorMode) {
+                updateModeLabel();
+            }
+            if (!m_refreshTimer->isActive()) {
+                m_refreshTimer->start();
+            }
+        }
+    } else {
+        if (size_t(index) < m_latestFinite.size()) {
+            m_latestFinite[size_t(index)].reset();
+        }
+        if (isXyMode() && m_xyEnvelopeEnabled && !m_cursorMode) {
+            updateModeLabel();
+        }
+        if (changed && !m_refreshTimer->isActive()) {
+            m_refreshTimer->start();
+        }
+    }
 }
 
 void RealtimeChartWidget::showCursorValues()
@@ -1104,10 +2658,19 @@ void RealtimeChartWidget::showCursorValues()
 void RealtimeChartWidget::showValues(const QStringList &live, qint64 referenceSample)
 {
     QList<ChartHeader::Entry> entries;
+    const bool dualY = isDualYMode();
+    const bool xyMode = isXyMode();
     for (int i = 0; i < live.size(); ++i) {
-        entries.append({m_curves[size_t(i)].name, live.at(i), chartSeriesColor(i), false, m_plot->isSeriesVisible(i)});
+        QString label = m_curves[size_t(i)].name;
+        if (xyMode && i == 0) {
+            label = QStringLiteral("[X] %1").arg(label);
+        } else if (dualY && m_curves[size_t(i)].rightAxis) {
+            label = QStringLiteral("[R] %1").arg(label);
+        }
+        entries.append({label, live.at(i), chartSeriesColor(i), false, m_plot->isCurveVisible(i)});
     }
-    if (!isTimedAxis()) {
+    const bool stackedMode = !xyMode && m_yAxisLayout == QStringLiteral("独立分栏"); // i18n: value
+    if (!isTimedAxis() && !xyMode && !stackedMode) {
         for (int i = 0; i < m_references.size(); ++i) {
             const QList<double> &values = m_references.at(i).values;
             const QString value = referenceSample >= 0 && referenceSample < values.size()
@@ -1123,13 +2686,17 @@ void RealtimeChartWidget::showValues(const QStringList &live, qint64 referenceSa
 void RealtimeChartWidget::toggleCurve(int index)
 {
     if (index < m_plot->seriesCount()) {
-        const bool shown = !m_plot->isSeriesVisible(index);
-        m_plot->setSeriesVisible(index, shown);
+        if (isXyMode() && index == 0) {
+            return;
+        }
+        const bool shown = !m_plot->isCurveVisible(index);
+        m_plot->setCurveVisible(index, shown);
         saveViewPreference(QStringLiteral("visibleCurve%1").arg(index), shown);
     } else {
         const int reference = index - m_plot->seriesCount();
         m_plot->setReferenceVisible(reference, !m_plot->isReferenceVisible(reference));
     }
+    updateModeLabel();
     refresh();
 }
 
@@ -1197,9 +2764,11 @@ void RealtimeChartWidget::onAttached()
 {
     setDisplayPoints(viewPreference(QStringLiteral("displayPoints"), m_displayPoints).toInt());
     rememberViewOption(m_xAxisCombo, QStringLiteral("xAxisMode"));
+    rememberViewOption(m_yLayoutCombo, QStringLiteral("yAxisLayout"));
     for (int i = 0; i < m_plot->seriesCount(); ++i) {
-        const bool shown = viewPreference(QStringLiteral("visibleCurve%1").arg(i), true).toBool();
-        m_plot->setSeriesVisible(i, shown);
+        const bool shown =
+            (isXyMode() && i == 0) ? true : viewPreference(QStringLiteral("visibleCurve%1").arg(i), true).toBool();
+        m_plot->setCurveVisible(i, shown);
     }
     refresh();
     m_curves = curvesFromProperties(properties());
@@ -1356,6 +2925,7 @@ void RealtimeChartWidget::onDetached()
     for (const auto &history : m_histories) {
         history->clear();
     }
+    clearXyTrajectories();
     refresh();
 }
 
@@ -2837,30 +4407,72 @@ void ModbusSlaveTableWidget::showChange(const Message &message)
 void ModbusSlaveTableWidget::edited(QTableWidgetItem *item)
 {
     const auto *current = store();
-    if (m_filling || !current || item->column() != 1 || (!isLive() && !m_editInitialValues)) {
+    if (m_filling || !current || !item || item->column() != 1 || (!isLive() && !m_editInitialValues)) {
         return;
     }
     const QString t = table();
-    const int address = current->area(t).start + item->row();
+    const int row = item->row();
+    const int address = current->area(t).start + row;
+    const QString oldText = display(current->value(t, address));
     const std::optional<quint16> value = parse(item->text());
     if (value && m_editInitialValues && !isLive()) {
         m_design->write(t, address, {*value});
         showChange(m_design->changeMessage(1, t, {address}));
         return;
     }
+    const auto revertCell = [this, row, t, address, oldText]() {
+        if (!m_table) {
+            return;
+        }
+        if (QTableWidgetItem *cell = m_table->item(row, 1)) {
+            const auto *st = store();
+            m_filling = true;
+            cell->setText(st ? display(st->value(t, address)) : oldText);
+            m_filling = false;
+        }
+    };
+    if (!value) {
+        revertCell();
+        return;
+    }
+    const QString cardId = text("sourceCardId").trimmed();
+    const QString targetLabel = cardId.isEmpty() ? QStringLiteral("%1:%2").arg(t).arg(address)
+                                                 : QStringLiteral("%1/%2:%3").arg(cardId, t).arg(address);
+    if (isLive() && context()) {
+        AccessRole minRole = AccessRole::Operator;
+        const QString roleId = text("requiredRole").trimmed();
+        if (!roleId.isEmpty()) {
+            if (const auto parsed = roleFromId(roleId); parsed && roleRank(*parsed) > roleRank(minRole)) {
+                minRole = *parsed;
+            }
+        }
+        const QString summary = text("title").trimmed().isEmpty() ? tr("从站寄存器表") : text("title").trimmed();
+        QPointer<ModbusSlaveTableWidget> self(this);
+        const bool allowed = context()->authorizeRoleAction(minRole, QStringLiteral("modbus_slave_write"), targetLabel,
+                                                            summary, this);
+        if (!self) {
+            return;
+        }
+        if (!allowed) {
+            revertCell();
+            return;
+        }
+    }
     if (isLive() && context() && context()->pointSimulator() &&
         context()->pointSimulator()->shouldIsolateHardwareWrites()) {
-        m_filling = true;
-        item->setText(display(current->value(t, address)));
-        m_filling = false;
+        revertCell();
         const QString widgetId = property("fhmiWidgetId").toString();
         context()->notify(tr("模拟隔离"), tr("[模拟隔离] 已拦截发送至 %1").arg(widgetId), NotifyType::Warning, 2000);
         return;
     }
-    if (!value || !m_slave->write(t, address, {*value})) {
-        m_filling = true;
-        item->setText(display(current->value(t, address)));
-        m_filling = false;
+    const QString newText = display(*value);
+    const bool ok = m_slave && m_slave->write(t, address, {*value});
+    if (!ok) {
+        revertCell();
+    }
+    if (isLive() && context()) {
+        context()->recordAuditEvent(QStringLiteral("modbus_slave_write"), targetLabel, oldText, newText,
+                                    ok ? WriteOutcome::Acknowledged : WriteOutcome::Failed);
     }
 }
 
@@ -3623,6 +5235,11 @@ void DataSendCardWidget::onAttached()
     refresh();
     refreshInputOptions();
     live(connect(context()->hub(), &CommHub::linksChanged, this, refresh));
+    if (auto *access = context()->accessController()) {
+        const auto syncLock = [this] { periodicSendChanged(isPeriodicSending()); };
+        live(connect(access, &AccessController::roleChanged, this, syncLock));
+        live(connect(access, &AccessController::policyChanged, this, syncLock));
+    }
     live(connect(m_send, &QPushButton::clicked, this, &DataSendCardWidget::sendInput));
     live(connect(m_editFields, &QPushButton::clicked, this, &DataSendCardWidget::sendFields));
     live(connect(m_input, &QLineEdit::returnPressed, this, [this] {
@@ -3633,11 +5250,32 @@ void DataSendCardWidget::onAttached()
 
 void DataSendCardWidget::sendInput()
 {
+    const QString summary = text("title").trimmed().isEmpty() ? tr("发送数据") : text("title").trimmed();
+    const QPointer<DataSendCardWidget> card(this);
+    if (context() && !context()->authorizeWidgetAction(this, summary, this)) {
+        if (!card || !context()) {
+            return;
+        }
+        const qsizetype payloadBytes = m_input ? m_input->text().toUtf8().size() : 0;
+        context()->recordAuditEvent(QStringLiteral("command_send"), summary, QString(), QString(), WriteOutcome::Denied,
+                                    QStringLiteral("send_denied (bytes=%1)").arg(payloadBytes));
+        context()->notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+        return;
+    }
+    if (!card || !context()) {
+        return;
+    }
     if (stopPeriodicSend())
         return;
     m_sendingFields = false;
     const QJsonObject props = inputProperties();
-    const auto encode = [this, props] { return ManualCommand::encode(props, m_input->text(), frameTemplates(), true); };
+    const bool lockPayload = context()->accessController() && context()->accessController()->isEnabled();
+    const QString frozenText = m_input ? m_input->text() : QString();
+    const auto encode = [this, props, lockPayload, frozenText] {
+        const bool locked =
+            lockPayload || (context() && context()->accessController() && context()->accessController()->isEnabled());
+        return ManualCommand::encode(props, locked ? frozenText : m_input->text(), frameTemplates(), true);
+    };
     const int interval = CommandEncoder::periodicSendInterval(props);
     std::function<void()> onSent;
     if (interval == 0)
@@ -3647,7 +5285,20 @@ void DataSendCardWidget::sendInput()
 
 void DataSendCardWidget::sendFields()
 {
+    const QString summary = text("title").trimmed().isEmpty() ? tr("按字段发送") : text("title").trimmed();
     const QPointer<DataSendCardWidget> card(this);
+    if (context() && !context()->authorizeWidgetAction(this, summary, this)) {
+        if (!card || !context()) {
+            return;
+        }
+        context()->recordAuditEvent(QStringLiteral("command_send"), summary, QString(), QString(), WriteOutcome::Denied,
+                                    QStringLiteral("send_denied"));
+        context()->notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+        return;
+    }
+    if (!card || !context()) {
+        return;
+    }
     const auto props = inputProperties();
     const int interval = CommandEncoder::periodicSendInterval(props);
     const bool running = isPeriodicSending();
@@ -3656,8 +5307,20 @@ void DataSendCardWidget::sendFields()
     const auto values = editSendFrameFields(props, frameTemplates(), m_fieldValues, visibleWindow(this), action);
     if (!values || !card || !context())
         return;
+    if (!context()->authorizeWidgetAction(this, summary, this)) {
+        if (!card || !context()) {
+            return;
+        }
+        context()->recordAuditEvent(QStringLiteral("command_send"), summary, QString(), QString(), WriteOutcome::Denied,
+                                    QStringLiteral("send_denied"));
+        context()->notify(tr("权限不足"), tr("当前角色无权执行此操作"), NotifyType::Warning);
+        return;
+    }
+    if (!card || !context()) {
+        return;
+    }
     m_fieldValues = *values;
-    if (running)
+    if (isPeriodicSending())
         return;
     m_sendingFields = true;
     const auto encode = [this, props] {
@@ -3669,8 +5332,12 @@ void DataSendCardWidget::sendFields()
 void DataSendCardWidget::periodicSendChanged(bool running)
 {
     const int interval = CommandEncoder::periodicSendInterval(inputProperties());
+    const bool accessEnabled = context() && context()->accessController() && context()->accessController()->isEnabled();
+    const bool lockInput = running && accessEnabled;
     m_send->setText(running ? (isPeriodicStarting() ? tr("取消启动") : tr("停止周期发送"))
                             : interval > 0 ? tr("开始周期发送") : tr("发送"));
+    m_input->setReadOnly(lockInput);
+    m_input->setEnabled(!lockInput);
     m_hex->setEnabled(!running);
     m_newlineRow->setEnabled(!running);
     m_editFields->setEnabled(!running || (m_sendingFields && !isPeriodicStarting()));

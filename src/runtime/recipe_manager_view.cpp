@@ -1,8 +1,12 @@
 #include "runtime/recipe_manager_view.h"
 
+#include "core/runtime_policy.h"
+#include "runtime/access_control.h"
 #include "runtime/app_dialog.h"
+#include "runtime/audit_store.h"
 #include "runtime/project_data.h"
 #include "runtime/recipe_manager.h"
+#include "runtime/runtime_context.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Color.h>
@@ -602,6 +606,79 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
 
     double currentTolerance() const { return m_toleranceSpin ? m_toleranceSpin->value() : 0.001; }
 
+    RuntimeContext *runtimeContext() const
+    {
+        return m_manager ? qobject_cast<RuntimeContext *>(m_manager->parent()) : nullptr;
+    }
+
+    void recordRecipeAudit(const QString &actionKind, const QString &target, const QString &oldValue,
+                           const QString &newValue, WriteOutcome outcome, const QString &detail) const
+    {
+        RuntimeContext *ctx = runtimeContext();
+        AuditStore *audit = ctx ? ctx->auditStore() : nullptr;
+        if (!audit) {
+            return;
+        }
+        AccessController *access = ctx->accessController();
+        AuditLogEntry entry;
+        entry.operationId = audit->nextOperationId();
+        entry.actorRole = access ? roleToId(access->currentRole()) : roleToId(AccessRole::Operator);
+        entry.actorSource = QStringLiteral("Recipe");
+        entry.actionKind = actionKind;
+        entry.target = target;
+        entry.oldValue = oldValue;
+        entry.newValue = newValue;
+        entry.outcome = outcome;
+        entry.detail = detail;
+        audit->record(entry);
+    }
+
+    bool isAuthorizedNow(AccessRole required) const
+    {
+        RuntimeContext *ctx = runtimeContext();
+        AccessController *access = ctx ? ctx->accessController() : nullptr;
+        if (!access || !access->isEnabled()) {
+            return true;
+        }
+        access->checkInactivityTimeout();
+        return access->isAuthorized(required);
+    }
+
+    bool verifyAuthorizedAtCommit(AccessRole required, const QString &actionKind, const QString &target,
+                                  const QString &actionSummary)
+    {
+        if (isAuthorizedNow(required)) {
+            return true;
+        }
+        recordRecipeAudit(actionKind, target, {}, {}, WriteOutcome::Denied,
+                          tr("权限不足：%1").arg(actionSummary));
+        FluentQt::InfoBar::warning(tr("权限不足"), tr("该操作需要 %1 或更高权限").arg(roleDisplayName(required)),
+                                   Qt::Horizontal, true, 3000, FluentQt::InfoBarPosition::TopRight, this);
+        return false;
+    }
+
+    bool ensureRecipeRole(AccessRole required, const QString &actionKind, const QString &target,
+                          const QString &actionSummary)
+    {
+        RuntimeContext *ctx = runtimeContext();
+        AccessController *access = ctx ? ctx->accessController() : nullptr;
+        if (!access || !access->isEnabled()) {
+            return true;
+        }
+        QPointer<RecipeManagerWindow> self(this);
+        if (access->ensureAuthorized(required, actionSummary, this)) {
+            return !self.isNull() && isAuthorizedNow(required);
+        }
+        if (!self) {
+            return false;
+        }
+        recordRecipeAudit(actionKind, target, {}, {}, WriteOutcome::Denied,
+                          tr("权限不足：%1").arg(actionSummary));
+        FluentQt::InfoBar::warning(tr("权限不足"), tr("该操作需要 %1 或更高权限").arg(roleDisplayName(required)),
+                                   Qt::Horizontal, true, 3000, FluentQt::InfoBarPosition::TopRight, this);
+        return false;
+    }
+
     void populateGroupFilter()
     {
         if (!m_groupFilter)
@@ -971,22 +1048,43 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         RecipeManager::Recipe rec = std::move(*recOpt);
 
         if (item->column() == 0) {
-            const bool checked = (item->checkState() == Qt::Checked);
-            for (auto &ri : rec.items) {
-                if (ri.pointName == pointName) {
-                    ri.selected = checked;
-                    break;
+            // Only persist selection changes back to the saved recipe when Engineer+ is authorized;
+            // lower roles still adjust in-memory selection for the current apply run.
+            if (isAuthorizedNow(AccessRole::Engineer)) {
+                const bool checked = (item->checkState() == Qt::Checked);
+                for (auto &ri : rec.items) {
+                    if (ri.pointName == pointName) {
+                        ri.selected = checked;
+                        break;
+                    }
                 }
+                m_selfSaving = true;
+                m_manager->saveRecipe(rec);
+                m_selfSaving = false;
             }
-            m_selfSaving = true;
-            m_manager->saveRecipe(rec);
-            m_selfSaving = false;
             updateCountsCaption();
         } else if (item->column() == 5) {
             const QString newTarget = item->text().trimmed();
+            const QString recipeId = m_activeRecipeId;
+            const QString recipeName = rec.name;
+            QPointer<RecipeManagerWindow> self(this);
+            if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_update"), recipeName,
+                                  tr("编辑配方参数：%1").arg(pointName))) {
+                if (self)
+                    rebuildDiffTable();
+                return;
+            }
+            if (!self || !m_manager || m_manager->isApplying())
+                return;
+            auto freshRecOpt = m_manager->recipeById(recipeId);
+            if (!freshRecOpt)
+                return;
+            RecipeManager::Recipe freshRec = std::move(*freshRecOpt);
+            QString oldTarget;
             bool found = false;
-            for (auto &ri : rec.items) {
+            for (auto &ri : freshRec.items) {
                 if (ri.pointName == pointName) {
+                    oldTarget = ri.targetValue;
                     ri.targetValue = newTarget;
                     found = true;
                     break;
@@ -997,14 +1095,18 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
                 added.pointName = pointName;
                 added.targetValue = newTarget;
                 added.selected = true;
-                rec.items.append(std::move(added));
+                freshRec.items.append(std::move(added));
             }
             m_showExecOverlay = false;
             m_selfSaving = true;
             QString saveErr;
-            const bool saved = m_manager->saveRecipe(rec, &saveErr);
+            const bool saved = m_manager->saveRecipe(freshRec, &saveErr);
             m_selfSaving = false;
-            if (!saved && !saveErr.isEmpty()) {
+            if (saved) {
+                recordRecipeAudit(QStringLiteral("recipe_update"),
+                                  QStringLiteral("%1.%2").arg(freshRec.name, pointName), oldTarget, newTarget,
+                                  WriteOutcome::Acknowledged, tr("修改配方目标值"));
+            } else if (!saveErr.isEmpty()) {
                 FluentQt::InfoBar::error(tr("保存配方失败"), saveErr, Qt::Horizontal, true, 3500,
                                          FluentQt::InfoBarPosition::TopRight, this);
             }
@@ -1017,6 +1119,10 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
     {
         if (!m_manager || m_activeRecipeId.isEmpty() || !m_diffTable)
             return;
+        if (!isAuthorizedNow(AccessRole::Engineer)) {
+            updateCountsCaption();
+            return;
+        }
         auto recOpt = m_manager->recipeById(m_activeRecipeId);
         if (!recOpt)
             return;
@@ -1078,6 +1184,9 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
     {
         if (!m_manager || m_manager->isApplying())
             return;
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_create"), QStringLiteral("recipe"),
+                              tr("新建配方")))
+            return;
 
         QPointer<RecipeManagerWindow> self(this);
         auto *dialog = new AppDialog(tr("新建配方"), this);
@@ -1122,21 +1231,43 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         const bool onlyValid = dlgGuard && onlyValidCheck->isChecked();
         if (dlgGuard)
             dlgGuard->deleteLater();
-        if (!self || !m_manager || rc != QDialog::Accepted)
+        if (!self || !m_manager || m_manager->isApplying() || rc != QDialog::Accepted)
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_create"), nameText,
+                                      tr("新建配方")))
             return;
 
         const QString newId = m_manager->createRecipeFromCurrent(nameText, descText, onlyValid);
-        if (!newId.isEmpty())
+        if (!newId.isEmpty()) {
+            recordRecipeAudit(QStringLiteral("recipe_create"), nameText, {}, descText, WriteOutcome::Acknowledged,
+                              tr("新建配方"));
             selectRecipeById(newId);
+        }
     }
 
     void onDuplicateRecipe()
     {
         if (!m_manager || m_activeRecipeId.isEmpty() || m_manager->isApplying())
             return;
-        const QString newId = m_manager->duplicateRecipe(m_activeRecipeId);
-        if (!newId.isEmpty())
+        const auto recOpt = m_manager->recipeById(m_activeRecipeId);
+        const QString sourceName = recOpt ? recOpt->name : m_activeRecipeId;
+        const QString targetId = m_activeRecipeId;
+        QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_duplicate"), sourceName,
+                              tr("复制配方：%1").arg(sourceName)))
+            return;
+        if (!self || !m_manager || m_manager->isApplying())
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_duplicate"), sourceName,
+                                      tr("复制配方：%1").arg(sourceName)))
+            return;
+        const QString newId = m_manager->duplicateRecipe(targetId);
+        if (!newId.isEmpty()) {
+            const auto created = m_manager->recipeById(newId);
+            recordRecipeAudit(QStringLiteral("recipe_duplicate"), created ? created->name : newId, sourceName,
+                              created ? created->name : newId, WriteOutcome::Acknowledged, tr("复制配方"));
             selectRecipeById(newId);
+        }
     }
 
     void onRenameRecipe()
@@ -1146,9 +1277,16 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         const auto recOpt = m_manager->recipeById(m_activeRecipeId);
         if (!recOpt)
             return;
+        const QString oldName = recOpt->name;
+        const QString oldDesc = recOpt->description;
         const QString targetId = m_activeRecipeId;
-
         QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_rename"), oldName,
+                              tr("重命名配方：%1").arg(oldName)))
+            return;
+        if (!self || !m_manager || m_manager->isApplying())
+            return;
+
         auto *dialog = new AppDialog(tr("重命名配方"), this);
         QPointer<AppDialog> dlgGuard(dialog);
         dialog->setPreferredSize(QSize(460, 260));
@@ -1156,10 +1294,10 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         dialog->viewLayout()->addLayout(form);
 
         auto *nameEdit = new FluentQt::LineEdit(dialog);
-        nameEdit->setText(recOpt->name);
+        nameEdit->setText(oldName);
         nameEdit->selectAll();
         auto *descEdit = new FluentQt::LineEdit(dialog);
-        descEdit->setText(recOpt->description);
+        descEdit->setText(oldDesc);
         auto *errorLabel = new FluentQt::CaptionLabel(dialog);
         errorLabel->setTextColor(FluentQt::color(FluentQt::FluentSystemColor::CriticalForeground, FluentQt::Theme::Light),
                                  FluentQt::color(FluentQt::FluentSystemColor::CriticalForeground, FluentQt::Theme::Dark));
@@ -1182,13 +1320,19 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         const QString newDesc = dlgGuard ? descEdit->text().trimmed() : QString();
         if (dlgGuard)
             dlgGuard->deleteLater();
-        if (!self || !m_manager || rc != QDialog::Accepted)
+        if (!self || !m_manager || m_manager->isApplying() || rc != QDialog::Accepted)
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_rename"), oldName,
+                                      tr("重命名配方：%1").arg(oldName)))
             return;
 
         QString err;
         if (!m_manager->renameRecipe(targetId, newName, newDesc, &err)) {
             FluentQt::InfoBar::error(tr("重命名失败"), err, Qt::Horizontal, true, 3500,
                                      FluentQt::InfoBarPosition::TopRight, this);
+        } else {
+            recordRecipeAudit(QStringLiteral("recipe_rename"), newName, oldName, newName,
+                              WriteOutcome::Acknowledged, tr("重命名配方"));
         }
     }
 
@@ -1199,26 +1343,38 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         const auto recOpt = m_manager->recipeById(m_activeRecipeId);
         if (!recOpt)
             return;
+        const QString targetName = recOpt->name;
         const QString targetId = m_activeRecipeId;
-
         QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_delete"), targetName,
+                              tr("删除配方：%1").arg(targetName)))
+            return;
+        if (!self || !m_manager || m_manager->isApplying())
+            return;
+
         auto *dialog = new AppDialog(tr("删除配方"), this);
         QPointer<AppDialog> dlgGuard(dialog);
         dialog->setPreferredSize(QSize(420, 200));
-        auto *msg = new FluentQt::BodyLabel(tr("确定要删除配方“%1”吗？此操作无法撤销。").arg(recOpt->name), dialog);
+        auto *msg = new FluentQt::BodyLabel(tr("确定要删除配方“%1”吗？此操作无法撤销。").arg(targetName), dialog);
         msg->setWordWrap(true);
         dialog->viewLayout()->addWidget(msg);
 
         const int rc = dialog->exec();
         if (dlgGuard)
             dlgGuard->deleteLater();
-        if (!self || !m_manager || rc != QDialog::Accepted)
+        if (!self || !m_manager || m_manager->isApplying() || rc != QDialog::Accepted)
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_delete"), targetName,
+                                      tr("删除配方：%1").arg(targetName)))
             return;
 
         QString err;
         if (!m_manager->deleteRecipe(targetId, &err)) {
             FluentQt::InfoBar::error(tr("删除失败"), err, Qt::Horizontal, true, 3500,
                                      FluentQt::InfoBarPosition::TopRight, this);
+        } else {
+            recordRecipeAudit(QStringLiteral("recipe_delete"), targetName, targetName, {},
+                              WriteOutcome::Acknowledged, tr("删除配方"));
         }
     }
 
@@ -1232,13 +1388,33 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         const QString newDesc = m_descriptionEdit->text().trimmed();
         if (newDesc == recOpt->description)
             return;
+        const QString targetId = m_activeRecipeId;
+        const QString recName = recOpt->name;
+        const QString oldDesc = recOpt->description;
+        QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_update"), recName,
+                              tr("更新配方说明：%1").arg(recName))) {
+            if (self)
+                syncDescriptionEdit();
+            return;
+        }
+        if (!self || !m_manager || m_manager->isApplying())
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_update"), recName,
+                                      tr("更新配方说明：%1").arg(recName))) {
+            syncDescriptionEdit();
+            return;
+        }
         QString err;
         m_selfSaving = true;
-        const bool ok = m_manager->renameRecipe(m_activeRecipeId, recOpt->name, newDesc, &err);
+        const bool ok = m_manager->renameRecipe(targetId, recName, newDesc, &err);
         m_selfSaving = false;
         if (!ok && !err.isEmpty()) {
             FluentQt::InfoBar::error(tr("更新配方说明失败"), err, Qt::Horizontal, true, 3500,
                                      FluentQt::InfoBarPosition::TopRight, this);
+        } else if (ok) {
+            recordRecipeAudit(QStringLiteral("recipe_update"), recName, oldDesc, newDesc,
+                              WriteOutcome::Acknowledged, tr("更新配方说明"));
         }
     }
 
@@ -1247,9 +1423,16 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         if (!m_manager || m_manager->isApplying())
             return;
         QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_import"), QStringLiteral("recipe"),
+                              tr("导入配方")))
+            return;
+        if (!self || !m_manager || m_manager->isApplying())
+            return;
         const QString path = QFileDialog::getOpenFileName(
             this, tr("导入配方文件"), QString(), tr("配方文件 (*.json *.csv);;JSON 文件 (*.json);;CSV 文件 (*.csv)"));
-        if (!self || !m_manager || path.isEmpty())
+        if (!self || !m_manager || m_manager->isApplying() || path.isEmpty())
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_import"), path, tr("导入配方")))
             return;
 
         QString err;
@@ -1258,6 +1441,8 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
             const auto all = m_manager->recipes();
             if (!all.isEmpty())
                 selectRecipeById(all.last().id);
+            recordRecipeAudit(QStringLiteral("recipe_import"), path, {}, QString::number(count),
+                              WriteOutcome::Acknowledged, tr("已成功导入 %1 个配方").arg(count));
             FluentQt::InfoBar::success(tr("导入配方成功"), tr("已成功导入 %1 个配方").arg(count), Qt::Horizontal, true,
                                        3500, FluentQt::InfoBarPosition::TopRight, this);
         } else {
@@ -1304,9 +1489,23 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
     {
         if (!m_manager || m_activeRecipeId.isEmpty() || m_manager->isApplying())
             return;
+        const auto recOpt = m_manager->recipeById(m_activeRecipeId);
+        const QString recName = recOpt ? recOpt->name : m_activeRecipeId;
+        const QString targetId = m_activeRecipeId;
+        QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Engineer, QStringLiteral("recipe_update"), recName,
+                              tr("覆盖更新配方：%1").arg(recName)))
+            return;
+        if (!self || !m_manager || m_manager->isApplying())
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Engineer, QStringLiteral("recipe_update"), recName,
+                                      tr("覆盖更新配方：%1").arg(recName)))
+            return;
         m_showExecOverlay = false;
         QString err;
-        if (m_manager->updateRecipeFromCurrent(m_activeRecipeId, true, &err)) {
+        if (m_manager->updateRecipeFromCurrent(targetId, true, &err)) {
+            recordRecipeAudit(QStringLiteral("recipe_update"), recName, {}, {}, WriteOutcome::Acknowledged,
+                              tr("已将当前有效参数值覆盖到配方"));
             FluentQt::InfoBar::success(tr("已更新配方"), tr("已将当前有效参数值覆盖到配方"), Qt::Horizontal, true, 3000,
                                        FluentQt::InfoBarPosition::TopRight, this);
         } else {
@@ -1318,6 +1517,19 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
     void onApplySelected()
     {
         if (!m_manager || m_activeRecipeId.isEmpty() || m_manager->isApplying() || !m_diffTable)
+            return;
+
+        const auto recOpt = m_manager->recipeById(m_activeRecipeId);
+        const QString recName = recOpt ? recOpt->name : m_activeRecipeId;
+        const QString targetId = m_activeRecipeId;
+        QPointer<RecipeManagerWindow> self(this);
+        if (!ensureRecipeRole(AccessRole::Operator, QStringLiteral("recipe_apply"), recName,
+                              tr("下发配方：%1").arg(recName)))
+            return;
+        if (!self || !m_manager || m_manager->isApplying() || !m_diffTable)
+            return;
+        if (!verifyAuthorizedAtCommit(AccessRole::Operator, QStringLiteral("recipe_apply"), recName,
+                                      tr("下发配方：%1").arg(recName)))
             return;
 
         QStringList selectedPoints;
@@ -1341,7 +1553,7 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
 
         m_showExecOverlay = true;
         QString err;
-        if (!m_manager->startApply(m_activeRecipeId, selectedPoints, opts, &err)) {
+        if (!m_manager->startApply(targetId, selectedPoints, opts, &err)) {
             m_showExecOverlay = false;
             FluentQt::InfoBar::warning(tr("无法下发配方"), err.isEmpty() ? tr("启动配方写入失败") : err,
                                        Qt::Horizontal, true, 4000, FluentQt::InfoBarPosition::TopRight, this);

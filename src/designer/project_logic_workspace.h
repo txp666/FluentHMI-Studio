@@ -30,11 +30,13 @@ class ProjectLogicWorkspace : public QWidget
 
   private:
     void navigate(ProjectOwnerKind kind, const QString &key, const QString &slot);
+    void openRuntimePolicyDialog();
     ProjectEdits m_edits;
     Project m_view;
     bool m_initialized = false;
     bool m_rulesDirty = false;
     FluentQt::SegmentedWidget *m_tabs;
+    QPushButton *m_policy;
     QPushButton *m_float;
     QStackedWidget *m_stack;
     DataPointsPage *m_points;

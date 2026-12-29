@@ -56,6 +56,7 @@ class RealtimeChartWidget : public HmiWidget
         std::optional<BindingEntry> binding;
         RoutedSample source;
         DataQuality quality = DataQuality::Waiting;
+        bool rightAxis = false;
     };
     // The curve configurations a property set describes.
     static std::vector<Curve> curvesFromProperties(const QJsonObject &props);
@@ -65,6 +66,14 @@ class RealtimeChartWidget : public HmiWidget
     void appendSampleAt(int curve, double value, qint64 timestampMs);
     QString xAxisMode() const;
     void setXAxisMode(const QString &mode);
+    QString plotMode() const;
+    void setPlotMode(const QString &mode);
+    QString yAxisLayout() const;
+    void setYAxisLayout(const QString &layout);
+    bool isXyEnvelopeEnabled() const;
+    bool isXyEnvelopeViolated() const;
+    qsizetype xyPointCount(int yCurveIndex = 1) const;
+    QStringList headerReadings() const;
     QString formatXAxisTick(double x) const;
     // What 保存 and 加载 do once a file is chosen; a failure shows in the toolbar, where 实时 or the cursor's
     // sample does.
@@ -88,6 +97,22 @@ class RealtimeChartWidget : public HmiWidget
     void setDisplayPoints(int points);
     void applyTheme();
     void updatePlotFormatters();
+    void syncPlotConfiguration();
+    void updateModeLabel();
+    void recordXySample(int curve, double value);
+    void clearXyTrajectories();
+    enum class XyEnvelopeState
+    {
+        Waiting,
+        Invalid,
+        Qualified,
+        Violated,
+    };
+
+    bool isXyMode() const;
+    bool isDualYMode() const;
+    bool hasAnyVisibleXyPoint() const;
+    XyEnvelopeState xyEnvelopeState() const;
     bool isTimedAxis() const;
     qint64 earliestTimestampMs() const;
     double currentXSpan() const;
@@ -110,14 +135,24 @@ class RealtimeChartWidget : public HmiWidget
     FluentQt::CaptionLabel *m_mode = nullptr;
     FluentQt::LineEdit *m_displayEdit = nullptr;
     FluentQt::ComboBox *m_xAxisCombo = nullptr;
+    FluentQt::ComboBox *m_yLayoutCombo = nullptr;
     FluentQt::ToolButton *m_pause = nullptr;
     FluentQt::ToolButton *m_clearReference = nullptr;
     QTimer *m_refreshTimer = nullptr;
     std::vector<Curve> m_curves;
     bool m_hasCanCurves = false; // any curve in CAN信号 mode, so a frame batch is skipped at once when none is
     std::vector<std::unique_ptr<ChartHistory>> m_histories;
+    std::vector<std::optional<double>> m_latestFinite;
+    std::vector<std::deque<QPointF>> m_xyTrajectories;
     QList<Reference> m_references;
     QString m_xAxisMode;
+    QString m_plotMode;
+    QString m_yAxisLayout;
+    bool m_xyEnvelopeEnabled = false;
+    double m_xyEnvelopeXMin = 0.0;
+    double m_xyEnvelopeXMax = 100.0;
+    double m_xyEnvelopeYMin = 0.0;
+    double m_xyEnvelopeYMax = 100.0;
     qint64 m_emptyEpochMs = 0;
     int m_displayPoints = 200;
     bool m_paused = false;

@@ -62,14 +62,23 @@ class CanConfigCardWidget : public LinkCardBase
     void onDetached() override;
     Link *currentLink() const override;
     void hideEvent(QHideEvent *event) override;
+    void attemptAutoConnect() override;
+    void attemptReconnect() override;
+    void onConfigLockChanged() override;
+    void onReconnectStateChanged() override;
 
   private:
     struct ChannelSession
     {
         CanLink *link;
         QString error;
+        bool manualDisconnect = false;
+        bool desiredConnected = false;
     };
 
+    void loadEndpointOverride();
+    void saveEndpointOverride();
+    void openSingleConnection();
     bool isMultiChannel() const { return !m_channels.isEmpty(); }
     bool hasActiveChannel() const;
     void createLinks();
@@ -105,6 +114,7 @@ class CanConfigCardWidget : public LinkCardBase
     FluentQt::ToolButton *m_detect = nullptr;
     int m_scanGeneration = 0;
     bool m_scanning = false;
+    bool m_pendingAutoConnect = false;
     QWidget *m_zlgRow = nullptr;
     FluentQt::ComboBox *m_zlgModel = nullptr;
     FluentQt::ComboBox *m_device = nullptr;

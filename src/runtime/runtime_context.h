@@ -6,12 +6,14 @@
 #include "core/binding.h"
 #include "core/command_encoder.h"
 #include "core/project.h"
+#include "core/runtime_policy.h"
 #include "runtime/project_data.h"
 
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtCore/QTemporaryDir>
 
 #include <functional>
 #include <memory>
@@ -19,8 +21,11 @@
 
 namespace fhmi {
 
+class AccessController;
 class AppDialog;
+class AuditStore;
 class AutomationEngine;
+enum class WriteOutcome;
 class CanSignalSet;
 class CommDiagnostics;
 class DataRecorder;
@@ -46,6 +51,9 @@ class RuntimeContext : public QObject
     Q_OBJECT
 
   public:
+    enum class RuntimeMode { Normal, SelfCheck };
+    enum class WriteActor { User, Recipe, Automation };
+
     explicit RuntimeContext(QObject *parent = nullptr);
 
     CommHub *hub() const { return m_hub; }
@@ -62,15 +70,30 @@ class RuntimeContext : public QObject
     DataRecorder *dataRecorder() const { return m_recorder; }
     FaultRecorder *faultRecorder() const { return m_faultRecorder; }
     RecipeManager *recipeManager() const { return m_recipeManager; }
+    AccessController *accessController() const { return m_accessControl; }
+    AuditStore *auditStore() const { return m_auditStore; }
+    const RuntimePolicy &runtimePolicy() const { return m_runtimePolicy; }
+    void setRuntimeMode(RuntimeMode mode);
+    RuntimeMode runtimeMode() const { return m_runtimeMode; }
+    bool isSelfCheck() const { return m_runtimeMode == RuntimeMode::SelfCheck; }
+    void setDeploymentDir(const QString &dir);
+    QString deploymentDir() const;
+    bool authorizeRoleAction(AccessRole minRole, const QString &actionKind, const QString &target,
+                             const QString &actionSummary, QWidget *dialogParent = nullptr);
+    void recordAuditEvent(const QString &actionKind, const QString &target, const QString &oldValue,
+                          const QString &newValue, WriteOutcome outcome, const QString &detail = {});
+    bool authorizeWidgetAction(const HmiWidget *widget, const QString &actionSummary, QWidget *dialogParent = nullptr);
+    bool sendFromAutomation(const CommandResult &result);
 
     bool writeDataPoint(const QString &pointName, const QVariant &value, QString *error = nullptr,
                         const QString &actor = {});
+    bool writeDataPointFromAutomation(const QString &pointName, const QVariant &value, QString *error = nullptr);
 
     void registerWidget(const QString &id, HmiWidget *widget);
     HmiWidget *registeredWidget(const QString &id) const;
     AutomationEngine *automation() const { return m_automation; }
     QString widgetPreferencesGroup(const HmiWidget &widget) const;
-    std::optional<CommandEncoder::InputValue> inputValue(const QString &id) const;
+    std::optional<CommandEncoder::InputValue> inputValue(const QString &id, bool forAutomation = false) const;
     std::optional<QJsonObject> pointWriteProperties(const QJsonObject &properties, QString *error) const;
     std::optional<QJsonObject> pointWriteProperties(const QJsonObject &properties, QStringView widgetType,
                                                    QString *error) const;
@@ -154,8 +177,33 @@ class RuntimeContext : public QObject
     void tryLoopbackIsolatedWrite(const EncodedCommand &command);
     bool dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite);
     bool hasPendingWrites();
+    bool writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
+                                const QString &actorLabel, WriteActor actorKind);
 
     using ReplyChannel = QPair<Link *, QString>;
+    struct WriteTransaction
+    {
+        QString operationId;
+        QString actorRole;
+        QString actorSource;
+        QString actionKind;
+        QString target;
+        QString oldValue;
+        QString newValue;
+        quint64 sendSession = 0;
+        bool active = false;
+    };
+    QString currentActorRole() const;
+    static AccessRole widgetRequiredRole(const HmiWidget *widget);
+    QString linkedWritePointName(const HmiWidget *widget) const;
+    QString currentPointValueText(const QString &pointName) const;
+    WriteTransaction makeCommandTransaction(const EncodedCommand &command, const CommandTargets &targets,
+                                            const QString &mode = {}) const;
+    void recordAudit(const WriteTransaction &tx, WriteOutcome outcome, const QString &detail = {});
+    void settlePendingProtocolAudits(QHash<QString, QList<WriteTransaction>> &pendingMap, const QString &id,
+                                     const QString &reason);
+    void settleAllPendingProtocolAudits(const QString &reason);
+
     struct ReplyWait
     {
         SendTarget target;
@@ -166,6 +214,7 @@ class RuntimeContext : public QObject
         QTimer *timer = nullptr;
         std::optional<CanId> sentCanId;
         bool udsExtended = false;
+        WriteTransaction auditTx;
     };
     using ReplyWaits = QHash<ReplyChannel, ReplyWait>;
     static ReplyChannel replyChannel(const SendTarget &target);
@@ -214,6 +263,17 @@ class RuntimeContext : public QObject
     DataRecorder *m_recorder = nullptr;
     FaultRecorder *m_faultRecorder = nullptr;
     RecipeManager *m_recipeManager = nullptr;
+    AccessController *m_accessControl = nullptr;
+    AuditStore *m_auditStore = nullptr;
+    RuntimePolicy m_runtimePolicy;
+    RuntimeMode m_runtimeMode = RuntimeMode::Normal;
+    std::unique_ptr<QTemporaryDir> m_selfCheckAuditDir;
+    QString m_deploymentDir;
+    bool m_configuringPolicy = false;
+    AccessRole m_lastLoggedRole = AccessRole::Operator;
+    WriteTransaction m_activeWriteTx;
+    QHash<QString, QList<WriteTransaction>> m_pendingS7Audits;
+    QHash<QString, QList<WriteTransaction>> m_pendingOpcUaAudits;
     QString m_currentParameterActor;
     qint64 m_lastIsolationToastMs = -10000;
     QTimer *m_writeDrainTimer = nullptr;
@@ -221,6 +281,7 @@ class RuntimeContext : public QObject
     QHash<QString, quint64> m_pendingS7Sessions;
     QHash<QString, quint64> m_pendingOpcUaSessions;
     QPointer<AppDialog> m_sendConfirmation;
+    AccessRole m_sendConfirmationRequiredRole = AccessRole::Operator;
     ReplyWaits m_replyWaits;
     QHash<QString, QPointer<HmiWidget>> m_widgets;
     QString m_projectPreferencesGroup;

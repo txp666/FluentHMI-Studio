@@ -107,6 +107,12 @@ class HistoryStore : public QObject
     qint64 activeSessionId() const;
     QString activeDbPath() const;
     quint64 writtenSamples() const;
+    quint64 enqueuedSamples() const;
+    quint64 droppedSamples() const;
+    int pendingQueueDepth() const;
+    qint64 maxCommitLatencyMs() const;
+    void resetStats();
+    void setMaxPendingSamplesForTest(qsizetype limit);
 
     // Static read-only query APIs (each opens & closes a unique connection name cleanly via QSqlDatabase::removeDatabase).
     static QList<HistorySession> listSessions(const QString &dbPath, QString *error = nullptr);
@@ -138,9 +144,19 @@ class HistoryStore : public QObject
     void batchCommitted(quint64 totalWritten);
 
   private:
+    friend class HistoryStoreWorker;
+    struct SharedQueueState;
+
     QThread *m_thread = nullptr;
     HistoryStoreWorker *m_worker = nullptr;
+    std::shared_ptr<SharedQueueState> m_queue;
     std::shared_ptr<std::atomic<quint64>> m_writtenSamples;
+    std::shared_ptr<std::atomic<quint64>> m_enqueuedSamples;
+    std::shared_ptr<std::atomic<quint64>> m_droppedSamples;
+    std::shared_ptr<std::atomic<int>> m_pendingQueueDepth;
+    std::shared_ptr<std::atomic<qint64>> m_maxCommitLatencyMs;
+    std::shared_ptr<std::atomic<qsizetype>> m_maxPendingSamples;
+    quint64 m_sessionGeneration = 0;
     qint64 m_activeSessionId = 0;
     QString m_activeDbPath;
     bool m_open = false;

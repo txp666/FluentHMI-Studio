@@ -43,7 +43,7 @@ class PushButtonWidget : public HmiWidget
   private:
     void setButtonStyle(const QString &style);
     void sendCommand();
-    CommandResult pressCommand() const;
+    CommandResult pressCommand(bool forAutomation = false) const;
     void buttonPressed();
     void notifyPress();
 
@@ -72,6 +72,7 @@ class LineEditWidget : public HmiWidget
     LineEditWidget(const WidgetMeta &meta, QWidget *parent);
     void applyBoundValue(const QVariant &value, const BindingEntry &binding) override;
     std::optional<QVariant> inputValue() const override;
+    std::optional<QVariant> committedInputValue() const;
 
   protected:
     void apply() override;
@@ -90,6 +91,8 @@ class LineEditWidget : public HmiWidget
     FluentQt::LineEdit *m_edit = nullptr;
     LineInputRules m_inputRules{QJsonObject{}};
     Draft m_draft = Draft::None;
+    bool m_authorizing = false;
+    QString m_committedText;
 };
 
 class ComboBoxWidget : public HmiWidget
