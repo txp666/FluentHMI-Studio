@@ -3,6 +3,7 @@
 // program with a project.uidp beside it, and the studio's appearance.json.
 #include "comm/can/can_diagnostics.h"
 #include "core/runtime_policy.h"
+#include "core/widget_pack.h"
 #include "player/player_window.h"
 #include "runtime/appearance.h"
 #include "runtime/audit_store.h"
@@ -195,9 +196,9 @@ int main(int argc, char *argv[])
                                                                                    : FluentQt::Theme::Light);
     }
 
-    // --check / --check-runtime: validate project & startup without showing an interactive file dialog.
+    // --check / --check-runtime / --screenshot: isolate settings/packs so checks & screenshots never touch live state.
     const bool headlessCheck = check || checkRuntime;
-    if (path.isEmpty() && headlessCheck) {
+    if (path.isEmpty() && (headlessCheck || !screenshot.isEmpty())) {
         QTextStream(stderr) << "no project.uidp found\n";
         return 1;
     }
@@ -208,10 +209,32 @@ int main(int argc, char *argv[])
             return 0;
         }
     }
+    const std::optional<fhmi::RuntimePolicy> preloadedPolicy =
+        usingBundled ? bundledPolicy : peekRuntimePolicy(path, nullptr);
+    const bool preLockExternal = (bundledPolicy && bundledPolicy->kiosk.lockExternalProjectArg) ||
+                                 (preloadedPolicy && preloadedPolicy->kiosk.lockExternalProjectArg);
+    const bool screenshotSelfCheck = !screenshot.isEmpty() && !preLockExternal;
+    std::unique_ptr<QTemporaryDir> selfCheckDir;
+    if (headlessCheck || screenshotSelfCheck) {
+        selfCheckDir = std::make_unique<QTemporaryDir>();
+        if (!selfCheckDir->isValid()) {
+            QTextStream(stderr) << "failed to create temporary directory for runtime self-check\n";
+            return 1;
+        }
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, selfCheckDir->path());
+        fhmi::EndpointOverrides::setBaseDirForTest(selfCheckDir->filePath(QStringLiteral("local")));
+        fhmi::SvgWidgetPackRegistry::instance().clearDynamicPacksForTest();
+        fhmi::SvgWidgetPackRegistry::instance().setUserPackDirForTest(
+            selfCheckDir->filePath(QStringLiteral("widget-packs")));
+    } else {
+        fhmi::SvgWidgetPackRegistry::instance().discoverDefaultPacks();
+    }
+
     fhmi::Project project;
     QString error;
     if (!fhmi::Project::load(path, &project, &error)) {
-        if (headlessCheck) {
+        if (headlessCheck || screenshotSelfCheck) {
             QTextStream(stderr) << error << '\n';
             return 1;
         }
@@ -279,18 +302,6 @@ int main(int argc, char *argv[])
         }
     }
 
-    std::unique_ptr<QTemporaryDir> selfCheckDir;
-    if (headlessCheck) {
-        selfCheckDir = std::make_unique<QTemporaryDir>();
-        if (!selfCheckDir->isValid()) {
-            QTextStream(stderr) << "failed to create temporary directory for runtime self-check\n";
-            return 1;
-        }
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, selfCheckDir->path());
-        fhmi::EndpointOverrides::setBaseDirForTest(selfCheckDir->filePath(QStringLiteral("local")));
-    }
-
     if (checkRuntime) {
         fhmi::PlayerWindow window(project, nullptr, true, false, true,
                                   fhmi::RuntimeContext::RuntimeMode::SelfCheck);
@@ -335,7 +346,10 @@ int main(int argc, char *argv[])
     }
 
     const bool kiosk = kioskFlag || policy.kiosk.fullscreen;
-    fhmi::PlayerWindow window(project, nullptr, !check, kiosk, false);
+    const bool isScreenshot = !effectiveScreenshot.isEmpty();
+    fhmi::PlayerWindow window(
+        project, nullptr, !check, kiosk, isScreenshot,
+        isScreenshot ? fhmi::RuntimeContext::RuntimeMode::SelfCheck : fhmi::RuntimeContext::RuntimeMode::Normal);
     // The project's icon for the whole application too: the Dock and the taskbar show it.
     if (!project.icon.isEmpty()) {
         QApplication::setWindowIcon(window.windowIcon());

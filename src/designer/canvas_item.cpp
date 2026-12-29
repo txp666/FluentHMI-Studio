@@ -107,10 +107,13 @@ CanvasItem *CanvasItem::fromJson(const QJsonObject &data, const QString &assetBa
     item->setSize(QSizeF(geo.value(QStringLiteral("w")).toDouble(item->m_size.width()), height), false);
     for (const QJsonValue &value : data.value(QStringLiteral("children")).toArray()) {
         const QJsonObject childData = value.toObject();
-        if (CanvasItem *child = fromJson(childData, assetBaseDir)) {
-            const QPointF local = child->pos();
-            item->addChild(child, child->m_tabIndex, &local);
+        CanvasItem *child = fromJson(childData, assetBaseDir);
+        if (!child) {
+            delete item;
+            return nullptr;
         }
+        const QPointF local = child->pos();
+        item->addChild(child, child->m_tabIndex, &local);
     }
     item->relayoutChildren();
     return item;

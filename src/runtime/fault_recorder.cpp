@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace fhmi {
@@ -38,10 +39,10 @@ class FaultSaveWorker : public QObject
 
     void saveCapture(quint64 generation, const QString &dbPath, const FaultRecordSummary &meta,
                      const QList<HistorySample> &samples, const QList<FaultEventRow> &events,
-                     const QPointer<FaultRecorder> &owner)
+                     const QList<FaultKeyframeRow> &keyframes, const QPointer<FaultRecorder> &owner)
     {
         QString saveErr;
-        const qint64 faultId = HistoryStore::saveFaultCapture(dbPath, meta, samples, events, &saveErr);
+        const qint64 faultId = HistoryStore::saveFaultCapture(dbPath, meta, samples, events, &saveErr, keyframes);
         {
             QMutexLocker lock(&m_mutex);
             m_completed.append(SaveResult{generation, faultId, saveErr});
@@ -83,6 +84,11 @@ constexpr int kMinAlarmLevel = 1;
 constexpr int kMaxAlarmLevel = 3;
 constexpr qsizetype kMaxRingFrames = 12000;
 constexpr qsizetype kMaxRingEvents = 6000;
+constexpr qsizetype kMaxVisionRingFramesPerCamera = 30;
+constexpr qsizetype kMaxVisionFrameBytes = 512 * 1024;
+constexpr qint64 kMaxTotalVisionRingBytes = 16LL * 1024LL * 1024LL;
+constexpr int kMaxVisionCameras = 8;
+constexpr int kMaxPendingSaves = 8;
 constexpr qsizetype kMaxActiveCaptureEvents = 30000;
 constexpr qint64 kPreTriggerGraceMs = 500;
 constexpr qint64 kMinMaxPostWindowMs = 120000;
@@ -116,6 +122,7 @@ QJsonObject FaultRecorder::Config::toJson() const
     obj.insert(QStringLiteral("capturePackets"), capturePackets);
     obj.insert(QStringLiteral("captureAlarms"), captureAlarms);
     obj.insert(QStringLiteral("captureOperations"), captureOperations);
+    obj.insert(QStringLiteral("captureVision"), captureVision);
     obj.insert(QStringLiteral("triggerOnAlarm"), triggerOnAlarm);
     obj.insert(QStringLiteral("minAlarmLevel"), minAlarmLevel);
     obj.insert(QStringLiteral("selectedAlarmIds"), QJsonArray::fromStringList(selectedAlarmIds));
@@ -141,6 +148,7 @@ FaultRecorder::Config FaultRecorder::Config::fromJson(const QJsonObject &json)
     cfg.capturePackets = json.value(QStringLiteral("capturePackets")).toBool(cfg.capturePackets);
     cfg.captureAlarms = json.value(QStringLiteral("captureAlarms")).toBool(cfg.captureAlarms);
     cfg.captureOperations = json.value(QStringLiteral("captureOperations")).toBool(cfg.captureOperations);
+    cfg.captureVision = json.value(QStringLiteral("captureVision")).toBool(cfg.captureVision);
     cfg.triggerOnAlarm = json.value(QStringLiteral("triggerOnAlarm")).toBool(cfg.triggerOnAlarm);
     cfg.minAlarmLevel = json.value(QStringLiteral("minAlarmLevel")).toInt(cfg.minAlarmLevel);
     for (const QJsonValue &entry : json.value(QStringLiteral("selectedAlarmIds")).toArray()) {
@@ -212,6 +220,7 @@ void FaultRecorder::configureProject(const QJsonObject &logic, const QString &pr
     m_lastFaultId = 0;
     m_lastError.clear();
     m_activeAlarms.clear();
+    clearVisionRings();
 
     if (!m_storageKey.isEmpty()) {
         loadFromSettings();
@@ -263,7 +272,8 @@ bool FaultRecorder::setArmed(bool armed, QString *error)
     }
 
     const QStringList targets = resolveTargetPoints(sanitized);
-    if (targets.isEmpty() && !sanitized.capturePackets && !sanitized.captureAlarms && !sanitized.captureOperations) {
+    if (targets.isEmpty() && !sanitized.capturePackets && !sanitized.captureAlarms && !sanitized.captureOperations &&
+        !sanitized.captureVision) {
         return fail(tr("请至少选择一个录波数据点或事件来源"));
     }
 
@@ -277,6 +287,7 @@ bool FaultRecorder::setArmed(bool armed, QString *error)
     m_pointRing.clear();
     m_ringSampleCount = 0;
     m_eventRing.clear();
+    clearVisionRings();
     m_activeCapture = ActiveCapture{};
     m_lastPointCaptureMs = 0;
     m_lastError.clear();
@@ -309,6 +320,7 @@ void FaultRecorder::stop()
     m_pointRing.clear();
     m_ringSampleCount = 0;
     m_eventRing.clear();
+    clearVisionRings();
     m_activeCapture = ActiveCapture{};
     m_activePoints.clear();
     m_activeAlarms.clear();
@@ -360,6 +372,24 @@ bool FaultRecorder::finalizeActiveCapture(QString *error)
     ActiveCapture finished = std::move(m_activeCapture);
     m_activeCapture = ActiveCapture{};
 
+    // Finalize any fallback +1.0s post-trigger vision keyframes for cameras that did not reach triggerAtMs + 1000.
+    if (m_activeConfig.captureVision && !finished.fallbackPostFrames.isEmpty()) {
+        QStringList camIds = finished.fallbackPostFrames.keys();
+        camIds.sort();
+        for (const QString &camId : std::as_const(camIds)) {
+            if (!finished.capturedPostCameras.contains(camId)) {
+                finished.keyframes.append(toKeyframeRow(finished.fallbackPostFrames.value(camId), QStringLiteral("+1.0s")));
+            }
+        }
+    }
+    std::stable_sort(finished.keyframes.begin(), finished.keyframes.end(),
+                     [](const FaultKeyframeRow &a, const FaultKeyframeRow &b) {
+                         if (a.timestampMs != b.timestampMs) {
+                             return a.timestampMs < b.timestampMs;
+                         }
+                         return a.cameraId < b.cameraId;
+                     });
+
     qint64 startMs = finished.startAtMs;
     qint64 endMs = std::max(finished.triggerAtMs, nowMs);
     for (const HistorySample &s : std::as_const(finished.samples)) {
@@ -369,6 +399,12 @@ bool FaultRecorder::finalizeActiveCapture(QString *error)
     for (const FaultEventRow &ev : std::as_const(finished.events)) {
         startMs = startMs > 0 ? std::min(startMs, ev.timestampMs) : ev.timestampMs;
         endMs = std::max(endMs, ev.timestampMs);
+    }
+    for (const FaultKeyframeRow &kf : std::as_const(finished.keyframes)) {
+        if (kf.timestampMs > 0) {
+            startMs = startMs > 0 ? std::min(startMs, kf.timestampMs) : kf.timestampMs;
+            endMs = std::max(endMs, kf.timestampMs);
+        }
     }
     if (startMs <= 0) {
         startMs = finished.triggerAtMs;
@@ -389,6 +425,7 @@ bool FaultRecorder::finalizeActiveCapture(QString *error)
     meta.pointCount = int(uniquePoints.size());
     meta.sampleCount = qint64(finished.samples.size());
     meta.eventCount = qint64(finished.events.size());
+    meta.keyframeCount = int(finished.keyframes.size());
 
     const QString outDir = m_activeConfig.outputDir.trimmed().isEmpty()
                                ? defaultOutputDir()
@@ -399,6 +436,22 @@ bool FaultRecorder::finalizeActiveCapture(QString *error)
     m_state = State::Armed;
     pruneRingBuffers(nowMs);
 
+    drainCompletedSaves();
+    if (m_pendingSaves >= kMaxPendingSaves) {
+        const QString msg = tr("保存故障录波数据失败") +
+                            QStringLiteral(" (pending queue full: %1/%2)").arg(m_pendingSaves).arg(kMaxPendingSaves);
+        m_lastSaveSucceeded = false;
+        if (error) {
+            *error = msg;
+        }
+        reportError(msg);
+        if (!m_destroying) {
+            emit stateChanged();
+            emit statsUpdated();
+        }
+        return false;
+    }
+
     ensureSaveWorker();
     ++m_pendingSaves;
     const quint64 generation = m_projectGeneration;
@@ -406,8 +459,8 @@ bool FaultRecorder::finalizeActiveCapture(QString *error)
     QMetaObject::invokeMethod(
         m_saveWorker,
         [worker = m_saveWorker, generation, dbPath, meta, samples = std::move(finished.samples),
-         events = std::move(finished.events), owner]() {
-            worker->saveCapture(generation, dbPath, meta, samples, events, owner);
+         events = std::move(finished.events), keyframes = std::move(finished.keyframes), owner]() {
+            worker->saveCapture(generation, dbPath, meta, samples, events, keyframes, owner);
         },
         Qt::QueuedConnection);
 
@@ -445,6 +498,167 @@ void FaultRecorder::recordOperation(const QString &source, const QString &summar
     const QString src = source.trimmed().isEmpty() ? tr("用户操作") : source.trimmed();
     const QString sum = summary.trimmed().isEmpty() ? tr("操作事件") : summary.trimmed();
     appendEvent(nowEpochMs(), FaultEventKind::Operation, src, sum, detail);
+}
+
+void FaultRecorder::pushVisionFrame(const QString &cameraId, const QString &cameraTitle, qint64 timestampMs,
+                                    const QByteArray &jpegBytes, int width, int height, const QString &overlayJson)
+{
+    if (m_state == State::Disarmed || !m_activeConfig.captureVision || jpegBytes.isEmpty() ||
+        jpegBytes.size() > kMaxVisionFrameBytes) {
+        return;
+    }
+
+    const qint64 nowMs = nowEpochMs();
+    const qint64 tsMs = timestampMs > 0 ? timestampMs : nowMs;
+    const QString camId = cameraId.trimmed().isEmpty() ? QStringLiteral("camera") : cameraId.trimmed();
+    const QString camTitle = cameraTitle.trimmed().isEmpty() ? camId : cameraTitle.trimmed();
+
+    if (!m_visionRings.contains(camId)) {
+        for (auto it = m_visionRings.begin(); it != m_visionRings.end();) {
+            if (it.value().empty()) {
+                it = m_visionRings.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (m_visionRings.size() >= kMaxVisionCameras) {
+            return;
+        }
+    }
+
+    VisionRingFrame frame;
+    frame.cameraId = camId;
+    frame.cameraTitle = camTitle;
+    frame.timestampMs = tsMs;
+    frame.width = width;
+    frame.height = height;
+    frame.jpegBytes = jpegBytes;
+    frame.overlayJson = overlayJson;
+
+    auto &ring = m_visionRings[camId];
+    m_visionRingTotalBytes += qint64(frame.jpegBytes.size());
+    ring.push_back(frame);
+
+    // Prune ONLY this camera ring against std::max(frameTs, nowEpochMs()) so a skewed camera
+    // cannot evict frames belonging to another camera.
+    pruneVisionRingForCamera(camId, std::max(tsMs, nowMs));
+    enforceVisionRingByteCap();
+
+    if (m_state == State::CapturingPost && !m_activeCapture.capturedPostCameras.contains(camId)) {
+        if (tsMs >= m_activeCapture.triggerAtMs + 1000LL) {
+            m_activeCapture.keyframes.append(toKeyframeRow(frame, QStringLiteral("+1.0s")));
+            m_activeCapture.capturedPostCameras.insert(camId);
+            m_activeCapture.fallbackPostFrames.remove(camId);
+        } else if (tsMs > m_activeCapture.triggerAtMs) {
+            m_activeCapture.fallbackPostFrames.insert(camId, frame);
+        }
+    }
+}
+
+FaultKeyframeRow FaultRecorder::toKeyframeRow(const VisionRingFrame &frame, const QString &roleTag)
+{
+    FaultKeyframeRow row;
+    row.cameraId = frame.cameraId;
+    row.cameraTitle = frame.cameraTitle;
+    row.timestampMs = frame.timestampMs;
+    row.roleTag = roleTag;
+    row.width = frame.width;
+    row.height = frame.height;
+    row.jpegBytes = frame.jpegBytes;
+    row.overlayJson = frame.overlayJson;
+    return row;
+}
+
+qint64 FaultRecorder::visionRingWindowMs() const
+{
+    const qint64 preMs = qint64(m_activeConfig.preTriggerSec) * 1000LL;
+    return std::max<qint64>(5000LL, std::min<qint64>(preMs, 10000LL));
+}
+
+void FaultRecorder::pruneVisionRingForCamera(const QString &cameraId, qint64 anchorMs)
+{
+    auto it = m_visionRings.find(cameraId);
+    if (it == m_visionRings.end()) {
+        return;
+    }
+    auto &ring = it.value();
+    const qint64 cutoffMs = anchorMs - visionRingWindowMs();
+    while (!ring.empty() &&
+           (ring.front().timestampMs < cutoffMs || qsizetype(ring.size()) > kMaxVisionRingFramesPerCamera)) {
+        m_visionRingTotalBytes -= qint64(ring.front().jpegBytes.size());
+        ring.pop_front();
+    }
+    if (m_visionRingTotalBytes < 0) {
+        m_visionRingTotalBytes = 0;
+    }
+    if (ring.empty()) {
+        m_visionRings.erase(it);
+    }
+}
+
+void FaultRecorder::enforceVisionRingByteCap()
+{
+    while (m_visionRingTotalBytes > kMaxTotalVisionRingBytes) {
+        QString oldestCam;
+        qint64 oldestTs = std::numeric_limits<qint64>::max();
+        for (auto it = m_visionRings.cbegin(); it != m_visionRings.cend(); ++it) {
+            if (it.value().empty()) {
+                continue;
+            }
+            const qint64 frontTs = it.value().front().timestampMs;
+            if (oldestCam.isEmpty() || frontTs < oldestTs || (frontTs == oldestTs && it.key() < oldestCam)) {
+                oldestTs = frontTs;
+                oldestCam = it.key();
+            }
+        }
+        if (oldestCam.isEmpty()) {
+            m_visionRingTotalBytes = 0;
+            break;
+        }
+        auto it = m_visionRings.find(oldestCam);
+        if (it == m_visionRings.end() || it.value().empty()) {
+            break;
+        }
+        m_visionRingTotalBytes -= qint64(it.value().front().jpegBytes.size());
+        it.value().pop_front();
+        if (it.value().empty()) {
+            m_visionRings.erase(it);
+        }
+    }
+    if (m_visionRingTotalBytes < 0) {
+        m_visionRingTotalBytes = 0;
+    }
+}
+
+void FaultRecorder::pruneVisionRings(qint64 nowMs)
+{
+    const qint64 windowMs = visionRingWindowMs();
+    const qint64 baseNowMs = std::max(nowMs, nowEpochMs());
+    for (auto it = m_visionRings.begin(); it != m_visionRings.end();) {
+        auto &ring = it.value();
+        const qint64 camAnchorMs = ring.empty() ? baseNowMs : std::max(ring.back().timestampMs, baseNowMs);
+        const qint64 cutoffMs = camAnchorMs - windowMs;
+        while (!ring.empty() &&
+               (ring.front().timestampMs < cutoffMs || qsizetype(ring.size()) > kMaxVisionRingFramesPerCamera)) {
+            m_visionRingTotalBytes -= qint64(ring.front().jpegBytes.size());
+            ring.pop_front();
+        }
+        if (ring.empty()) {
+            it = m_visionRings.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (m_visionRingTotalBytes < 0) {
+        m_visionRingTotalBytes = 0;
+    }
+    enforceVisionRingByteCap();
+}
+
+void FaultRecorder::clearVisionRings()
+{
+    m_visionRings.clear();
+    m_visionRingTotalBytes = 0;
 }
 
 FaultRecorder::Status FaultRecorder::status() const
@@ -814,6 +1028,7 @@ void FaultRecorder::capturePointFrame(qint64 timestampMs)
     }
     if (m_activePoints.isEmpty()) {
         m_lastPointCaptureMs = timestampMs;
+        pruneRingBuffers(timestampMs);
         return;
     }
 
@@ -918,6 +1133,8 @@ void FaultRecorder::pruneRingBuffers(qint64 nowMs)
            (m_eventRing.front().timestampMs < cutoffMs || qsizetype(m_eventRing.size()) > kMaxRingEvents)) {
         m_eventRing.pop_front();
     }
+
+    pruneVisionRings(nowMs);
 }
 
 void FaultRecorder::beginOrExtendCapture(qint64 triggerMs, const QString &triggerSource, const QString &triggerSummary,
@@ -994,6 +1211,53 @@ void FaultRecorder::beginOrExtendCapture(qint64 triggerMs, const QString &trigge
         const FaultEventRow &ev = m_eventRing.at(i);
         earliestTs = std::min(earliestTs, ev.timestampMs);
         m_activeCapture.events.append(ev);
+    }
+
+    // Prune stale vision frames before selecting -1.0s / 0.0s keyframes (important even for vision-only projects).
+    pruneVisionRings(triggerMs);
+
+    // Capture pre-trigger (-1.0s) and trigger (0.0s) vision keyframes per camera.
+    if (m_activeConfig.captureVision && !m_visionRings.isEmpty()) {
+        QStringList camIds = m_visionRings.keys();
+        camIds.sort();
+        const qint64 preTargetMs = triggerMs - 1000LL;
+        for (const QString &camId : std::as_const(camIds)) {
+            const auto &ring = m_visionRings.value(camId);
+            if (ring.empty()) {
+                continue;
+            }
+            size_t zeroIdx = 0;
+            qint64 bestZeroDist = std::abs(ring.at(0).timestampMs - triggerMs);
+            for (size_t i = 1; i < ring.size(); ++i) {
+                const qint64 d = std::abs(ring.at(i).timestampMs - triggerMs);
+                if (d <= bestZeroDist) {
+                    bestZeroDist = d;
+                    zeroIdx = i;
+                }
+            }
+
+            size_t preIdx = zeroIdx;
+            qint64 bestPreDist = std::numeric_limits<qint64>::max();
+            bool foundPre = false;
+            for (size_t i = 0; i < ring.size(); ++i) {
+                if (ring.at(i).timestampMs > triggerMs) {
+                    continue;
+                }
+                const qint64 d = std::abs(ring.at(i).timestampMs - preTargetMs);
+                if (d < bestPreDist) {
+                    bestPreDist = d;
+                    preIdx = i;
+                    foundPre = true;
+                }
+            }
+
+            if (foundPre && preIdx != zeroIdx && ring.at(preIdx).timestampMs != ring.at(zeroIdx).timestampMs) {
+                m_activeCapture.keyframes.append(toKeyframeRow(ring.at(preIdx), QStringLiteral("-1.0s")));
+                earliestTs = std::min(earliestTs, ring.at(preIdx).timestampMs);
+            }
+            m_activeCapture.keyframes.append(toKeyframeRow(ring.at(zeroIdx), QStringLiteral("0.0s")));
+            earliestTs = std::min(earliestTs, ring.at(zeroIdx).timestampMs);
+        }
     }
 
     m_activeCapture.startAtMs = std::min(earliestTs, triggerMs);

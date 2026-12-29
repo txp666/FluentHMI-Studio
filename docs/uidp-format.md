@@ -12,7 +12,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。打开或导出�
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
 | 1.4 | [联动规则 `logic.rules`](uidp/alarms.md#联动规则)、多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、按钮点动与按下即发、开关自锁样式、条件表达式、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站)、[连接卡点表 `modbusMapFile`、双向换算 `mbScale`/`mbOffset`、读写权限 `mbAccess` 与单寄存器 FC16 `mbWriteFunc`](uidp/modbus-map.md) |
 | 1.5 | [参数开关与可调 Modbus 采集周期](uidp/connections.md#由操作员启停自动读取)、[输入框数值类型、范围及提示](uidp/commands.md#限制输入框的数值范围)、[HEX 发送前的数值换算](uidp/commands.md#hex-发送前的数值换算)、[报警防抖与回差](uidp/alarms.md#报警防抖与回差) |
-| 1.6 | [交付与权限策略 `runtimePolicy`、能力声明 `requiredFeatures` 与多轴 / X-Y 实时曲线](uidp/runtime-policy.md) |
+| 1.6 | [交付与权限策略 `runtimePolicy`、能力声明 `requiredFeatures`、多轴 / X-Y 曲线](uidp/runtime-policy.md)与[视觉画面 / 4D 视觉取证 / SVG 扩展控件包](uidp/vision-and-packs.md) |
 
 设备点、计算点和工程参数均支持可选的 `logic.points[].group` 字符串，例如 `"group": "BMS电芯"`。分类名去除首尾空白，未分类时省略 `group`。可选的 `logic.dataPointGroups` 字符串数组保存显式创建的分类，包括空分类。使用分类的最低工程版本为 1.3，同时使用联动规则或多通道 CAN 等特性时至少为 1.4。
 
@@ -147,7 +147,7 @@ Modbus 点表附件（`modbusMapFile`）、双向换算（`mbScale`、`mbOffset`
 
 - 基础控件：`PushButton` 按钮（120×36）、`Label` 标签（120×30）、`LineEdit` 输入框（200×36）、`ComboBox` 下拉框（160×36）、`ToggleSwitch` 开关（140×30）、`Slider` 滑块（200×30）、`SpinBox` 数值框（140×36）
 - 布局容器：`HBoxLayout` 水平布局（300×80）、`VBoxLayout` 垂直布局（200×200）、`FlexLayout` 弹性布局（400×200）、`GroupBox` 分组框（280×180）、`TabWidget` 分页容器（350×250）、`Separator` 分割线（200×2）、`CardContainer` 卡片容器（300×200）
-- 显示控件：`LEDIndicator` LED指示灯（140×30）、`AlarmBanner` 报警栏（650×65）、`AlarmList` 报警列表（800×320）、`NumericDisplay` 数值显示（160×90）、`ProgressBar` 进度条（250×20）、`ProgressRingDisplay` 进度环（120×130）、`ImageDisplay` 图片显示（200×150）
+- 显示控件：`LEDIndicator` LED指示灯（140×30）、`AlarmBanner` 报警栏（650×65）、`AlarmList` 报警列表（800×320）、`NumericDisplay` 数值显示（160×90）、`ProgressBar` 进度条（250×20）、`ProgressRingDisplay` 进度环（120×130）、`ImageDisplay` 图片显示（200×150）、`VisionView` 视觉画面（420×280）
 - 图表控件：`RealtimeChart` 实时曲线（400×280）、`GaugeMeter` 仪表盘（180×180）、`DataTable` 数据表格（350×250）
 - 通信控件：`OpcUaConfigCard` OPC UA 连接卡片（440×250）、`S7ConfigCard` S7 连接卡片（420×240）、`SerialConfigCard` 串口配置卡片（360×320）、`TcpConfigCard` TCP 配置卡片（360×250）、`UdpConfigCard` UDP 配置卡片（360×220）、`MqttConfigCard` MQTT 配置卡片（380×390）、`CanConfigCard` CAN 配置卡片（380×270）、`DataSendCard` 数据发送卡片（350×140）、`DataRecvCard` 数据接收卡片（350×250）、`LogBox` 日志显示框（400×200）、`CanMonitor` 报文监视（560×280）、`ModbusSlaveTable` 从站寄存器表（260×300）
 - [工业设备与工业仪表的类型和默认值](uidp/industrial.md)

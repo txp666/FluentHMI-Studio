@@ -626,6 +626,37 @@ QList<WidgetMeta> displayWidgets()
                         QStringLiteral("左右翻转，在旋转之前")), // i18n: ignore
               described(boolean(QStringLiteral("mirrorV"), QT_TR_NOOP("垂直镜像"), false),
                         QStringLiteral("上下翻转，在旋转之前"))}), // i18n: ignore
+        meta(QStringLiteral("VisionView"), QT_TR_NOOP("视觉画面"), WidgetCategory::Display, QStringLiteral("camera"),
+             420, 280,
+             {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("视觉画面")),
+              choice(QStringLiteral("sourceMode"), QT_TR_NOOP("视频源模式"),
+                     QStringLiteral("本地图像/测试源"), // i18n: value
+                     {QStringLiteral("本地图像/测试源"), QStringLiteral("HTTP MJPEG"), // i18n: value
+                      QStringLiteral("HTTP 快照轮询"), QStringLiteral("WebSocket 帧流")}), // i18n: value
+              str(QStringLiteral("sourceUrl"), QT_TR_NOOP("图像源地址"), QString()),
+              integer(QStringLiteral("pollIntervalMs"), QT_TR_NOOP("轮询间隔(ms)"), 250, 100, 10000)
+                  .visibleWhen("sourceMode", {QStringLiteral("HTTP 快照轮询")}), // i18n: value
+              choice(QStringLiteral("aspectMode"), QT_TR_NOOP("缩放模式"),
+                     QStringLiteral("保持比例"), // i18n: value
+                     {QStringLiteral("保持比例"), QStringLiteral("铺满裁剪")}), // i18n: value
+              str(QStringLiteral("verdict"), QT_TR_NOOP("判定结果"), QString(), true),
+              str(QStringLiteral("resultPoint"), QT_TR_NOOP("判定结果数据点"), QString()),
+              str(QStringLiteral("snPoint"), QT_TR_NOOP("条码/SN数据点"), QString()),
+              str(QStringLiteral("scorePoint"), QT_TR_NOOP("置信度数据点"), QString()),
+              boolean(QStringLiteral("showHud"), QT_TR_NOOP("显示信息浮层"), true),
+              boolean(QStringLiteral("showCrosshair"), QT_TR_NOOP("显示十字准星"), true),
+              boolean(QStringLiteral("roiEnabled"), QT_TR_NOOP("显示 ROI 框"), true),
+              str(QStringLiteral("roiLabel"), QT_TR_NOOP("ROI 标签"), QStringLiteral("ROI-1")),
+              real(QStringLiteral("roiX"), QT_TR_NOOP("ROI X"), 0.22, 0.0, 1.0),
+              real(QStringLiteral("roiY"), QT_TR_NOOP("ROI Y"), 0.22, 0.0, 1.0),
+              real(QStringLiteral("roiW"), QT_TR_NOOP("ROI 宽度"), 0.56, 0.0, 1.0),
+              real(QStringLiteral("roiH"), QT_TR_NOOP("ROI 高度"), 0.56, 0.0, 1.0),
+              str(QStringLiteral("roiXPoint"), QT_TR_NOOP("ROI X 数据点"), QString()),
+              str(QStringLiteral("roiYPoint"), QT_TR_NOOP("ROI Y 数据点"), QString()),
+              str(QStringLiteral("roiWPoint"), QT_TR_NOOP("ROI 宽度数据点"), QString()),
+              str(QStringLiteral("roiHPoint"), QT_TR_NOOP("ROI 高度数据点"), QString()),
+              boolean(QStringLiteral("recordToFault"), QT_TR_NOOP("NG 时关联故障录波"), true)},
+             180, 120),
     };
 }
 

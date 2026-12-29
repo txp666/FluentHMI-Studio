@@ -1,6 +1,7 @@
 #include "core/industrial_catalog.h"
 #include "core/binding.h"
 #include "core/i18n.h"
+#include "core/widget_pack.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
@@ -330,16 +331,25 @@ IndustrialCapabilities capabilitiesOf(const QJsonObject &definition, QStringView
         capabilities.sampleDefault = 0;
         capabilities.supportsStateMap = true;
     } else if (mode == QLatin1String("state") || mode == QLatin1String("bits")) {
-        const auto names = definition.value(english ? QStringLiteral("statesEn") : QStringLiteral("states")).toArray();
+        auto names = definition.value(english ? QStringLiteral("statesEn") : QStringLiteral("states")).toArray();
+        if (names.isEmpty() && english) {
+            names = definition.value(QStringLiteral("states")).toArray();
+        }
         for (const auto &name : names)
             capabilities.states.append(name.toString());
         capabilities.supportsStateMap = mode == QLatin1String("state");
     } else if (mode == QLatin1String("flags")) {
-        const auto labels = definition.value(english ? QStringLiteral("flagsEn") : QStringLiteral("flags")).toArray();
+        auto labels = definition.value(english ? QStringLiteral("flagsEn") : QStringLiteral("flags")).toArray();
+        if (labels.isEmpty() && english) {
+            labels = definition.value(QStringLiteral("flags")).toArray();
+        }
         for (const auto &label : labels)
             capabilities.flags.append(label.toString());
         capabilities.clearLabel =
             definition.value(english ? QStringLiteral("clearLabelEn") : QStringLiteral("clearLabel")).toString();
+        if (capabilities.clearLabel.isEmpty() && english) {
+            capabilities.clearLabel = definition.value(QStringLiteral("clearLabel")).toString();
+        }
     }
 
     if (!capabilities.states.isEmpty())
@@ -360,11 +370,13 @@ IndustrialCapabilities capabilitiesOf(const QJsonObject &definition, QStringView
         capabilities.bitWidth = w;
     }
 
-    capabilities.rotatable = isRotatableType(type);
-    capabilities.switchgearColors = isSwitchgearColorType(type);
-    capabilities.hasMediumColor = isMediumColorType(type);
+    capabilities.rotatable = definition.value(QStringLiteral("rotatable")).toBool(isRotatableType(type));
+    capabilities.switchgearColors =
+        definition.value(QStringLiteral("switchgearColors")).toBool(isSwitchgearColorType(type));
+    capabilities.hasMediumColor =
+        definition.value(QStringLiteral("hasMediumColor")).toBool(isMediumColorType(type));
     capabilities.animatable = capabilities.motion != QLatin1String("none") || type == QLatin1String("Motor");
-    capabilities.blinkable = isBlinkableType(type);
+    capabilities.blinkable = definition.value(QStringLiteral("blinkable")).toBool(isBlinkableType(type));
 
     capabilities.structuredInput = mode == QLatin1String("cells") || mode == QLatin1String("supply");
     if (mode == QLatin1String("cells"))
@@ -417,7 +429,14 @@ QJsonObject industrialDefinition(const QString &type)
         }
         return result;
     }();
-    return definitions.value(type);
+    const auto it = definitions.constFind(type);
+    if (it != definitions.constEnd()) {
+        return it.value();
+    }
+    if (isExtensionPackWidgetType(type)) {
+        return SvgWidgetPackRegistry::instance().widgetDefinition(type);
+    }
+    return {};
 }
 
 bool isIndustrialCategory(WidgetCategory category)
@@ -550,262 +569,267 @@ int sevenSegmentPatternForDigit(int digit, bool decimalPoint)
     return kDigits[digit] | (decimalPoint ? 0x80 : 0);
 }
 
+WidgetMeta buildIndustrialWidgetMeta(const QJsonObject &definition)
+{
+    const auto capabilities = capabilitiesOf(definition, {});
+    WidgetMeta meta;
+    meta.typeName = definition.value(QStringLiteral("type")).toString();
+    const bool timing = meta.typeName == QLatin1String("DigitalTimingChart");
+    meta.displayName = definition.value(QStringLiteral("name")).toString(meta.typeName);
+    meta.displayNameEn = definition.value(QStringLiteral("en")).toString().trimmed();
+    const QHash<QString, WidgetCategory> categories{
+        {QStringLiteral("equipment"), WidgetCategory::IndustrialEquipment},
+        {QStringLiteral("instrument"), WidgetCategory::IndustrialInstrument},
+        {QStringLiteral("automotive"), WidgetCategory::AutomotiveElectronics},
+        {QStringLiteral("diy"), WidgetCategory::ElectronicsDiy},
+        {QStringLiteral("embedded"), WidgetCategory::EmbeddedSystems}};
+    meta.category = categories.value(definition.value(QStringLiteral("group")).toString(),
+                                     WidgetCategory::IndustrialInstrument);
+    meta.icon = definition.value(QStringLiteral("icon")).toString(QStringLiteral("speed_high"));
+    meta.defaultWidth = 160;
+    meta.defaultHeight = 140;
+    const auto size = definition.value(QStringLiteral("size")).toArray();
+    if (size.size() == 2) {
+        meta.defaultWidth = size.at(0).toInt(160);
+        meta.defaultHeight = size.at(1).toInt(140);
+    }
+    if (timing) {
+        meta.defaultWidth = 480;
+        meta.defaultHeight = 300;
+    }
+    meta.minWidth = 80;
+    meta.minHeight = 72;
+    const auto stringProp = [](const QString &name, const QString &label, const QJsonValue &value) {
+        PropDef prop;
+        prop.name = name;
+        prop.label = label;
+        prop.defaultValue = value;
+        return prop;
+    };
+    const auto choice = [&](const QString &name, const QString &label, const QStringList &options) {
+        auto prop = stringProp(name, label, options.first());
+        prop.type = PropType::Enum;
+        prop.options = options;
+        return prop;
+    };
+    const auto number = [&](const QString &name, const QString &label, double value) {
+        auto prop = stringProp(name, label, value);
+        prop.type = PropType::Float;
+        prop.minimum = -1e12;
+        prop.maximum = 1e12;
+        return prop;
+    };
+    const auto toggle = [&](const QString &name, const QString &label, bool value) {
+        auto prop = stringProp(name, label, value);
+        prop.type = PropType::Bool;
+        return prop;
+    };
+    const auto color = [&](const QString &name, const QString &label, const QString &value) {
+        auto prop = stringProp(name, label, value);
+        prop.type = PropType::Color;
+        return prop;
+    };
+    const auto arrayProp = [&](const QString &name, const QString &label) {
+        auto prop = stringProp(name, label, QJsonArray{});
+        return prop;
+    };
+
+    meta.properties = {stringProp(QStringLiteral("title"), QString::fromUtf8(QT_TR_NOOP("标题")), meta.displayName)};
+    if (capabilities.numericReadout) {
+        meta.properties.append(stringProp(QStringLiteral("unit"), QString::fromUtf8(QT_TR_NOOP("单位")),
+                                          definition.value(QStringLiteral("unit")).toString()));
+    }
+    if (!capabilities.structuredInput) {
+        auto sample = number(QStringLiteral("value"), QString::fromUtf8(QT_TR_NOOP("设计示意值")),
+                             capabilities.sampleDefault);
+        sample.bindable = true;
+        if (capabilities.sampleMaximum >= 0) {
+            sample.type = PropType::Int;
+            sample.minimum = 0;
+            sample.maximum = capabilities.sampleMaximum;
+        } else if (meta.typeName == QLatin1String("RotaryEncoder")) {
+            sample.minimum = -9007199254740991.0;
+            sample.maximum = 9007199254740991.0;
+        }
+        meta.properties.append(sample);
+    }
+    if (capabilities.scale) {
+        meta.properties += {
+            number(QStringLiteral("minimum"), QString::fromUtf8(QT_TR_NOOP("最小值")),
+                   definition.value(QStringLiteral("minimum")).toDouble()),
+            number(QStringLiteral("maximum"), QString::fromUtf8(QT_TR_NOOP("最大值")),
+                   definition.value(QStringLiteral("maximum")).toDouble(100))};
+    }
+    if (capabilities.numericReadout) {
+        auto decimals = stringProp(QStringLiteral("decimals"), QString::fromUtf8(QT_TR_NOOP("小数位数")),
+                                   definition.value(QStringLiteral("decimals")).toInt(1));
+        decimals.type = PropType::Int;
+        decimals.minimum = 0;
+        decimals.maximum = 6;
+        meta.properties.append(decimals);
+    }
+    const auto limits = definition.value(QStringLiteral("limits")).toArray();
+    if (limits.size() == 2) {
+        auto enabled = toggle(QStringLiteral("showLimits"), QString::fromUtf8(QT_TR_NOOP("显示限值")),
+                              definition.value(QStringLiteral("limitsOn")).toBool());
+        meta.properties +=
+            {enabled,
+             number(QStringLiteral("lowLimit"), QString::fromUtf8(QT_TR_NOOP("低限")), limits.at(0).toDouble()),
+             number(QStringLiteral("highLimit"), QString::fromUtf8(QT_TR_NOOP("高限")), limits.at(1).toDouble())};
+    }
+    if (meta.typeName == QLatin1String("FlowPipe")) {
+        auto width = number(QStringLiteral("pipeWidth"), QString::fromUtf8(QT_TR_NOOP("管径")), 16);
+        width.minimum = 8;
+        width.maximum = 26;
+        meta.properties +=
+            {choice(QStringLiteral("pipeShape"), QString::fromUtf8(QT_TR_NOOP("管道形状")),
+                    {QString::fromUtf8(QT_TR_NOOP("弯管")), QString::fromUtf8(QT_TR_NOOP("直管"))}),
+             choice(QStringLiteral("pipeDirection"), QString::fromUtf8(QT_TR_NOOP("管道布局")),
+                    {QString::fromUtf8(QT_TR_NOOP("正向布局")), QString::fromUtf8(QT_TR_NOOP("镜像布局"))}),
+             width};
+    }
+    if (meta.typeName == QLatin1String("Motor")) {
+        meta.properties +=
+            {choice(QStringLiteral("feedbackMode"), QString::fromUtf8(QT_TR_NOOP("反馈模式")),
+                    {QString::fromUtf8(QT_TR_NOOP("转速")), QString::fromUtf8(QT_TR_NOOP("运行位"))})};
+    }
+    if (meta.typeName == QLatin1String("Cylinder")) {
+        meta.properties +=
+            {choice(QStringLiteral("feedbackMode"), QString::fromUtf8(QT_TR_NOOP("反馈模式")),
+                    {QString::fromUtf8(QT_TR_NOOP("行程")), QString::fromUtf8(QT_TR_NOOP("端位状态"))})};
+    }
+    if (capabilities.supportsStateMap || meta.typeName == QLatin1String("Motor") ||
+        meta.typeName == QLatin1String("Cylinder")) {
+        meta.properties += {
+            arrayProp(QStringLiteral("stateMap"), QString::fromUtf8(QT_TR_NOOP("状态码映射")))
+                .withHelp("industrial.contract"),
+            choice(QStringLiteral("valueFormat"), QString::fromUtf8(QT_TR_NOOP("读值格式")),
+                   {QString::fromUtf8(QT_TR_NOOP("仅状态名")), QString::fromUtf8(QT_TR_NOOP("编码与状态"))})};
+    }
+    if (capabilities.supportsBitAdapt) {
+        if (meta.typeName == QLatin1String("SevenSegmentDisplay")) {
+            meta.properties.append(
+                choice(QStringLiteral("segmentMode"), QString::fromUtf8(QT_TR_NOOP("译码模式")),
+                       {QString::fromUtf8(QT_TR_NOOP("原始段码")),
+                        QString::fromUtf8(QT_TR_NOOP("十六进制数字(0-F)"))}));
+        }
+        auto bitOffset = stringProp(QStringLiteral("bitOffset"), QString::fromUtf8(QT_TR_NOOP("位偏移")), 0);
+        bitOffset.type = PropType::Int;
+        bitOffset.minimum = 0;
+        bitOffset.maximum = 31;
+        meta.properties += {
+            bitOffset,
+            toggle(QStringLiteral("maskHighBits"), QString::fromUtf8(QT_TR_NOOP("忽略高位")), false),
+            choice(QStringLiteral("activeLevel"), QString::fromUtf8(QT_TR_NOOP("有效电平")),
+                   {QString::fromUtf8(QT_TR_NOOP("高电平有效")), QString::fromUtf8(QT_TR_NOOP("低电平有效"))})};
+    }
+    if (meta.typeName == QLatin1String("DcPowerSupply")) {
+        meta.properties += {
+            choice(QStringLiteral("inputSource"), QString::fromUtf8(QT_TR_NOOP("数据来源")),
+                   {QString::fromUtf8(QT_TR_NOOP("JSON复合输入")), QString::fromUtf8(QT_TR_NOOP("工程数据点"))})
+                .withHelp("industrial.contract"),
+            stringProp(QStringLiteral("voltagePoint"), QString::fromUtf8(QT_TR_NOOP("电压数据点")), QString()),
+            stringProp(QStringLiteral("currentPoint"), QString::fromUtf8(QT_TR_NOOP("电流数据点")), QString()),
+            stringProp(QStringLiteral("modePoint"), QString::fromUtf8(QT_TR_NOOP("稳压/恒流点")), QString()),
+            choice(QStringLiteral("ccModeRule"), QString::fromUtf8(QT_TR_NOOP("恒流(CC)判定")),
+                   {QString::fromUtf8(QT_TR_NOOP("非零为CC(恒流)")),
+                    QString::fromUtf8(QT_TR_NOOP("零为CC(恒流)"))})};
+    }
+    if (meta.typeName == QLatin1String("BmsCellMatrix")) {
+        meta.properties += {
+            choice(QStringLiteral("inputSource"), QString::fromUtf8(QT_TR_NOOP("数据来源")),
+                   {QString::fromUtf8(QT_TR_NOOP("JSON复合输入")), QString::fromUtf8(QT_TR_NOOP("工程数据点"))})
+                .withHelp("industrial.contract"),
+            arrayProp(QStringLiteral("cellPoints"), QString::fromUtf8(QT_TR_NOOP("单体数据点"))),
+            choice(QStringLiteral("cellUnit"), QString::fromUtf8(QT_TR_NOOP("输入单位")),
+                   {QStringLiteral("V"), QStringLiteral("mV")}),
+            toggle(QStringLiteral("showLimits"), QString::fromUtf8(QT_TR_NOOP("显示限值")), false),
+            number(QStringLiteral("lowLimit"), QString::fromUtf8(QT_TR_NOOP("低限")), 2.8),
+            number(QStringLiteral("highLimit"), QString::fromUtf8(QT_TR_NOOP("高限")), 4.2)};
+    }
+    if (capabilities.rotatable) {
+        meta.properties += {
+            choice(QStringLiteral("graphicRotation"), QString::fromUtf8(QT_TR_NOOP("图形旋转")),
+                   {QStringLiteral("0°"), QStringLiteral("90°"), QStringLiteral("180°"), QStringLiteral("270°")}),
+            toggle(QStringLiteral("graphicMirror"), QString::fromUtf8(QT_TR_NOOP("水平镜像")), false)};
+    }
+    if (capabilities.switchgearColors) {
+        meta.properties.append(
+            choice(QStringLiteral("colorConvention"), QString::fromUtf8(QT_TR_NOOP("状态配色")),
+                   {QString::fromUtf8(QT_TR_NOOP("通用工业(绿合/红分)")),
+                    QString::fromUtf8(QT_TR_NOOP("电力继保(红合/绿分)"))}));
+    }
+    if (capabilities.hasMediumColor) {
+        meta.properties.append(
+            color(QStringLiteral("mediumColor"), QString::fromUtf8(QT_TR_NOOP("介质颜色")), QString()));
+    }
+    if (capabilities.animatable) {
+        meta.properties.append(
+            toggle(QStringLiteral("animate"), QString::fromUtf8(QT_TR_NOOP("运行动效")), true));
+    }
+    if (capabilities.blinkable) {
+        meta.properties.append(
+            toggle(QStringLiteral("blinkActive"), QString::fromUtf8(QT_TR_NOOP("激活闪烁")), false));
+    }
+
+    if (meta.typeName == QLatin1String("StatusWordPanel") || timing)
+        meta.properties.append(stringProp(QStringLiteral("bitProfile"), QString::fromUtf8(QT_TR_NOOP("位配置")),
+                                          QStringLiteral("default")));
+    else if (meta.typeName == QLatin1String("RotaryEncoder")) {
+        auto pulses = number(QStringLiteral("pulsesPerTurn"), QString::fromUtf8(QT_TR_NOOP("每圈脉冲")), 1024);
+        pulses.minimum = 1;
+        pulses.maximum = 9007199254740991.0;
+        meta.properties.append(pulses);
+    }
+    const auto offset = [&](const QString &name, const QString &label, int value) {
+        auto prop = number(name, label, value);
+        prop.type = PropType::Int;
+        prop.minimum = -2000;
+        prop.maximum = 2000;
+        return prop;
+    };
+    meta.properties +=
+        {toggle(QStringLiteral("showTitle"), QString::fromUtf8(QT_TR_NOOP("显示标题")), true),
+         toggle(QStringLiteral("showValue"), QString::fromUtf8(QT_TR_NOOP("显示读值")), true)};
+    if (!timing) {
+        meta.properties +=
+            {choice(QStringLiteral("textLayout"), QString::fromUtf8(QT_TR_NOOP("文字定位")),
+                    {QString::fromUtf8(QT_TR_NOOP("图形周围")), QString::fromUtf8(QT_TR_NOOP("中心偏移"))})
+                 .withHelp("industrial.text-layout"),
+             offset(QStringLiteral("titleOffsetX"), QString::fromUtf8(QT_TR_NOOP("标题水平偏移")), 0),
+             offset(QStringLiteral("titleOffsetY"), QString::fromUtf8(QT_TR_NOOP("标题垂直偏移")), -50),
+             offset(QStringLiteral("valueOffsetX"), QString::fromUtf8(QT_TR_NOOP("读值水平偏移")), 0),
+             offset(QStringLiteral("valueOffsetY"), QString::fromUtf8(QT_TR_NOOP("读值垂直偏移")), 0),
+             toggle(QStringLiteral("textPositionLocked"), QString::fromUtf8(QT_TR_NOOP("锁定文字位置")), false),
+             toggle(QStringLiteral("showToolTip"), QString::fromUtf8(QT_TR_NOOP("悬浮读值")), false)};
+    }
+    if (meta.typeName == QLatin1String("TractionBattery")) {
+        const auto percent = [&](const QString &name, const QString &label, double value) {
+            auto prop = number(name, label, value);
+            prop.minimum = 0;
+            prop.maximum = 100;
+            return prop;
+        };
+        meta.properties +=
+            {toggle(QStringLiteral("chargeColors"), QString::fromUtf8(QT_TR_NOOP("电量分段变色")), false)
+                 .withHelp("display.threshold"),
+             percent(QStringLiteral("chargeLow"), QString::fromUtf8(QT_TR_NOOP("低电量上限(%)")), 20),
+             percent(QStringLiteral("chargeWarning"), QString::fromUtf8(QT_TR_NOOP("预警电量上限(%)")), 40),
+             color(QStringLiteral("chargeLowColor"), QString::fromUtf8(QT_TR_NOOP("低电量颜色")),
+                   QStringLiteral("#e55252")),
+             color(QStringLiteral("chargeWarningColor"), QString::fromUtf8(QT_TR_NOOP("预警颜色")),
+                   QStringLiteral("#e8b643")),
+             color(QStringLiteral("chargeNormalColor"), QString::fromUtf8(QT_TR_NOOP("正常颜色")),
+                   QStringLiteral("#3dbd84"))};
+    }
+    return meta;
+}
+
 QList<WidgetMeta> industrialWidgets()
 {
     QList<WidgetMeta> result;
     for (const auto &item : industrialCatalog()) {
-        const auto definition = item.toObject();
-        const auto capabilities = capabilitiesOf(definition, {});
-        WidgetMeta meta;
-        meta.typeName = definition.value(QStringLiteral("type")).toString();
-        const bool timing = meta.typeName == QLatin1String("DigitalTimingChart");
-        meta.displayName = definition.value(QStringLiteral("name")).toString(meta.typeName);
-        const QHash<QString, WidgetCategory> categories{
-            {QStringLiteral("equipment"), WidgetCategory::IndustrialEquipment},
-            {QStringLiteral("instrument"), WidgetCategory::IndustrialInstrument},
-            {QStringLiteral("automotive"), WidgetCategory::AutomotiveElectronics},
-            {QStringLiteral("diy"), WidgetCategory::ElectronicsDiy},
-            {QStringLiteral("embedded"), WidgetCategory::EmbeddedSystems}};
-        meta.category = categories.value(definition.value(QStringLiteral("group")).toString(),
-                                         WidgetCategory::IndustrialInstrument);
-        meta.icon = QStringLiteral("speed_high");
-        meta.defaultWidth = 160;
-        meta.defaultHeight = 140;
-        const auto size = definition.value(QStringLiteral("size")).toArray();
-        if (size.size() == 2) {
-            meta.defaultWidth = size.at(0).toInt(160);
-            meta.defaultHeight = size.at(1).toInt(140);
-        }
-        if (timing) {
-            meta.defaultWidth = 480;
-            meta.defaultHeight = 300;
-        }
-        meta.minWidth = 80;
-        meta.minHeight = 72;
-        const auto stringProp = [](const QString &name, const QString &label, const QJsonValue &value) {
-            PropDef prop;
-            prop.name = name;
-            prop.label = label;
-            prop.defaultValue = value;
-            return prop;
-        };
-        const auto choice = [&](const QString &name, const QString &label, const QStringList &options) {
-            auto prop = stringProp(name, label, options.first());
-            prop.type = PropType::Enum;
-            prop.options = options;
-            return prop;
-        };
-        const auto number = [&](const QString &name, const QString &label, double value) {
-            auto prop = stringProp(name, label, value);
-            prop.type = PropType::Float;
-            prop.minimum = -1e12;
-            prop.maximum = 1e12;
-            return prop;
-        };
-        const auto toggle = [&](const QString &name, const QString &label, bool value) {
-            auto prop = stringProp(name, label, value);
-            prop.type = PropType::Bool;
-            return prop;
-        };
-        const auto color = [&](const QString &name, const QString &label, const QString &value) {
-            auto prop = stringProp(name, label, value);
-            prop.type = PropType::Color;
-            return prop;
-        };
-        const auto arrayProp = [&](const QString &name, const QString &label) {
-            auto prop = stringProp(name, label, QJsonArray{});
-            return prop;
-        };
-
-        meta.properties = {stringProp(QStringLiteral("title"), QString::fromUtf8(QT_TR_NOOP("标题")), meta.displayName)};
-        if (capabilities.numericReadout) {
-            meta.properties.append(stringProp(QStringLiteral("unit"), QString::fromUtf8(QT_TR_NOOP("单位")),
-                                              definition.value(QStringLiteral("unit")).toString()));
-        }
-        if (!capabilities.structuredInput) {
-            auto sample = number(QStringLiteral("value"), QString::fromUtf8(QT_TR_NOOP("设计示意值")),
-                                 capabilities.sampleDefault);
-            sample.bindable = true;
-            if (capabilities.sampleMaximum >= 0) {
-                sample.type = PropType::Int;
-                sample.minimum = 0;
-                sample.maximum = capabilities.sampleMaximum;
-            } else if (meta.typeName == QLatin1String("RotaryEncoder")) {
-                sample.minimum = -9007199254740991.0;
-                sample.maximum = 9007199254740991.0;
-            }
-            meta.properties.append(sample);
-        }
-        if (capabilities.scale) {
-            meta.properties += {
-                number(QStringLiteral("minimum"), QString::fromUtf8(QT_TR_NOOP("最小值")),
-                       definition.value(QStringLiteral("minimum")).toDouble()),
-                number(QStringLiteral("maximum"), QString::fromUtf8(QT_TR_NOOP("最大值")),
-                       definition.value(QStringLiteral("maximum")).toDouble(100))};
-        }
-        if (capabilities.numericReadout) {
-            auto decimals = stringProp(QStringLiteral("decimals"), QString::fromUtf8(QT_TR_NOOP("小数位数")),
-                                       definition.value(QStringLiteral("decimals")).toInt(1));
-            decimals.type = PropType::Int;
-            decimals.minimum = 0;
-            decimals.maximum = 6;
-            meta.properties.append(decimals);
-        }
-        const auto limits = definition.value(QStringLiteral("limits")).toArray();
-        if (limits.size() == 2) {
-            auto enabled = toggle(QStringLiteral("showLimits"), QString::fromUtf8(QT_TR_NOOP("显示限值")),
-                                  definition.value(QStringLiteral("limitsOn")).toBool());
-            meta.properties +=
-                {enabled,
-                 number(QStringLiteral("lowLimit"), QString::fromUtf8(QT_TR_NOOP("低限")), limits.at(0).toDouble()),
-                 number(QStringLiteral("highLimit"), QString::fromUtf8(QT_TR_NOOP("高限")), limits.at(1).toDouble())};
-        }
-        if (meta.typeName == QLatin1String("FlowPipe")) {
-            auto width = number(QStringLiteral("pipeWidth"), QString::fromUtf8(QT_TR_NOOP("管径")), 16);
-            width.minimum = 8;
-            width.maximum = 26;
-            meta.properties +=
-                {choice(QStringLiteral("pipeShape"), QString::fromUtf8(QT_TR_NOOP("管道形状")),
-                        {QString::fromUtf8(QT_TR_NOOP("弯管")), QString::fromUtf8(QT_TR_NOOP("直管"))}),
-                 choice(QStringLiteral("pipeDirection"), QString::fromUtf8(QT_TR_NOOP("管道布局")),
-                        {QString::fromUtf8(QT_TR_NOOP("正向布局")), QString::fromUtf8(QT_TR_NOOP("镜像布局"))}),
-                 width};
-        }
-        if (meta.typeName == QLatin1String("Motor")) {
-            meta.properties +=
-                {choice(QStringLiteral("feedbackMode"), QString::fromUtf8(QT_TR_NOOP("反馈模式")),
-                        {QString::fromUtf8(QT_TR_NOOP("转速")), QString::fromUtf8(QT_TR_NOOP("运行位"))})};
-        }
-        if (meta.typeName == QLatin1String("Cylinder")) {
-            meta.properties +=
-                {choice(QStringLiteral("feedbackMode"), QString::fromUtf8(QT_TR_NOOP("反馈模式")),
-                        {QString::fromUtf8(QT_TR_NOOP("行程")), QString::fromUtf8(QT_TR_NOOP("端位状态"))})};
-        }
-        if (capabilities.supportsStateMap || meta.typeName == QLatin1String("Motor") ||
-            meta.typeName == QLatin1String("Cylinder")) {
-            meta.properties += {
-                arrayProp(QStringLiteral("stateMap"), QString::fromUtf8(QT_TR_NOOP("状态码映射")))
-                    .withHelp("industrial.contract"),
-                choice(QStringLiteral("valueFormat"), QString::fromUtf8(QT_TR_NOOP("读值格式")),
-                       {QString::fromUtf8(QT_TR_NOOP("仅状态名")), QString::fromUtf8(QT_TR_NOOP("编码与状态"))})};
-        }
-        if (capabilities.supportsBitAdapt) {
-            if (meta.typeName == QLatin1String("SevenSegmentDisplay")) {
-                meta.properties.append(
-                    choice(QStringLiteral("segmentMode"), QString::fromUtf8(QT_TR_NOOP("译码模式")),
-                           {QString::fromUtf8(QT_TR_NOOP("原始段码")),
-                            QString::fromUtf8(QT_TR_NOOP("十六进制数字(0-F)"))}));
-            }
-            auto bitOffset = stringProp(QStringLiteral("bitOffset"), QString::fromUtf8(QT_TR_NOOP("位偏移")), 0);
-            bitOffset.type = PropType::Int;
-            bitOffset.minimum = 0;
-            bitOffset.maximum = 31;
-            meta.properties += {
-                bitOffset,
-                toggle(QStringLiteral("maskHighBits"), QString::fromUtf8(QT_TR_NOOP("忽略高位")), false),
-                choice(QStringLiteral("activeLevel"), QString::fromUtf8(QT_TR_NOOP("有效电平")),
-                       {QString::fromUtf8(QT_TR_NOOP("高电平有效")), QString::fromUtf8(QT_TR_NOOP("低电平有效"))})};
-        }
-        if (meta.typeName == QLatin1String("DcPowerSupply")) {
-            meta.properties += {
-                choice(QStringLiteral("inputSource"), QString::fromUtf8(QT_TR_NOOP("数据来源")),
-                       {QString::fromUtf8(QT_TR_NOOP("JSON复合输入")), QString::fromUtf8(QT_TR_NOOP("工程数据点"))})
-                    .withHelp("industrial.contract"),
-                stringProp(QStringLiteral("voltagePoint"), QString::fromUtf8(QT_TR_NOOP("电压数据点")), QString()),
-                stringProp(QStringLiteral("currentPoint"), QString::fromUtf8(QT_TR_NOOP("电流数据点")), QString()),
-                stringProp(QStringLiteral("modePoint"), QString::fromUtf8(QT_TR_NOOP("稳压/恒流点")), QString()),
-                choice(QStringLiteral("ccModeRule"), QString::fromUtf8(QT_TR_NOOP("恒流(CC)判定")),
-                       {QString::fromUtf8(QT_TR_NOOP("非零为CC(恒流)")),
-                        QString::fromUtf8(QT_TR_NOOP("零为CC(恒流)"))})};
-        }
-        if (meta.typeName == QLatin1String("BmsCellMatrix")) {
-            meta.properties += {
-                choice(QStringLiteral("inputSource"), QString::fromUtf8(QT_TR_NOOP("数据来源")),
-                       {QString::fromUtf8(QT_TR_NOOP("JSON复合输入")), QString::fromUtf8(QT_TR_NOOP("工程数据点"))})
-                    .withHelp("industrial.contract"),
-                arrayProp(QStringLiteral("cellPoints"), QString::fromUtf8(QT_TR_NOOP("单体数据点"))),
-                choice(QStringLiteral("cellUnit"), QString::fromUtf8(QT_TR_NOOP("输入单位")),
-                       {QStringLiteral("V"), QStringLiteral("mV")}),
-                toggle(QStringLiteral("showLimits"), QString::fromUtf8(QT_TR_NOOP("显示限值")), false),
-                number(QStringLiteral("lowLimit"), QString::fromUtf8(QT_TR_NOOP("低限")), 2.8),
-                number(QStringLiteral("highLimit"), QString::fromUtf8(QT_TR_NOOP("高限")), 4.2)};
-        }
-        if (capabilities.rotatable) {
-            meta.properties += {
-                choice(QStringLiteral("graphicRotation"), QString::fromUtf8(QT_TR_NOOP("图形旋转")),
-                       {QStringLiteral("0°"), QStringLiteral("90°"), QStringLiteral("180°"), QStringLiteral("270°")}),
-                toggle(QStringLiteral("graphicMirror"), QString::fromUtf8(QT_TR_NOOP("水平镜像")), false)};
-        }
-        if (capabilities.switchgearColors) {
-            meta.properties.append(
-                choice(QStringLiteral("colorConvention"), QString::fromUtf8(QT_TR_NOOP("状态配色")),
-                       {QString::fromUtf8(QT_TR_NOOP("通用工业(绿合/红分)")),
-                        QString::fromUtf8(QT_TR_NOOP("电力继保(红合/绿分)"))}));
-        }
-        if (capabilities.hasMediumColor) {
-            meta.properties.append(
-                color(QStringLiteral("mediumColor"), QString::fromUtf8(QT_TR_NOOP("介质颜色")), QString()));
-        }
-        if (capabilities.animatable) {
-            meta.properties.append(
-                toggle(QStringLiteral("animate"), QString::fromUtf8(QT_TR_NOOP("运行动效")), true));
-        }
-        if (capabilities.blinkable) {
-            meta.properties.append(
-                toggle(QStringLiteral("blinkActive"), QString::fromUtf8(QT_TR_NOOP("激活闪烁")), false));
-        }
-
-        if (meta.typeName == QLatin1String("StatusWordPanel") || timing)
-            meta.properties.append(stringProp(QStringLiteral("bitProfile"), QString::fromUtf8(QT_TR_NOOP("位配置")),
-                                              QStringLiteral("default")));
-        else if (meta.typeName == QLatin1String("RotaryEncoder")) {
-            auto pulses = number(QStringLiteral("pulsesPerTurn"), QString::fromUtf8(QT_TR_NOOP("每圈脉冲")), 1024);
-            pulses.minimum = 1;
-            pulses.maximum = 9007199254740991.0;
-            meta.properties.append(pulses);
-        }
-        const auto offset = [&](const QString &name, const QString &label, int value) {
-            auto prop = number(name, label, value);
-            prop.type = PropType::Int;
-            prop.minimum = -2000;
-            prop.maximum = 2000;
-            return prop;
-        };
-        meta.properties +=
-            {toggle(QStringLiteral("showTitle"), QString::fromUtf8(QT_TR_NOOP("显示标题")), true),
-             toggle(QStringLiteral("showValue"), QString::fromUtf8(QT_TR_NOOP("显示读值")), true)};
-        if (!timing) {
-            meta.properties +=
-                {choice(QStringLiteral("textLayout"), QString::fromUtf8(QT_TR_NOOP("文字定位")),
-                        {QString::fromUtf8(QT_TR_NOOP("图形周围")), QString::fromUtf8(QT_TR_NOOP("中心偏移"))})
-                     .withHelp("industrial.text-layout"),
-                 offset(QStringLiteral("titleOffsetX"), QString::fromUtf8(QT_TR_NOOP("标题水平偏移")), 0),
-                 offset(QStringLiteral("titleOffsetY"), QString::fromUtf8(QT_TR_NOOP("标题垂直偏移")), -50),
-                 offset(QStringLiteral("valueOffsetX"), QString::fromUtf8(QT_TR_NOOP("读值水平偏移")), 0),
-                 offset(QStringLiteral("valueOffsetY"), QString::fromUtf8(QT_TR_NOOP("读值垂直偏移")), 0),
-                 toggle(QStringLiteral("textPositionLocked"), QString::fromUtf8(QT_TR_NOOP("锁定文字位置")), false),
-                 toggle(QStringLiteral("showToolTip"), QString::fromUtf8(QT_TR_NOOP("悬浮读值")), false)};
-        }
-        if (meta.typeName == QLatin1String("TractionBattery")) {
-            const auto percent = [&](const QString &name, const QString &label, double value) {
-                auto prop = number(name, label, value);
-                prop.minimum = 0;
-                prop.maximum = 100;
-                return prop;
-            };
-            meta.properties +=
-                {toggle(QStringLiteral("chargeColors"), QString::fromUtf8(QT_TR_NOOP("电量分段变色")), false)
-                     .withHelp("display.threshold"),
-                 percent(QStringLiteral("chargeLow"), QString::fromUtf8(QT_TR_NOOP("低电量上限(%)")), 20),
-                 percent(QStringLiteral("chargeWarning"), QString::fromUtf8(QT_TR_NOOP("预警电量上限(%)")), 40),
-                 color(QStringLiteral("chargeLowColor"), QString::fromUtf8(QT_TR_NOOP("低电量颜色")),
-                       QStringLiteral("#e55252")),
-                 color(QStringLiteral("chargeWarningColor"), QString::fromUtf8(QT_TR_NOOP("预警颜色")),
-                       QStringLiteral("#e8b643")),
-                 color(QStringLiteral("chargeNormalColor"), QString::fromUtf8(QT_TR_NOOP("正常颜色")),
-                       QStringLiteral("#3dbd84"))};
-        }
-        result.append(meta);
+        result.append(buildIndustrialWidgetMeta(item.toObject()));
     }
     std::stable_sort(result.begin(), result.end(),
                      [](const WidgetMeta &a, const WidgetMeta &b) { return a.category < b.category; });

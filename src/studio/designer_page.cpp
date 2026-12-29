@@ -4,6 +4,7 @@
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
 #include "core/s7.h"
+#include "core/widget_pack.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
 #include "designer/property_editor.h"
@@ -386,6 +387,16 @@ QJsonObject rebasedAssetProperties(const QString &type, QJsonObject props, const
     };
     if (type == u"ImageDisplay")
         rebase(props, QStringLiteral("imagePath"));
+    if (type == u"VisionView") {
+        const QString mode = props.value(QStringLiteral("sourceMode"))
+                                 .toString(QStringLiteral("本地图像/测试源")) // i18n: value
+                                 .trimmed();
+        const QString url = props.value(QStringLiteral("sourceUrl")).toString().trimmed();
+        if (mode == QStringLiteral("本地图像/测试源") && !url.isEmpty() && // i18n: value
+            url.compare(QStringLiteral("sim://inspection"), Qt::CaseInsensitive) != 0 && QDir::isRelativePath(url)) {
+            props.insert(QStringLiteral("sourceUrl"), rebasedPath(url, from, to));
+        }
+    }
     const bool can = type == u"CanConfigCard";
     if (!can && !supportsRouteTransport(type, RouteTransport::Modbus))
         return props;
@@ -1064,6 +1075,7 @@ bool DesignerPage::load(const Project &project)
     m_propertiesRefreshPending = false;
     QString error;
     m_scene->setAssetBaseDir(project.assetBaseDir());
+    internMissingPackPlaceholders(project.widgets);
     if (!m_scene->loadWidgets(project.widgets, &error)) {
         emit notify(tr("无法打开工程"), error, true);
         return false;
@@ -1089,6 +1101,7 @@ void DesignerPage::applyAiProject(const Project &patched, const QStringList &sel
     m_propertiesRefreshPending = false;
     m_properties->showItem(nullptr);
     QString error;
+    internMissingPackPlaceholders(patched.widgets);
     if (!m_scene->loadWidgets(patched.widgets, &error)) {
         emit notify(tr("无法应用 AI 变更"), error, true);
         return;
@@ -1201,6 +1214,7 @@ void DesignerPage::restore(int index)
     project.recentTextSamples = m_project.recentTextSamples;
     m_properties->showItem(nullptr);
     QString error;
+    internMissingPackPlaceholders(project.widgets);
     if (!m_scene->loadWidgets(project.widgets, &error)) {
         emit notify(tr("无法撤销"), error, true);
         return;

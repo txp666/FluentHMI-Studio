@@ -19,10 +19,14 @@ class WidgetPalette : public QWidget
   public:
     explicit WidgetPalette(QWidget *parent = nullptr);
 
+    void reload();
+
   signals:
     void widgetActivated(const QString &typeName);
+    void managePacksRequested();
 
   private:
+    void populateTree();
     void filter(const QString &text);
 
     FluentQt::SearchLineEdit *m_search = nullptr;

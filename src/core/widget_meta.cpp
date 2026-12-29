@@ -4,10 +4,12 @@
 #include "core/command_encoder.h"
 #include "core/i18n.h"
 #include "core/industrial_catalog.h"
+#include "core/widget_pack.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QHash>
 #include <QtCore/QJsonArray>
+#include <QtCore/QMutexLocker>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +43,14 @@ QString categoryTitle(WidgetCategory category)
     return QString();
 }
 
+QString WidgetMeta::localizedDisplayName() const
+{
+    if (language() == kLanguageEnglish && !displayNameEn.isEmpty()) {
+        return displayNameEn;
+    }
+    return translated(displayName);
+}
+
 QJsonObject WidgetMeta::defaultProperties() const
 {
     QJsonObject props;
@@ -55,7 +65,12 @@ QJsonObject WidgetMeta::newWidgetProperties() const
     QJsonObject props = defaultProperties();
     for (const PropDef &def : properties) {
         if ((def.type == PropType::String || def.type == PropType::Text) && def.defaultValue.isString()) {
-            props.insert(def.name, translated(def.defaultValue.toString()));
+            if (def.name == QLatin1String("title") && !displayNameEn.isEmpty() &&
+                def.defaultValue.toString() == displayName) {
+                props.insert(def.name, localizedDisplayName());
+            } else {
+                props.insert(def.name, translated(def.defaultValue.toString()));
+            }
         } else if (def.defaultValue.isArray() && std::any_of(def.columns.cbegin(), def.columns.cend(), [](const auto &column) {
                        return column.first == QLatin1String("label");
                    })) {
@@ -102,33 +117,77 @@ QString WidgetMeta::bindProperty() const
         {QStringLiteral("ToggleSwitch"), QStringLiteral("checked")},
         {QStringLiteral("Slider"), QStringLiteral("value")},
         {QStringLiteral("SpinBox"), QStringLiteral("value")},
+        {QStringLiteral("VisionView"), QStringLiteral("verdict")},
     };
     return mapping.value(typeName);
 }
 
-const WidgetRegistry &WidgetRegistry::instance()
+WidgetRegistry &WidgetRegistry::mutableInstance()
 {
-    static const WidgetRegistry registry;
+    static WidgetRegistry registry;
     return registry;
 }
 
-WidgetRegistry::WidgetRegistry() : m_widgets(builtinWidgets()) {}
+const WidgetRegistry &WidgetRegistry::instance()
+{
+    return mutableInstance();
+}
+
+WidgetRegistry::WidgetRegistry()
+{
+    const QList<WidgetMeta> builtins = builtinWidgets();
+    for (const WidgetMeta &meta : builtins) {
+        const qsizetype idx = static_cast<qsizetype>(m_storage.size());
+        m_storage.push_back(meta);
+        m_indexByType.insert(meta.typeName, idx);
+        m_activeTypes.insert(meta.typeName);
+    }
+    m_builtinCount = static_cast<qsizetype>(m_storage.size());
+}
 
 const WidgetMeta *WidgetRegistry::find(const QString &typeName) const
 {
-    for (const WidgetMeta &meta : m_widgets) {
-        if (meta.typeName == typeName) {
-            return &meta;
-        }
+    QMutexLocker locker(&m_mutex);
+    const auto it = m_indexByType.constFind(typeName);
+    if (it == m_indexByType.constEnd()) {
+        return nullptr;
+    }
+    if (m_activeTypes.contains(typeName) || m_placeholderTypes.contains(typeName)) {
+        return &m_storage[static_cast<std::size_t>(it.value())];
     }
     return nullptr;
 }
 
+QList<WidgetMeta> WidgetRegistry::all() const
+{
+    QMutexLocker locker(&m_mutex);
+    QList<WidgetMeta> out;
+    out.reserve(m_activeTypes.size());
+    for (const WidgetMeta &meta : m_storage) {
+        if (m_activeTypes.contains(meta.typeName)) {
+            out.append(meta);
+        }
+    }
+    return out;
+}
+
+QList<WidgetMeta> WidgetRegistry::builtinAll() const
+{
+    QMutexLocker locker(&m_mutex);
+    QList<WidgetMeta> out;
+    out.reserve(m_builtinCount);
+    for (qsizetype i = 0; i < m_builtinCount; ++i) {
+        out.append(m_storage[static_cast<std::size_t>(i)]);
+    }
+    return out;
+}
+
 QList<const WidgetMeta *> WidgetRegistry::byCategory(WidgetCategory category) const
 {
+    QMutexLocker locker(&m_mutex);
     QList<const WidgetMeta *> out;
-    for (const WidgetMeta &meta : m_widgets) {
-        if (meta.category == category) {
+    for (const WidgetMeta &meta : m_storage) {
+        if (meta.category == category && m_activeTypes.contains(meta.typeName)) {
             out.append(&meta);
         }
     }
@@ -137,13 +196,124 @@ QList<const WidgetMeta *> WidgetRegistry::byCategory(WidgetCategory category) co
 
 QList<WidgetCategory> WidgetRegistry::categories() const
 {
+    QMutexLocker locker(&m_mutex);
     QList<WidgetCategory> out;
-    for (const WidgetMeta &meta : m_widgets) {
-        if (!out.contains(meta.category)) {
+    for (const WidgetMeta &meta : m_storage) {
+        if (m_activeTypes.contains(meta.typeName) && !out.contains(meta.category)) {
             out.append(meta.category);
         }
     }
     return out;
+}
+
+const WidgetMeta *WidgetRegistry::registerOrUpdatePackWidget(const WidgetMeta &meta)
+{
+    QMutexLocker locker(&m_mutex);
+    if (!isExtensionPackWidgetType(meta.typeName)) {
+        return nullptr;
+    }
+    const auto it = m_indexByType.constFind(meta.typeName);
+    if (it != m_indexByType.constEnd()) {
+        if (it.value() < m_builtinCount) {
+            return nullptr;
+        }
+        WidgetMeta &slot = m_storage[static_cast<std::size_t>(it.value())];
+        slot = meta;
+        slot.missingPackPlaceholder = false;
+        m_placeholderTypes.remove(meta.typeName);
+        m_activeTypes.insert(meta.typeName);
+        return &slot;
+    }
+    const qsizetype idx = static_cast<qsizetype>(m_storage.size());
+    m_storage.push_back(meta);
+    m_storage.back().missingPackPlaceholder = false;
+    m_indexByType.insert(meta.typeName, idx);
+    m_placeholderTypes.remove(meta.typeName);
+    m_activeTypes.insert(meta.typeName);
+    return &m_storage.back();
+}
+
+const WidgetMeta *WidgetRegistry::internMissingPackPlaceholder(const QString &typeName)
+{
+    QMutexLocker locker(&m_mutex);
+    if (typeName.trimmed().isEmpty()) {
+        return nullptr;
+    }
+    const auto it = m_indexByType.constFind(typeName);
+    if (it != m_indexByType.constEnd()) {
+        if (m_activeTypes.contains(typeName)) {
+            return &m_storage[static_cast<std::size_t>(it.value())];
+        }
+        WidgetMeta &slot = m_storage[static_cast<std::size_t>(it.value())];
+        slot.typeName = typeName;
+        slot.displayName = typeName;
+        slot.displayNameEn.clear();
+        slot.category = WidgetCategory::Display;
+        slot.icon = QStringLiteral("info");
+        slot.defaultWidth = 160;
+        slot.defaultHeight = 140;
+        slot.minWidth = 80;
+        slot.minHeight = 72;
+        slot.properties.clear();
+        slot.container = false;
+        slot.missingPackPlaceholder = true;
+        m_placeholderTypes.insert(typeName);
+        return &slot;
+    }
+    WidgetMeta placeholder;
+    placeholder.typeName = typeName;
+    placeholder.displayName = typeName;
+    placeholder.category = WidgetCategory::Display;
+    placeholder.icon = QStringLiteral("info");
+    placeholder.defaultWidth = 160;
+    placeholder.defaultHeight = 140;
+    placeholder.minWidth = 80;
+    placeholder.minHeight = 72;
+    placeholder.missingPackPlaceholder = true;
+
+    const qsizetype idx = static_cast<qsizetype>(m_storage.size());
+    m_storage.push_back(std::move(placeholder));
+    m_indexByType.insert(typeName, idx);
+    m_placeholderTypes.insert(typeName);
+    return &m_storage.back();
+}
+
+void WidgetRegistry::removePackWidgets(const QString &packId)
+{
+    QMutexLocker locker(&m_mutex);
+    if (packId.isEmpty()) {
+        return;
+    }
+    QStringList toDeactivate;
+    for (const QString &typeName : std::as_const(m_activeTypes)) {
+        if (isExtensionPackWidgetType(typeName) && packIdFromWidgetType(typeName) == packId) {
+            toDeactivate.append(typeName);
+        }
+    }
+    for (const QString &typeName : toDeactivate) {
+        m_activeTypes.remove(typeName);
+    }
+}
+
+void WidgetRegistry::clearPackWidgets()
+{
+    QMutexLocker locker(&m_mutex);
+    QStringList toDeactivate;
+    for (const QString &typeName : std::as_const(m_activeTypes)) {
+        if (isExtensionPackWidgetType(typeName)) {
+            toDeactivate.append(typeName);
+        }
+    }
+    for (const QString &typeName : toDeactivate) {
+        m_activeTypes.remove(typeName);
+    }
+    m_placeholderTypes.clear();
+}
+
+bool WidgetRegistry::isPlaceholder(const QString &typeName) const
+{
+    QMutexLocker locker(&m_mutex);
+    return m_placeholderTypes.contains(typeName) && !m_activeTypes.contains(typeName);
 }
 
 QString commandActivationProperty(QStringView typeName)

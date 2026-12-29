@@ -124,6 +124,8 @@ namespace RequiredFeatures {
 inline constexpr auto AccessControl = "runtime.accessControl.v1";
 inline constexpr auto MultiAxisChart = "chart.multiAxis.v1";
 inline constexpr auto XyPlotChart = "chart.xyPlot.v1";
+inline constexpr const char *VisionView = "widget.visionView.v1";
+inline constexpr const char *SvgWidgetPack = "widget.svgPack.v1";
 using fhmi::supportedRequiredFeatures;
 } // namespace RequiredFeatures
 

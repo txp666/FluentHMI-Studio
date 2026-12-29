@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.15.0
+    VERSION 0.16.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -137,6 +137,8 @@ add_library(fhmi_core STATIC
     src/core/protocol_parser.h
     src/core/widget_meta.cpp
     src/core/widget_meta.h
+    src/core/widget_pack.cpp
+    src/core/widget_pack.h
     src/core/widget_reference.cpp
     src/core/widget_reference.h
 )
@@ -291,6 +293,8 @@ add_library(fhmi_runtime STATIC
     src/runtime/can_channels_view.h
     src/runtime/ui_helpers.cpp
     src/runtime/ui_helpers.h
+    src/runtime/vision_stream.cpp
+    src/runtime/vision_stream.h
     src/runtime/widgets/basic_widgets.cpp
     src/runtime/widgets/basic_widgets.h
     src/runtime/widgets/can_widgets.cpp
@@ -311,6 +315,8 @@ add_library(fhmi_runtime STATIC
     src/runtime/widgets/display_widgets.h
     src/runtime/widgets/link_cards.cpp
     src/runtime/widgets/link_cards.h
+    src/runtime/widgets/vision_widget.cpp
+    src/runtime/widgets/vision_widget.h
 )
 target_link_libraries(fhmi_runtime PUBLIC fhmi_comm Qt6::Widgets Qt6::Svg Qt6::Sql FluentQtWidgets::Widgets)
 
@@ -382,6 +388,8 @@ add_library(fhmi_designer STATIC
     src/designer/runtime_policy_dialog.h
     src/designer/widget_outline.cpp
     src/designer/widget_outline.h
+    src/designer/widget_pack_dialog.cpp
+    src/designer/widget_pack_dialog.h
     src/designer/widget_palette.cpp
     src/designer/widget_palette.h
 )

@@ -1,6 +1,7 @@
 #include "studio/export_service.h"
 
 #include "core/runtime_policy.h"
+#include "core/widget_pack.h"
 #include "runtime/appearance.h"
 #include "runtime/endpoint_overrides.h"
 
@@ -13,6 +14,7 @@
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -138,6 +140,8 @@ constexpr auto mapUncopyable = QT_TRANSLATE_NOOP("fhmi", "无法复制 Modbus �
 constexpr BundledAssetKind kBundledAssetKinds[] = {
     {"ImageDisplay", "imagePath", QT_TRANSLATE_NOOP("fhmi", "图片不存在或不可读: %1"),
      QT_TRANSLATE_NOOP("fhmi", "无法复制图片: %1")},
+    {"VisionView", "sourceUrl", QT_TRANSLATE_NOOP("fhmi", "图片不存在或不可读: %1"),
+     QT_TRANSLATE_NOOP("fhmi", "无法复制图片: %1")},
     {"CanConfigCard", "dbcFile", QT_TRANSLATE_NOOP("fhmi", "DBC 文件不存在或不可读: %1"),
      QT_TRANSLATE_NOOP("fhmi", "无法复制 DBC 文件: %1"), "canChannels"},
     {"SerialConfigCard", "modbusMapFile", mapUnreadable, mapUncopyable},
@@ -155,11 +159,21 @@ bool mapAssetPaths(QJsonObject &widget, const Map &map)
     for (const auto &kind : kBundledAssetKinds) {
         if (type != QLatin1String(kind.type))
             continue;
+        if (type == QLatin1String("VisionView")) {
+            const QString mode = props.value(QStringLiteral("sourceMode"))
+                                     .toString(QStringLiteral("本地图像/测试源")) // i18n: value
+                                     .trimmed();
+            const QString url = props.value(QStringLiteral("sourceUrl")).toString().trimmed();
+            if (mode != QStringLiteral("本地图像/测试源") || url.isEmpty() || // i18n: value
+                url.compare(QStringLiteral("sim://inspection"), Qt::CaseInsensitive) == 0) {
+                continue;
+            }
+        }
         const auto apply = [&](QJsonObject &object) {
             const auto key = QLatin1String(kind.property);
             const auto file = object.value(key).toString();
-            auto path = file;
-            if (!file.isEmpty() && !map(path, kind))
+            auto path = type == QLatin1String("VisionView") ? file.trimmed() : file;
+            if (!path.isEmpty() && !map(path, kind))
                 return false;
             if (path != file)
                 object.insert(key, path);
@@ -1059,6 +1073,100 @@ QString ExportService::exportApplication(const Project &project, const QString &
         fail(error, QCoreApplication::translate("fhmi", "找不到 FluentHMI Runtime，请确认它与 Studio 一同安装"));
         return QString();
     }
+    // Collect and validate every .fhmipack referenced by extension pack widgets into a local snapshot
+    // using read-only filesystem lookup + stateless byte validation (zero global registry mutation, zero TOCTOU).
+    QSet<QString> requiredPackSet;
+    QSet<QString> requiredWidgetTypes;
+    visitWidgets(project.widgets, [&requiredPackSet, &requiredWidgetTypes](const QJsonObject &widget) {
+        const QString type = widget.value(QStringLiteral("type")).toString();
+        if (isExtensionPackWidgetType(type)) {
+            requiredWidgetTypes.insert(type);
+            const QString packId = packIdFromWidgetType(type);
+            if (!packId.isEmpty()) {
+                requiredPackSet.insert(packId);
+            }
+        }
+        return true;
+    });
+    QStringList requiredPackIds(requiredPackSet.cbegin(), requiredPackSet.cend());
+    requiredPackIds.sort();
+    QHash<QString, QByteArray> requiredPackPayloads;
+    QHash<QString, WidgetPackInfo> requiredPackInfos;
+    if (!requiredPackSet.isEmpty()) {
+        const auto &registry = SvgWidgetPackRegistry::instance();
+        const auto tryReadPackFile = [&](const QString &filePath, const QString &tier, const QString &expectedPackId) {
+            const QFileInfo fi(filePath);
+            if (filePath.isEmpty() || !fi.isFile() || !fi.isReadable() ||
+                fi.size() > SvgWidgetPackRegistry::MaxPackFileBytes) {
+                return;
+            }
+            QFile f(filePath);
+            if (!f.open(QIODevice::ReadOnly)) {
+                return;
+            }
+            const QByteArray raw = f.read(SvgWidgetPackRegistry::MaxPackFileBytes + 1);
+            f.close();
+            WidgetPackInfo info;
+            QString parseErr;
+            if (!SvgWidgetPackRegistry::validatePackBytes(raw, fi.absoluteFilePath(), tier, &info, &parseErr)) {
+                return;
+            }
+            if (!requiredPackSet.contains(info.packId)) {
+                return;
+            }
+            if (!expectedPackId.isEmpty() && info.packId != expectedPackId) {
+                return;
+            }
+            requiredPackPayloads.insert(info.packId, raw);
+            requiredPackInfos.insert(info.packId, std::move(info));
+        };
+        const auto scanPackDir = [&](const QString &dirPath, const QString &tier) {
+            if (dirPath.isEmpty()) {
+                return;
+            }
+            const QDir dir(dirPath);
+            if (!dir.exists()) {
+                return;
+            }
+            const QFileInfoList entries =
+                dir.entryInfoList({QStringLiteral("*.fhmipack")}, QDir::Files | QDir::Readable, QDir::Name);
+            for (const QFileInfo &entry : entries) {
+                tryReadPackFile(entry.absoluteFilePath(), tier, {});
+            }
+        };
+
+        // Precedence matches SvgWidgetPackRegistry::syncEffectivePacks(): user < bundled < project < explicit("file").
+        scanPackDir(registry.userPackDir(), QStringLiteral("user"));
+        for (const QString &bundledDir : registry.bundledPackDirs()) {
+            scanPackDir(bundledDir, QStringLiteral("bundled"));
+        }
+        if (!project.filePath.trimmed().isEmpty()) {
+            scanPackDir(registry.projectPackDir(project.filePath), QStringLiteral("project"));
+        }
+        for (const QString &packId : std::as_const(requiredPackIds)) {
+            const auto packInfo = registry.findPack(packId);
+            if (packInfo && !packInfo->filePath.isEmpty() &&
+                (packInfo->sourceTier == QLatin1String("file") || !requiredPackPayloads.contains(packId))) {
+                tryReadPackFile(packInfo->filePath, packInfo->sourceTier, packId);
+            }
+        }
+
+        for (const QString &packId : std::as_const(requiredPackIds)) {
+            if (!requiredPackPayloads.contains(packId)) {
+                fail(error, QCoreApplication::translate("fhmi", "缺少控件扩展包 %1，无法导出应用，请先导入对应的 .fhmipack 文件")
+                                .arg(packId));
+                return QString();
+            }
+        }
+        for (const QString &widgetType : std::as_const(requiredWidgetTypes)) {
+            const QString packId = packIdFromWidgetType(widgetType);
+            if (!requiredPackInfos.value(packId).widgetTypes.contains(widgetType)) {
+                fail(error, QCoreApplication::translate("fhmi", "缺少控件扩展包 %1 中的控件 %2，无法导出应用")
+                                .arg(packId, widgetType));
+                return QString();
+            }
+        }
+    }
     // Validate the project schema, icon, and every referenced asset before copying the runtime.
     Project validated;
     if (!Project::fromJson(project.toJson(), &validated, error)) {
@@ -1239,6 +1347,13 @@ QString ExportService::exportApplication(const Project &project, const QString &
     }
     if (!exported.save(QDir(stagedResources).filePath(QStringLiteral("project.uidp")), error)) {
         return abort(QString());
+    }
+    for (const QString &packId : std::as_const(requiredPackIds)) {
+        const QString destPath =
+            QDir(stagedResources).filePath(QStringLiteral("widget-packs/") + packId + QStringLiteral(".fhmipack"));
+        if (!writeJsonAtomic(destPath, requiredPackPayloads.value(packId), error)) {
+            return abort(QString());
+        }
     }
     // The studio's theme mode and colour, as its preview shows them, and its language setting.
     if (!writeAppearance(stagedResources, resolvedAppearance.themeMode, resolvedAppearance.themeColor,

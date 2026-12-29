@@ -728,21 +728,33 @@ void CanLink::resend(quint64 key)
         QString error;
         std::optional<CanFrame> frame;
         if (checkSendAvailable(&error)) {
-            const auto &periodic = *it->periodic;
-            if (periodic.started && periodic.readFrame) {
-                const auto latest = periodic.readFrame(&error);
+            if (it->periodic->started && it->periodic->readFrame) {
+                const auto readFrame = it->periodic->readFrame;
+                const quint64 gen = m_generation;
+                const QPointer<CanLink> self(this);
+                const auto latest = readFrame(&error);
+                if (!self || self->m_generation != gen)
+                    return;
+                auto current = self->m_table.find(key);
+                if (current == self->m_table.end() || !current->periodic || current->periodic->task != task)
+                    return;
                 if (!latest) {
-                    emit periodicResult(task, SendStatus::Busy, error);
+                    emit self->periodicResult(task, SendStatus::Busy, error);
                     return;
                 }
-                if (frameKey(latest->frame) != key || latest->signalMask != periodic.command.signalMask) {
-                    emit periodicResult(task, SendStatus::Busy,
+                if (current->submission.id || !current->queue.isEmpty()) {
+                    emit self->periodicResult(task, SendStatus::Busy, {});
+                    return;
+                }
+                if (frameKey(latest->frame) != key || latest->signalMask != current->periodic->command.signalMask) {
+                    emit self->periodicResult(task, SendStatus::Busy,
                         tr("CAN 周期任务使用启动时的报文 ID 和信号。更改后请重新启动任务。"));
                     return;
                 }
-                frame = latest->frame;
+                if (self->checkSendAvailable(&error))
+                    frame = latest->frame;
             } else {
-                frame = composeFrame(periodic.command, &error);
+                frame = composeFrame(it->periodic->command, &error);
             }
         }
         if (frame) {

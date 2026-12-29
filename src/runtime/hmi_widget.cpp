@@ -8,6 +8,7 @@
 
 #include "core/i18n.h"
 #include "core/industrial_catalog.h"
+#include "core/widget_pack.h"
 #include "runtime/widgets/industrial_widget.h"
 
 #include "runtime/runtime_context.h"
@@ -19,6 +20,7 @@
 #include "runtime/widgets/digital_timing_widget.h"
 #include "runtime/widgets/display_widgets.h"
 #include "runtime/widgets/link_cards.h"
+#include "runtime/widgets/vision_widget.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
 #include <FluentQtWidgets/Widgets/ComboBox.h>
@@ -351,7 +353,14 @@ class PlaceholderWidget : public HmiWidget
     }
 
   protected:
-    void apply() override { m_label->setText(tr("%1\nC++ 运行时暂未实现").arg(translated(meta().displayName))); }
+    void apply() override
+    {
+        if (meta().missingPackPlaceholder) {
+            m_label->setText(tr("缺失控件包：%1\n%2").arg(packIdFromWidgetType(typeName()), typeName()));
+        } else {
+            m_label->setText(tr("%1\nC++ 运行时暂未实现").arg(translated(meta().displayName)));
+        }
+    }
 
   private:
     FluentQt::CaptionLabel *m_label = nullptr;
@@ -381,6 +390,7 @@ const QHash<QString, Factory> &factories()
         {QStringLiteral("ProgressBar"), make<ProgressBarWidget>()},
         {QStringLiteral("ProgressRingDisplay"), make<ProgressRingWidget>()},
         {QStringLiteral("ImageDisplay"), make<ImageWidget>()},
+        {QStringLiteral("VisionView"), make<VisionViewWidget>()},
         {QStringLiteral("GaugeMeter"), make<GaugeWidget>()},
         {QStringLiteral("HBoxLayout"), make<BoxContainerWidget>()},
         {QStringLiteral("VBoxLayout"), make<BoxContainerWidget>()},

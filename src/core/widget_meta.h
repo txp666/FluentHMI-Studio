@@ -1,11 +1,15 @@
 #pragma once
 
+#include <QtCore/QHash>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonValue>
 #include <QtCore/QList>
+#include <QtCore/QRecursiveMutex>
+#include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 
+#include <deque>
 #include <optional>
 
 namespace fhmi {
@@ -81,6 +85,7 @@ struct WidgetMeta
 {
     QString typeName;
     QString displayName;
+    QString displayNameEn;
     WidgetCategory category = WidgetCategory::Basic;
     QString icon; // a FluentIcon name or one of the palette's own, see widgetIcon(): "send", "button"
     int defaultWidth = 120;
@@ -90,7 +95,10 @@ struct WidgetMeta
     int minWidth = 30;
     int minHeight = 20;
     bool container = false;
+    bool missingPackPlaceholder = false;
 
+    // Display name in the current UI language (honors explicit displayNameEn for extension/industrial widgets).
+    QString localizedDisplayName() const;
     // What a property missing from a file reads as: the same whatever the language.
     QJsonObject defaultProperties() const;
     // The properties of a widget added from the palette: the defaults, with its default texts (a button's 按钮,
@@ -105,16 +113,29 @@ class WidgetRegistry
 {
   public:
     static const WidgetRegistry &instance();
+    static WidgetRegistry &mutableInstance();
 
     const WidgetMeta *find(const QString &typeName) const;
-    const QList<WidgetMeta> &all() const { return m_widgets; }
+    QList<WidgetMeta> all() const;
+    QList<WidgetMeta> builtinAll() const;
     QList<const WidgetMeta *> byCategory(WidgetCategory category) const;
     QList<WidgetCategory> categories() const;
+
+    const WidgetMeta *registerOrUpdatePackWidget(const WidgetMeta &meta);
+    const WidgetMeta *internMissingPackPlaceholder(const QString &typeName);
+    void removePackWidgets(const QString &packId);
+    void clearPackWidgets();
+    bool isPlaceholder(const QString &typeName) const;
 
   private:
     WidgetRegistry();
 
-    QList<WidgetMeta> m_widgets;
+    mutable QRecursiveMutex m_mutex;
+    std::deque<WidgetMeta> m_storage;
+    qsizetype m_builtinCount = 0;
+    QHash<QString, qsizetype> m_indexByType;
+    QSet<QString> m_activeTypes;
+    QSet<QString> m_placeholderTypes;
 };
 
 struct WidgetValueRange
