@@ -1191,7 +1191,7 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
         QPointer<RecipeManagerWindow> self(this);
         auto *dialog = new AppDialog(tr("新建配方"), this);
         QPointer<AppDialog> dlgGuard(dialog);
-        dialog->setPreferredSize(QSize(460, 290));
+        dialog->setPreferredSize(QSize(480, 345));
         auto *form = new QFormLayout;
         dialog->viewLayout()->addLayout(form);
 
@@ -1289,7 +1289,7 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
 
         auto *dialog = new AppDialog(tr("重命名配方"), this);
         QPointer<AppDialog> dlgGuard(dialog);
-        dialog->setPreferredSize(QSize(460, 260));
+        dialog->setPreferredSize(QSize(480, 315));
         auto *form = new QFormLayout;
         dialog->viewLayout()->addLayout(form);
 
@@ -1354,7 +1354,7 @@ class RecipeManagerWindow final : public FluentQt::FluentWidget
 
         auto *dialog = new AppDialog(tr("删除配方"), this);
         QPointer<AppDialog> dlgGuard(dialog);
-        dialog->setPreferredSize(QSize(420, 200));
+        dialog->setPreferredSize(QSize(440, 245));
         auto *msg = new FluentQt::BodyLabel(tr("确定要删除配方“%1”吗？此操作无法撤销。").arg(targetName), dialog);
         msg->setWordWrap(true);
         dialog->viewLayout()->addWidget(msg);

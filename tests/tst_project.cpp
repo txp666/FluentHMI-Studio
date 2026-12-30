@@ -568,6 +568,8 @@ class TestProject : public QObject
         QCOMPARE(project.toJson().value("version").toString(), QStringLiteral("1.3"));
         QJsonArray rules;
         for (const auto &trigger : AutomationTrigger::options()) {
+            if (trigger.key == AutomationTrigger::TimerExpired)
+                continue;
             auto rule = automationRule(trigger.key);
             rule.insert("name", trigger.key);
             if (AutomationTrigger::isPage(trigger.key)) {
@@ -598,6 +600,33 @@ class TestProject : public QObject
             project.logic.insert("rules", QJsonArray{rule});
             QVERIFY2(Project::validate(project.toJson(), &error), qPrintable(error));
         }
+
+        // UIDP 1.6: TimerExpired + SendCommand round-trip & requiredFeatures
+        project.widgets.append(QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("timer1")},
+            {QStringLiteral("type"), QStringLiteral("Timer")},
+            {QStringLiteral("properties"), QJsonObject{{QStringLiteral("timerMode"), TimerMode::Countdown},
+                                                       {QStringLiteral("durationSeconds"), 30}}}});
+        const QJsonObject sendCmdSpec{
+            {QStringLiteral("commandMode"), QStringLiteral("文本")},
+            {QStringLiteral("command"), QStringLiteral("STOP")},
+            {QStringLiteral("commandTargetId"), QStringLiteral("plc")}};
+        auto timerRule = automationRule(AutomationTrigger::TimerExpired);
+        timerRule.insert(QStringLiteral("name"), QStringLiteral("onTimerDone"));
+        timerRule.insert(QStringLiteral("timerWidgetId"), QStringLiteral("timer1"));
+        timerRule.insert(QStringLiteral("actions"),
+                         QJsonArray{QJsonObject{{QStringLiteral("kind"), AutomationActionKind::SendCommand},
+                                                {QStringLiteral("commandSpec"), sendCmdSpec}}});
+        project.logic.insert(QStringLiteral("rules"), QJsonArray{timerRule});
+        const QJsonObject v16Doc = project.toJson();
+        QCOMPARE(v16Doc.value(QStringLiteral("version")).toString(), QStringLiteral("1.6"));
+        const QJsonArray v16Features = v16Doc.value(QStringLiteral("requiredFeatures")).toArray();
+        QVERIFY(v16Features.contains(QLatin1String(RequiredFeatures::TimerWidget)));
+        QVERIFY(v16Features.contains(QLatin1String(RequiredFeatures::AutomationCommand)));
+        Project loaded16;
+        QVERIFY2(Project::validate(v16Doc, &error, false, &loaded16), qPrintable(error));
+        QCOMPARE(loaded16.toJson().value(QStringLiteral("logic")).toObject().value(QStringLiteral("rules")).toArray(),
+                 QJsonArray{timerRule});
     }
 
     void automationRulesRejectInvalidDefinitions_data()
@@ -3453,6 +3482,249 @@ class TestProject : public QObject
             }
         }
         QVERIFY2(sawMissingPackDiag, "Expected widget.missingPack diagnostic naming acme.missing");
+    }
+
+    void timerWidgetAndAutomationCommandV16()
+    {
+        // 1. Timer metadata, bindProperty, widgetReadsStoredBinding
+        const WidgetMeta *timerMeta = WidgetRegistry::instance().find(QStringLiteral("Timer"));
+        QVERIFY(timerMeta);
+        QCOMPARE(timerMeta->category, WidgetCategory::Display);
+        QCOMPARE(timerMeta->displayNameEn, QStringLiteral("Timer / Countdown"));
+        QCOMPARE(timerMeta->icon, QStringLiteral("stop_watch"));
+        QCOMPARE(timerMeta->defaultWidth, 248);
+        QCOMPARE(timerMeta->defaultHeight, 132);
+        QCOMPARE(timerMeta->minWidth, 128);
+        QCOMPARE(timerMeta->minHeight, 56);
+        QVERIFY(!timerMeta->prop(QStringLiteral("commandMode")));
+        QVERIFY(timerMeta->prop(QStringLiteral("requiredRole")));
+        QCOMPARE(timerMeta->bindProperty(), QStringLiteral("remainingSeconds"));
+        QVERIFY(!widgetReadsStoredBinding(*timerMeta, QJsonObject{{QStringLiteral("timerMode"), TimerMode::Countdown}}));
+        QVERIFY(!widgetReadsStoredBinding(*timerMeta, QJsonObject{{QStringLiteral("timerMode"), TimerMode::CountUp}}));
+        QVERIFY(!widgetReadsStoredBinding(*timerMeta, QJsonObject{{QStringLiteral("timerMode"), TimerMode::Stopwatch}}));
+        QVERIFY(widgetReadsStoredBinding(*timerMeta, QJsonObject{{QStringLiteral("timerMode"), TimerMode::ExternalRemaining}}));
+
+        // 2. Nested Timer emits widget.timer.v1
+        Project nestedProj;
+        nestedProj.widgets = QJsonArray{QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("box1")},
+            {QStringLiteral("type"), QStringLiteral("GroupBox")},
+            {QStringLiteral("children"), QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("t_nested")},
+                {QStringLiteral("type"), QStringLiteral("Timer")}}}}}};
+        const QStringList nestedFeatures = Project::requiredFeatures(nestedProj.widgets, nestedProj.logic);
+        QVERIFY(nestedFeatures.contains(QLatin1String(RequiredFeatures::TimerWidget)));
+        QCOMPARE(nestedProj.toJson().value(QStringLiteral("version")).toString(), QStringLiteral("1.6"));
+
+        // 3. encodeAutomationCommandSpec & automationCommandSpecProblem
+        {
+            const auto textRes = encodeAutomationCommandSpec(
+                {{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                 {QStringLiteral("command"), QStringLiteral("STOP")}});
+            QVERIFY2(textRes.command.has_value(), qPrintable(textRes.error));
+            QCOMPARE(textRes.command->bytes, QByteArray("STOP\r\n"));
+
+            const auto hexRes = encodeAutomationCommandSpec(
+                {{QStringLiteral("commandMode"), QStringLiteral("HEX")},
+                 {QStringLiteral("command"), QStringLiteral("AA 55 01")}});
+            QVERIFY2(hexRes.command.has_value(), qPrintable(hexRes.error));
+            QCOMPARE(hexRes.command->bytes, QByteArray::fromHex("AA5501"));
+
+            const auto jsonRes = encodeAutomationCommandSpec(
+                {{QStringLiteral("commandMode"), QStringLiteral("JSON")},
+                 {QStringLiteral("command"), QStringLiteral("{\"stop\":true}")}});
+            QVERIFY2(jsonRes.command.has_value(), qPrintable(jsonRes.error));
+            QCOMPARE(jsonRes.command->bytes, QByteArray("{\"stop\":true}"));
+
+            const auto mbRes = encodeAutomationCommandSpec(
+                {{QStringLiteral("commandMode"), QStringLiteral("Modbus")},
+                 {QStringLiteral("mbFunc"), QStringLiteral("06 写单寄存器")},
+                 {QStringLiteral("mbSlave"), 1},
+                 {QStringLiteral("mbAddress"), 10},
+                 {QStringLiteral("mbValue"), QStringLiteral("0")}});
+            QVERIFY2(mbRes.command.has_value(), qPrintable(mbRes.error));
+            QCOMPARE(mbRes.command->modbus.func, 6);
+            QCOMPARE(mbRes.command->modbus.address, 10);
+
+            const auto canRes = encodeAutomationCommandSpec(
+                {{QStringLiteral("commandMode"), QStringLiteral("CAN")},
+                 {QStringLiteral("canId"), QStringLiteral("102")},
+                 {QStringLiteral("command"), QStringLiteral("01 02 03")}});
+            QVERIFY2(canRes.command.has_value(), qPrintable(canRes.error));
+            QCOMPARE(canRes.command->kind, EncodedCommand::Kind::Can);
+            QVERIFY(canRes.command->can.cycleMs.has_value());
+            QCOMPARE(*canRes.command->can.cycleMs, 0);
+
+            // Reject invalid specs
+            QVERIFY(!automationCommandSpecProblem({}).isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("Unknown")}}).isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                                   {QStringLiteral("command"), QStringLiteral(" ")}})
+                         .isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                                   {QStringLiteral("command"), QStringLiteral("GO")},
+                                                   {QStringLiteral("sendIntervalMs"), 500}})
+                         .isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                                   {QStringLiteral("command"), QStringLiteral("GO")},
+                                                   {QStringLiteral("triggerMode"), ButtonTrigger::Momentary}})
+                         .isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                                   {QStringLiteral("command"), QStringLiteral("GO")},
+                                                   {QStringLiteral("waitForReply"), true}})
+                         .isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                                   {QStringLiteral("command"), QStringLiteral("GO")},
+                                                   {QStringLiteral("commandInputs"),
+                                                    QJsonArray{QJsonObject{{QStringLiteral("inputId"), QStringLiteral("le1")}}}}})
+                         .isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("CAN")},
+                                                   {QStringLiteral("canId"), QStringLiteral("102")},
+                                                   {QStringLiteral("command"), QStringLiteral("01")},
+                                                   {QStringLiteral("canCycle"), 100}})
+                         .isEmpty());
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("Modbus")},
+                                                   {QStringLiteral("mbFunc"), QStringLiteral("06 写单寄存器")},
+                                                   {QStringLiteral("mbSlave"), 1}})
+                         .isEmpty()); // missing mbAddress
+            QVERIFY(!automationCommandSpecProblem({{QStringLiteral("commandMode"), QStringLiteral("S7")},
+                                                   {QStringLiteral("commandTargetId"), QStringLiteral("s7_1")},
+                                                   {QStringLiteral("s7Command"), QJsonObject{{QStringLiteral("address"), QString()}}}})
+                         .isEmpty());
+        }
+
+        // 4. Route ambiguity check & non-existent card check
+        {
+            const QJsonArray twoCards{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("ser1")}, {QStringLiteral("type"), QStringLiteral("SerialConfigCard")}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("tcp1")}, {QStringLiteral("type"), QStringLiteral("TcpConfigCard")}},
+            };
+            const QJsonObject noTargetSpec{{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                           {QStringLiteral("command"), QStringLiteral("STOP")}};
+            QVERIFY(!automationCommandSpecRouteProblem(noTargetSpec, twoCards, QStringLiteral("line")).isEmpty());
+
+            const QJsonObject explicitSpec{{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                           {QStringLiteral("command"), QStringLiteral("STOP")},
+                                           {QStringLiteral("commandTargetId"), QStringLiteral("ser1")}};
+            QVERIFY2(automationCommandSpecRouteProblem(explicitSpec, twoCards, QStringLiteral("line")).isEmpty(),
+                     qPrintable(automationCommandSpecRouteProblem(explicitSpec, twoCards, QStringLiteral("line"))));
+
+            const QJsonObject badCardSpec{{QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                          {QStringLiteral("command"), QStringLiteral("STOP")},
+                                          {QStringLiteral("commandTargetId"), QStringLiteral("missing_card")}};
+            QVERIFY(!automationCommandSpecRouteProblem(badCardSpec, QJsonArray{}, QStringLiteral("line")).isEmpty());
+        }
+
+        // 5. Direct feedback loop & momentary button rejection on TimerExpired
+        {
+            Project p = automationProject();
+            p.logic.insert(QStringLiteral("points"), QJsonArray{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("durPt")}, {QStringLiteral("initialValue"), 60}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("trigPt")}, {QStringLiteral("initialValue"), false}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("rstPt")}, {QStringLiteral("initialValue"), false}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("otherPt")}, {QStringLiteral("initialValue"), 0}},
+            });
+            p.widgets.append(QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("t1")},
+                {QStringLiteral("type"), QStringLiteral("Timer")},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("timerMode"), TimerMode::Countdown},
+                    {QStringLiteral("durationPoint"), QStringLiteral("durPt")},
+                    {QStringLiteral("triggerPoint"), QStringLiteral("trigPt")},
+                    {QStringLiteral("resetPoint"), QStringLiteral("rstPt")}}}});
+            p.widgets.append(QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("jogBtn")},
+                {QStringLiteral("type"), QStringLiteral("PushButton")},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("triggerMode"), ButtonTrigger::Momentary},
+                    {QStringLiteral("command"), QStringLiteral("A")},
+                    {QStringLiteral("releaseCommand"), QStringLiteral("B")}}}});
+
+            QString err;
+            // Direct write back to triggerPoint -> rejected
+            auto loopRule = automationRule(AutomationTrigger::TimerExpired);
+            loopRule.insert(QStringLiteral("timerWidgetId"), QStringLiteral("t1"));
+            loopRule.insert(QStringLiteral("actions"), QJsonArray{automationAction("setParameter", "trigPt", "0")});
+            p.logic.insert(QStringLiteral("rules"), QJsonArray{loopRule});
+            QVERIFY(!Project::validate(p.toJson(), &err));
+            QVERIFY(!collectProjectIssues(p).isEmpty());
+
+            // Momentary button -> rejected
+            auto jogRule = automationRule(AutomationTrigger::TimerExpired);
+            jogRule.insert(QStringLiteral("timerWidgetId"), QStringLiteral("t1"));
+            jogRule.insert(QStringLiteral("actions"), QJsonArray{automationAction("triggerButton", "jogBtn")});
+            p.logic.insert(QStringLiteral("rules"), QJsonArray{jogRule});
+            QVERIFY(!Project::validate(p.toJson(), &err));
+            QVERIFY(!collectProjectIssues(p).isEmpty());
+
+            // Valid action + point rename & widget rename
+            auto okRule = automationRule(AutomationTrigger::TimerExpired);
+            okRule.insert(QStringLiteral("timerWidgetId"), QStringLiteral("t1"));
+            okRule.insert(QStringLiteral("actions"), QJsonArray{
+                automationAction("setParameter", "otherPt", "1"),
+                QJsonObject{{QStringLiteral("kind"), AutomationActionKind::SendCommand},
+                            {QStringLiteral("commandSpec"), QJsonObject{
+                                {QStringLiteral("commandMode"), QStringLiteral("文本")},
+                                {QStringLiteral("command"), QStringLiteral("DONE")},
+                                {QStringLiteral("commandTargetId"), QStringLiteral("plc")}}}}});
+            p.logic.insert(QStringLiteral("rules"), QJsonArray{okRule});
+            QVERIFY2(Project::validate(p.toJson(), &err), qPrintable(err));
+
+            renameDataPoint(&p, QStringLiteral("durPt"), QStringLiteral("durPt2"));
+            renameDataPoint(&p, QStringLiteral("trigPt"), QStringLiteral("trigPt2"));
+            renameDataPoint(&p, QStringLiteral("rstPt"), QStringLiteral("rstPt2"));
+            renameAutomationWidget(p.logic, QStringLiteral("t1"), QStringLiteral("t1_renamed"));
+            renameAutomationWidget(p.logic, QStringLiteral("plc"), QStringLiteral("plc2"));
+            const auto renamedRule = p.logic.value(QStringLiteral("rules")).toArray().first().toObject();
+            QCOMPARE(renamedRule.value(QStringLiteral("timerWidgetId")).toString(), QStringLiteral("t1_renamed"));
+            QCOMPARE(renamedRule.value(QStringLiteral("actions")).toArray().at(1).toObject()
+                         .value(QStringLiteral("commandSpec")).toObject()
+                         .value(QStringLiteral("commandTargetId")).toString(),
+                     QStringLiteral("plc2"));
+            bool sawRenamedPoints = false;
+            visitWidgets(p.widgets, [&](const QJsonObject &w) {
+                if (w.value(QStringLiteral("id")).toString() == QStringLiteral("t1")) {
+                    const auto props = w.value(QStringLiteral("properties")).toObject();
+                    sawRenamedPoints =
+                        props.value(QStringLiteral("durationPoint")).toString() == QStringLiteral("durPt2") &&
+                        props.value(QStringLiteral("triggerPoint")).toString() == QStringLiteral("trigPt2") &&
+                        props.value(QStringLiteral("resetPoint")).toString() == QStringLiteral("rstPt2");
+                }
+                return true;
+            });
+            QVERIFY(sawRenamedPoints);
+        }
+
+        // 6. ExternalRemaining missing binding diagnostic + self clock loop rejection
+        {
+            Project extProj;
+            extProj.logic.insert(QStringLiteral("points"), QJsonArray{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("remPt")}, {QStringLiteral("initialValue"), 30}}});
+            extProj.widgets = QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("t_ext")},
+                {QStringLiteral("type"), QStringLiteral("Timer")},
+                {QStringLiteral("properties"), QJsonObject{{QStringLiteral("timerMode"), TimerMode::ExternalRemaining}}}}};
+            const auto missingIssues = collectProjectIssues(extProj);
+            bool sawTimerBindingIssue = false;
+            for (const auto &iss : missingIssues) {
+                if (iss.code == QLatin1String("widget.timerBinding"))
+                    sawTimerBindingIssue = true;
+            }
+            QVERIFY(sawTimerBindingIssue);
+
+            // Now bind to remPt and add rule writing back to remPt -> rejected
+            auto extWidget = extProj.widgets.at(0).toObject();
+            extWidget.insert(QStringLiteral("binding"), QJsonObject{
+                {QStringLiteral("parseMode"), ParseMode::DataPoint},
+                {QStringLiteral("key"), QStringLiteral("remPt")}});
+            extProj.widgets[0] = extWidget;
+            auto extRule = automationRule(AutomationTrigger::TimerExpired);
+            extRule.insert(QStringLiteral("timerWidgetId"), QStringLiteral("t_ext"));
+            extRule.insert(QStringLiteral("actions"), QJsonArray{automationAction("setParameter", "remPt", "60")});
+            extProj.logic.insert(QStringLiteral("rules"), QJsonArray{extRule});
+            QString err;
+            QVERIFY(!Project::validate(extProj.toJson(), &err));
+        }
     }
 };
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/command_encoder.h"
 #include "core/data_source.h"
 #include <QtCore/QHash>
 #include <QtCore/QJsonArray>
@@ -9,6 +10,13 @@
 
 namespace fhmi {
 class Project;
+namespace TimerMode {
+inline const QString Countdown = QStringLiteral("倒计时");            // i18n: value
+inline const QString CountUp = QStringLiteral("达标正计时");          // i18n: value
+inline const QString Stopwatch = QStringLiteral("自由秒表");          // i18n: value
+inline const QString ExternalRemaining = QStringLiteral("外部剩余时间"); // i18n: value
+inline QStringList options() { return {Countdown, CountUp, Stopwatch, ExternalRemaining}; }
+} // namespace TimerMode
 struct AutomationOption
 {
     QString key;
@@ -22,6 +30,7 @@ inline const QString PageLeave = QStringLiteral("pageLeave");
 inline const QString ConditionRising = QStringLiteral("conditionRising");
 inline const QString ConditionFalling = QStringLiteral("conditionFalling");
 inline const QString Periodic = QStringLiteral("periodic");
+inline const QString TimerExpired = QStringLiteral("timerExpired");
 const QList<AutomationOption> &options();
 bool isEdge(const QString &trigger);
 bool isPage(const QString &trigger);
@@ -30,17 +39,23 @@ namespace AutomationActionKind {
 inline const QString SetParameter = QStringLiteral("setParameter");
 inline const QString WritePoint = QStringLiteral("writePoint");
 inline const QString TriggerButton = QStringLiteral("triggerButton");
+inline const QString SendCommand = QStringLiteral("sendCommand");
 const QList<AutomationOption> &options();
 } // namespace AutomationActionKind
+
+QString automationCommandSpecProblem(const QJsonObject &commandSpec, const QJsonObject &frameTemplates = {});
+QString automationCommandSpecRouteProblem(const QJsonObject &commandSpec, const QJsonArray &widgets,
+                                          const QString &projectParser, const QJsonObject &frameTemplates = {});
+CommandResult encodeAutomationCommandSpec(const QJsonObject &commandSpec, const QJsonObject &frameTemplates = {});
 
 QString automationRuleProblem(const QJsonObject &rule, const QJsonObject &logic);
 QString automationRuleProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
                               const QSet<QString> &names);
 QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
-                                    const QString &projectParser);
+                                    const QString &projectParser, const QJsonObject &frameTemplates = {});
 QString automationRuleWidgetProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
                                     const QHash<QString, QJsonObject> &widgetsById, const QJsonArray &widgets,
-                                    const QString &projectParser);
+                                    const QString &projectParser, const QJsonObject &frameTemplates = {});
 // The same command properties drive write validation, the target picker and runtime encoding.
 QJsonObject automationWriteProperties(const QJsonObject &point);
 void renameAutomationWidget(QJsonObject &logic, const QString &previous, const QString &current);

@@ -1,4 +1,5 @@
 #include "designer/property_editor.h"
+#include "designer/automation_rule_editor.h"
 #include "designer/route_migration_dialog.h"
 #include "designer/can_signal_editor.h"
 #include "designer/command_preview.h"
@@ -45,6 +46,7 @@
 #include "runtime/widgets/data_widgets.h"
 
 #include <QtCore/QPointer>
+#include <QtCore/QUuid>
 
 #include <FluentQtWidgets/FluentIcon.h>
 #include <FluentQtWidgets/Widgets/Button.h>
@@ -828,7 +830,7 @@ void openS7AddressBuilder(QWidget *parent, const QString &currentAddress, const 
 {
     AppDialog dialog(QCoreApplication::translate("fhmi", "S7 地址构建器"), parent);
     dialog.setObjectName(QStringLiteral("s7AddressBuilderDialog"));
-    dialog.setPreferredSize({430, 340});
+    dialog.setPreferredSize({460, 425});
     auto *form = new QFormLayout;
     form->setHorizontalSpacing(10);
     form->setVerticalSpacing(8);
@@ -1298,7 +1300,7 @@ void PropertyEditor::editModbusConnection(const QString &preferred)
     Project before = *m_project;
     before.widgets = currentWidgets(m_project, m_scene);
     AppDialog dialog(tr("配置 Modbus 连接"), window());
-    dialog.setPreferredSize({490, 290});
+    dialog.setPreferredSize({490, 315});
     auto *form = new QFormLayout;
     auto *connection = new FluentQt::ComboBox(&dialog);
     const auto cards = routeConnections(before.widgets, RouteTransport::Bytes);
@@ -1818,14 +1820,13 @@ void PropertyEditor::buildBitProfilesForm()
     auto *name = new FluentQt::LineEdit(m_content);
     name->setText(m_bitProfileName);
     addRow(form, QStringLiteral("profile.name"), tr("新配置名"), name);
-    auto *actions = new QWidget(m_content);
-    auto *layout = new QHBoxLayout(actions);
+    auto *layout = new QHBoxLayout;
     layout->setContentsMargins(0, 0, 0, 0);
-    auto *create = new FluentQt::PushButton(tr("新建配置"), actions);
-    auto *rename = new FluentQt::PushButton(tr("重命名配置"), actions);
+    auto *create = new FluentQt::PushButton(tr("新建配置"), m_content);
+    auto *rename = new FluentQt::PushButton(tr("重命名配置"), m_content);
     layout->addWidget(create);
     layout->addWidget(rename);
-    form->addRow(actions);
+    form->addRow(layout);
     connect(create, &QPushButton::clicked, this, [this, name, publish] {
         const QString target = name->text().trimmed();
         if (target.isEmpty() || m_project->bitProfiles.contains(target))
@@ -1966,18 +1967,17 @@ void PropertyEditor::buildProjectForm()
     const QString logicLabel = (pointCount > 0 || alarmCount > 0)
                                    ? tr("工程数据与报警（%1 点 · %2 报警）…").arg(pointCount).arg(alarmCount)
                                    : tr("工程数据与报警…");
-    auto *logicRow = new QWidget(m_content);
-    auto *logicLayout = new QHBoxLayout(logicRow);
+    auto *logicLayout = new QHBoxLayout;
     logicLayout->setContentsMargins(0, 0, 0, 0);
-    auto *logic = new FluentQt::PushButton(logicLabel, logicRow);
+    auto *logic = new FluentQt::PushButton(logicLabel, m_content);
     m_projectLogicButton = logic;
     logic->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     fluentToolTip(logic, logicLabel);
     logicLayout->addWidget(logic, 1);
-    auto *logicHelp = createFieldHelpButton(FieldHelpTopic::ProjectLogic, logicRow);
+    auto *logicHelp = createFieldHelpButton(FieldHelpTopic::ProjectLogic, m_content);
     logicHelp->setObjectName(QStringLiteral("propertyHelp_logic"));
     logicLayout->addWidget(logicHelp);
-    general->addRow(logicRow);
+    general->addRow(logicLayout);
     connect(logic, &QPushButton::clicked, this, &PropertyEditor::editProjectLogic);
     buildBitProfilesForm();
     QFormLayout *frame = addSection(tr("默认帧格式"));
@@ -3074,6 +3074,7 @@ void PropertyEditor::buildItemProperties()
     const bool timing = isTimingChart(meta.typeName);
     const bool timingChannels = timing && TimingSource::usesChannels(m_item->properties());
     const bool hasCommands = meta.prop(QStringLiteral("commandMode"));
+    const bool isTimer = meta.typeName == QLatin1String("Timer");
     const QStringList firstSendFields{commandActivationProperty(meta.typeName), QStringLiteral("triggerMode"),
                                      QStringLiteral("commandMode"),
                                      QStringLiteral("commandTargetId"), QStringLiteral("commandEndpoint"),
@@ -3100,7 +3101,7 @@ void PropertyEditor::buildItemProperties()
             continue;
         if (timingChannels && name == QLatin1String("value"))
             continue;
-        if (hasCommands && name.startsWith(QLatin1String("notify"))) {
+        if ((hasCommands || isTimer) && name.startsWith(QLatin1String("notify"))) {
             notifications.append(&def);
         } else if ((hasCommands && (modeFields().contains(name) || name == QLatin1String("commandInputs") ||
                                     name == QLatin1String("commands"))) || name.startsWith(QLatin1String("canTxInitial"))) {
@@ -3115,7 +3116,8 @@ void PropertyEditor::buildItemProperties()
         if (const auto *def = meta.prop(name))
             send.append(def);
     }
-    send += notifications;
+    if (!isTimer)
+        send += notifications;
     if (!general.isEmpty()) {
         auto *form = addSection(tr("常规"));
         addItemProperties(form, general);
@@ -3135,6 +3137,528 @@ void PropertyEditor::buildItemProperties()
             });
         }
     }
+    if (isTimer) {
+        auto *form = addSection(tr("到期回调"));
+        QString firstMatchingRuleName;
+        if (m_project) {
+            const QString timerId = m_item->widgetId();
+            const QPointer<CanvasItem> item = m_item;
+            const auto rulesSnapshot = m_project->logic.value(QStringLiteral("rules")).toArray();
+            QList<int> matchIndices;
+            for (int i = 0; i < rulesSnapshot.size(); ++i) {
+                const auto r = rulesSnapshot.at(i).toObject();
+                if (r.value(QStringLiteral("trigger")).toString() == AutomationTrigger::TimerExpired &&
+                    r.value(QStringLiteral("timerWidgetId")).toString() == timerId) {
+                    matchIndices.append(i);
+                }
+            }
+            bool simpleMode = matchIndices.isEmpty();
+            QJsonObject existingRule;
+            int existingRuleIdx = -1;
+            if (matchIndices.size() == 1) {
+                existingRuleIdx = matchIndices.first();
+                existingRule = rulesSnapshot.at(existingRuleIdx).toObject();
+                firstMatchingRuleName = existingRule.value(QStringLiteral("name")).toString();
+                if (existingRule.value(QStringLiteral("condition")).toString().trimmed().isEmpty() &&
+                    existingRule.value(QStringLiteral("actions")).toArray().size() <= 1) {
+                    simpleMode = true;
+                }
+            } else if (matchIndices.size() > 1) {
+                firstMatchingRuleName =
+                    rulesSnapshot.at(matchIndices.first()).toObject().value(QStringLiteral("name")).toString();
+            }
+
+            if (!simpleMode) {
+                int totalActions = 0;
+                for (int idx : matchIndices)
+                    totalActions += int(rulesSnapshot.at(idx).toObject().value(QStringLiteral("actions")).toArray().size());
+                auto *complexNote = new FluentQt::CaptionLabel(
+                    tr("已关联多步联动规则“%1”（共 %2 个动作）").arg(firstMatchingRuleName).arg(totalActions),
+                    m_content);
+                complexNote->setObjectName(QStringLiteral("timerExpireComplexSummary"));
+                complexNote->setTextFormat(Qt::PlainText);
+                complexNote->setWordWrap(true);
+                addRow(form, QStringLiteral("timerExpire.complex"), tr("到期动作"), complexNote);
+            } else {
+                const auto existingActions = existingRule.value(QStringLiteral("actions")).toArray();
+                const auto initialAction = existingActions.isEmpty() ? QJsonObject{} : existingActions.first().toObject();
+                const QString initialKind = initialAction.value(QStringLiteral("kind")).toString();
+
+                auto *actionCombo = new FluentQt::ComboBox(m_content);
+                actionCombo->setObjectName(QStringLiteral("timerExpireActionCombo"));
+                actionCombo->addItem(tr("无"), {}, QString());
+                actionCombo->addItem(tr("发送设备指令"), {}, AutomationActionKind::SendCommand);
+                actionCombo->addItem(tr("写入设备数据点"), {}, AutomationActionKind::WritePoint);
+                actionCombo->addItem(tr("设置工程参数"), {}, AutomationActionKind::SetParameter);
+                actionCombo->addItem(tr("触发按钮指令"), {}, AutomationActionKind::TriggerButton);
+                selectValue(actionCombo, initialKind);
+                addRow(form, QStringLiteral("timerExpire.action"), tr("到期动作"), actionCombo);
+
+                auto *cmdTarget = new ConnectionSourceEdit(m_content, ConnectionSourceEdit::Purpose::Send);
+                cmdTarget->setObjectName(QStringLiteral("timerExpireCommandTarget"));
+                addRow(form, QStringLiteral("timerExpire.cmdTarget"), tr("目标连接"), cmdTarget);
+
+                auto *cmdMode = new FluentQt::ComboBox(m_content);
+                cmdMode->setObjectName(QStringLiteral("timerExpireCommandMode"));
+                static const QStringList kTimerCmdModes = {
+                    QStringLiteral("文本"), // i18n: value
+                    QStringLiteral("HEX"),
+                    QStringLiteral("JSON"),
+                    QStringLiteral("Modbus"),
+                    QStringLiteral("CAN"),
+                    QStringLiteral("S7"),
+                    ParseMode::OpcUa,
+                    ParseMode::Mc,
+                    ParseMode::Scpi,
+                    ParseMode::Plugin,
+                    ParseMode::Ads,
+                };
+                for (const QString &m : kTimerCmdModes)
+                    cmdMode->addItem(translated(m), {}, m);
+                addRow(form, QStringLiteral("timerExpire.cmdMode"), tr("发送模式"), cmdMode);
+
+                auto *cmdText = new FluentQt::LineEdit(m_content);
+                cmdText->setObjectName(QStringLiteral("timerExpireCommandText"));
+                cmdText->setPlaceholderText(tr("如 STOP 或 :OUTP OFF"));
+                addRow(form, QStringLiteral("timerExpire.cmdText"), tr("发送内容"), cmdText);
+
+                auto *cmdNewline = new FluentQt::ComboBox(m_content);
+                cmdNewline->setObjectName(QStringLiteral("timerExpireCommandNewline"));
+                static const QStringList kTimerNewlines = {
+                    QStringLiteral("无"), // i18n: value
+                    QStringLiteral("\\r\\n"),
+                    QStringLiteral("\\n"),
+                    QStringLiteral("\\r"),
+                };
+                for (const QString &nl : kTimerNewlines)
+                    cmdNewline->addItem(nl == QStringLiteral("无") ? tr("无") : nl, {}, nl); // i18n: value
+                addRow(form, QStringLiteral("timerExpire.cmdNewline"), tr("换行符"), cmdNewline);
+
+                auto *cmdDetailRow = new QWidget(m_content);
+                auto *cmdDetailLayout = new QVBoxLayout(cmdDetailRow);
+                cmdDetailLayout->setContentsMargins(0, 0, 0, 0);
+                cmdDetailLayout->setSpacing(4);
+                auto *cmdSummary = new FluentQt::CaptionLabel(cmdDetailRow);
+                cmdSummary->setObjectName(QStringLiteral("timerExpireCommandSummary"));
+                cmdSummary->setTextFormat(Qt::PlainText);
+                cmdSummary->setWordWrap(true);
+                auto *cmdDetailBtn = new FluentQt::PushButton(tr("详细指令参数…"), cmdDetailRow);
+                cmdDetailBtn->setObjectName(QStringLiteral("timerExpireCommandDetail"));
+                cmdDetailLayout->addWidget(cmdSummary);
+                cmdDetailLayout->addWidget(cmdDetailBtn);
+                addRow(form, QStringLiteral("timerExpire.cmdDetail"), tr("指令摘要"), cmdDetailRow);
+
+                auto *targetPoint = new PointChoiceBox(m_content);
+                targetPoint->setObjectName(QStringLiteral("timerExpireTargetPoint"));
+                addRow(form, QStringLiteral("timerExpire.targetPoint"), tr("目标数据点"), targetPoint);
+
+                auto *targetExpr = new FluentQt::LineEdit(m_content);
+                targetExpr->setObjectName(QStringLiteral("timerExpireExpression"));
+                targetExpr->setPlaceholderText(QStringLiteral("0"));
+                addRow(form, QStringLiteral("timerExpire.expression"), tr("写入值 / 表达式"), targetExpr);
+
+                auto *targetBtn = new FluentQt::ComboBox(m_content);
+                targetBtn->setObjectName(QStringLiteral("timerExpireTargetButton"));
+                addRow(form, QStringLiteral("timerExpire.targetButton"), tr("目标按钮"), targetBtn);
+
+                auto *problemLabel = new FluentQt::CaptionLabel(m_content);
+                problemLabel->setObjectName(QStringLiteral("timerExpireProblem"));
+                problemLabel->setTextFormat(Qt::PlainText);
+                problemLabel->setWordWrap(true);
+                addRow(form, QStringLiteral("timerExpire.problem"), {}, problemLabel);
+
+                struct TimerRuleState
+                {
+                    QString ruleId;
+                    QString ruleName;
+                    bool hasRule = false;
+                    QJsonObject commandSpec;
+                    QString target;
+                    QString expression;
+                    bool syncing = false;
+                };
+                auto state = std::make_shared<TimerRuleState>();
+                state->hasRule = (existingRuleIdx >= 0);
+                state->ruleId = existingRule.value(QStringLiteral("id")).toString();
+                state->ruleName = firstMatchingRuleName;
+                state->commandSpec = initialAction.value(QStringLiteral("commandSpec")).toObject();
+                state->target = initialAction.value(QStringLiteral("target")).toString();
+                state->expression = initialAction.value(QStringLiteral("expression")).toString(QStringLiteral("0"));
+
+                const auto findStateRuleIndex = [this, state, timerId]() -> int {
+                    if (!m_project)
+                        return -1;
+                    const auto rules = m_project->logic.value(QStringLiteral("rules")).toArray();
+                    const auto matchesTimer = [&timerId](const QJsonObject &r) {
+                        return r.value(QStringLiteral("trigger")).toString() == AutomationTrigger::TimerExpired &&
+                               r.value(QStringLiteral("timerWidgetId")).toString() == timerId;
+                    };
+                    if (!state->ruleId.isEmpty()) {
+                        for (int i = 0; i < rules.size(); ++i) {
+                            const auto r = rules.at(i).toObject();
+                            if (matchesTimer(r) && r.value(QStringLiteral("id")).toString() == state->ruleId)
+                                return i;
+                        }
+                    }
+                    if (!state->ruleName.isEmpty()) {
+                        for (int i = 0; i < rules.size(); ++i) {
+                            const auto r = rules.at(i).toObject();
+                            if (matchesTimer(r) && r.value(QStringLiteral("name")).toString() == state->ruleName)
+                                return i;
+                        }
+                    }
+                    return -1;
+                };
+
+                const auto refreshProblem = [this, state, actionCombo, problemLabel, findStateRuleIndex] {
+                    if (!m_project || selectedValue(actionCombo).isEmpty()) {
+                        problemLabel->clear();
+                        setRowVisible(QStringLiteral("timerExpire.problem"), false);
+                        return;
+                    }
+                    const int idx = findStateRuleIndex();
+                    if (idx < 0) {
+                        problemLabel->clear();
+                        setRowVisible(QStringLiteral("timerExpire.problem"), false);
+                        return;
+                    }
+                    const auto rule = m_project->logic.value(QStringLiteral("rules")).toArray().at(idx).toObject();
+                    const auto widgets = currentWidgets(m_project, m_scene);
+                    QString err = automationRuleProblem(rule, m_project->logic);
+                    if (err.isEmpty())
+                        err = automationRuleWidgetProblem(rule, m_project->logic, widgets, m_project->parserType(),
+                                                          m_project->frameTemplates);
+                    problemLabel->setText(err);
+                    setRowVisible(QStringLiteral("timerExpire.problem"), !err.isEmpty());
+                };
+
+                const auto commitRule = [this, state, item, timerId, findStateRuleIndex, refreshProblem](const QString &kind) {
+                    if (!m_project || !item || item != m_item)
+                        return;
+                    auto rules = m_project->logic.value(QStringLiteral("rules")).toArray();
+                    const int idx = findStateRuleIndex();
+                    if (kind.isEmpty()) {
+                        if (idx >= 0) {
+                            rules.removeAt(idx);
+                            m_project->logic.insert(QStringLiteral("rules"), rules);
+                            state->hasRule = false;
+                            updateProjectLogicSummary();
+                            emit modified(QStringLiteral("logic.rules"));
+                        }
+                        refreshProblem();
+                        return;
+                    }
+                    QJsonObject rule;
+                    if (idx >= 0) {
+                        rule = rules.at(idx).toObject();
+                    } else {
+                        QSet<QString> names;
+                        for (const auto &entry : rules)
+                            names.insert(entry.toObject().value(QStringLiteral("name")).toString().trimmed());
+                        const QString title = item->propertyValue(QStringLiteral("title")).toString().trimmed();
+                        const QString base = tr("%1 到期回调").arg(title.isEmpty() ? timerId : title);
+                        QString candidate = base;
+                        int suffix = 2;
+                        while (names.contains(candidate))
+                            candidate = QStringLiteral("%1 %2").arg(base).arg(suffix++);
+                        state->ruleId =
+                            QStringLiteral("rule_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+                        state->ruleName = candidate;
+                        rule = {{QStringLiteral("id"), state->ruleId},
+                                {QStringLiteral("name"), state->ruleName},
+                                {QStringLiteral("enabled"), true},
+                                {QStringLiteral("trigger"), AutomationTrigger::TimerExpired},
+                                {QStringLiteral("timerWidgetId"), timerId},
+                                {QStringLiteral("condition"), QString()}};
+                    }
+                    QJsonObject action{{QStringLiteral("kind"), kind}};
+                    if (kind == AutomationActionKind::SendCommand) {
+                        action.insert(QStringLiteral("commandSpec"), state->commandSpec);
+                    } else {
+                        action.insert(QStringLiteral("target"), state->target);
+                        if (kind != AutomationActionKind::TriggerButton)
+                            action.insert(QStringLiteral("expression"), state->expression);
+                    }
+                    rule.insert(QStringLiteral("actions"), QJsonArray{action});
+                    if (idx >= 0)
+                        rules[idx] = rule;
+                    else
+                        rules.append(rule);
+                    m_project->logic.insert(QStringLiteral("rules"), rules);
+                    state->hasRule = true;
+                    updateProjectLogicSummary();
+                    emit modified(QStringLiteral("logic.rules"));
+                    refreshProblem();
+                };
+
+                const auto refreshInlineControls = [this, state, actionCombo, cmdTarget, cmdMode, cmdText, cmdNewline,
+                                                    cmdSummary, targetPoint, targetExpr, targetBtn, refreshProblem] {
+                    state->syncing = true;
+                    const QString kind = selectedValue(actionCombo);
+                    const bool isCmd = kind == AutomationActionKind::SendCommand;
+                    const bool isWrite = kind == AutomationActionKind::WritePoint;
+                    const bool isParam = kind == AutomationActionKind::SetParameter;
+                    const bool isBtn = kind == AutomationActionKind::TriggerButton;
+
+                    if (isCmd) {
+                        if (state->commandSpec.isEmpty())
+                            state->commandSpec.insert(QStringLiteral("commandMode"), QStringLiteral("文本")); // i18n: value
+                        const QString mode = state->commandSpec.value(QStringLiteral("commandMode"))
+                                                 .toString(QStringLiteral("文本")); // i18n: value
+                        selectValue(cmdMode, mode);
+                        const auto filter = CommandEncoder::sendRouteFilter(state->commandSpec, u"PushButton");
+                        const QString targetId = state->commandSpec.value(QStringLiteral("commandTargetId")).toString();
+                        cmdTarget->setSources(m_project, m_scene, filter, targetId);
+                        {
+                            const QSignalBlocker targetBlock(cmdTarget);
+                            if (!targetId.isEmpty() && cmdTarget->findData(targetId) < 0)
+                                cmdTarget->addItem(tr("%1（不可用）").arg(targetId), {}, targetId);
+                            const int targetIdx = cmdTarget->findData(targetId);
+                            if (targetIdx >= 0)
+                                cmdTarget->setCurrentIndex(targetIdx);
+                        }
+                        const bool isText = mode == QStringLiteral("文本"); // i18n: value
+                        const bool isJson = mode == QStringLiteral("JSON");
+                        const bool isHex = mode == QStringLiteral("HEX");
+                        const bool isCan = mode == QStringLiteral("CAN");
+                        const bool isScpi = mode == ParseMode::Scpi;
+                        const bool usesFrameFields = isHex &&
+                            (CommandEncoder::usesFrameFields(state->commandSpec) ||
+                             state->commandSpec.value(QStringLiteral("sendFrameFields")).toBool());
+                        if (isScpi) {
+                            const auto scpiObj = state->commandSpec.value(QStringLiteral("scpiCommand")).toObject();
+                            const QString tpl = scpiObj.value(QStringLiteral("writeTemplate")).toString();
+                            cmdText->setText(tpl.isEmpty() ? scpiObj.value(QStringLiteral("command")).toString() : tpl);
+                        } else {
+                            cmdText->setText(state->commandSpec.value(QStringLiteral("command")).toString());
+                        }
+                        cmdText->setEnabled(!usesFrameFields);
+                        if (isText || isJson) {
+                            QString nl = isJson
+                                ? state->commandSpec.value(QStringLiteral("commandJsonNewline"))
+                                      .toString(QStringLiteral("无")) // i18n: value
+                                : state->commandSpec.value(QStringLiteral("commandNewline"))
+                                      .toString(QStringLiteral("\\r\\n"));
+                            nl.replace(u'\r', QStringLiteral("\\r")).replace(u'\n', QStringLiteral("\\n"));
+                            selectValue(cmdNewline, nl.isEmpty() ? QStringLiteral("无") : nl); // i18n: value
+                        }
+                        QString summary = summarizeAutomationCommandSpec(state->commandSpec);
+                        if (usesFrameFields) {
+                            const QString hint = tr("当前使用帧模板字段发送，请点击“详细指令参数…”编辑");
+                            summary = summary.isEmpty() ? hint : summary + u'\n' + hint;
+                        }
+                        cmdSummary->setText(summary.isEmpty() ? tr("尚未配置发送参数") : summary);
+                        setRowVisible(QStringLiteral("timerExpire.cmdText"),
+                                      (isText || isJson || isHex || isCan || isScpi) && !usesFrameFields);
+                        setRowVisible(QStringLiteral("timerExpire.cmdNewline"), isText || isJson);
+                    } else {
+                        setRowVisible(QStringLiteral("timerExpire.cmdText"), false);
+                        setRowVisible(QStringLiteral("timerExpire.cmdNewline"), false);
+                    }
+                    setRowVisible(QStringLiteral("timerExpire.cmdTarget"), isCmd);
+                    setRowVisible(QStringLiteral("timerExpire.cmdMode"), isCmd);
+                    setRowVisible(QStringLiteral("timerExpire.cmdDetail"), isCmd);
+
+                    if ((isWrite || isParam) && m_project) {
+                        const QSignalBlocker blocker(targetPoint);
+                        targetPoint->clear();
+                        const auto widgets = currentWidgets(m_project, m_scene);
+                        for (const auto &entry : m_project->logic.value(QStringLiteral("points")).toArray()) {
+                            const auto point = entry.toObject();
+                            const auto name = point.value(QStringLiteral("name")).toString();
+                            if (isParam && isProjectParameter(point)) {
+                                targetPoint->addItem(pointChoiceLabel(point), {}, name);
+                            } else if (isWrite) {
+                                const auto props = automationWriteProperties(point);
+                                if (!props.isEmpty() &&
+                                    resolvePointWritePoint(props, point, widgets, m_project->parserType(), nullptr,
+                                                           u"PushButton", ModbusParserChoice::OnConnect)) {
+                                    targetPoint->addItem(pointChoiceLabel(point), {}, name);
+                                }
+                            }
+                        }
+                        if (!state->target.isEmpty() && targetPoint->findData(state->target) < 0)
+                            targetPoint->addItem(tr("%1（不可用）").arg(state->target), {}, state->target);
+                        if (!state->target.isEmpty())
+                            selectValue(targetPoint, state->target);
+                        else if (targetPoint->count() > 0)
+                            state->target = selectedValue(targetPoint);
+                        const QSignalBlocker exprBlock(targetExpr);
+                        targetExpr->setText(state->expression);
+                    }
+                    setRowVisible(QStringLiteral("timerExpire.targetPoint"), isWrite || isParam);
+                    setRowVisible(QStringLiteral("timerExpire.expression"), isWrite || isParam);
+
+                    if (isBtn && m_project) {
+                        const QSignalBlocker blocker(targetBtn);
+                        targetBtn->clear();
+                        const auto widgets = currentWidgets(m_project, m_scene);
+                        visitWidgets(widgets, [&](const QJsonObject &w) {
+                            if (w.value(QStringLiteral("type")).toString() == u"PushButton") {
+                                const auto props = w.value(QStringLiteral("properties")).toObject();
+                                if (!CommandEncoder::usesMomentaryRelease(props)) {
+                                    const auto id = w.value(QStringLiteral("id")).toString();
+                                    const auto label = props.value(QStringLiteral("text")).toString();
+                                    targetBtn->addItem(label.isEmpty() ? id : id + QStringLiteral(" · ") + label, {}, id);
+                                }
+                            }
+                            return true;
+                        });
+                        if (!state->target.isEmpty() && targetBtn->findData(state->target) < 0)
+                            targetBtn->addItem(tr("%1（不可用）").arg(state->target), {}, state->target);
+                        if (!state->target.isEmpty())
+                            selectValue(targetBtn, state->target);
+                        else if (targetBtn->count() > 0)
+                            state->target = selectedValue(targetBtn);
+                    }
+                    setRowVisible(QStringLiteral("timerExpire.targetButton"), isBtn);
+                    state->syncing = false;
+                    refreshProblem();
+                };
+
+                refreshInlineControls();
+
+                connect(actionCombo, &FluentQt::ComboBox::currentIndexChanged, this,
+                        [state, actionCombo, refreshInlineControls, commitRule] {
+                            if (state->syncing)
+                                return;
+                            const QString kind = selectedValue(actionCombo);
+                            state->target.clear();
+                            refreshInlineControls();
+                            commitRule(kind);
+                        });
+                connect(cmdMode, &FluentQt::ComboBox::currentIndexChanged, this,
+                        [state, cmdMode, refreshInlineControls, commitRule] {
+                            if (state->syncing)
+                                return;
+                            const QString prevMode = state->commandSpec.value(QStringLiteral("commandMode"))
+                                                         .toString(QStringLiteral("文本")); // i18n: value
+                            const QString newMode = selectedValue(cmdMode);
+                            if (newMode != prevMode) {
+                                for (const char *key : {"mbSlave", "mbFunc", "mbAddress", "mbBit", "mbBitAction",
+                                                        "mbDataType", "mbRegOrder", "mbValue", "mbScale", "mbOffset",
+                                                        "mbInputId", "mbWriteInputs",
+                                                        "s7Command", "opcuaCommand", "mcCommand", "scpiCommand",
+                                                        "pluginCommand", "adsCommand",
+                                                        "canId", "canFd", "canCycle", "txFrame",
+                                                        "frameHeader", "frameTail", "commandNewline",
+                                                        "commandJsonNewline", "sendFrameTemplateId",
+                                                        "sendUseTemplateFields", "sendFrameFieldBindings",
+                                                        "sendFrameField", "sendFrameSequence",
+                                                        "sendFrameFields", "sendValueExpression"}) {
+                                    state->commandSpec.remove(QLatin1String(key));
+                                }
+                            }
+                            state->commandSpec.insert(QStringLiteral("commandMode"), newMode);
+                            refreshInlineControls();
+                            commitRule(AutomationActionKind::SendCommand);
+                        });
+                connect(cmdTarget, &FluentQt::ComboBox::currentIndexChanged, this,
+                        [state, cmdTarget, cmdSummary, commitRule] {
+                            if (state->syncing)
+                                return;
+                            const QString prevTid = state->commandSpec.value(QStringLiteral("commandTargetId")).toString();
+                            const QString tid = selectedValue(cmdTarget);
+                            if (tid.isEmpty())
+                                state->commandSpec.remove(QStringLiteral("commandTargetId"));
+                            else
+                                state->commandSpec.insert(QStringLiteral("commandTargetId"), tid);
+                            if (tid != prevTid)
+                                state->commandSpec.remove(QStringLiteral("commandEndpoint"));
+                            const QString summary = summarizeAutomationCommandSpec(state->commandSpec);
+                            cmdSummary->setText(summary.isEmpty() ? tr("尚未配置发送参数") : summary);
+                            commitRule(AutomationActionKind::SendCommand);
+                        });
+                connect(cmdText, &QLineEdit::textChanged, this,
+                        [state, cmdText, cmdSummary, commitRule] {
+                            if (state->syncing)
+                                return;
+                            const QString mode = state->commandSpec.value(QStringLiteral("commandMode"))
+                                                     .toString(QStringLiteral("文本")); // i18n: value
+                            if (mode == QStringLiteral("HEX") &&
+                                (CommandEncoder::usesFrameFields(state->commandSpec) ||
+                                 state->commandSpec.value(QStringLiteral("sendFrameFields")).toBool())) {
+                                return;
+                            }
+                            if (mode == ParseMode::Scpi) {
+                                auto scpiObj = state->commandSpec.value(QStringLiteral("scpiCommand")).toObject();
+                                scpiObj.insert(QStringLiteral("command"), cmdText->text().trimmed());
+                                scpiObj.insert(QStringLiteral("access"), QStringLiteral("W"));
+                                if (cmdText->text().contains(QStringLiteral("{value}")))
+                                    scpiObj.insert(QStringLiteral("writeTemplate"), cmdText->text().trimmed());
+                                else
+                                    scpiObj.remove(QStringLiteral("writeTemplate"));
+                                state->commandSpec.insert(QStringLiteral("scpiCommand"), scpiObj);
+                            } else {
+                                state->commandSpec.insert(QStringLiteral("command"), cmdText->text());
+                            }
+                            cmdSummary->setText(summarizeAutomationCommandSpec(state->commandSpec));
+                            commitRule(AutomationActionKind::SendCommand);
+                        });
+                connect(cmdNewline, &FluentQt::ComboBox::currentIndexChanged, this,
+                        [state, cmdNewline, cmdSummary, commitRule] {
+                            if (state->syncing)
+                                return;
+                            const QString mode = state->commandSpec.value(QStringLiteral("commandMode")).toString();
+                            const QString key = mode == QStringLiteral("JSON") ? QStringLiteral("commandJsonNewline")
+                                                                               : QStringLiteral("commandNewline");
+                            state->commandSpec.insert(key, selectedValue(cmdNewline));
+                            cmdSummary->setText(summarizeAutomationCommandSpec(state->commandSpec));
+                            commitRule(AutomationActionKind::SendCommand);
+                        });
+                connect(cmdDetailBtn, &QPushButton::clicked, this,
+                        [this, state, refreshInlineControls, commitRule] {
+                            if (!m_project)
+                                return;
+                            Project draft = *m_project;
+                            draft.widgets = currentWidgets(m_project, m_scene);
+                            if (const auto updated =
+                                    editAutomationCommandSpec(state->commandSpec, draft, window())) {
+                                state->commandSpec = *updated;
+                                refreshInlineControls();
+                                commitRule(AutomationActionKind::SendCommand);
+                            }
+                        });
+                connect(targetPoint, &FluentQt::ComboBox::currentIndexChanged, this,
+                        [state, actionCombo, targetPoint, commitRule] {
+                            if (state->syncing)
+                                return;
+                            state->target = selectedValue(targetPoint);
+                            commitRule(selectedValue(actionCombo));
+                        });
+                connect(targetExpr, &QLineEdit::textChanged, this,
+                        [state, actionCombo, targetExpr, commitRule] {
+                            if (state->syncing)
+                                return;
+                            state->expression = targetExpr->text().trimmed();
+                            commitRule(selectedValue(actionCombo));
+                        });
+                connect(targetBtn, &FluentQt::ComboBox::currentIndexChanged, this,
+                        [state, targetBtn, commitRule] {
+                            if (state->syncing)
+                                return;
+                            state->target = selectedValue(targetBtn);
+                            commitRule(AutomationActionKind::TriggerButton);
+                        });
+            }
+
+            auto *editRulesBtn = new FluentQt::PushButton(tr("编辑多步联动规则…"), m_content);
+            editRulesBtn->setObjectName(QStringLiteral("timerEditAutomationRules"));
+            addRow(form, QStringLiteral("timerExpire.editRules"), {}, editRulesBtn);
+            connect(editRulesBtn, &QPushButton::clicked, this, [this, firstMatchingRuleName] {
+                const InteractionScope scope(this);
+                emit workspaceRequested(QStringLiteral("rules"), firstMatchingRuleName);
+            });
+        }
+        if (!notifications.isEmpty()) {
+            auto *sep = new QFrame(m_content);
+            sep->setFrameShape(QFrame::HLine);
+            sep->setFrameShadow(QFrame::Plain);
+            sep->setStyleSheet(QStringLiteral("color: rgba(128, 128, 128, 48);"));
+            form->addRow(sep);
+            addItemProperties(form, notifications);
+        }
+    }
     if (!send.isEmpty()) {
         auto *form = addSection(tr("操作与发送"));
         addItemProperties(form, send);
@@ -3152,7 +3676,7 @@ void PropertyEditor::buildItemProperties()
                     return;
                 if (item->typeName() == u"ToggleSwitch") {
                     AppDialog dialog(tr("开关写入值 · %1").arg(choice->key), window());
-                    dialog.setPreferredSize({510, 280});
+                    dialog.setPreferredSize({510, 310});
                     auto *form = new QFormLayout;
                     auto *on = new FluentQt::LineEdit(dialog.widget());
                     auto *off = new FluentQt::LineEdit(dialog.widget());
@@ -3389,6 +3913,25 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
             continue;
         if (name == QLatin1String("tabNames")) {
             addPageRows(form);
+        } else if (m_item->typeName() == QLatin1String("Timer") &&
+                   (name == QLatin1String("durationPoint") || name == QLatin1String("triggerPoint") ||
+                    name == QLatin1String("resetPoint"))) {
+            const QString current = itemValue(*def).toString();
+            auto *box = new PointChoiceBox(m_content);
+            box->setObjectName(QStringLiteral("timerPoint_") + name);
+            box->addItem(tr("未绑定"), {}, QString());
+            if (m_project) {
+                for (const auto &entry : m_project->logic.value(QStringLiteral("points")).toArray()) {
+                    const auto point = entry.toObject();
+                    box->addItem(pointChoiceLabel(point), {}, point.value(QStringLiteral("name")).toString());
+                }
+            }
+            if (!current.isEmpty() && box->findData(current) < 0)
+                box->addItem(tr("%1（当前不可用）").arg(current), {}, current);
+            selectValue(box, current);
+            addRow(form, name, translated(def->label), box, def->helpKey);
+            connect(box, &FluentQt::ComboBox::currentIndexChanged, this,
+                    [this, box, name] { commitProperty(name, selectedValue(box)); });
         } else if (name == u"enumTable") {
             auto *box = new FluentQt::ComboBox(m_content);
             box->addItem(tr("本地选项"), {}, QString());

@@ -999,7 +999,7 @@ class TestRuntime : public QObject
                 auto *add = editor->findChild<QPushButton *>("addRuleAction");
                 auto *remove = editor->findChild<QPushButton *>("removeRuleAction");
                 QVERIFY(actions && name && trigger && scope && interval && condition && problem && add && remove);
-                QCOMPARE(trigger->count(), 7);
+                QCOMPARE(trigger->count(), 8);
                 const auto choice = [actions](int row, int column) {
                     return qobject_cast<FluentQt::ComboBox *>(editorTableCell(actions, row, column));
                 };

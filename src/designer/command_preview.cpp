@@ -311,7 +311,7 @@ void openCommandPreview(const CanvasItem &item, const QList<CanPreviewSource> &c
     target->setWordWrap(true);
     layout->addWidget(target);
     if (destination.routeInvalid && replyError.isEmpty()) {
-        dialog->setPreferredSize(QSize(540, 215));
+        dialog->setPreferredSize(QSize(540, 255));
         layout->addStretch();
         dialog->open();
         return;

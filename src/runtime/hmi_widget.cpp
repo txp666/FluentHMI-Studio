@@ -24,6 +24,7 @@
 #include "runtime/widgets/digital_timing_widget.h"
 #include "runtime/widgets/display_widgets.h"
 #include "runtime/widgets/link_cards.h"
+#include "runtime/widgets/timer_widget.h"
 #include "runtime/widgets/vision_widget.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -391,6 +392,7 @@ const QHash<QString, Factory> &factories()
         {QStringLiteral("AlarmBanner"), make<AlarmBannerWidget>()},
         {QStringLiteral("AlarmList"), make<AlarmListWidget>()},
         {QStringLiteral("NumericDisplay"), make<NumericDisplayWidget>()},
+        {QStringLiteral("Timer"), make<TimerWidget>()},
         {QStringLiteral("ProgressBar"), make<ProgressBarWidget>()},
         {QStringLiteral("ProgressRingDisplay"), make<ProgressRingWidget>()},
         {QStringLiteral("ImageDisplay"), make<ImageWidget>()},

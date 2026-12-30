@@ -265,6 +265,33 @@ class Inspector
             if (!interval.isUndefined() && (interval.toInt(-1) < 50 || interval.toInt() > 86400000))
                 issue("rule.interval", "intervalMs", {}, tr("执行周期必须为 50 到 86400000 毫秒的整数"));
         }
+        QSet<QString> timerSelfPoints;
+        if (trigger == AutomationTrigger::TimerExpired) {
+            const QString timerId = rule.value("timerWidgetId").toString().trimmed();
+            const auto timer = widgets.value(timerId);
+            if (timerId.isEmpty()) {
+                issue("rule.timer", "timerWidgetId", {}, tr("请选择定时器控件"));
+            } else if (timer.value("type").toString() != u"Timer") {
+                issue("rule.timer", "timerWidgetId", timerId, tr("找不到定时器控件 %1").arg(timerId));
+            } else {
+                const auto timerProps = timer.value("properties").toObject();
+                const QString timerMode = timerProps.value("timerMode").toString(TimerMode::Countdown);
+                if (timerMode != TimerMode::ExternalRemaining) {
+                    for (const char *field : {"triggerPoint", "resetPoint"}) {
+                        const QString pt = timerProps.value(QLatin1String(field)).toString().trimmed();
+                        if (!pt.isEmpty())
+                            timerSelfPoints.insert(pt);
+                    }
+                } else {
+                    const auto binding = timer.value("binding").toObject();
+                    if (binding.value("parseMode").toString() == ParseMode::DataPoint) {
+                        const QString bindingKey = binding.value("key").toString().trimmed();
+                        if (!bindingKey.isEmpty())
+                            timerSelfPoints.insert(bindingKey);
+                    }
+                }
+            }
+        }
         const auto actions = rule.value("actions").toArray();
         if (actions.isEmpty())
             issue("rule.actions", "actions", {}, tr("请至少添加一个执行动作"));
@@ -274,29 +301,52 @@ class Inspector
             const auto target = action.value("target").toString();
             const auto slot = QStringLiteral("actions[%1].").arg(i);
             if (kind == AutomationActionKind::TriggerButton) {
-                if (widgets.value(target).value("type").toString() != u"PushButton")
+                const auto button = widgets.value(target);
+                if (button.value("type").toString() != u"PushButton")
                     issue("rule.button", slot + "target", target, tr("找不到按钮控件 %1").arg(target));
+                else if (trigger == AutomationTrigger::TimerExpired &&
+                         CommandEncoder::usesMomentaryRelease(button.value("properties").toObject()))
+                    issue("rule.momentaryButton", slot + "target", target,
+                          tr("定时器到期动作不支持触发“按住点动”按钮 %1").arg(target));
             } else if (kind == AutomationActionKind::SetParameter || kind == AutomationActionKind::WritePoint) {
                 reference(slot + "target", target, summary);
-                if (activeDiagnose() && (target.isEmpty() || points.contains(target))) {
-                    const auto point = points.value(target);
-                    if (kind == AutomationActionKind::SetParameter && !isProjectParameter(point))
-                        issue("rule.parameter", slot + "target", target, tr("请选择已有的工程参数"));
-                    if (kind == AutomationActionKind::WritePoint) {
-                        const auto props = automationWriteProperties(point);
-                        QString problem;
-                        if (props.isEmpty())
-                            problem = tr("请选择可写的 Modbus、S7 或 OPC UA 设备数据点");
-                        else
-                            resolvePointWritePoint(props, point, project.widgets, parser, &problem, u"PushButton",
-                                                   ModbusParserChoice::OnConnect);
-                        issue("rule.writePoint", slot + "target", target, problem);
+                if (activeDiagnose()) {
+                    if (timerSelfPoints.contains(target))
+                        issue("rule.timerLoop", slot + "target", target,
+                              tr("定时器到期动作不能直接写回本定时器的控制点或外部时间源：%1").arg(target));
+                    if (target.isEmpty() || points.contains(target)) {
+                        const auto point = points.value(target);
+                        if (kind == AutomationActionKind::SetParameter && !isProjectParameter(point))
+                            issue("rule.parameter", slot + "target", target, tr("请选择已有的工程参数"));
+                        if (kind == AutomationActionKind::WritePoint) {
+                            const auto props = automationWriteProperties(point);
+                            QString problem;
+                            if (props.isEmpty())
+                                problem = tr("请选择可写的 Modbus、S7 或 OPC UA 设备数据点");
+                            else
+                                resolvePointWritePoint(props, point, project.widgets, parser, &problem, u"PushButton",
+                                                       ModbusParserChoice::OnConnect);
+                            issue("rule.writePoint", slot + "target", target, problem);
+                        }
+                    }
+                }
+            } else if (kind == AutomationActionKind::SendCommand) {
+                if (activeDiagnose()) {
+                    const auto specVal = action.value("commandSpec");
+                    if (!specVal.isObject()) {
+                        issue("rule.commandSpec", slot + "commandSpec", {}, tr("请配置要发送的设备指令"));
+                    } else {
+                        const auto spec = specVal.toObject();
+                        const QString problem = automationCommandSpecRouteProblem(
+                            spec, project.widgets, parser, project.frameTemplates);
+                        issue("rule.commandSpec", slot + "commandSpec",
+                              spec.value("commandTargetId").toString(), problem);
                     }
                 }
             } else {
                 issue("rule.actionKind", slot + "kind", kind, tr("请选择有效的动作类型"));
             }
-            if (kind != AutomationActionKind::TriggerButton) {
+            if (kind != AutomationActionKind::TriggerButton && kind != AutomationActionKind::SendCommand) {
                 expression(slot + "expression", action.value("expression").toString(), summary);
             } else if (collectReferences && action.contains("expression")) {
                 const QScopedValueRollback<bool> quiet(suppressDiagnostics, true);
@@ -511,7 +561,8 @@ class Inspector
             inspectControlParameter(QStringLiteral("parameterName"), props.value("parameterName").toString(), key);
             return;
         }
-        if ((isTimingChart(type) && TimingSource::usesChannels(props)) || usesIndustrialPointInputs(type, props)) {
+        if ((isTimingChart(type) && TimingSource::usesChannels(props)) || usesIndustrialPointInputs(type, props) ||
+            (type == u"Timer" && props.value(QStringLiteral("timerMode")).toString(TimerMode::Countdown) != TimerMode::ExternalRemaining)) {
             if (collectReferences) {
                 const QScopedValueRollback<bool> quiet(suppressDiagnostics, true);
                 inspectBinding(widget.value("binding").toObject());
@@ -551,6 +602,39 @@ class Inspector
                       tr("%1 · ROI 宽度数据点").arg(key));
             reference(QStringLiteral("roiHPoint"), props.value(QStringLiteral("roiHPoint")).toString().trimmed(),
                       tr("%1 · ROI 高度数据点").arg(key));
+        } else if (type == u"Timer") {
+            const QString timerMode = props.value(QStringLiteral("timerMode")).toString(TimerMode::Countdown);
+            const bool usesDuration = timerMode == TimerMode::Countdown || timerMode == TimerMode::CountUp;
+            const bool usesControl = timerMode != TimerMode::ExternalRemaining;
+            if (usesDuration || collectReferences) {
+                const QScopedValueRollback<bool> quiet(suppressDiagnostics, suppressDiagnostics || !usesDuration);
+                reference(QStringLiteral("durationPoint"),
+                          props.value(QStringLiteral("durationPoint")).toString().trimmed(),
+                          tr("%1 · 时长数据点").arg(key));
+            }
+            if (usesControl || collectReferences) {
+                const QScopedValueRollback<bool> quiet(suppressDiagnostics, suppressDiagnostics || !usesControl);
+                reference(QStringLiteral("triggerPoint"),
+                          props.value(QStringLiteral("triggerPoint")).toString().trimmed(),
+                          tr("%1 · 启停控制点").arg(key));
+                reference(QStringLiteral("resetPoint"),
+                          props.value(QStringLiteral("resetPoint")).toString().trimmed(),
+                          tr("%1 · 复位控制点").arg(key));
+            }
+            if (timerMode == TimerMode::ExternalRemaining && activeDiagnose()) {
+                const auto binding = widget.value(QStringLiteral("binding")).toObject();
+                const QString parseMode = binding.value(QStringLiteral("parseMode")).toString(ParseMode::None);
+                const bool missing =
+                    binding.isEmpty() || parseMode == ParseMode::None ||
+                    (parseMode == ParseMode::DataPoint && binding.value(QStringLiteral("key")).toString().trimmed().isEmpty()) ||
+                    ((parseMode == ParseMode::KeyValue || parseMode == ParseMode::JsonPath ||
+                      parseMode == ParseMode::HexBytes || parseMode == ParseMode::Modbus ||
+                      parseMode == ParseMode::CanField) &&
+                     !BindingEntry::fromWidget(widget).has_value());
+                if (missing)
+                    issue(QStringLiteral("widget.timerBinding"), QStringLiteral("binding"), {},
+                          tr("外部剩余时间模式请配置接收数据绑定"));
+            }
         }
         for (const auto &field : {S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint, PluginWritePoint,
                                   AdsWritePoint, ModbusWritePoint}) {
@@ -730,6 +814,10 @@ QList<ProjectIssue> widgetConfigurationIssues(const QJsonObject &widget, const Q
     } else if (type == u"LineEdit") {
         const LineInputRules rules(props);
         local("widget.lineInput", rules.problemField(), rules.problem());
+    } else if (type == u"Timer") {
+        const auto mode = props.value("timerMode");
+        if (!mode.isUndefined() && (!mode.isString() || !TimerMode::options().contains(mode.toString())))
+            local("widget.timerMode", "timerMode", tr("计时模式无效"));
     }
     const auto table = props.value("enumTable");
     if (!table.isUndefined() && (!table.isString() || (!table.toString().isEmpty() && !enumTables.contains(table.toString()))))

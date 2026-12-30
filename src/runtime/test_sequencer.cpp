@@ -177,6 +177,264 @@ bool writeFileAtomic(const QString &path, const QByteArray &data, QString *error
     return true;
 }
 
+bool toExactSigned(const QVariant &v, qint64 *out)
+{
+    switch (v.typeId()) {
+    case QMetaType::Char:
+    case QMetaType::SChar:
+    case QMetaType::Short:
+    case QMetaType::Int:
+    case QMetaType::Long:
+    case QMetaType::LongLong:
+        *out = v.toLongLong();
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool toExactUnsigned(const QVariant &v, quint64 *out)
+{
+    switch (v.typeId()) {
+    case QMetaType::UChar:
+    case QMetaType::UShort:
+    case QMetaType::UInt:
+    case QMetaType::ULong:
+    case QMetaType::ULongLong:
+        *out = v.toULongLong();
+        return true;
+    case QMetaType::Char:
+    case QMetaType::SChar:
+    case QMetaType::Short:
+    case QMetaType::Int:
+    case QMetaType::Long:
+    case QMetaType::LongLong: {
+        const qint64 sv = v.toLongLong();
+        if (sv < 0)
+            return false;
+        *out = static_cast<quint64>(sv);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool extractExactInteger(const QVariant &v, qint64 *signedOut, quint64 *unsignedOut, bool *isUnsignedOut)
+{
+    if (toExactSigned(v, signedOut)) {
+        *unsignedOut = (*signedOut >= 0) ? static_cast<quint64>(*signedOut) : 0;
+        *isUnsignedOut = false;
+        return true;
+    }
+    if (toExactUnsigned(v, unsignedOut)) {
+        *signedOut = 0;
+        *isUnsignedOut = true;
+        return true;
+    }
+    return false;
+}
+
+bool parseExactIntegerText(const QString &text, qint64 *signedOut, quint64 *unsignedOut, bool *isUnsignedOut)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    bool sOk = false;
+    const qlonglong sVal = QLocale::c().toLongLong(trimmed, &sOk);
+    if (sOk) {
+        *signedOut = sVal;
+        *unsignedOut = (sVal >= 0) ? static_cast<quint64>(sVal) : 0;
+        *isUnsignedOut = false;
+        return true;
+    }
+    if (!trimmed.startsWith(QLatin1Char('-'))) {
+        bool uOk = false;
+        const qulonglong uVal = QLocale::c().toULongLong(trimmed, &uOk);
+        if (uOk) {
+            *signedOut = 0;
+            *unsignedOut = uVal;
+            *isUnsignedOut = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool looksLikeIntegerLiteral(const QString &text)
+{
+    static const QRegularExpression kIntRe(QStringLiteral("^[+-]?\\d+$"));
+    return kIntRe.match(text.trimmed()).hasMatch();
+}
+
+void exactIntAbsDiff(bool aUnsigned, qint64 aSigned, quint64 aUval, bool bUnsigned, qint64 bSigned, quint64 bUval,
+                     quint64 *hiOut, quint64 *loOut)
+{
+    *hiOut = 0;
+    if (!aUnsigned && !bUnsigned) {
+        *loOut = (aSigned >= bSigned) ? (static_cast<quint64>(aSigned) - static_cast<quint64>(bSigned))
+                                      : (static_cast<quint64>(bSigned) - static_cast<quint64>(aSigned));
+        return;
+    }
+    if (aUnsigned && bUnsigned) {
+        *loOut = (aUval >= bUval) ? (aUval - bUval) : (bUval - aUval);
+        return;
+    }
+    const qint64 s = aUnsigned ? bSigned : aSigned;
+    const quint64 u = aUnsigned ? aUval : bUval;
+    if (s >= 0) {
+        const quint64 su = static_cast<quint64>(s);
+        *loOut = (u >= su) ? (u - su) : (su - u);
+        return;
+    }
+    // s < 0, u >= 0: exact distance = u + (-s), where (-s) fits in quint64 [1, 2^63].
+    const quint64 negS = quint64(0) - static_cast<quint64>(s);
+    const quint64 sum = u + negS;
+    if (sum < u)
+        *hiOut = 1;
+    *loOut = sum;
+}
+
+bool exactIntIsGreater(bool aUnsigned, qint64 aSigned, quint64 aUval, bool bUnsigned, qint64 bSigned, quint64 bUval)
+{
+    if (!aUnsigned && !bUnsigned)
+        return aSigned > bSigned;
+    if (aUnsigned && bUnsigned)
+        return aUval > bUval;
+    if (aUnsigned)
+        return bSigned < 0 || aUval > static_cast<quint64>(bSigned);
+    return aSigned >= 0 && static_cast<quint64>(aSigned) > bUval;
+}
+
+bool exactIntCmpDoubleFloor(quint64 hi, quint64 lo, double tFloor, double tFrac, double addFrac)
+{
+    // Tests (hi, lo) + addFrac <= tFloor + tFrac with 0 <= addFrac < 1 and 0 <= tFrac < 1.
+    if (tFloor < 0.0 || std::isnan(tFloor))
+        return false;
+    if (std::isinf(tFloor))
+        return true;
+    constexpr double kTwoTo64 = 18446744073709551616.0; // 2^64
+    constexpr double kTwoTo65 = 36893488147419103232.0; // 2^65
+    if (tFloor >= kTwoTo65)
+        return true;
+    quint64 tHi = 0;
+    quint64 tLo = 0;
+    if (tFloor >= kTwoTo64) {
+        tHi = 1;
+        tLo = static_cast<quint64>(tFloor - kTwoTo64);
+    } else {
+        tLo = static_cast<quint64>(tFloor);
+    }
+    if (hi != tHi)
+        return hi < tHi;
+    if (lo != tLo)
+        return lo < tLo;
+    return addFrac <= tFrac;
+}
+
+bool exactIntLeDouble(quint64 hi, quint64 lo, double t)
+{
+    if (t < 0.0 || std::isnan(t))
+        return false;
+    if (std::isinf(t))
+        return true;
+    return exactIntCmpDoubleFloor(hi, lo, std::floor(t), 0.0, 0.0);
+}
+
+bool exactIntegersMatch(bool aUnsigned, qint64 aSigned, quint64 aUval, bool bUnsigned, qint64 bSigned, quint64 bUval,
+                        double tol)
+{
+    const double t = std::max(0.0, tol);
+    quint64 hi = 0;
+    quint64 lo = 0;
+    exactIntAbsDiff(aUnsigned, aSigned, aUval, bUnsigned, bSigned, bUval, &hi, &lo);
+    if (t == 0.0)
+        return hi == 0 && lo == 0;
+    return exactIntLeDouble(hi, lo, t);
+}
+
+bool exactIntEqualsDouble(bool isUnsigned, qint64 sVal, quint64 uVal, double d, double tol)
+{
+    if (!std::isfinite(d))
+        return false;
+    const double t = std::max(0.0, tol);
+    if (std::isinf(t))
+        return true;
+
+    constexpr double kInt64Min = -9223372036854775808.0; // -2^63
+    constexpr double kTwoTo64 = 18446744073709551616.0;  //  2^64
+
+    const double dFloor = std::floor(d);
+    const double frac = d - dFloor; // exact, in [0.0, 1.0)
+    const double tFloor = std::floor(t);
+    const double tFrac = t - tFloor; // exact, in [0.0, 1.0)
+
+    if (dFloor >= kInt64Min && dFloor < kTwoTo64) {
+        const bool dfUnsigned = (dFloor >= 0.0);
+        const quint64 dfU = dfUnsigned ? static_cast<quint64>(dFloor) : 0;
+        const qint64 dfS = dfUnsigned ? 0 : static_cast<qint64>(dFloor);
+
+        quint64 hi = 0;
+        quint64 lo = 0;
+        exactIntAbsDiff(isUnsigned, sVal, uVal, dfUnsigned, dfS, dfU, &hi, &lo);
+        if (hi == 0 && lo == 0)
+            return frac <= t;
+
+        if (exactIntIsGreater(isUnsigned, sVal, uVal, dfUnsigned, dfS, dfU)) {
+            if (frac == 0.0)
+                return exactIntCmpDoubleFloor(hi, lo, tFloor, tFrac, 0.0);
+            // (hi, lo) >= 1: |v - d| = (hi, lo) - frac = ((hi, lo) - 1) + (1 - frac).
+            if (lo == 0) {
+                --hi;
+                lo = ~quint64(0);
+            } else {
+                --lo;
+            }
+            return exactIntCmpDoubleFloor(hi, lo, tFloor, tFrac, 1.0 - frac);
+        }
+        // v < dFloor: |v - d| = (dFloor - v) + frac.
+        return exactIntCmpDoubleFloor(hi, lo, tFloor, tFrac, frac);
+    }
+
+    if (dFloor >= kTwoTo64) {
+        // |d| >= 2^64 implies frac == 0.0. dFloor - v = rem + (2^64 - v).
+        const double rem = dFloor - kTwoTo64;
+        if (t < rem)
+            return false;
+        quint64 hi = 0;
+        quint64 lo = 0;
+        if (isUnsigned) {
+            if (uVal == 0) {
+                hi = 1;
+                lo = 0;
+            } else {
+                lo = quint64(0) - uVal;
+            }
+        } else {
+            hi = (sVal < 0) ? 1 : 0;
+            lo = quint64(0) - static_cast<quint64>(sVal);
+        }
+        return exactIntLeDouble(hi, lo, t - rem);
+    }
+
+    // dFloor < -2^63 implies frac == 0.0. v - dFloor = rem + (v + 2^63).
+    const double rem = (-dFloor) - (-kInt64Min);
+    if (t < rem)
+        return false;
+    quint64 hi = 0;
+    quint64 lo = 0;
+    constexpr quint64 kTwoTo63 = quint64(1) << 63;
+    if (!isUnsigned) {
+        lo = static_cast<quint64>(sVal) - kTwoTo63;
+    } else if (uVal < kTwoTo63) {
+        lo = uVal + kTwoTo63;
+    } else {
+        hi = 1;
+        lo = uVal - kTwoTo63;
+    }
+    return exactIntLeDouble(hi, lo, t - rem);
+}
+
 } // namespace
 
 TestSequencer::TestSequencer(RuntimeContext *ctx, QObject *parent) : QObject(parent), m_ctx(ctx)
@@ -1384,17 +1642,42 @@ void TestSequencer::evaluateCheckRangeOrExpr()
                 } else {
                     textOk = (measured.trimmed() == expected || sample.value.toString().trimmed() == expected);
                 }
-            } else {
-                if (measured.trimmed() == expected || sample.value.toString().trimmed() == expected) {
-                    textOk = true;
-                } else if (kind != PointValueKind::String && sample.value.typeId() != QMetaType::QString) {
+            } else if (kind != PointValueKind::String && sample.value.typeId() != QMetaType::QString) {
+                qint64 expS = 0;
+                quint64 expU = 0;
+                bool expUnsigned = false;
+                const bool expIsExactInt = parseExactIntegerText(expected, &expS, &expU, &expUnsigned);
+
+                qint64 actS = 0;
+                quint64 actU = 0;
+                bool actUnsigned = false;
+                const bool actIsExactInt = extractExactInteger(sample.value, &actS, &actU, &actUnsigned);
+
+                if (expIsExactInt && actIsExactInt) {
+                    textOk = exactIntegersMatch(actUnsigned, actS, actU, expUnsigned, expS, expU, 0.0);
+                } else if (!expIsExactInt && looksLikeIntegerLiteral(expected)) {
+                    textOk = false;
+                } else if (expIsExactInt) {
+                    const auto actNum = bindingFloat(sample.value);
+                    if (actNum)
+                        textOk = exactIntEqualsDouble(expUnsigned, expS, expU, *actNum, 1e-9);
+                } else if (actIsExactInt) {
+                    bool expOk = false;
+                    const double expNum = QLocale::c().toDouble(expected, &expOk);
+                    if (expOk)
+                        textOk = exactIntEqualsDouble(actUnsigned, actS, actU, expNum, 1e-9);
+                } else {
                     bool expOk = false;
                     const double expNum = QLocale::c().toDouble(expected, &expOk);
                     const auto actNum = bindingFloat(sample.value);
                     if (expOk && std::isfinite(expNum) && actNum && std::isfinite(*actNum)) {
                         textOk = (std::abs(*actNum - expNum) <= 1e-9);
+                    } else if (kind != PointValueKind::Numeric) {
+                        textOk = (measured.trimmed() == expected || sample.value.toString().trimmed() == expected);
                     }
                 }
+            } else {
+                textOk = (measured.trimmed() == expected || sample.value.toString().trimmed() == expected);
             }
             if (!textOk) {
                 completeCurrentStep(StepStatus::Fail, measured, tr("期望 %1，实测 %2").arg(expected, measured));
@@ -2077,6 +2360,8 @@ QVariant TestSequencer::parseTargetVariant(const QString &raw)
         if (uintOk)
             return QVariant(uVal);
     }
+    if (looksLikeIntegerLiteral(trimmed))
+        return QVariant(trimmed);
     bool dblOk = false;
     const double dVal = QLocale::c().toDouble(trimmed, &dblOk);
     if (dblOk && std::isfinite(dVal))
@@ -2091,70 +2376,51 @@ bool TestSequencer::matchesReadback(const QVariant &actual, const QVariant &expe
         const auto actBool = bindingBoolean(actual);
         return actBool && (*actBool == expected.toBool());
     }
-    if (expected.typeId() == QMetaType::QString) {
-        return actual.toString() == expected.toString() ||
-               actual.toString().trimmed() == expected.toString().trimmed();
-    }
-
-    const auto toExactUnsigned = [](const QVariant &v, quint64 *out) -> bool {
-        switch (v.typeId()) {
-        case QMetaType::UChar:
-        case QMetaType::UShort:
-        case QMetaType::UInt:
-        case QMetaType::ULong:
-        case QMetaType::ULongLong:
-            *out = v.toULongLong();
-            return true;
-        case QMetaType::Char:
-        case QMetaType::SChar:
-        case QMetaType::Short:
-        case QMetaType::Int:
-        case QMetaType::Long:
-        case QMetaType::LongLong: {
-            const qint64 sv = v.toLongLong();
-            if (sv < 0)
-                return false;
-            *out = static_cast<quint64>(sv);
-            return true;
-        }
-        default:
-            return false;
-        }
-    };
-
-    const auto toExactSigned = [](const QVariant &v, qint64 *out) -> bool {
-        switch (v.typeId()) {
-        case QMetaType::Char:
-        case QMetaType::SChar:
-        case QMetaType::Short:
-        case QMetaType::Int:
-        case QMetaType::Long:
-        case QMetaType::LongLong:
-            *out = v.toLongLong();
-            return true;
-        default:
-            return false;
-        }
-    };
 
     const double tol = std::max(0.0, tolerance);
-    if (expected.typeId() == QMetaType::ULongLong || actual.typeId() == QMetaType::ULongLong) {
-        quint64 uExp = 0;
-        quint64 uAct = 0;
-        if (toExactUnsigned(expected, &uExp) && toExactUnsigned(actual, &uAct)) {
-            const quint64 diff = (uAct >= uExp) ? (uAct - uExp) : (uExp - uAct);
-            return tol == 0.0 ? (diff == 0) : (static_cast<double>(diff) <= tol);
+    qint64 expS = 0;
+    quint64 expU = 0;
+    bool expUnsigned = false;
+    const bool expIsExactInt = extractExactInteger(expected, &expS, &expU, &expUnsigned);
+
+    qint64 actS = 0;
+    quint64 actU = 0;
+    bool actUnsigned = false;
+    const bool actIsExactInt = extractExactInteger(actual, &actS, &actU, &actUnsigned);
+
+    if (expected.typeId() == QMetaType::QString) {
+        const QString expText = expected.toString();
+        if (actIsExactInt) {
+            if (parseExactIntegerText(expText, &expS, &expU, &expUnsigned))
+                return exactIntegersMatch(actUnsigned, actS, actU, expUnsigned, expS, expU, tol);
+            if (looksLikeIntegerLiteral(expText))
+                return false;
+            bool expOk = false;
+            const double expNum = QLocale::c().toDouble(expText.trimmed(), &expOk);
+            if (expOk && std::isfinite(expNum))
+                return exactIntEqualsDouble(actUnsigned, actS, actU, expNum, tol);
         }
+        return actual.toString() == expText || actual.toString().trimmed() == expText.trimmed();
     }
-    if (expected.typeId() == QMetaType::LongLong && actual.typeId() == QMetaType::LongLong) {
-        qint64 iExp = 0;
-        qint64 iAct = 0;
-        if (toExactSigned(expected, &iExp) && toExactSigned(actual, &iAct)) {
-            const quint64 diff =
-                (iAct >= iExp) ? (static_cast<quint64>(iAct) - static_cast<quint64>(iExp))
-                               : (static_cast<quint64>(iExp) - static_cast<quint64>(iAct));
-            return tol == 0.0 ? (diff == 0) : (static_cast<double>(diff) <= tol);
-        }
+
+    if (actual.typeId() == QMetaType::QString && expIsExactInt) {
+        const QString actText = actual.toString();
+        if (parseExactIntegerText(actText, &actS, &actU, &actUnsigned))
+            return exactIntegersMatch(actUnsigned, actS, actU, expUnsigned, expS, expU, tol);
+        if (looksLikeIntegerLiteral(actText))
+            return false;
+    }
+
+    if (expIsExactInt && actIsExactInt) {
+        return exactIntegersMatch(actUnsigned, actS, actU, expUnsigned, expS, expU, tol);
+    }
+    if (expIsExactInt) {
+        if (const auto actNum = bindingFloat(actual))
+            return exactIntEqualsDouble(expUnsigned, expS, expU, *actNum, tol);
+    }
+    if (actIsExactInt) {
+        if (const auto expNum = bindingFloat(expected))
+            return exactIntEqualsDouble(actUnsigned, actS, actU, *expNum, tol);
     }
 
     const auto expNum = bindingFloat(expected);

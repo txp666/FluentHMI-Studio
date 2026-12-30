@@ -20,12 +20,14 @@ class AutomationEngine : public QObject
     void start();
     void stop();
     void pagesChanged();
+    bool fireTimerExpired(const QString &timerWidgetId, QString *firstErrorOut = nullptr);
 
   private:
     using Page = QPair<QString, int>;
     struct Rule
     {
         QString trigger;
+        QString timerWidgetId;
         QString condition;
         QStringList inputs;
         Page page;
@@ -49,5 +51,6 @@ class AutomationEngine : public QObject
     enum class State { Stopped, Running, Stopping };
     State m_state = State::Stopped;
     int m_executionDepth = 0;
+    quint64 m_runGeneration = 0;
 };
 } // namespace fhmi

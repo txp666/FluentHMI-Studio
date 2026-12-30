@@ -347,11 +347,16 @@ bool editingLogicStructure(const QJsonObject &logic, QString *error)
                     !fieldsHaveType(obj, QJsonValue::Double, {"level", "raiseDelayMs", "clearDelayMs"}, name, error) ||
                     !fieldsHaveType(obj, QJsonValue::Bool, {"ackRequired"}, name, error))
                     return false;
-            } else if (!fieldsHaveType(obj, QJsonValue::String, {"id", "trigger", "condition", "tabWidgetId"}, name, error) ||
+            } else if (!fieldsHaveType(obj, QJsonValue::String, {"id", "trigger", "condition", "tabWidgetId", "timerWidgetId"}, name, error) ||
                        !fieldsHaveType(obj, QJsonValue::Double, {"tabIndex", "intervalMs"}, name, error) ||
                        !fieldsHaveType(obj, QJsonValue::Bool, {"enabled"}, name, error) ||
                        !objectRows(obj, QStringLiteral("actions"), {"kind", "target", "expression"}, name, error)) {
                 return false;
+            } else {
+                for (const auto &actionVal : obj.value(QStringLiteral("actions")).toArray()) {
+                    if (!fieldsHaveType(actionVal.toObject(), QJsonValue::Object, {"commandSpec"}, name, error))
+                        return false;
+                }
             }
         }
     }
@@ -406,6 +411,7 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
             "mbWritePoint", "s7WritePoint", "s7InputId", "opcuaWritePoint", "opcuaInputId",
             "mcWritePoint", "mcInputId", "scpiWritePoint", "scpiInputId", "pluginWritePoint", "pluginInputId",
             "adsWritePoint", "adsInputId", "mbInputId", "parameterName",
+            "durationPoint", "triggerPoint", "resetPoint",
             "recordTriggerPoint", "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId", "sendValueExpression"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("s7Command")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("opcuaCommand")).toObject(), QJsonValue::String, {"nodeId", "dataType"}, id, error) ||
@@ -1012,6 +1018,7 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
             return checkParameter(owner, props.value(QStringLiteral("parameterName")).toString());
         const QString receiveMode = binding.value(QStringLiteral("parseMode")).toString();
         if (!(isTimingChart(type) && TimingSource::usesChannels(props)) &&
+            !(type == u"Timer" && props.value(QStringLiteral("timerMode")).toString(TimerMode::Countdown) != TimerMode::ExternalRemaining) &&
             receiveMode != ParseMode::DataPoint && BindingEntry::fromWidget(widget) &&
             !checkBinding(binding, receiveMode, owner))
             return false;
@@ -1120,6 +1127,23 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
             const auto parameter = props.value(QStringLiteral("parameterName")).toString();
             if (!parameter.isEmpty() && !parameters.contains(parameter))
                 return fail(error, QCoreApplication::translate("fhmi", "工程参数不存在：%1").arg(parameter));
+        }
+        if (!allowExternal && type == QLatin1String("Timer")) {
+            const QString timerMode = props.value(QStringLiteral("timerMode")).toString(TimerMode::Countdown);
+            const bool usesDuration = timerMode == TimerMode::Countdown || timerMode == TimerMode::CountUp;
+            const bool usesControl = timerMode != TimerMode::ExternalRemaining;
+            if (usesDuration) {
+                const QString durationPt = props.value(QStringLiteral("durationPoint")).toString().trimmed();
+                if (!durationPt.isEmpty() && !projectPoints.contains(durationPt))
+                    return fail(error, QCoreApplication::translate("fhmi", "%1 绑定的数据点不存在：%2").arg(owner, durationPt));
+            }
+            if (usesControl) {
+                for (const auto *field : {"triggerPoint", "resetPoint"}) {
+                    const QString pt = props.value(QLatin1String(field)).toString().trimmed();
+                    if (!pt.isEmpty() && !projectPoints.contains(pt))
+                        return fail(error, QCoreApplication::translate("fhmi", "%1 绑定的数据点不存在：%2").arg(owner, pt));
+                }
+            }
         }
         if (!allowExternal && type == QLatin1String("DataTable") &&
             props.value(QStringLiteral("recordSource")).toString() == QLatin1String("points")) {
@@ -1409,7 +1433,7 @@ QString modbusRouteDescription(const QJsonObject &card, const Project &project)
 
 QString automationRuleWidgetProblem(const QJsonObject &rule, const QHash<QString, QJsonObject> &points,
                                     const QHash<QString, QJsonObject> &widgetsById, const QJsonArray &widgets,
-                                    const QString &projectParser)
+                                    const QString &projectParser, const QJsonObject &frameTemplates)
 {
     const auto find = [&](const QString &id, QStringView type) {
         const auto found = widgetsById.value(id);
@@ -1426,12 +1450,45 @@ QString automationRuleWidgetProblem(const QJsonObject &rule, const QHash<QString
         if (index < 0 || index >= names.size())
             return QCoreApplication::translate("fhmi", "控件 %1 的页签序号超出范围").arg(tabId);
     }
+    QSet<QString> timerSelfPoints;
+    if (trigger == AutomationTrigger::TimerExpired) {
+        const QString timerId = rule.value(QStringLiteral("timerWidgetId")).toString().trimmed();
+        const auto timer = find(timerId, u"Timer");
+        if (timer.isEmpty())
+            return QCoreApplication::translate("fhmi", "找不到定时器控件 %1").arg(timerId);
+        const auto timerProps = timer.value(QStringLiteral("properties")).toObject();
+        const QString timerMode = timerProps.value(QStringLiteral("timerMode")).toString(TimerMode::Countdown);
+        if (timerMode != TimerMode::ExternalRemaining) {
+            for (const char *field : {"triggerPoint", "resetPoint"}) {
+                const QString pt = timerProps.value(QLatin1String(field)).toString().trimmed();
+                if (!pt.isEmpty())
+                    timerSelfPoints.insert(pt);
+            }
+        } else {
+            const auto binding = timer.value(QStringLiteral("binding")).toObject();
+            if (binding.value(QStringLiteral("parseMode")).toString() == ParseMode::DataPoint) {
+                const QString bindingKey = binding.value(QStringLiteral("key")).toString().trimmed();
+                if (!bindingKey.isEmpty())
+                    timerSelfPoints.insert(bindingKey);
+            }
+        }
+    }
     for (const auto &entry : rule.value(QStringLiteral("actions")).toArray()) {
         const auto action = entry.toObject();
         const auto kind = action.value(QStringLiteral("kind")).toString();
         const auto target = action.value(QStringLiteral("target")).toString();
-        if (kind == AutomationActionKind::TriggerButton && find(target, u"PushButton").isEmpty())
-            return QCoreApplication::translate("fhmi", "找不到按钮控件 %1").arg(target);
+        if (kind == AutomationActionKind::TriggerButton) {
+            const auto button = find(target, u"PushButton");
+            if (button.isEmpty())
+                return QCoreApplication::translate("fhmi", "找不到按钮控件 %1").arg(target);
+            if (trigger == AutomationTrigger::TimerExpired &&
+                CommandEncoder::usesMomentaryRelease(button.value(QStringLiteral("properties")).toObject()))
+                return QCoreApplication::translate("fhmi", "定时器到期动作不支持触发“按住点动”按钮 %1").arg(target);
+        }
+        if ((kind == AutomationActionKind::SetParameter || kind == AutomationActionKind::WritePoint) &&
+            timerSelfPoints.contains(target)) {
+            return QCoreApplication::translate("fhmi", "定时器到期动作不能直接写回本定时器的控制点或外部时间源：%1").arg(target);
+        }
         if (kind == AutomationActionKind::WritePoint) {
             const auto point = points.value(target);
             const auto props = automationWriteProperties(point);
@@ -1440,12 +1497,18 @@ QString automationRuleWidgetProblem(const QJsonObject &rule, const QHash<QString
                                         ModbusParserChoice::OnConnect))
                 return error;
         }
+        if (kind == AutomationActionKind::SendCommand) {
+            const QString problem = automationCommandSpecRouteProblem(
+                action.value(QStringLiteral("commandSpec")).toObject(), widgets, projectParser, frameTemplates);
+            if (!problem.isEmpty())
+                return problem;
+        }
     }
     return {};
 }
 
 QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &logic, const QJsonArray &widgets,
-                                    const QString &projectParser)
+                                    const QString &projectParser, const QJsonObject &frameTemplates)
 {
     QHash<QString, QJsonObject> points;
     for (const auto &entry : logic.value(QStringLiteral("points")).toArray()) {
@@ -1457,7 +1520,7 @@ QString automationRuleWidgetProblem(const QJsonObject &rule, const QJsonObject &
         widgetsById.insert(widget.value(QStringLiteral("id")).toString(), widget);
         return true;
     });
-    return automationRuleWidgetProblem(rule, points, widgetsById, widgets, projectParser);
+    return automationRuleWidgetProblem(rule, points, widgetsById, widgets, projectParser, frameTemplates);
 }
 
 Project::Project()
@@ -1494,6 +1557,17 @@ QStringList Project::requiredFeatures(const QJsonArray &widgets, const QJsonObje
     if (hasTestSequences(logic)) {
         features.insert(QLatin1String(RequiredFeatures::TestSequencer));
     }
+    for (const auto &entry : logic.value(QStringLiteral("rules")).toArray()) {
+        const auto rule = entry.toObject();
+        if (rule.value(QStringLiteral("trigger")).toString() == AutomationTrigger::TimerExpired) {
+            features.insert(QLatin1String(RequiredFeatures::TimerWidget));
+        }
+        for (const auto &actionVal : rule.value(QStringLiteral("actions")).toArray()) {
+            if (actionVal.toObject().value(QStringLiteral("kind")).toString() == AutomationActionKind::SendCommand) {
+                features.insert(QLatin1String(RequiredFeatures::AutomationCommand));
+            }
+        }
+    }
     visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         const auto type = widget.value(QStringLiteral("type")).toString();
@@ -1502,6 +1576,9 @@ QStringList Project::requiredFeatures(const QJsonArray &widgets, const QJsonObje
         }
         if (type == u"VisionView") {
             features.insert(QLatin1String(RequiredFeatures::VisionView));
+        }
+        if (type == u"Timer") {
+            features.insert(QLatin1String(RequiredFeatures::TimerWidget));
         }
         if (isExtensionPackWidgetType(type)) {
             features.insert(QLatin1String(RequiredFeatures::SvgWidgetPack));
@@ -1915,7 +1992,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
     if (!editing && !allowExternalReferences) {
         for (const auto &entry : logic.toObject().value(QStringLiteral("rules")).toArray()) {
             const auto rule = entry.toObject();
-            const auto problem = automationRuleWidgetProblem(rule, logic.toObject(), widgets, parser);
+            const auto problem = automationRuleWidgetProblem(rule, logic.toObject(), widgets, parser, protocol.frameTemplates);
             if (!problem.isEmpty())
                 return fail(error, QCoreApplication::translate("fhmi", "联动规则 %1 · %2")
                                        .arg(rule.value(QStringLiteral("name")).toString(), problem));
@@ -1986,6 +2063,7 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
             };
             if (!(type == u"ToggleSwitch" && !widgetSendsCommands(type, props)) &&
                 !(isTimingChart(type) && TimingSource::usesChannels(props)) &&
+                !(type == u"Timer" && props.value(QStringLiteral("timerMode")).toString(TimerMode::Countdown) != TimerMode::ExternalRemaining) &&
                 !usesIndustrialPointInputs(type, props) &&
                 !checkPoint(widget.value(QStringLiteral("binding")).toObject()))
                 return false;

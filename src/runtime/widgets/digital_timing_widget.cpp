@@ -906,7 +906,7 @@ void DigitalTimingChartWidget::setWindowSeconds(int seconds)
 void DigitalTimingChartWidget::editWindow()
 {
     AppDialog dialog(tr("自定义时间窗"), visibleWindow(this));
-    dialog.setPreferredSize(QSize(390, 205));
+    dialog.setPreferredSize(QSize(410, 245));
     auto *seconds = new FluentQt::SpinBox(&dialog);
     seconds->setObjectName(QStringLiteral("timingWindowSeconds"));
     seconds->setAccessibleName(tr("时间窗（秒）"));

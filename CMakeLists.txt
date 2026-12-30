@@ -334,6 +334,8 @@ add_library(fhmi_runtime STATIC
     src/runtime/widgets/display_widgets.h
     src/runtime/widgets/link_cards.cpp
     src/runtime/widgets/link_cards.h
+    src/runtime/widgets/timer_widget.cpp
+    src/runtime/widgets/timer_widget.h
     src/runtime/widgets/vision_widget.cpp
     src/runtime/widgets/vision_widget.h
 )

@@ -15,6 +15,8 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 
+class TestV018AdsSequencer;
+
 namespace fhmi {
 
 class RuntimeContext;
@@ -22,6 +24,7 @@ class RuntimeContext;
 class TestSequencer : public QObject
 {
     Q_OBJECT
+    friend class ::TestV018AdsSequencer;
 
   public:
     enum class State

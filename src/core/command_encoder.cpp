@@ -2328,14 +2328,45 @@ CommandResult frameSequence(const QJsonObject &props, const QJsonObject &library
     return CommandResult::ok(std::move(batch));
 }
 
+std::optional<QJsonObject> resolveSendTemplate(const QJsonObject &library, const QJsonObject &props,
+                                               QString *error)
+{
+    const QString id = props.value(FrameTemplates::SendId).toString();
+    if (id.isEmpty())
+        return std::nullopt;
+    const auto tr = [](const char *source) { return QCoreApplication::translate("fhmi", source); };
+    const auto entry = FrameTemplates::find(library, id);
+    if (!entry) {
+        if (error)
+            *error = tr("引用的帧格式模板不存在：%1").arg(id);
+        return std::nullopt;
+    }
+    const QString modeText = prop(props, "commandMode", {});
+    const QString expectedParser = FrameTemplates::sendParser(modeText);
+    if (expectedParser.isEmpty() || entry->format.type != expectedParser) {
+        const QString displayMode = modeText.isEmpty() ? QStringLiteral("文本") : modeText; // i18n: value
+        if (error)
+            *error = tr("帧格式模板 %1 与发送模式 %2 不兼容")
+                         .arg(entry->name.isEmpty() ? id : entry->name, translated(displayMode));
+        return std::nullopt;
+    }
+    return entry->format.settings;
+}
+
 } // namespace
 
 QString frameFieldConfigurationProblem(const QJsonObject &props, const QJsonObject &frameTemplates)
 {
     if (usesFrameSequence(props))
         return frameSequence(props, frameTemplates, {}, FieldEncoding::CheckBindings).error;
-    return usesFrameFields(props) ? mappedFrame(props, props.value(FrameTemplates::SendBindings), {}, nullptr,
-        FrameTemplates::sendSettings(frameTemplates, props), true, FieldEncoding::CheckBindings).error : QString();
+    if (!usesFrameFields(props))
+        return {};
+    QString templateError;
+    const auto shared = resolveSendTemplate(frameTemplates, props, &templateError);
+    if (!templateError.isEmpty())
+        return templateError;
+    return mappedFrame(props, props.value(FrameTemplates::SendBindings), {}, nullptr,
+                       shared, true, FieldEncoding::CheckBindings).error;
 }
 
 CommandResult frameFromTemplateDefaults(const QJsonObject &settings)
@@ -2347,10 +2378,14 @@ CommandResult frameFromTemplateDefaults(const QJsonObject &settings)
 CommandResult frameFromFieldValues(const QJsonObject &props, const QJsonObject &values,
                                    const QJsonObject &frameTemplates, BinaryFrameLayout *layout)
 {
+    QString templateError;
+    const auto shared = resolveSendTemplate(frameTemplates, props, &templateError);
+    if (!templateError.isEmpty())
+        return CommandResult::failure(templateError);
     QJsonArray fields;
     for (auto value = values.cbegin(); value != values.cend(); ++value)
         fields.append(QJsonObject{{QStringLiteral("field"), value.key()}, {QStringLiteral("value"), value.value()}});
-    return mappedFrame(props, fields, {}, layout, FrameTemplates::sendSettings(frameTemplates, props), false);
+    return mappedFrame(props, fields, {}, layout, shared, false);
 }
 
 CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrameLayout *layout,
@@ -2358,10 +2393,13 @@ CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrame
 {
     if (layout)
         *layout = {};
+    QString templateError;
+    const auto shared = resolveSendTemplate(frameTemplates, props, &templateError);
+    if (!templateError.isEmpty())
+        return CommandResult::failure(templateError);
     const QString selectedMode = prop(props, "commandMode", {});
     const auto mode = commandMode(selectedMode);
     const QString templ = prop(props, "commandTemplate", kPlaceholder);
-    const auto shared = FrameTemplates::sendSettings(frameTemplates, props);
     const auto field = props.value(FrameTemplates::SendValueField).toString();
     if ((mode == Mode::Hex || mode == Mode::Can) && !field.isEmpty()) {
         QJsonObject binding{{QStringLiteral("field"), field}, {QStringLiteral("value"), value}};
@@ -2421,9 +2459,13 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
         *layout = {};
     if (usesFrameSequence(props))
         return frameSequence(props, frameTemplates, inputValue, FieldEncoding::Send);
-    if (usesFrameFields(props))
-        return mappedFrame(props, props.value(FrameTemplates::SendBindings), inputValue, layout,
-                           FrameTemplates::sendSettings(frameTemplates, props), true);
+    if (usesFrameFields(props)) {
+        QString templateError;
+        const auto shared = resolveSendTemplate(frameTemplates, props, &templateError);
+        if (!templateError.isEmpty())
+            return CommandResult::failure(templateError);
+        return mappedFrame(props, props.value(FrameTemplates::SendBindings), inputValue, layout, shared, true);
+    }
     const auto listMode = inputListMode(props);
     if (listMode == InputListMode::ModbusValue && functionCode(prop(props, "mbFunc", {})) == 0x06 &&
         modbusBit(props) != WholeRegister) {
@@ -2475,9 +2517,13 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
                     values.insert(id, *value);
                 return value;
             };
-            return listMode == InputListMode::Registers ? modbusWriteFromInputs(props, inputs, read)
-                                                        : templateFromInputs(props, listMode, inputs, read, layout,
-                                                                             FrameTemplates::sendSettings(frameTemplates, props));
+            if (listMode == InputListMode::Registers)
+                return modbusWriteFromInputs(props, inputs, read);
+            QString templateError;
+            const auto shared = resolveSendTemplate(frameTemplates, props, &templateError);
+            if (!templateError.isEmpty())
+                return CommandResult::failure(templateError);
+            return templateFromInputs(props, listMode, inputs, read, layout, shared);
         }
     }
 

@@ -63,7 +63,7 @@ void notice(QWidget *parent, const QString &title, const QString &message)
 {
     AppDialog dialog(title, parent);
     dialog.setObjectName("modbusMapNotice");
-    dialog.setPreferredSize({480, 240});
+    dialog.setPreferredSize({480, 260});
     auto *label = new BodyLabel(message, dialog.widget());
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(true);
@@ -93,7 +93,7 @@ QString saveMap(const ModbusMap &map, const QString &directory, QWidget *parent,
     // The native picker only confirmed overwriting its original filename.
     if (path != chosen && QFileInfo::exists(path)) {
         AppDialog replace(QObject::tr("覆盖现有文件？"), parent);
-        replace.setPreferredSize({480, 240});
+        replace.setPreferredSize({480, 260});
         auto *label = new BodyLabel(QDir::toNativeSeparators(path), replace.widget());
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);
@@ -1003,7 +1003,7 @@ bool exportModbusPoints(const Project &project, const DataRoute &preferred, QWid
     if (choices.size() > 1) {
         AppDialog dialog(QObject::tr("选择导出的连接与从站"), parent);
         dialog.setObjectName("modbusExportRouteDialog");
-        dialog.setPreferredSize({560, 240});
+        dialog.setPreferredSize({560, 260});
         auto *routes = combo(dialog.widget(), "modbusExportRoute");
         int preferredCard = -1, preferredRoute = -1;
         for (const auto &[card, endpoint, slave] : choices) {

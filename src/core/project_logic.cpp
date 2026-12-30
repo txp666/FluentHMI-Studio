@@ -39,19 +39,32 @@ void renameRuleReferences(QJsonObject &logic, const QString &previous, const QSt
     auto rules = logic.value(QStringLiteral("rules")).toArray();
     for (auto entry : rules) {
         auto rule = entry.toObject();
-        if (point)
+        if (point) {
             renameExpression(rule, QStringLiteral("condition"));
-        else if (rule.value(QStringLiteral("tabWidgetId")).toString() == previous)
-            rule.insert(QStringLiteral("tabWidgetId"), current);
+        } else {
+            if (rule.value(QStringLiteral("tabWidgetId")).toString() == previous)
+                rule.insert(QStringLiteral("tabWidgetId"), current);
+            if (rule.value(QStringLiteral("timerWidgetId")).toString() == previous)
+                rule.insert(QStringLiteral("timerWidgetId"), current);
+        }
         auto actions = rule.value(QStringLiteral("actions")).toArray();
         for (auto row : actions) {
             auto action = row.toObject();
             if (point)
                 renameExpression(action, QStringLiteral("expression"));
+            const QString kind = action.value(QStringLiteral("kind")).toString();
             const bool renameTarget = point ? targetsPoint(action)
-                                            : action.value(QStringLiteral("kind")).toString() == AutomationActionKind::TriggerButton;
+                                            : kind == AutomationActionKind::TriggerButton;
             if (renameTarget && action.value(QStringLiteral("target")).toString() == previous)
                 action.insert(QStringLiteral("target"), current);
+            if (!point && kind == AutomationActionKind::SendCommand &&
+                action.value(QStringLiteral("commandSpec")).isObject()) {
+                auto spec = action.value(QStringLiteral("commandSpec")).toObject();
+                if (spec.value(QStringLiteral("commandTargetId")).toString() == previous) {
+                    spec.insert(QStringLiteral("commandTargetId"), current);
+                    action.insert(QStringLiteral("commandSpec"), spec);
+                }
+            }
             row = action;
         }
         rule.insert(QStringLiteral("actions"), actions);
@@ -154,6 +167,12 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
                     props.insert(QLatin1String(field), current);
                 }
             }
+        } else if (type == QLatin1String("Timer")) {
+            for (const auto *field : {"durationPoint", "triggerPoint", "resetPoint"}) {
+                if (props.value(QLatin1String(field)).toString().trimmed() == previous) {
+                    props.insert(QLatin1String(field), current);
+                }
+            }
         }
         if (type == QLatin1String("DataTable") &&
             props.value(QStringLiteral("recordSource")).toString() == QLatin1String("points")) {
@@ -188,7 +207,7 @@ const QList<AutomationOption> &AutomationTrigger::options()
         {Startup, QT_TR_NOOP("工程启动")}, {Shutdown, QT_TR_NOOP("工程停止")},
         {PageEnter, QT_TR_NOOP("进入页签")}, {PageLeave, QT_TR_NOOP("离开页签")},
         {ConditionRising, QT_TR_NOOP("条件成立")}, {ConditionFalling, QT_TR_NOOP("条件恢复")},
-        {Periodic, QT_TR_NOOP("定时循环")}};
+        {Periodic, QT_TR_NOOP("定时循环")}, {TimerExpired, QT_TR_NOOP("定时器到期")}};
     return options;
 }
 
@@ -198,8 +217,234 @@ bool AutomationTrigger::isEdge(const QString &trigger) { return trigger == Condi
 const QList<AutomationOption> &AutomationActionKind::options()
 {
     static const QList<AutomationOption> options{{SetParameter, QT_TR_NOOP("设置工程参数")},
-        {WritePoint, QT_TR_NOOP("写入设备数据点")}, {TriggerButton, QT_TR_NOOP("触发按钮指令")}};
+        {WritePoint, QT_TR_NOOP("写入设备数据点")}, {TriggerButton, QT_TR_NOOP("触发按钮指令")},
+        {SendCommand, QT_TR_NOOP("发送设备指令")}};
     return options;
+}
+
+namespace {
+
+bool isStrictIntValue(const QJsonValue &value)
+{
+    if (!value.isDouble())
+        return false;
+    const double d = value.toDouble();
+    return std::isfinite(d) && d == std::floor(d);
+}
+
+QString automationCommandSpecProblemImpl(const QJsonObject &commandSpec, const QJsonObject &frameTemplates,
+                                         bool checkFrameTemplates, CommandResult *encodedOut = nullptr)
+{
+    if (commandSpec.isEmpty())
+        return tr("请配置要发送的设备指令");
+    const auto modeVal = commandSpec.value(QStringLiteral("commandMode"));
+    const QString modeText = modeVal.isString() ? modeVal.toString() : QString();
+    const auto mode = CommandEncoder::commandMode(modeText);
+    if (!modeVal.isString() || modeText.isEmpty() || mode == CommandEncoder::Mode::Unknown)
+        return tr("请选择有效的发送模式");
+    for (const char *textKey : {"commandTargetId", "commandEndpoint", "sendFrameTemplateId"}) {
+        const auto v = commandSpec.value(QLatin1String(textKey));
+        if (!v.isUndefined() && !v.isString())
+            return tr("设备指令字段 %1 必须是文本").arg(QLatin1String(textKey));
+    }
+    if (commandSpec.value(CommandEncoder::SendInterval).toInt(0) > 0 ||
+        CommandEncoder::periodicSendInterval(commandSpec) > 0)
+        return tr("联动发送指令不支持周期循环发送");
+    if (CommandEncoder::usesMomentaryRelease(commandSpec) ||
+        !commandSpec.value(QStringLiteral("releaseCommand")).toString().trimmed().isEmpty())
+        return tr("联动发送指令不支持按住点动模式");
+    if (!CommandEncoder::commandInputIds(commandSpec).isEmpty())
+        return tr("联动发送指令不支持绑定界面输入框或动态输入列表");
+    for (const char *singleInputKey : {"mbInputId", "s7InputId", "opcuaInputId", "mcInputId",
+                                       "scpiInputId", "pluginInputId", "adsInputId"}) {
+        if (!commandSpec.value(QLatin1String(singleInputKey)).toString().trimmed().isEmpty())
+            return tr("联动发送指令不支持绑定界面输入框或动态输入列表");
+    }
+    for (const char *listKey : {"commandInputs", "mbWriteInputs"}) {
+        const auto v = commandSpec.value(QLatin1String(listKey));
+        if (!v.isUndefined() && (!v.isArray() || !v.toArray().isEmpty()))
+            return tr("联动发送指令不支持绑定界面输入框或动态输入列表");
+    }
+    const auto seqVal = commandSpec.value(FrameTemplates::SendSequence);
+    if (CommandEncoder::usesFrameSequence(commandSpec) ||
+        (!seqVal.isUndefined() && (!seqVal.isArray() || !seqVal.toArray().isEmpty())))
+        return tr("联动发送指令不支持多模板混发序列");
+    if (commandSpec.value(QStringLiteral("waitForReply")).toBool())
+        return tr("联动发送指令不支持等待设备回复");
+    if (commandSpec.value(QStringLiteral("canCycle")).toInt(0) > 0)
+        return tr("联动发送指令不支持 CAN 周期重发");
+
+    const QString tplId = commandSpec.value(FrameTemplates::SendId).toString();
+    if (!tplId.isEmpty() && (checkFrameTemplates || !frameTemplates.isEmpty())) {
+        const auto entry = FrameTemplates::find(frameTemplates, tplId);
+        if (!entry)
+            return tr("引用的帧格式模板不存在：%1").arg(tplId);
+        const QString expectedParser = FrameTemplates::sendParser(modeText);
+        if (expectedParser.isEmpty() || entry->format.type != expectedParser)
+            return tr("帧格式模板 %1 与发送模式 %2 不兼容")
+                .arg(entry->name.isEmpty() ? tplId : entry->name, translated(modeText));
+    }
+
+    const bool frameFields = CommandEncoder::usesFrameFields(commandSpec);
+    switch (mode) {
+    case CommandEncoder::Mode::Text:
+    case CommandEncoder::Mode::Hex:
+    case CommandEncoder::Mode::Json:
+        if (frameFields) {
+            if (tplId.isEmpty())
+                return tr("请选择包含字段的 HEX 帧模板");
+        } else if (commandSpec.value(QStringLiteral("command")).toString().trimmed().isEmpty()) {
+            return tr("请填写要发送的指令内容");
+        }
+        if (mode == CommandEncoder::Mode::Hex) {
+            if (const QString exprErr =
+                    CommandEncoder::valueExpressionProblem(commandSpec.value(CommandEncoder::SendValueExpression));
+                !exprErr.isEmpty())
+                return exprErr;
+        }
+        break;
+    case CommandEncoder::Mode::Modbus: {
+        const auto fnVal = commandSpec.value(QStringLiteral("mbFunc"));
+        if (!fnVal.isString() || !CommandEncoder::functionOptions().contains(fnVal.toString()))
+            return tr("请选择有效的 Modbus 功能码");
+        const auto slaveVal = commandSpec.value(QStringLiteral("mbSlave"));
+        if (!slaveVal.isUndefined() && (!isStrictIntValue(slaveVal) || slaveVal.toDouble() < 1 || slaveVal.toDouble() > 247))
+            return tr("Modbus 从站地址或寄存器地址超出范围");
+        const auto addrVal = commandSpec.value(QStringLiteral("mbAddress"));
+        if (addrVal.isUndefined() || !isStrictIntValue(addrVal) || addrVal.toDouble() < 0 || addrVal.toDouble() > 65535)
+            return tr("Modbus 从站地址或寄存器地址超出范围");
+        const auto bitVal = commandSpec.value(QStringLiteral("mbBit"));
+        if (!bitVal.isUndefined() &&
+            (!isStrictIntValue(bitVal) || bitVal.toDouble() < CommandEncoder::WholeRegister || bitVal.toDouble() > 15))
+            return tr("Modbus 位号必须是 -1–15 的整数");
+        const auto bitActionVal = commandSpec.value(QStringLiteral("mbBitAction"));
+        if (!bitActionVal.isUndefined() &&
+            (!bitActionVal.isString() || !CommandEncoder::bitActions().contains(bitActionVal.toString())))
+            return tr("Modbus 位操作选项无效");
+        const auto dataTypeVal = commandSpec.value(QStringLiteral("mbDataType"));
+        if (!dataTypeVal.isUndefined() &&
+            (!dataTypeVal.isString() || !CommandEncoder::dataTypes().contains(dataTypeVal.toString())))
+            return tr("未知的 Modbus 数据类型: %1").arg(dataTypeVal.toString());
+        const auto regOrderVal = commandSpec.value(QStringLiteral("mbRegOrder"));
+        if (!regOrderVal.isUndefined() &&
+            (!regOrderVal.isString() || !CommandEncoder::registerOrders().contains(regOrderVal.toString())))
+            return tr("未知的 Modbus 寄存器序: %1").arg(regOrderVal.toString());
+        break;
+    }
+    case CommandEncoder::Mode::Can:
+        if (commandSpec.value(QStringLiteral("canId")).toString().trimmed().isEmpty())
+            return tr("CAN 模式请填写报文名或 CAN ID");
+        if (frameFields) {
+            if (tplId.isEmpty())
+                return tr("请选择包含字段的 HEX 帧模板");
+        } else if (commandSpec.value(QStringLiteral("command")).toString().trimmed().isEmpty()) {
+            return tr("请填写要发送的指令内容");
+        }
+        break;
+    case CommandEncoder::Mode::S7:
+        if (!commandSpec.value(QStringLiteral("s7Command")).isObject() ||
+            commandSpec.value(QStringLiteral("s7Command")).toObject().value(QStringLiteral("address")).toString().trimmed().isEmpty())
+            return tr("请填写 S7 写入地址");
+        break;
+    case CommandEncoder::Mode::OpcUa:
+        if (!commandSpec.value(QStringLiteral("opcuaCommand")).isObject() ||
+            commandSpec.value(QStringLiteral("opcuaCommand")).toObject().value(QStringLiteral("nodeId")).toString().trimmed().isEmpty())
+            return tr("请填写 OPC UA 节点 ID");
+        break;
+    case CommandEncoder::Mode::Mc:
+        if (!commandSpec.value(QStringLiteral("mcCommand")).isObject() ||
+            commandSpec.value(QStringLiteral("mcCommand")).toObject().value(QStringLiteral("address")).toString().trimmed().isEmpty())
+            return tr("请填写三菱 MC 软元件地址");
+        break;
+    case CommandEncoder::Mode::Scpi: {
+        const auto scpiObj = commandSpec.value(QStringLiteral("scpiCommand")).toObject();
+        if (!commandSpec.value(QStringLiteral("scpiCommand")).isObject() ||
+            (scpiObj.value(QStringLiteral("command")).toString().trimmed().isEmpty() &&
+             scpiObj.value(QStringLiteral("writeTemplate")).toString().trimmed().isEmpty()))
+            return tr("请填写 SCPI 写入命令");
+        break;
+    }
+    case CommandEncoder::Mode::Plugin:
+        if (!commandSpec.value(QStringLiteral("pluginCommand")).isObject() ||
+            commandSpec.value(QStringLiteral("pluginCommand")).toObject().value(QStringLiteral("address")).toString().trimmed().isEmpty())
+            return tr("请填写协议插件写入地址");
+        break;
+    case CommandEncoder::Mode::Ads:
+        if (!commandSpec.value(QStringLiteral("adsCommand")).isObject() ||
+            commandSpec.value(QStringLiteral("adsCommand")).toObject().value(QStringLiteral("address")).toString().trimmed().isEmpty())
+            return tr("请填写倍福 ADS 写入地址");
+        break;
+    case CommandEncoder::Mode::Unknown:
+        return tr("请选择有效的发送模式");
+    }
+
+    if (frameFields && !checkFrameTemplates && frameTemplates.isEmpty())
+        return {};
+
+    QJsonObject normalizedSpec = commandSpec;
+    const QString ending = normalizedSpec.value(QStringLiteral("commandNewline")).toString();
+    if (ending == u"\n" || ending == u"\r" || ending == u"\r\n") {
+        normalizedSpec.insert(QStringLiteral("commandNewline"),
+                              QString(ending).replace(u'\r', QStringLiteral("\\r")).replace(u'\n', QStringLiteral("\\n")));
+    }
+    CommandResult encoded = CommandEncoder::buttonFromProperties(normalizedSpec, {}, nullptr, frameTemplates);
+    if (!encoded.command)
+        return encoded.error.isEmpty() ? tr("请填写要发送的指令内容") : encoded.error;
+    if (encoded.command->kind == EncodedCommand::Kind::Can)
+        encoded.command->can.cycleMs = 0;
+    if (encodedOut)
+        *encodedOut = std::move(encoded);
+    return {};
+}
+
+} // namespace
+
+QString automationCommandSpecProblem(const QJsonObject &commandSpec, const QJsonObject &frameTemplates)
+{
+    return automationCommandSpecProblemImpl(commandSpec, frameTemplates, !frameTemplates.isEmpty(), nullptr);
+}
+
+CommandResult encodeAutomationCommandSpec(const QJsonObject &commandSpec, const QJsonObject &frameTemplates)
+{
+    CommandResult result;
+    const QString problem = automationCommandSpecProblemImpl(commandSpec, frameTemplates, true, &result);
+    if (!problem.isEmpty())
+        return CommandResult::failure(problem);
+    if (!result.command)
+        return CommandResult::failure(tr("请填写要发送的指令内容"));
+    return result;
+}
+
+QString automationCommandSpecRouteProblem(const QJsonObject &commandSpec, const QJsonArray &widgets,
+                                          const QString &projectParser, const QJsonObject &frameTemplates)
+{
+    if (const QString problem = automationCommandSpecProblemImpl(commandSpec, frameTemplates, true, nullptr);
+        !problem.isEmpty())
+        return problem;
+    const QString targetId = commandSpec.value(QStringLiteral("commandTargetId")).toString();
+    const QString endpoint = commandSpec.value(QStringLiteral("commandEndpoint")).toString();
+    const DataRoute requested{targetId, endpoint};
+    if (!requested.connectionId.isEmpty() && !requested.isBroadcast()) {
+        bool exists = false;
+        visitWidgets(widgets, [&](const QJsonObject &widget) {
+            if (widget.value(QStringLiteral("id")).toString() == requested.connectionId) {
+                exists = true;
+                return false;
+            }
+            return true;
+        });
+        if (!exists)
+            return tr("连接引用不存在：%1").arg(requested.connectionId);
+    }
+    const RouteFilter filter = CommandEncoder::sendRouteFilter(commandSpec, u"PushButton");
+    QString problem;
+    const auto resolved = resolveProjectRoute(widgets, projectParser, filter, requested, RoutePurpose::Send, &problem,
+                                              ModbusParserChoice::OnConnect);
+    if (!resolved)
+        return problem;
+    if (filter.transport == RouteTransport::Can && resolved->connectionId.isEmpty())
+        return tr("请选择目标连接");
+    return {};
 }
 
 void renameAutomationWidget(QJsonObject &logic, const QString &previous, const QString &current)
@@ -811,6 +1056,11 @@ static QString ruleProblem(const QJsonObject &rule, const QHash<QString, QJsonOb
         if (!interval.isUndefined() && (interval.toInt(-1) < 50 || interval.toInt(-1) > 86400000))
             return tr("执行周期必须为 50 到 86400000 毫秒的整数");
     }
+    if (trigger == AutomationTrigger::TimerExpired) {
+        const auto timerId = rule.value(QStringLiteral("timerWidgetId"));
+        if (!timerId.isString() || timerId.toString().trimmed().isEmpty())
+            return tr("请选择定时器控件");
+    }
     const auto actions = rule.value(QStringLiteral("actions")).toArray();
     if (actions.isEmpty())
         return tr("请至少添加一个执行动作");
@@ -828,7 +1078,13 @@ static QString ruleProblem(const QJsonObject &rule, const QHash<QString, QJsonOb
             problem = tr("请选择可写的 Modbus、S7 或 OPC UA 设备数据点");
         else if (kind == AutomationActionKind::TriggerButton && target.trimmed().isEmpty())
             problem = tr("请选择要触发的按钮");
-        else if (kind != AutomationActionKind::TriggerButton) {
+        else if (kind == AutomationActionKind::SendCommand) {
+            const auto spec = action.value(QStringLiteral("commandSpec"));
+            if (!spec.isObject())
+                problem = tr("请配置要发送的设备指令");
+            else
+                problem = automationCommandSpecProblem(spec.toObject());
+        } else if (kind != AutomationActionKind::TriggerButton) {
             const auto expression = action.value(QStringLiteral("expression")).toString().trimmed();
             problem = expression.isEmpty() ? tr("请填写动作表达式") : expressionProblem(expression, names);
         }

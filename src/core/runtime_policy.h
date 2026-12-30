@@ -131,6 +131,8 @@ inline constexpr const char *Scpi = "comm.scpi.v1";
 inline constexpr const char *SidecarPlugin = "comm.sidecarPlugin.v1";
 inline constexpr const char *BeckhoffAds = "comm.beckhoffAds.v1";
 inline constexpr const char *TestSequencer = "runtime.testSequencer.v1";
+inline constexpr const char *TimerWidget = "widget.timer.v1";
+inline constexpr const char *AutomationCommand = "runtime.automationCommand.v1";
 using fhmi::supportedRequiredFeatures;
 } // namespace RequiredFeatures
 

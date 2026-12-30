@@ -172,7 +172,7 @@ class ConnectionsDialog : public AppDialog
         dialog->setObjectName(QStringLiteral("tcpEditAddressesDialog"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         const bool single = rows.size() == 1;
-        dialog->setPreferredSize(single ? QSize(540, 380) : QSize(488, 530));
+        dialog->setPreferredSize(single ? QSize(540, 415) : QSize(488, 530));
         m_editDialog = dialog;
         m_actions->setEnabled(false);
         m_table->setEnabled(false);

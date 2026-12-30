@@ -1,20 +1,26 @@
 #include "comm/ads/ads_client.h"
+#include "comm/comm_hub.h"
 #include "comm/plugin/provider_host.h"
 #include "comm/scpi/scpi_client.h"
 #include "core/ads_protocol.h"
 #include "core/binding.h"
 #include "core/command_encoder.h"
+#include "core/frame_templates.h"
 #include "core/project.h"
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
 #include "core/scpi.h"
 #include "core/sidecar_plugin.h"
 #include "core/test_sequence.h"
+#include "designer/automation_rule_editor.h"
 #include "designer/project_edits.h"
+#include "designer/sidecar_plugin_dialog.h"
 #include "designer/test_sequence_page.h"
 #include "player/player_window.h"
 #include "runtime/access_control.h"
+#include "runtime/app_dialog.h"
 #include "runtime/audit_store.h"
+#include "runtime/automation_engine.h"
 #include "runtime/comm_diagnostics.h"
 #include "runtime/fault_recorder.h"
 #include "runtime/history_store.h"
@@ -23,7 +29,12 @@
 #include "runtime/runtime_surface.h"
 #include "runtime/test_sequencer.h"
 #include "runtime/test_sequencer_view.h"
+#include "runtime/widgets/basic_widgets.h"
+#include "runtime/widgets/timer_widget.h"
 #include "studio/preview_page.h"
+
+#include <FluentQtWidgets/Widgets/Label.h>
+#include <FluentQtWidgets/Widgets/LineEdit.h>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -43,15 +54,20 @@
 #include <QtNetwork/QTcpSocket>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QFormLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QSpinBox>
+#include <QtWidgets/QTabWidget>
 #include <QtWidgets/QTableWidget>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -576,6 +592,31 @@ class MockScpiServer : public QObject
     QStringList m_receivedCommands;
     double m_wireVoltage = 1.0;
     QTcpServer m_server;
+};
+
+class TimerFakeLink : public Link
+{
+  public:
+    using Link::Link;
+    QString description() const override { return QStringLiteral("timer-fake"); }
+    bool isConnected() const override { return m_connected; }
+    bool canSend() const override { return m_connected && m_sendable; }
+    void close() override {}
+    QList<QByteArray> sent;
+    bool rejectWrite = false;
+
+  protected:
+    qint64 writeBytes(const QByteArray &bytes) override
+    {
+        if (rejectWrite)
+            return -1;
+        sent.append(bytes);
+        return bytes.size();
+    }
+
+  private:
+    bool m_connected = true;
+    bool m_sendable = true;
 };
 
 } // namespace
@@ -2359,6 +2400,1358 @@ class TestV018AdsSequencer : public QObject
 
             surface.clear();
         }
+    }
+
+    // =========================================================================
+    // 10. AppDialog Non-Clipping Layout Sizing & Exact 64-Bit CheckRange Tests
+    // =========================================================================
+    void appDialogSizingAndExactInt64Regressions()
+    {
+        auto verifyControlsNonOverlapping = [](QWidget *panel, const QList<QWidget *> &controls, int minHeight) {
+            QList<QRect> rects;
+            rects.reserve(controls.size());
+            const QRect panelRect = panel->rect();
+            for (QWidget *w : controls) {
+                QVERIFY2(w != nullptr, "Expected non-null control");
+                QVERIFY2(w->isVisible(), qPrintable(QStringLiteral("Control not visible: %1").arg(w->objectName())));
+                QVERIFY2(w->height() >= minHeight,
+                         qPrintable(QStringLiteral("Control %1 height %2 < %3")
+                                        .arg(w->objectName())
+                                        .arg(w->height())
+                                        .arg(minHeight)));
+                const QRect r(w->mapTo(panel, QPoint(0, 0)), w->size());
+                QVERIFY2(panelRect.contains(r),
+                         qPrintable(QStringLiteral("Control %1 rect (%2,%3 %4x%5) clipped outside panel (%6x%7)")
+                                        .arg(w->objectName())
+                                        .arg(r.x())
+                                        .arg(r.y())
+                                        .arg(r.width())
+                                        .arg(r.height())
+                                        .arg(panelRect.width())
+                                        .arg(panelRect.height())));
+                rects.append(r);
+            }
+            for (int i = 0; i < rects.size(); ++i) {
+                for (int j = i + 1; j < rects.size(); ++j) {
+                    QVERIFY2(!rects.at(i).intersects(rects.at(j)),
+                             qPrintable(QStringLiteral("Controls %1 and %2 overlap")
+                                            .arg(controls.at(i)->objectName(), controls.at(j)->objectName())));
+                }
+            }
+        };
+
+        // --- 1. SidecarPluginDialog::createStarterTemplate() layout geometry check ---
+        {
+            QWidget host;
+            host.resize(1100, 780);
+            host.show();
+            QApplication::processEvents();
+
+            SidecarPluginDialog dlg(QString(), QJsonArray(), &host);
+            dlg.show();
+            QApplication::processEvents();
+
+            auto *templateBtn = dlg.findChild<QPushButton *>(QStringLiteral("createPluginTemplateButton"));
+            QVERIFY(templateBtn != nullptr);
+
+            bool inspected = false;
+            QTimer::singleShot(0, &host, [&]() {
+                QApplication::processEvents();
+                auto *prompt = host.findChild<AppDialog *>(QStringLiteral("createSidecarTemplateDialog"));
+                QVERIFY2(prompt != nullptr, "Expected createSidecarTemplateDialog to be open");
+                QTRY_VERIFY_WITH_TIMEOUT(prompt->isVisible(), 1000);
+                QApplication::processEvents();
+
+                QFrame *panel = prompt->widget();
+                QVERIFY(panel != nullptr);
+                auto *idEdit = panel->findChild<QLineEdit *>(QStringLiteral("starterPluginIdEdit"));
+                auto *dirEdit = panel->findChild<QLineEdit *>(QStringLiteral("starterPluginDirEdit"));
+                QPushButton *acceptBtn = prompt->yesButton();
+                QVERIFY(acceptBtn != nullptr);
+                QCOMPARE(acceptBtn->objectName(), QStringLiteral("appDialogAccept"));
+
+                QPushButton *browseBtn = nullptr;
+                for (QPushButton *btn : panel->findChildren<QPushButton *>()) {
+                    if (btn != prompt->yesButton() && btn != prompt->cancelButton() &&
+                        btn->text().contains(QStringLiteral("选择目录"))) {
+                        browseBtn = btn;
+                        break;
+                    }
+                }
+                QLabel *hintLabel = nullptr;
+                for (QLabel *lbl : panel->findChildren<QLabel *>()) {
+                    if (lbl->wordWrap() && lbl->text().contains(QStringLiteral(".fhmiplugin"))) {
+                        hintLabel = lbl;
+                        break;
+                    }
+                }
+
+                QVERIFY(idEdit != nullptr);
+                QVERIFY(dirEdit != nullptr);
+                QVERIFY(browseBtn != nullptr);
+                QVERIFY(hintLabel != nullptr);
+                verifyControlsNonOverlapping(panel, {idEdit, dirEdit, browseBtn, hintLabel, acceptBtn}, 28);
+
+                inspected = true;
+                prompt->reject();
+            });
+
+            templateBtn->click();
+            QVERIFY2(inspected, "Starter template dialog inspection callback did not run");
+            dlg.hide();
+            host.hide();
+        }
+
+        // --- 2. AppDialog stress test: undersized setPreferredSize + dynamic errorLabel growth ---
+        {
+            QWidget host;
+            host.resize(1000, 750);
+            host.show();
+            QApplication::processEvents();
+
+            AppDialog prompt(QStringLiteral("Compact Stress Test"), &host);
+            prompt.setPreferredSize(QSize(320, 120));
+
+            auto *form = new QFormLayout;
+            form->setHorizontalSpacing(10);
+            form->setVerticalSpacing(8);
+            auto *e1 = new FluentQt::LineEdit(prompt.widget());
+            e1->setObjectName(QStringLiteral("stressLine1"));
+            auto *e2 = new FluentQt::LineEdit(prompt.widget());
+            e2->setObjectName(QStringLiteral("stressLine2"));
+            auto *e3 = new FluentQt::LineEdit(prompt.widget());
+            e3->setObjectName(QStringLiteral("stressLine3"));
+            form->addRow(QStringLiteral("字段一"), e1);
+            form->addRow(QStringLiteral("字段二"), e2);
+            form->addRow(QStringLiteral("字段三"), e3);
+            prompt.viewLayout()->addLayout(form);
+
+            auto *errorLabel = new FluentQt::CaptionLabel(prompt.widget());
+            errorLabel->setObjectName(QStringLiteral("stressErrorLabel"));
+            errorLabel->setWordWrap(true);
+            errorLabel->hide();
+            prompt.viewLayout()->addWidget(errorLabel);
+
+            prompt.show();
+            QApplication::processEvents();
+
+            QFrame *panel = prompt.widget();
+            QVERIFY(panel != nullptr);
+            const int initialHeight = panel->height();
+            QVERIFY2(initialHeight > 260,
+                     qPrintable(QStringLiteral("Expected panel height > 260, got %1").arg(initialHeight)));
+            verifyControlsNonOverlapping(panel, {e1, e2, e3, prompt.yesButton(), prompt.cancelButton()}, 30);
+
+            errorLabel->setText(QStringLiteral(
+                "第一行错误提示：输入格式不符合协议约束要求，请检查参数配置。\n"
+                "第二行补充说明：修改完成后请重新点击确定以提交保存。"));
+            errorLabel->show();
+            QApplication::processEvents();
+            QTRY_VERIFY_WITH_TIMEOUT(panel->height() > initialHeight, 1000);
+            QApplication::processEvents();
+
+            QVERIFY(errorLabel->isVisible());
+            verifyControlsNonOverlapping(panel, {e1, e2, e3, errorLabel, prompt.yesButton(), prompt.cancelButton()},
+                                         28);
+            QVERIFY(e1->height() >= 30);
+            QVERIFY(e2->height() >= 30);
+            QVERIFY(e3->height() >= 30);
+
+            prompt.hide();
+            host.hide();
+        }
+
+        // --- 3. TestSequencer CheckRange expectedText exact 64-bit integer precision ---
+        {
+            TestSequenceDef seq;
+            seq.id = QStringLiteral("seq_i64_exact");
+            seq.name = QStringLiteral("Exact Int64 Check");
+            seq.requireSerialNumber = false;
+            seq.autoExportReport = false;
+            TestStepDef chk;
+            chk.id = QStringLiteral("chk_i64");
+            chk.name = QStringLiteral("Check 2^53 + 1");
+            chk.kind = TestStepKind::CheckRange;
+            chk.pointName = QStringLiteral("p_i64");
+            chk.hasMinLimit = false;
+            chk.hasMaxLimit = false;
+            chk.expectedText = QStringLiteral("9007199254740993");
+            seq.steps = {chk};
+
+            Project project;
+            project.appName = QStringLiteral("Exact Int64 Check Test");
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("p_i64")},
+                         {QStringLiteral("binding"),
+                          QJsonObject{
+                              {QStringLiteral("parseMode"), ParseMode::Ads},
+                              {QStringLiteral("sourceCardId"), QStringLiteral("adsCard")},
+                              {QStringLiteral("ads"),
+                               QJsonObject{
+                                   {QStringLiteral("address"), QStringLiteral("MAIN.nBig")},
+                                   {QStringLiteral("dataType"), QStringLiteral("int64")},
+                                   {QStringLiteral("access"), QStringLiteral("R")},
+                               }},
+                          }},
+                     },
+                 }},
+            };
+            setTestSequencesInLogic(project.logic, {seq});
+
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setActive(true);
+            TestSequencer *sequencer = ctx->testSequencer();
+            QVERIFY(sequencer);
+
+            const auto runWithSample = [&](const QVariant &sampleValue, TestSequencer::Verdict expectedVerdict) {
+                ctx->projectData()->setSample(QStringLiteral("p_i64"), sampleValue, DataSource{}, DataQuality::Current);
+                ctx->projectData()->evaluate();
+                QSignalSpy doneSpy(sequencer, &TestSequencer::runFinished);
+                QString err;
+                const bool started = sequencer->start(QStringLiteral("seq_i64_exact"), {}, {}, &err);
+                QVERIFY2(started, qPrintable(err));
+                QTRY_COMPARE_WITH_TIMEOUT(doneSpy.count(), 1, 3000);
+                QCOMPARE(sequencer->currentReport().verdict, expectedVerdict);
+            };
+
+            runWithSample(QVariant(qlonglong(9007199254740992LL)), TestSequencer::Verdict::Fail);
+            runWithSample(QVariant(double(9007199254740992.0)), TestSequencer::Verdict::Fail);
+            runWithSample(QVariant(qlonglong(9007199254740993LL)), TestSequencer::Verdict::Pass);
+
+            // Exact 64-bit matchesReadback boundary checks
+            QVERIFY(!TestSequencer::matchesReadback(QVariant(double(9007199254740992.0)),
+                                                    QVariant(qlonglong(9007199254740993LL)),
+                                                    QStringLiteral("9007199254740993"), 0.01));
+            QVERIFY(!TestSequencer::matchesReadback(QVariant(double(18446744073709551616.0)),
+                                                    QVariant(qulonglong(UINT64_MAX)),
+                                                    QString::number(UINT64_MAX), 0.01));
+            QVERIFY(TestSequencer::matchesReadback(QVariant(QStringLiteral("9007199254740993")),
+                                                   QVariant(qlonglong(9007199254740993LL)),
+                                                   QStringLiteral("9007199254740993"), 0.0));
+
+            // CheckRange expectedText vs fractional double and below-INT64_MIN literal
+            {
+                TestSequenceDef seqFrac;
+                seqFrac.id = QStringLiteral("seq_frac_check");
+                seqFrac.name = QStringLiteral("Fractional Check");
+                seqFrac.requireSerialNumber = false;
+                seqFrac.autoExportReport = false;
+                TestStepDef c1;
+                c1.id = QStringLiteral("chk_frac");
+                c1.name = QStringLiteral("1e9 vs 1e9+0.1");
+                c1.kind = TestStepKind::CheckRange;
+                c1.pointName = QStringLiteral("p_i64");
+                c1.expectedText = QStringLiteral("1000000000");
+                seqFrac.steps = {c1};
+
+                TestSequenceDef seqUnderflow;
+                seqUnderflow.id = QStringLiteral("seq_i64_underflow");
+                seqUnderflow.name = QStringLiteral("Underflow Check");
+                seqUnderflow.requireSerialNumber = false;
+                seqUnderflow.autoExportReport = false;
+                TestStepDef c2;
+                c2.id = QStringLiteral("chk_underflow");
+                c2.name = QStringLiteral("-2^63-1 vs INT64_MIN");
+                c2.kind = TestStepKind::CheckRange;
+                c2.pointName = QStringLiteral("p_i64");
+                c2.expectedText = QStringLiteral("-9223372036854775809");
+                seqUnderflow.steps = {c2};
+
+                setTestSequencesInLogic(project.logic, {seq, seqFrac, seqUnderflow});
+                RuntimeSurface extraSurface;
+                extraSurface.build(project);
+                RuntimeContext *extraCtx = extraSurface.context();
+                extraCtx->setActive(true);
+                TestSequencer *extraSeq = extraCtx->testSequencer();
+                QVERIFY(extraSeq);
+
+                extraCtx->projectData()->setSample(QStringLiteral("p_i64"), QVariant(1000000000.1), DataSource{},
+                                                   DataQuality::Current);
+                extraCtx->projectData()->evaluate();
+                QSignalSpy fracSpy(extraSeq, &TestSequencer::runFinished);
+                QString err;
+                QVERIFY2(extraSeq->start(QStringLiteral("seq_frac_check"), {}, {}, &err), qPrintable(err));
+                QTRY_COMPARE_WITH_TIMEOUT(fracSpy.count(), 1, 3000);
+                QCOMPARE(extraSeq->currentReport().verdict, TestSequencer::Verdict::Fail);
+
+                extraCtx->projectData()->setSample(QStringLiteral("p_i64"),
+                                                   QVariant(qlonglong(std::numeric_limits<qint64>::min())),
+                                                   DataSource{}, DataQuality::Current);
+                extraCtx->projectData()->evaluate();
+                QSignalSpy underSpy(extraSeq, &TestSequencer::runFinished);
+                QVERIFY2(extraSeq->start(QStringLiteral("seq_i64_underflow"), {}, {}, &err), qPrintable(err));
+                QTRY_COMPARE_WITH_TIMEOUT(underSpy.count(), 1, 3000);
+                QCOMPARE(extraSeq->currentReport().verdict, TestSequencer::Verdict::Fail);
+                extraSurface.clear();
+            }
+
+            surface.clear();
+        }
+    }
+
+    // =========================================================================
+    // Plan A: TimerWidget + timerExpired + sendCommand Comprehensive Tests
+    // =========================================================================
+    void timerFormatDurationSeconds()
+    {
+        QCOMPARE(TimerWidget::formatDurationSeconds(0, QStringLiteral("HH:mm:ss")), QStringLiteral("00:00:00"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(59, QStringLiteral("HH:mm:ss")), QStringLiteral("00:00:59"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(60, QStringLiteral("HH:mm:ss")), QStringLiteral("00:01:00"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(3661, QStringLiteral("HH:mm:ss")), QStringLiteral("01:01:01"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(86400, QStringLiteral("HH:mm:ss")), QStringLiteral("24:00:00"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(259200, QStringLiteral("HH:mm:ss")), QStringLiteral("72:00:00"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(360000, QStringLiteral("HH:mm:ss")), QStringLiteral("100:00:00"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(35999999, QStringLiteral("HH:mm:ss")), QStringLiteral("9999:59:59"));
+
+        QCOMPARE(TimerWidget::formatDurationSeconds(0, QStringLiteral("mm:ss")), QStringLiteral("00:00"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(59, QStringLiteral("mm:ss")), QStringLiteral("00:59"));
+        QCOMPARE(TimerWidget::formatDurationSeconds(3661, QStringLiteral("mm:ss")), QStringLiteral("61:01"));
+
+        QCOMPARE(TimerWidget::formatDurationSeconds(59, QStringLiteral("自动"), 120), QStringLiteral("00:59")); // i18n: value
+        QCOMPARE(TimerWidget::formatDurationSeconds(59, QStringLiteral("自动"), 3600), QStringLiteral("00:00:59")); // i18n: value
+        QCOMPARE(TimerWidget::formatDurationSeconds(3661, QStringLiteral("自动"), 3661), QStringLiteral("01:01:01")); // i18n: value
+    }
+
+    void timerModesVirtualClockAndAutoRepeat()
+    {
+        QTemporaryDir auditDir;
+        QVERIFY(auditDir.isValid());
+        qint64 nowMs = 1000;
+
+        // 1. 72-hour countdown: 1 ms remaining -> 00:00:01, 0 ms -> 00:00:00 + fires once
+        {
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t72")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("title"), QStringLiteral("72h 老化")},
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 259200},
+                        {QStringLiteral("timeFormat"), QStringLiteral("HH:mm:ss")},
+                    }},
+                },
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setDeploymentDir(auditDir.path());
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t72")));
+            QVERIFY(timer);
+            QSignalSpy expSpy(timer, &TimerWidget::expired);
+            QVERIFY(timer->start(false));
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Running);
+            QCOMPARE(timer->formattedReadout(), QStringLiteral("72:00:00"));
+
+            nowMs += 259200LL * 1000LL - 1;
+            ctx->tickTimers();
+            QCOMPARE(timer->remainingMs(), 1LL);
+            QCOMPARE(timer->formattedReadout(), QStringLiteral("00:00:01"));
+            QCOMPARE(expSpy.count(), 0);
+
+            nowMs += 1;
+            ctx->tickTimers();
+            QCOMPARE(timer->remainingMs(), 0LL);
+            QCOMPARE(timer->formattedReadout(), QStringLiteral("00:00:00"));
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Expired);
+            QCOMPARE(expSpy.count(), 1);
+
+            nowMs += 5000;
+            ctx->tickTimers();
+            QCOMPARE(expSpy.count(), 1);
+            surface.clear();
+        }
+
+        // 2. CountUp floor rounding & expiration + pause/resume/reset
+        {
+            nowMs = 5000;
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_up")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::CountUp},
+                        {QStringLiteral("durationSeconds"), 10},
+                        {QStringLiteral("timeFormat"), QStringLiteral("HH:mm:ss")},
+                    }},
+                },
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_up")));
+            QVERIFY(timer);
+            QSignalSpy expSpy(timer, &TimerWidget::expired);
+            QVERIFY(timer->start(false));
+            nowMs += 2999;
+            ctx->tickTimers();
+            QCOMPARE(timer->formattedReadout(), QStringLiteral("00:00:02")); // floor rounding
+            QVERIFY(timer->pause(false));
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Paused);
+            nowMs += 10000; // time passes while paused
+            ctx->tickTimers();
+            QCOMPARE(timer->elapsedMs(), 2999LL);
+            QVERIFY(timer->start(false));
+            nowMs += 7001;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Expired);
+            QCOMPARE(timer->formattedReadout(), QStringLiteral("00:00:10"));
+            QCOMPARE(expSpy.count(), 1);
+            QVERIFY(timer->reset(false));
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+            QCOMPARE(timer->elapsedMs(), 0LL);
+            surface.clear();
+        }
+
+        // 3. Stopwatch keeps counting past target with zero expiration
+        {
+            nowMs = 1000;
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_sw")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Stopwatch},
+                        {QStringLiteral("durationSeconds"), 5},
+                    }},
+                },
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_sw")));
+            QVERIFY(timer);
+            QSignalSpy expSpy(timer, &TimerWidget::expired);
+            QVERIFY(timer->start(false));
+            nowMs += 12300;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Running);
+            QCOMPARE(timer->formattedReadout(), QStringLiteral("00:00:12"));
+            QCOMPARE(expSpy.count(), 0);
+            surface.clear();
+        }
+
+        // 4. Hidden TabWidget page survival
+        {
+            nowMs = 1000;
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("tabs1")},
+                    {QStringLiteral("type"), QStringLiteral("TabWidget")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 400}, {QStringLiteral("h"), 300},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("tabNames"), QStringLiteral("PageA\nPageB")},
+                        {QStringLiteral("currentTab"), 0},
+                    }},
+                    {QStringLiteral("children"), QJsonArray{
+                        QJsonObject{
+                            {QStringLiteral("id"), QStringLiteral("t_hidden")},
+                            {QStringLiteral("type"), QStringLiteral("Timer")},
+                            {QStringLiteral("tabIndex"), 1},
+                            {QStringLiteral("x"), 10}, {QStringLiteral("y"), 10},
+                            {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                            {QStringLiteral("properties"), QJsonObject{
+                                {QStringLiteral("timerMode"), TimerMode::Countdown},
+                                {QStringLiteral("durationSeconds"), 10},
+                                {QStringLiteral("autoStart"), true},
+                            }},
+                        },
+                    }},
+                },
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_hidden")));
+            QVERIFY(timer);
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Running);
+            QSignalSpy expSpy(timer, &TimerWidget::expired);
+            nowMs += 10000;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Expired);
+            QCOMPARE(expSpy.count(), 1);
+            surface.clear();
+        }
+
+        // 5. autoRepeat: jump 3.12 periods in one tick -> fires ONCE, logs timer.cyclesSkipped, phase-locked
+        {
+            nowMs = 1000;
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_rep")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 10},
+                        {QStringLiteral("autoRepeat"), true},
+                    }},
+                },
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setDeploymentDir(auditDir.path());
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_rep")));
+            QVERIFY(timer);
+            QSignalSpy expSpy(timer, &TimerWidget::expired);
+            QVERIFY(timer->start(false));
+
+            nowMs += 31200; // 3.12 * 10000 ms
+            ctx->tickTimers();
+            QCOMPARE(expSpy.count(), 1);
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Running);
+            QCOMPARE(timer->remainingMs(), 8800LL); // 0.88 * period
+
+            bool foundSkipped = false;
+            if (ctx->auditStore()) {
+                ctx->auditStore()->flush();
+                for (const auto &rec : AuditStore::queryLogs(ctx->auditStore()->dbPath())) {
+                    if (rec.actionKind == QLatin1String("timer.cyclesSkipped"))
+                        foundSkipped = true;
+                }
+            }
+            QVERIFY(foundSkipped);
+            surface.clear();
+        }
+    }
+
+    void timerControlPointsPrecedenceAndLatching()
+    {
+        qint64 nowMs = 1000;
+        Project project;
+        project.logic = QJsonObject{
+            {QStringLiteral("points"), QJsonArray{
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("dur_pt")},
+                            {QStringLiteral("binding"), QJsonObject{
+                                {QStringLiteral("parseMode"), ParseMode::KeyValue},
+                                {QStringLiteral("sourceCardId"), QStringLiteral("serial_ctrl")},
+                                {QStringLiteral("key"), QStringLiteral("dur")},
+                            }}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("trig_pt")},
+                            {QStringLiteral("binding"), QJsonObject{
+                                {QStringLiteral("parseMode"), ParseMode::KeyValue},
+                                {QStringLiteral("sourceCardId"), QStringLiteral("serial_ctrl")},
+                                {QStringLiteral("key"), QStringLiteral("trig")},
+                            }}},
+                QJsonObject{{QStringLiteral("name"), QStringLiteral("rst_pt")},
+                            {QStringLiteral("binding"), QJsonObject{
+                                {QStringLiteral("parseMode"), ParseMode::KeyValue},
+                                {QStringLiteral("sourceCardId"), QStringLiteral("serial_ctrl")},
+                                {QStringLiteral("key"), QStringLiteral("rst")},
+                            }}},
+            }},
+        };
+        project.widgets = QJsonArray{
+            QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("serial_ctrl")},
+                {QStringLiteral("type"), QStringLiteral("SerialConfigCard")},
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 200}, {QStringLiteral("h"), 60},
+                {QStringLiteral("properties"), QJsonObject{}},
+            },
+            QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("t_ctrl")},
+                {QStringLiteral("type"), QStringLiteral("Timer")},
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 70}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("timerMode"), TimerMode::Countdown},
+                    {QStringLiteral("durationSeconds"), 60},
+                    {QStringLiteral("durationPoint"), QStringLiteral("dur_pt")},
+                    {QStringLiteral("triggerPoint"), QStringLiteral("trig_pt")},
+                    {QStringLiteral("resetPoint"), QStringLiteral("rst_pt")},
+                }},
+            },
+        };
+        RuntimeSurface surface;
+        surface.build(project);
+        RuntimeContext *ctx = surface.context();
+        ctx->setClock([&] { return nowMs; });
+        ctx->setActive(true);
+        auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_ctrl")));
+        QVERIFY(timer);
+        auto *pd = ctx->projectData();
+        QVERIFY(pd);
+
+        // Initial high trig_pt establishes baseline without false startup edge
+        pd->setSample(QStringLiteral("dur_pt"), 0, DataSource{}, DataQuality::Current);
+        pd->setSample(QStringLiteral("trig_pt"), 1, DataSource{}, DataQuality::Current);
+        pd->setSample(QStringLiteral("rst_pt"), 0, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+
+        // durationPoint == 0 refuses start without falling back to durationSeconds (60)
+        QVERIFY(!timer->start(false));
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+
+        // NaN also refuses start
+        pd->setSample(QStringLiteral("dur_pt"), std::numeric_limits<double>::quiet_NaN(), DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QVERIFY(!timer->start(false));
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+
+        // Valid durationPoint latches at start; mid-run change applies only on next fresh cycle
+        pd->setSample(QStringLiteral("dur_pt"), 20, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        // Reset baseline edge: trig_pt goes low then high
+        pd->setSample(QStringLiteral("trig_pt"), 0, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        pd->setSample(QStringLiteral("trig_pt"), 1, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Running);
+        QCOMPARE(timer->latchedDurationMs(), 20000LL);
+
+        // Mid-run change does not alter active latched duration
+        pd->setSample(QStringLiteral("dur_pt"), 50, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QCOMPARE(timer->latchedDurationMs(), 20000LL);
+
+        nowMs += 5000;
+        ctx->tickTimers();
+        QCOMPARE(timer->elapsedMs(), 5000LL);
+
+        // Stale/invalid triggerPoint inhibits & freezes elapsed time
+        pd->setSample(QStringLiteral("trig_pt"), 1, DataSource{}, DataQuality::Invalid);
+        pd->evaluate();
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Inhibited);
+        nowMs += 7000;
+        ctx->tickTimers();
+        QCOMPARE(timer->elapsedMs(), 5000LL);
+
+        // Falling triggerPoint pauses
+        pd->setSample(QStringLiteral("trig_pt"), 0, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Paused);
+
+        // Same-batch reset > pause > start: reset high blocks start
+        pd->setSample(QStringLiteral("rst_pt"), 1, DataSource{}, DataQuality::Current);
+        pd->setSample(QStringLiteral("trig_pt"), 1, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+        QVERIFY(!timer->start(false));
+
+        // Lower resetPoint -> next start latches new durationPoint (50s)
+        pd->setSample(QStringLiteral("rst_pt"), 0, DataSource{}, DataQuality::Current);
+        pd->evaluate();
+        QVERIFY(timer->start(false));
+        QCOMPARE(timer->phase(), TimerWidget::Phase::Running);
+        QCOMPARE(timer->latchedDurationMs(), 50000LL);
+        surface.clear();
+
+        // autoStart timer with resetPoint waits until resetPoint is valid low, and first valid high blocks/resets it
+        {
+            Project autoProj;
+            autoProj.logic = QJsonObject{
+                {QStringLiteral("points"), QJsonArray{
+                    QJsonObject{{QStringLiteral("name"), QStringLiteral("rst_first")},
+                                {QStringLiteral("binding"), QJsonObject{
+                                    {QStringLiteral("parseMode"), ParseMode::Ads},
+                                    {QStringLiteral("sourceCardId"), QStringLiteral("adsCard")},
+                                    {QStringLiteral("ads"), QJsonObject{
+                                        {QStringLiteral("address"), QStringLiteral("MAIN.bResetFirst")},
+                                        {QStringLiteral("dataType"), QStringLiteral("bool")},
+                                        {QStringLiteral("access"), QStringLiteral("R")},
+                                    }},
+                                }}},
+                }},
+            };
+            autoProj.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_autostart_rst")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 10},
+                        {QStringLiteral("autoStart"), true},
+                        {QStringLiteral("resetPoint"), QStringLiteral("rst_first")},
+                    }},
+                },
+            };
+            RuntimeSurface autoSurface;
+            autoSurface.build(autoProj);
+            RuntimeContext *autoCtx = autoSurface.context();
+            autoCtx->setClock([&] { return nowMs; });
+            autoCtx->setActive(true);
+            auto *autoTimer = dynamic_cast<TimerWidget *>(autoCtx->registeredWidget(QStringLiteral("t_autostart_rst")));
+            QVERIFY(autoTimer);
+            auto *autoPd = autoCtx->projectData();
+            QVERIFY(autoPd);
+
+            // Before any valid sample, autoStart must wait
+            QCOMPARE(autoTimer->phase(), TimerWidget::Phase::Idle);
+
+            // First valid frame is high -> must stay blocked in Idle and refuse manual start
+            autoPd->setSample(QStringLiteral("rst_first"), true, DataSource{}, DataQuality::Current);
+            autoPd->evaluate();
+            QCOMPARE(autoTimer->phase(), TimerWidget::Phase::Idle);
+            QVERIFY(!autoTimer->start(false));
+
+            // Lowering resetPoint makes it safe to start
+            autoPd->setSample(QStringLiteral("rst_first"), false, DataSource{}, DataQuality::Current);
+            autoPd->evaluate();
+            QVERIFY(autoTimer->start(false));
+            QCOMPARE(autoTimer->phase(), TimerWidget::Phase::Running);
+
+            // Verify first valid high on a fresh running timer resets it immediately
+            RuntimeSurface autoSurface2;
+            autoSurface2.build(autoProj);
+            RuntimeContext *autoCtx2 = autoSurface2.context();
+            autoCtx2->setClock([&] { return nowMs; });
+            autoCtx2->setActive(true);
+            auto *autoTimer2 = dynamic_cast<TimerWidget *>(autoCtx2->registeredWidget(QStringLiteral("t_autostart_rst")));
+            QVERIFY(autoTimer2);
+            auto *autoPd2 = autoCtx2->projectData();
+            autoPd2->setSample(QStringLiteral("rst_first"), false, DataSource{}, DataQuality::Current);
+            autoPd2->evaluate();
+            QVERIFY(autoTimer2->start(false));
+            QCOMPARE(autoTimer2->phase(), TimerWidget::Phase::Running);
+            autoPd2->setSample(QStringLiteral("rst_first"), true, DataSource{}, DataQuality::Current);
+            autoPd2->evaluate();
+            QCOMPARE(autoTimer2->phase(), TimerWidget::Phase::Idle);
+            autoSurface2.clear();
+            autoSurface.clear();
+        }
+    }
+
+    void timerExternalRemainingStateMachine()
+    {
+        qint64 nowMs = 1000;
+        Project project;
+        project.widgets = QJsonArray{
+            QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("t_ext")},
+                {QStringLiteral("type"), QStringLiteral("Timer")},
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("timerMode"), TimerMode::ExternalRemaining},
+                    {QStringLiteral("sourceTimeoutMs"), 5000},
+                    {QStringLiteral("timeFormat"), QStringLiteral("HH:mm:ss")},
+                }},
+            },
+        };
+        RuntimeSurface surface;
+        surface.build(project);
+        RuntimeContext *ctx = surface.context();
+        ctx->setClock([&] { return nowMs; });
+        ctx->setActive(true);
+        auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_ext")));
+        QVERIFY(timer);
+        QSignalSpy expSpy(timer, &TimerWidget::expired);
+
+        // Before valid sample displays --:--:--
+        QCOMPARE(timer->formattedReadout(), QStringLiteral("--:--:--"));
+
+        // First sample 0 does NOT fire
+        timer->onExternalSample(0, DataQuality::Current, QStringLiteral("s1"), 1, nowMs);
+        QCOMPARE(expSpy.count(), 0);
+
+        // 5 -> 1 -> 0 fires ONCE
+        timer->onExternalSample(5, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 100);
+        timer->onExternalSample(1, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 200);
+        QCOMPARE(expSpy.count(), 0);
+        timer->onExternalSample(0, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 300);
+        QCOMPARE(expSpy.count(), 1);
+
+        // Repeated 0 -> 0 does NOT repeat
+        timer->onExternalSample(0, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 400);
+        QCOMPARE(expSpy.count(), 1);
+
+        // Invalid / NaN / negative disarms
+        timer->onExternalSample(60, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 500);
+        timer->onExternalSample(std::numeric_limits<double>::quiet_NaN(), DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 600);
+        timer->onExternalSample(0, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 700);
+        QCOMPARE(expSpy.count(), 1);
+
+        timer->onExternalSample(60, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 800);
+        timer->onExternalSample(-1, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 900);
+        timer->onExternalSample(0, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 1000);
+        QCOMPARE(expSpy.count(), 1);
+
+        // 0 -> 60 -> 0 re-arms and fires once
+        timer->onExternalSample(60, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 1100);
+        timer->onExternalSample(0, DataQuality::Current, QStringLiteral("s1"), 1, nowMs + 1200);
+        QCOMPARE(expSpy.count(), 2);
+        surface.clear();
+    }
+
+    void timerExpirationCallbacksAndFaults()
+    {
+        QTemporaryDir auditDir;
+        QVERIFY(auditDir.isValid());
+        qint64 nowMs = 1000;
+
+        // 1. No-point-table sendCommand serial text STOP\r\n delivered on FakeLink
+        {
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("serial1")},
+                    {QStringLiteral("type"), QStringLiteral("SerialConfigCard")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 200}, {QStringLiteral("h"), 80},
+                    {QStringLiteral("properties"), QJsonObject{}},
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_stop")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 90}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 2},
+                    }},
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("btn_done")},
+                    {QStringLiteral("type"), QStringLiteral("PushButton")},
+                    {QStringLiteral("x"), 260}, {QStringLiteral("y"), 90}, {QStringLiteral("w"), 100}, {QStringLiteral("h"), 40},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("text"), QStringLiteral("Done")},
+                        {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: value
+                        {QStringLiteral("commandTargetId"), QStringLiteral("serial1")},
+                        {QStringLiteral("command"), QStringLiteral("BTN_OK")},
+                        {QStringLiteral("commandNewline"), QStringLiteral("\\n")},
+                    }},
+                },
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("points"), QJsonArray{
+                    QJsonObject{{QStringLiteral("name"), QStringLiteral("done_flag")}, {QStringLiteral("initialValue"), 0}},
+                }},
+                {QStringLiteral("rules"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("id"), QStringLiteral("r_stop")},
+                        {QStringLiteral("name"), QStringLiteral("Stop on expire")},
+                        {QStringLiteral("trigger"), AutomationTrigger::TimerExpired},
+                        {QStringLiteral("timerWidgetId"), QStringLiteral("t_stop")},
+                        {QStringLiteral("actions"), QJsonArray{
+                            QJsonObject{
+                                {QStringLiteral("kind"), AutomationActionKind::SendCommand},
+                                {QStringLiteral("commandSpec"), QJsonObject{
+                                    {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: value
+                                    {QStringLiteral("commandTargetId"), QStringLiteral("serial1")},
+                                    {QStringLiteral("command"), QStringLiteral("STOP")},
+                                    {QStringLiteral("commandNewline"), QStringLiteral("\\r\\n")},
+                                }},
+                            },
+                            QJsonObject{
+                                {QStringLiteral("kind"), AutomationActionKind::SetParameter},
+                                {QStringLiteral("target"), QStringLiteral("done_flag")},
+                                {QStringLiteral("expression"), QStringLiteral("1")},
+                            },
+                            QJsonObject{
+                                {QStringLiteral("kind"), AutomationActionKind::TriggerButton},
+                                {QStringLiteral("target"), QStringLiteral("btn_done")},
+                            },
+                        }},
+                    },
+                }},
+            };
+
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setDeploymentDir(auditDir.path());
+            ctx->setClock([&] { return nowMs; });
+            TimerFakeLink link;
+            ctx->hub()->addLink(&link, QStringLiteral("serial1"));
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_stop")));
+            QVERIFY(timer);
+            QVERIFY(timer->start(false));
+            nowMs += 2000;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Expired);
+            QVERIFY2(link.sent.contains(QByteArray("STOP\r\n")), qPrintable(QString::number(link.sent.size())));
+            QVERIFY(link.sent.contains(QByteArray("BTN_OK\n")));
+            QCOMPARE(ctx->projectData()->sample(QStringLiteral("done_flag")).value.toDouble(), 1.0);
+            ctx->hub()->removeLink(&link);
+            surface.clear();
+        }
+
+        // 2. Modbus FC06 sendCommand + CAN one-shot cycleMs == 0 forced
+        {
+            const QJsonObject mbSpec{
+                {QStringLiteral("commandMode"), QStringLiteral("Modbus")},
+                {QStringLiteral("commandTargetId"), QStringLiteral("tcp1")},
+                {QStringLiteral("mbSlave"), 1},
+                {QStringLiteral("mbFunc"), QStringLiteral("06 写单寄存器")}, // i18n: value
+                {QStringLiteral("mbAddress"), 100},
+                {QStringLiteral("mbDataType"), QStringLiteral("uint16")},
+                {QStringLiteral("mbValue"), QStringLiteral("42")},
+            };
+            const CommandResult mbRes = encodeAutomationCommandSpec(mbSpec);
+            QVERIFY2(mbRes.command.has_value(), qPrintable(mbRes.error));
+            QCOMPARE(mbRes.command->kind, EncodedCommand::Kind::Modbus);
+            QCOMPARE(mbRes.command->modbus.func, 0x06);
+            QCOMPARE(mbRes.command->modbus.address, 100);
+            QCOMPARE(mbRes.command->modbus.value, 42);
+
+            const QJsonObject canSpec{
+                {QStringLiteral("commandMode"), QStringLiteral("CAN")},
+                {QStringLiteral("commandTargetId"), QStringLiteral("can1")},
+                {QStringLiteral("canId"), QStringLiteral("0x123")},
+                {QStringLiteral("command"), QStringLiteral("01 02 03")},
+            };
+            const CommandResult canRes = encodeAutomationCommandSpec(canSpec);
+            QVERIFY2(canRes.command.has_value(), qPrintable(canRes.error));
+            QCOMPARE(canRes.command->kind, EncodedCommand::Kind::Can);
+            QCOMPARE(canRes.command->can.cycleMs, std::optional<int>(0));
+
+            // Summary helper coverage
+            QVERIFY(summarizeAutomationCommandSpec(mbSpec).contains(QStringLiteral("FC06 @ 100 = 42")));
+            QVERIFY(summarizeAutomationCommandSpec(QJsonObject{
+                {QStringLiteral("commandMode"), QStringLiteral("SCPI")},
+                {QStringLiteral("commandTargetId"), QStringLiteral("psu1")},
+                {QStringLiteral("scpiCommand"), QJsonObject{{QStringLiteral("command"), QStringLiteral(":OUTP OFF")}}},
+            }).contains(QStringLiteral(":OUTP OFF")));
+
+            // automationCommandSpecProblem rejects incompatible sendFrameTemplateId
+            QJsonObject templates;
+            templates.insert(QStringLiteral("hex_tpl"),
+                             FrameTemplates::Entry{QStringLiteral("HexFrame"), {QStringLiteral("hex"), {}}, {}}.toJson());
+            const QJsonObject incompatibleSpec{
+                {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: value
+                {QStringLiteral("commandTargetId"), QStringLiteral("serial1")},
+                {QStringLiteral("command"), QStringLiteral("PING")},
+                {QStringLiteral("sendFrameTemplateId"), QStringLiteral("hex_tpl")},
+            };
+            const QString compatProblem = automationCommandSpecProblem(incompatibleSpec, templates);
+            QVERIFY2(!compatProblem.isEmpty(), "Expected incompatible frame template to be rejected");
+
+            // CommandSpecDialog preserves lossless mbValue 0 and false (never turns into "1")
+            const auto checkDialogMbValue = [](const QJsonValue &initialVal, const QString &expectedText) {
+                Project draft;
+                QJsonObject mbCard{
+                    {QStringLiteral("id"), QStringLiteral("tcp1")},
+                    {QStringLiteral("type"), QStringLiteral("TcpConfigCard")},
+                    {QStringLiteral("properties"), QJsonObject{{QStringLiteral("title"), QStringLiteral("PLC")}}},
+                };
+                draft.widgets = QJsonArray{mbCard};
+                const QJsonObject spec{
+                    {QStringLiteral("commandMode"), QStringLiteral("Modbus")},
+                    {QStringLiteral("commandTargetId"), QStringLiteral("tcp1")},
+                    {QStringLiteral("mbSlave"), 1},
+                    {QStringLiteral("mbFunc"), QStringLiteral("06 写单寄存器")}, // i18n: value
+                    {QStringLiteral("mbAddress"), 100},
+                    {QStringLiteral("mbDataType"), QStringLiteral("uint16")},
+                    {QStringLiteral("mbValue"), initialVal},
+                };
+                QWidget host;
+                host.resize(800, 600);
+                host.show();
+                QApplication::processEvents();
+                QString observed;
+                bool found = false;
+                auto *closer = new QTimer(&host);
+                closer->setInterval(20);
+                int attempts = 0;
+                QObject::connect(closer, &QTimer::timeout, &host, [&] {
+                    auto *dlg = host.findChild<AppDialog *>(QStringLiteral("automationCommandSpecDialog"));
+                    if (!dlg)
+                        dlg = qobject_cast<AppDialog *>(QApplication::activeModalWidget());
+                    if (!dlg) {
+                        for (QWidget *w : QApplication::allWidgets()) {
+                            if (w->objectName() == QLatin1String("automationCommandSpecDialog")) {
+                                dlg = qobject_cast<AppDialog *>(w);
+                                break;
+                            }
+                        }
+                    }
+                    if (!dlg && ++attempts < 100)
+                        return;
+                    closer->stop();
+                    if (!dlg)
+                        return;
+                    found = true;
+                    if (auto *edit = dlg->findChild<QLineEdit *>(QStringLiteral("commandSpecMbValue")))
+                        observed = edit->text();
+                    dlg->accept();
+                });
+                closer->start();
+                const auto edited = editAutomationCommandSpec(spec, draft, &host);
+                closer->stop();
+                host.hide();
+                QVERIFY(found);
+                QCOMPARE(observed, expectedText);
+                QVERIFY(edited.has_value());
+                QCOMPARE(edited->value(QStringLiteral("mbValue")).toString(), expectedText);
+            };
+            checkDialogMbValue(0, QStringLiteral("0"));
+            checkDialogMbValue(false, QStringLiteral("0"));
+        }
+
+        // 3. Action failure -> Phase::Fault, halts autoRepeat, logs timer.fault, emits faultOccurred
+        {
+            nowMs = 1000;
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_fault")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 2},
+                        {QStringLiteral("autoRepeat"), true},
+                    }},
+                },
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("rules"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("id"), QStringLiteral("r_bad")},
+                        {QStringLiteral("name"), QStringLiteral("Bad target rule")},
+                        {QStringLiteral("trigger"), AutomationTrigger::TimerExpired},
+                        {QStringLiteral("timerWidgetId"), QStringLiteral("t_fault")},
+                        {QStringLiteral("actions"), QJsonArray{
+                            QJsonObject{
+                                {QStringLiteral("kind"), AutomationActionKind::SendCommand},
+                                {QStringLiteral("commandSpec"), QJsonObject{
+                                    {QStringLiteral("commandMode"), QStringLiteral("文本")}, // i18n: value
+                                    {QStringLiteral("commandTargetId"), QStringLiteral("missing_serial")},
+                                    {QStringLiteral("command"), QStringLiteral("STOP")},
+                                }},
+                            },
+                        }},
+                    },
+                }},
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setDeploymentDir(auditDir.path());
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_fault")));
+            QVERIFY(timer);
+            QSignalSpy faultSpy(timer, &TimerWidget::faultOccurred);
+            QVERIFY(timer->start(false));
+            nowMs += 2000;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Fault);
+            QVERIFY(faultSpy.count() >= 1);
+
+            // autoRepeat halted: further ticks do not resume or fire again
+            nowMs += 10000;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Fault);
+
+            bool foundFaultAudit = false;
+            if (ctx->auditStore()) {
+                ctx->auditStore()->flush();
+                for (const auto &rec : AuditStore::queryLogs(ctx->auditStore()->dbPath())) {
+                    if (rec.actionKind == QLatin1String("timer.fault"))
+                        foundFaultAudit = true;
+                }
+            }
+            QVERIFY(foundFaultAudit);
+            surface.clear();
+        }
+    }
+
+    void timerRbacElevationAndSelfCheckIsolation()
+    {
+        QTemporaryDir auditDir;
+        QVERIFY(auditDir.isValid());
+        qint64 nowMs = 1000;
+
+        // 1. RBAC elevation-of-privilege defense
+        {
+            RuntimePolicy policy;
+            policy.accessControl.enabled = true;
+            policy.accessControl.defaultRole = AccessRole::Operator;
+            policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("1234")));
+            Project project;
+            project.runtimePolicy = policy.toJson();
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_rbac")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 5},
+                        {QStringLiteral("requiredRole"), QStringLiteral("operator")},
+                    }},
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("btn_eng")},
+                    {QStringLiteral("type"), QStringLiteral("PushButton")},
+                    {QStringLiteral("x"), 260}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 100}, {QStringLiteral("h"), 40},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("text"), QStringLiteral("HV Off")},
+                        {QStringLiteral("requiredRole"), QStringLiteral("engineer")},
+                    }},
+                },
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("rules"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("id"), QStringLiteral("r_priv")},
+                        {QStringLiteral("name"), QStringLiteral("Trigger engineer button")},
+                        {QStringLiteral("trigger"), AutomationTrigger::TimerExpired},
+                        {QStringLiteral("timerWidgetId"), QStringLiteral("t_rbac")},
+                        {QStringLiteral("actions"), QJsonArray{
+                            QJsonObject{
+                                {QStringLiteral("kind"), AutomationActionKind::TriggerButton},
+                                {QStringLiteral("target"), QStringLiteral("btn_eng")},
+                            },
+                        }},
+                    },
+                }},
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setDeploymentDir(auditDir.path());
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            QCOMPARE(ctx->effectiveTimerRequiredRole(QStringLiteral("t_rbac"), AccessRole::Operator),
+                     AccessRole::Engineer);
+            bool promptCalled = false;
+            AccessRole promptedRole = AccessRole::Operator;
+            ctx->accessController()->setPromptHandlerForTest([&](AccessRole required, const QString &) {
+                promptCalled = true;
+                promptedRole = required;
+                return std::nullopt;
+            });
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_rbac")));
+            QVERIFY(timer);
+            // User-initiated start as operator must trigger Engineer PIN check and deny when cancelled
+            QVERIFY(!timer->start(true));
+            QVERIFY(promptCalled);
+            QCOMPARE(promptedRole, AccessRole::Engineer);
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+            surface.clear();
+        }
+
+        // 1b. RBAC elevation via setParameter action when timer has empty requiredRole
+        {
+            RuntimePolicy policy;
+            policy.accessControl.enabled = true;
+            policy.accessControl.defaultRole = AccessRole::Operator;
+            policy.accessControl.rolePins.insert(AccessRole::Engineer, hashPin(QStringLiteral("1234")));
+            Project project;
+            project.runtimePolicy = policy.toJson();
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_param_rbac")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 5},
+                        {QStringLiteral("requiredRole"), QString()},
+                    }},
+                },
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("points"), QJsonArray{
+                    QJsonObject{{QStringLiteral("name"), QStringLiteral("setpoint")}, {QStringLiteral("initialValue"), 0}},
+                }},
+                {QStringLiteral("rules"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("id"), QStringLiteral("r_set_param")},
+                        {QStringLiteral("name"), QStringLiteral("Set parameter on expire")},
+                        {QStringLiteral("trigger"), AutomationTrigger::TimerExpired},
+                        {QStringLiteral("timerWidgetId"), QStringLiteral("t_param_rbac")},
+                        {QStringLiteral("actions"), QJsonArray{
+                            QJsonObject{
+                                {QStringLiteral("kind"), AutomationActionKind::SetParameter},
+                                {QStringLiteral("target"), QStringLiteral("setpoint")},
+                                {QStringLiteral("expression"), QStringLiteral("1")},
+                            },
+                        }},
+                    },
+                }},
+            };
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setDeploymentDir(auditDir.path());
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            QCOMPARE(ctx->effectiveTimerRequiredRole(QStringLiteral("t_param_rbac"), AccessRole::Operator),
+                     AccessRole::Engineer);
+            bool promptCalled = false;
+            AccessRole promptedRole = AccessRole::Operator;
+            ctx->accessController()->setPromptHandlerForTest([&](AccessRole required, const QString &) {
+                promptCalled = true;
+                promptedRole = required;
+                return std::nullopt;
+            });
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_param_rbac")));
+            QVERIFY(timer);
+            QVERIFY(!timer->start(true));
+            QVERIFY(promptCalled);
+            QCOMPARE(promptedRole, AccessRole::Engineer);
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+            surface.clear();
+        }
+
+        // 2. SelfCheck isolation: autoStart = true timer must NOT tick or fire
+        {
+            Project project;
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("t_sc")},
+                    {QStringLiteral("type"), QStringLiteral("Timer")},
+                    {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                    {QStringLiteral("properties"), QJsonObject{
+                        {QStringLiteral("timerMode"), TimerMode::Countdown},
+                        {QStringLiteral("durationSeconds"), 1},
+                        {QStringLiteral("autoStart"), true},
+                    }},
+                },
+            };
+            RuntimeSurface surface;
+            surface.context()->setRuntimeMode(RuntimeContext::RuntimeMode::SelfCheck);
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setClock([&] { return nowMs; });
+            ctx->setActive(true);
+            auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_sc")));
+            QVERIFY(timer);
+            QSignalSpy expSpy(timer, &TimerWidget::expired);
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+            nowMs += 5000;
+            ctx->tickTimers();
+            QCOMPARE(timer->phase(), TimerWidget::Phase::Idle);
+            QCOMPARE(expSpy.count(), 0);
+            surface.clear();
+        }
+    }
+
+    void timerResponsiveLayoutAndDurationDialogGeometry()
+    {
+        Project project;
+        project.widgets = QJsonArray{
+            QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("t_geom")},
+                {QStringLiteral("type"), QStringLiteral("Timer")},
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 248}, {QStringLiteral("h"), 132},
+                {QStringLiteral("properties"), QJsonObject{
+                    {QStringLiteral("title"), QStringLiteral("老化计时")},
+                    {QStringLiteral("timerMode"), TimerMode::Countdown},
+                    {QStringLiteral("durationSeconds"), 3661},
+                    {QStringLiteral("editableInRuntime"), true},
+                    {QStringLiteral("showControls"), true},
+                    {QStringLiteral("showProgress"), true},
+                }},
+            },
+        };
+        RuntimeSurface surface;
+        surface.build(project);
+        RuntimeContext *ctx = surface.context();
+        ctx->setActive(true);
+        auto *timer = dynamic_cast<TimerWidget *>(ctx->registeredWidget(QStringLiteral("t_geom")));
+        QVERIFY(timer);
+        QWidget host;
+        host.resize(640, 480);
+        timer->setParent(&host);
+        host.show();
+        timer->show();
+
+        const QList<QSize> tiers = {QSize(248, 132), QSize(160, 80), QSize(128, 56)};
+        for (const QSize &sz : tiers) {
+            timer->resize(sz);
+            QApplication::processEvents();
+            const QRect bounds = timer->rect();
+            for (QWidget *child : timer->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (!child->isVisible())
+                    continue;
+                const QRect g = child->geometry();
+                QVERIFY2(g.width() > 0 && g.height() > 0,
+                         qPrintable(QStringLiteral("Non-positive geometry at %1x%2 for %3")
+                                        .arg(sz.width()).arg(sz.height()).arg(child->objectName())));
+                QVERIFY2(g.left() >= bounds.left() - 1 && g.top() >= bounds.top() - 1 &&
+                             g.right() <= bounds.right() + 1 && g.bottom() <= bounds.bottom() + 1,
+                         qPrintable(QStringLiteral("Clipped child %1 at %2x%3: %4,%5 %6x%7")
+                                        .arg(child->objectName()).arg(sz.width()).arg(sz.height())
+                                        .arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height())));
+            }
+        }
+        timer->resize(QSize(248, 132));
+        QApplication::processEvents();
+
+        // Verify timerDurationEditDialog layout (all 3 spinboxes, quick pills, accept button visible & non-overlapping)
+        bool inspected = false;
+        QString dialogErr;
+        QTimer::singleShot(0, timer, [&] {
+            QApplication::processEvents();
+            AppDialog *dlg = host.findChild<AppDialog *>(QStringLiteral("timerDurationEditDialog"));
+            if (!dlg)
+                dlg = timer->findChild<AppDialog *>(QStringLiteral("timerDurationEditDialog"));
+            if (!dlg)
+                dlg = qobject_cast<AppDialog *>(QApplication::activeModalWidget());
+            if (!dlg) {
+                dialogErr = QStringLiteral("timerDurationEditDialog not found");
+                return;
+            }
+            const auto closeGuard = qScopeGuard([dlg] { dlg->reject(); });
+            inspected = true;
+            auto *hSpin = dlg->findChild<QSpinBox *>(QStringLiteral("timerEditHoursSpin"));
+            auto *mSpin = dlg->findChild<QSpinBox *>(QStringLiteral("timerEditMinutesSpin"));
+            auto *sSpin = dlg->findChild<QSpinBox *>(QStringLiteral("timerEditSecondsSpin"));
+            if (!hSpin || !mSpin || !sSpin) {
+                dialogErr = QStringLiteral("Missing duration spinboxes");
+                return;
+            }
+            const QRect hr = hSpin->geometry();
+            const QRect mr = mSpin->geometry();
+            const QRect sr = sSpin->geometry();
+            if (!hSpin->isVisible() || !mSpin->isVisible() || !sSpin->isVisible()) {
+                dialogErr = QStringLiteral("Duration spinbox not visible");
+                return;
+            }
+            if (hr.intersects(mr) || mr.intersects(sr) || hr.intersects(sr)) {
+                dialogErr = QStringLiteral("Duration spinboxes overlap");
+                return;
+            }
+            if (QPushButton *yes = dlg->yesButton()) {
+                if (!yes->isVisible()) {
+                    dialogErr = QStringLiteral("Accept button not visible");
+                    return;
+                }
+                const QRect yesRect(yes->mapTo(dlg, QPoint(0, 0)), yes->size());
+                if (!dlg->rect().contains(yesRect)) {
+                    dialogErr = QStringLiteral("Accept button clipped outside dialog");
+                    return;
+                }
+            } else {
+                dialogErr = QStringLiteral("Missing accept button");
+                return;
+            }
+            if (dlg->findChildren<QPushButton *>().size() < 5)
+                dialogErr = QStringLiteral("Expected at least 5 quick-adjust pills");
+        });
+        timer->openDurationEditDialog();
+        QVERIFY2(inspected, qPrintable(dialogErr));
+        QVERIFY2(dialogErr.isEmpty(), qPrintable(dialogErr));
+        timer->setParent(nullptr);
+        surface.clear();
     }
 };
 

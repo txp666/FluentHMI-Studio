@@ -24,14 +24,17 @@ class AppDialog : public FluentQt::MessageBoxBase
 
   protected:
     bool validate() const override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
   private:
-    void updatePanelSize();
+    QSize effectivePanelSize(const QSize &available) const;
+    void updatePanelSize(bool allowTopLevelGrow = false);
 
     QSize m_preferredSize{640, 480};
     std::function<bool()> m_validator;
+    bool m_updatingPanelSize = false;
 };
 
 } // namespace fhmi

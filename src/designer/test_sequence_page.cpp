@@ -342,6 +342,7 @@ TestSequencePage::TestSequencePage(ProjectEdits edits, QWidget *parent)
 
     // WritePoint & CheckRange point selector
     m_pointRow = new QWidget(m_stepDetailPanel);
+    m_pointRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     auto *pointRowLayout = new QHBoxLayout(m_pointRow);
     pointRowLayout->setContentsMargins(0, 0, 0, 0);
     pointRowLayout->setSpacing(6);
@@ -388,6 +389,7 @@ TestSequencePage::TestSequencePage(ProjectEdits edits, QWidget *parent)
     m_settleMs->setKeyboardTracking(false);
 
     m_minLimitRow = new QWidget(m_stepDetailPanel);
+    m_minLimitRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     auto *minLayout = new QHBoxLayout(m_minLimitRow);
     minLayout->setContentsMargins(0, 0, 0, 0);
     minLayout->setSpacing(8);
@@ -402,6 +404,7 @@ TestSequencePage::TestSequencePage(ProjectEdits edits, QWidget *parent)
     minLayout->addWidget(m_minLimit, 1);
 
     m_maxLimitRow = new QWidget(m_stepDetailPanel);
+    m_maxLimitRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     auto *maxLayout = new QHBoxLayout(m_maxLimitRow);
     maxLayout->setContentsMargins(0, 0, 0, 0);
     maxLayout->setSpacing(8);
@@ -429,6 +432,7 @@ TestSequencePage::TestSequencePage(ProjectEdits edits, QWidget *parent)
 
     // CaptureVision
     m_visionRow = new QWidget(m_stepDetailPanel);
+    m_visionRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     auto *visionRowLayout = new QHBoxLayout(m_visionRow);
     visionRowLayout->setContentsMargins(0, 0, 0, 0);
     visionRowLayout->setSpacing(6);

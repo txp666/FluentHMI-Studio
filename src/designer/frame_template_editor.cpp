@@ -946,22 +946,21 @@ class FrameTemplateEditor : public AppDialog
             });
         } else if (isOpcUa) {
             const auto settings = m_properties.value(QStringLiteral("opcuaCommand")).toObject();
-            auto *nodeRow = new QWidget(m_manualAddress);
-            auto *nodeBox = new QHBoxLayout(nodeRow);
+            auto *nodeBox = new QHBoxLayout;
             nodeBox->setContentsMargins(0, 0, 0, 0);
             nodeBox->setSpacing(4);
-            auto *nodeIdEdit = new FluentQt::LineEdit(nodeRow);
+            auto *nodeIdEdit = new FluentQt::LineEdit(m_manualAddress);
             nodeIdEdit->setObjectName(QStringLiteral("opcuaWriteNodeId"));
             nodeIdEdit->setText(settings.value(QStringLiteral("nodeId")).toString());
             nodeIdEdit->setPlaceholderText(QStringLiteral("ns=2;s=Motor.Speed"));
             nodeBox->addWidget(nodeIdEdit, 1);
             auto *browseBtn =
-                new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::Search), nodeRow);
+                new FluentQt::TransparentToolButton(FluentQt::icon(FluentQt::FluentIcon::Search), m_manualAddress);
             browseBtn->setObjectName(QStringLiteral("opcuaWriteBrowseButton"));
             keepSquareBeside(browseBtn, nodeIdEdit);
             fluentToolTip(browseBtn, fhmi::tr("在线浏览 OPC UA 节点"));
             nodeBox->addWidget(browseBtn);
-            form->addRow(fhmi::tr("OPC UA 节点 ID"), nodeRow);
+            form->addRow(fhmi::tr("OPC UA 节点 ID"), nodeBox);
 
             auto *type = new FluentQt::ComboBox(m_manualAddress);
             type->setObjectName(QStringLiteral("opcuaWriteDataType"));

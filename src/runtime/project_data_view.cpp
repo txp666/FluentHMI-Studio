@@ -135,7 +135,7 @@ void editParameterValue(ProjectData *data, const QString &name, QWidget *parent)
     }
 
     AppDialog dialog(tr("修改工程参数 · %1").arg(name), parentGuard);
-    dialog.setPreferredSize(QSize(470, 250));
+    dialog.setPreferredSize(QSize(480, 280));
     auto *layout = new QFormLayout;
     dialog.viewLayout()->addLayout(layout);
     auto *value = new FluentQt::LineEdit(&dialog);

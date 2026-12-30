@@ -362,6 +362,36 @@
 - `roiHPoint`（ROI 高度数据点，文本）默认 `""`
 - `recordToFault`（NG 时关联故障录波，true/false）默认 `true`
 
+#### `Timer` 定时/倒计时
+
+默认尺寸 248×132，最小 128×56；绑定数据时写入 `remainingSeconds`
+
+- `title`（标题，文本）默认 `"倒计时"`
+- `cardStyle`（卡片风格，选项）默认 `"标准"`，可选 `"标准"` `"透明"` `"描边"`
+- `timerMode`（计时模式，选项）默认 `"倒计时"`，可选 `"倒计时"` `"达标正计时"` `"自由秒表"` `"外部剩余时间"`
+- `durationSeconds`（设定时长(秒)，整数）默认 `60`，范围 1–35999999
+- `durationPoint`（时长数据点，文本）默认 `""`
+- `triggerPoint`（启停控制点，文本）默认 `""`
+- `resetPoint`（复位控制点，文本）默认 `""`
+- `remainingSeconds`（外部剩余秒数，小数）默认 `60`，范围 0–35999999
+- `sourceTimeoutMs`（外部数据超时(ms)，整数）默认 `5000`，范围 100–86400000
+- `timeFormat`（时间格式，选项）默认 `"HH:mm:ss"`，可选 `"HH:mm:ss"` `"mm:ss"` `"自动"`
+- `warningSeconds`（到期预警(秒)，整数）默认 `10`，范围 0–86400
+- `expiredSemantic`（到期状态色，选项）默认 `"完成(绿)"`，可选 `"完成(绿)"` `"警示(红)"`
+- `fontSize`（数字字号，整数）默认 `28`，范围 12–72
+- `showControls`（显示控制按钮，true/false）默认 `true`
+- `showProgress`（显示进度条，true/false）默认 `true`
+- `editableInRuntime`（运行时可改时长，true/false）默认 `true`
+- `confirmControl`（操作前二次确认，true/false）默认 `false`
+- `autoStart`（运行时自动开始，true/false）默认 `false`
+- `autoRepeat`（到期自动循环，true/false）默认 `false`
+- `requiredRole`（操作权限，选项）默认 `""`，可选 `""` `"operator"` `"engineer"` `"admin"`
+- `notify`（到期通知，true/false）默认 `false`
+- `notifyTitle`（通知标题，文本）默认 `"提示"`
+- `notifyContent`（通知内容，文本）默认 `"计时已到期"`
+- `notifyType`（通知类型，选项）默认 `"成功"`，可选 `"成功"` `"信息"` `"警告"` `"错误"`
+- `notifyDuration`（通知时长(ms)，整数）默认 `3000`，范围 500–30000
+
 ### 图表控件
 
 #### `RealtimeChart` 实时曲线

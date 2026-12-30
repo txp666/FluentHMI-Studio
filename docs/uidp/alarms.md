@@ -157,6 +157,31 @@ UIDP 1.4 在工程的 `logic.rules` 数组中保存联动规则。下面的 `log
 
 `actions` 至少包含一个动作，按数组顺序执行。设置工程参数和写设备点均填写目标点名和表达式。设备点支持 Modbus 线圈、保持寄存器（含位写入），以及 S7 的 DB、M 或 Q 写入。触发按钮填写已有 `PushButton` 的控件 ID，可在后台页直接发送一次按下指令。参数更新可触发其他规则，最多嵌套执行 8 层。
 
+### 定时器到期与直发设备指令
+
+`timerExpired`（定时器到期）规则在指定 `Timer` 控件（必填 `timerWidgetId`）达到到期条件时触发一次。`sendCommand`（发送设备指令）动作在 `commandSpec` 对象中直接保存单次发送指令，无需预先建立数据点或按钮即可向串口、TCP/UDP、MQTT、Modbus、CAN、S7、OPC UA、三菱 MC、SCPI、协议插件或倍福 ADS 连接下发指令（启用后自动声明 `runtime.automationCommand.v1` 能力）。
+
+```json
+{
+  "id": "rule_timer_stop",
+  "name": "老化结束停机",
+  "trigger": "timerExpired",
+  "timerWidgetId": "timer_aging",
+  "condition": "",
+  "actions": [{
+    "kind": "sendCommand",
+    "commandSpec": {
+      "commandMode": "文本",
+      "commandTargetId": "serial_psu",
+      "command": "STOP",
+      "commandNewline": "\\r\\n"
+    }
+  }]
+}
+```
+
+单次发送限制：`sendCommand` 不支持周期循环（`sendIntervalMs`）、按住点动（`releaseCommand`）、动态输入列表（`commandInputs` / `*InputId`）、多模板混发序列（`sendFrameSequence`）、等待设备回复（`waitForReply`）或 CAN 周期重发（`canCycle > 0`，运行时强制按单次发送）。当 `Timer` 到期动作失败时，控件进入 `Fault` 状态、停止自动循环并写入 `timer.fault` 审计记录。若 `Timer` 触发的 `timerExpired` 规则引用了更高权限的按钮，操作员启动定时器时会一并执行最高权限校验。
+
 ### 触发时机与执行动作
 
 <!-- uidp_reference: logic.rules -->
@@ -170,6 +195,8 @@ UIDP 1.4 在工程的 `logic.rules` 数组中保存联动规则。下面的 `log
 | `trigger` | `conditionRising` | 条件成立 |
 | `trigger` | `conditionFalling` | 条件恢复 |
 | `trigger` | `periodic` | 定时循环 |
+| `trigger` | `timerExpired` | 定时器到期 |
 | `actions[].kind` | `setParameter` | 设置工程参数 |
 | `actions[].kind` | `writePoint` | 写入设备数据点 |
 | `actions[].kind` | `triggerButton` | 触发按钮指令 |
+| `actions[].kind` | `sendCommand` | 发送设备指令 |

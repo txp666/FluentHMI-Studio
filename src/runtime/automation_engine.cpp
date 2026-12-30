@@ -1,12 +1,16 @@
 #include "runtime/automation_engine.h"
 
+#include "core/command_encoder.h"
 #include "core/expression.h"
 #include "core/project_logic.h"
+#include "runtime/audit_store.h"
 #include "runtime/point_simulator.h"
 #include "runtime/runtime_context.h"
 #include "runtime/widgets/basic_widgets.h"
 #include "runtime/widgets/container_widgets.h"
+#include "runtime/widgets/timer_widget.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QTimer>
 #include <algorithm>
@@ -24,6 +28,7 @@ AutomationEngine::AutomationEngine(RuntimeContext *context) : QObject(context), 
 
 void AutomationEngine::configure(const Project &project)
 {
+    ++m_runGeneration;
     stop();
     for (const auto &rule : std::as_const(m_rules))
         delete rule.timer;
@@ -37,6 +42,7 @@ void AutomationEngine::configure(const Project &project)
             continue;
         Rule rule;
         rule.trigger = object.value(QStringLiteral("trigger")).toString();
+        rule.timerWidgetId = object.value(QStringLiteral("timerWidgetId")).toString().trimmed();
         rule.condition = object.value(QStringLiteral("condition")).toString().trimmed();
         if (AutomationTrigger::isEdge(rule.trigger))
             rule.inputs = Expression::references(rule.condition);
@@ -68,6 +74,7 @@ void AutomationEngine::start()
 {
     if (m_state != State::Stopped || m_rules.isEmpty())
         return;
+    ++m_runGeneration;
     m_state = State::Running;
     for (auto &rule : m_rules)
         rule.lastKnownTruth.reset();
@@ -80,6 +87,7 @@ void AutomationEngine::stop()
 {
     if (m_state != State::Running)
         return;
+    ++m_runGeneration;
     // Final actions can still trigger synchronous edges. Timers and navigation are already disarmed.
     m_state = State::Stopping;
     for (const auto &rule : std::as_const(m_rules))
@@ -180,6 +188,178 @@ void AutomationEngine::fire(const QString &trigger, const Page &page)
             execute(rule);
 }
 
+bool AutomationEngine::fireTimerExpired(const QString &timerWidgetId, QString *firstErrorOut)
+{
+    if (!m_context)
+        return false;
+    if (m_state == State::Stopping)
+        return true;
+    if (m_executionDepth >= 8) {
+        const QString err = tr("联动递归层数超出上限");
+        if (firstErrorOut)
+            *firstErrorOut = err;
+        m_context->recordAuditEvent(QStringLiteral("timer.fault"), timerWidgetId, {}, {}, WriteOutcome::Failed, err,
+                                    QStringLiteral("Automation"), QStringLiteral("system"));
+        return false;
+    }
+
+    QList<Rule> matching;
+    if (m_state == State::Running) {
+        for (const auto &rule : std::as_const(m_rules)) {
+            if (rule.trigger == AutomationTrigger::TimerExpired && rule.timerWidgetId == timerWidgetId &&
+                conditionMet(rule)) {
+                matching.append(rule);
+            }
+        }
+    }
+
+    m_context->recordAuditEvent(
+        QStringLiteral("timer.expired"), timerWidgetId, {}, {}, WriteOutcome::Acknowledged,
+        matching.isEmpty() ? tr("定时器到期（无匹配联动规则）")
+                           : tr("定时器到期，匹配 %1 条联动规则").arg(matching.size()),
+        QStringLiteral("Automation"), QStringLiteral("system"));
+
+    if (matching.isEmpty())
+        return true;
+
+    const QScopedValueRollback<int> depth(m_executionDepth, m_executionDepth + 1);
+    QPointer<RuntimeContext> ctx(m_context);
+    QPointer<TimerWidget> timerObj = qobject_cast<TimerWidget *>(ctx->registeredWidget(timerWidgetId));
+    const quint64 initialTimerRunId = timerObj ? timerObj->runId() : 0;
+    const quint64 runGen = m_runGeneration;
+    auto *data = ctx->projectData();
+    bool allOk = true;
+    QString firstError;
+
+    const auto recordActionAudit = [ctx, &timerWidgetId](const QString &kind, const QString &targetDesc,
+                                                         const QString &valueText, WriteOutcome outcome,
+                                                         const QString &detail) {
+        if (!ctx)
+            return;
+        const QString auditTarget = targetDesc.isEmpty() ? timerWidgetId : timerWidgetId + QStringLiteral(" -> ") + targetDesc;
+        ctx->recordAuditEvent(QStringLiteral("timer.action"), auditTarget, kind, valueText, outcome, detail,
+                              QStringLiteral("Automation"), QStringLiteral("system"));
+    };
+
+    const auto trackAsyncWrite = [ctx, timerObj, initialTimerRunId]() {
+        if (ctx && timerObj && ctx->lastWriteWasAsync() && !ctx->lastWriteOperationId().isEmpty()) {
+            ctx->registerPendingTimerAction(ctx->lastWriteOperationId(), timerObj, initialTimerRunId);
+        }
+    };
+
+    for (const auto &rule : std::as_const(matching)) {
+        if (!ctx || !ctx->isActive() || m_runGeneration != runGen)
+            return false;
+        for (const auto &entry : rule.actions) {
+            if (!ctx || !ctx->isActive() || m_runGeneration != runGen)
+                return false;
+            ctx->clearLastWriteIsolated();
+
+            const auto action = entry.toObject();
+            const auto kind = action.value(QStringLiteral("kind")).toString();
+            const auto target = action.value(QStringLiteral("target")).toString().trimmed();
+
+            auto failAction = [&](const QString &targetDesc, const QString &err) {
+                recordActionAudit(kind, targetDesc, {}, WriteOutcome::Failed, err);
+                if (allOk) {
+                    allOk = false;
+                    firstError = err;
+                }
+            };
+
+            if (kind == AutomationActionKind::SetParameter || kind == AutomationActionKind::WritePoint) {
+                const QString expr = action.value(QStringLiteral("expression")).toString();
+                const auto value = data->evaluateExpression(expr);
+                if (!value.isValid()) {
+                    failAction(target, tr("目标 %1 的表达式无效：%2").arg(target, expr));
+                    break;
+                }
+                QString err;
+                const bool ok = ctx->writeDataPointFromAutomation(target, value, &err);
+                if (!ctx || !ctx->isActive() || m_runGeneration != runGen)
+                    return false;
+                const bool isolated = !ok && ctx->lastWriteIsolated();
+                const QString valText = value.typeId() == QMetaType::Bool
+                                            ? (value.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+                                            : dataPointCommandText(value);
+                if (!ok && !isolated) {
+                    failAction(target, err.isEmpty() ? tr("写入目标 %1 失败").arg(target) : err);
+                    break;
+                }
+                if (ok)
+                    trackAsyncWrite();
+                recordActionAudit(kind, target, valText,
+                                  isolated ? WriteOutcome::Isolated : WriteOutcome::Acknowledged,
+                                  isolated ? tr("模拟隔离已拦截真实设备写入") : QString());
+            } else if (kind == AutomationActionKind::TriggerButton) {
+                auto *btn = dynamic_cast<PushButtonWidget *>(ctx->registeredWidget(target));
+                if (!btn) {
+                    failAction(target, tr("找不到目标按钮 %1").arg(target));
+                    break;
+                }
+                if (CommandEncoder::usesMomentaryRelease(btn->properties())) {
+                    failAction(target, tr("目标按钮 %1 为按住点动模式，不支持定时触发").arg(target));
+                    break;
+                }
+                QString err;
+                ctx->clearLastWriteIsolated();
+                const bool ok = btn->triggerProgrammatically(&err);
+                if (!ctx || !ctx->isActive() || m_runGeneration != runGen)
+                    return false;
+                const bool isolated = !ok && ctx->lastWriteIsolated();
+                if (!ok && !isolated) {
+                    failAction(target, err.isEmpty() ? tr("触发按钮 %1 失败").arg(target) : err);
+                    break;
+                }
+                if (ok)
+                    trackAsyncWrite();
+                recordActionAudit(kind, target, {},
+                                  isolated ? WriteOutcome::Isolated : WriteOutcome::Acknowledged,
+                                  isolated ? tr("模拟隔离已拦截按钮发送") : QString());
+            } else if (kind == AutomationActionKind::SendCommand) {
+                const QJsonObject spec = action.value(QStringLiteral("commandSpec")).toObject();
+                const QString mode = spec.value(QStringLiteral("commandMode")).toString();
+                const CommandResult cmd = encodeAutomationCommandSpec(spec, ctx->frameTemplates());
+                if (!cmd.command || !cmd.error.isEmpty()) {
+                    failAction(mode, cmd.error.isEmpty() ? tr("发送指令配置无效") : cmd.error);
+                    break;
+                }
+                QString err;
+                const bool ok = ctx->sendFromAutomation(cmd, &err);
+                if (!ctx || !ctx->isActive() || m_runGeneration != runGen)
+                    return false;
+                const bool isolated = !ok && ctx->lastWriteIsolated();
+                if (!ok && !isolated) {
+                    failAction(mode, err.isEmpty() ? tr("发送设备指令失败") : err);
+                    break;
+                }
+                if (ok)
+                    trackAsyncWrite();
+                recordActionAudit(kind, mode, CommandEncoder::describe(*cmd.command, mode),
+                                  isolated ? WriteOutcome::Isolated : WriteOutcome::Acknowledged,
+                                  isolated ? tr("模拟隔离已拦截指令发送") : QString());
+            } else {
+                failAction(target, tr("未知的联动动作类型：%1").arg(kind));
+                break;
+            }
+            if (!ctx || !ctx->isActive() || m_runGeneration != runGen)
+                return false;
+        }
+        if (!allOk)
+            break;
+    }
+
+    if (!allOk) {
+        if (firstErrorOut)
+            *firstErrorOut = firstError;
+        if (ctx) {
+            ctx->recordAuditEvent(QStringLiteral("timer.fault"), timerWidgetId, {}, {}, WriteOutcome::Failed,
+                                  firstError, QStringLiteral("Automation"), QStringLiteral("system"));
+        }
+    }
+    return allOk;
+}
+
 void AutomationEngine::execute(const Rule &rule)
 {
     if (m_executionDepth >= 8)
@@ -193,6 +373,21 @@ void AutomationEngine::execute(const Rule &rule)
         if (kind == AutomationActionKind::TriggerButton) {
             if (auto *button = dynamic_cast<PushButtonWidget *>(m_context->registeredWidget(target)))
                 button->triggerProgrammatically();
+            continue;
+        }
+        if (kind == AutomationActionKind::SendCommand) {
+            const auto cmd = encodeAutomationCommandSpec(action.value(QStringLiteral("commandSpec")).toObject(),
+                                                         m_context->frameTemplates());
+            if (!cmd.command || !cmd.error.isEmpty()) {
+                if (!m_context->isSelfCheck() && !cmd.error.isEmpty())
+                    m_context->notify(tr("联动规则"), cmd.error, NotifyType::Warning);
+                continue;
+            }
+            QString err;
+            if (!m_context->sendFromAutomation(cmd, &err) && !err.isEmpty() && !m_context->lastWriteIsolated() &&
+                !m_context->isSelfCheck()) {
+                m_context->notify(tr("联动规则"), err, NotifyType::Warning);
+            }
             continue;
         }
         const auto value = data->evaluateExpression(action.value(QStringLiteral("expression")).toString());

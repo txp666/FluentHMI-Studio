@@ -257,14 +257,22 @@ CommandResult PushButtonWidget::pressCommand(bool forAutomation) const
     });
 }
 
-bool PushButtonWidget::triggerProgrammatically()
+bool PushButtonWidget::triggerProgrammatically(QString *errorOut)
 {
-    if (!context())
+    if (!context()) {
+        if (errorOut)
+            *errorOut = tr("运行时上下文不可用");
         return false;
+    }
     auto command = pressCommand(true);
-    if (command.command && command.command->kind == EncodedCommand::Kind::Can)
+    if (!command.command) {
+        if (errorOut)
+            *errorOut = command.error.isEmpty() ? tr("目标按钮未配置有效发送指令") : command.error;
+        return false;
+    }
+    if (command.command->kind == EncodedCommand::Kind::Can)
         command.command->can.cycleMs = 0;
-    return context()->sendFromAutomation(command);
+    return context()->sendFromAutomation(command, errorOut);
 }
 
 void PushButtonWidget::notifyPress()

@@ -270,7 +270,7 @@ void RuntimePolicyDialog::promptSetPin(AccessRole role)
 {
     AppDialog dialog(tr("设置%1 PIN").arg(roleDisplayName(role)), this);
     dialog.setObjectName(QStringLiteral("setRolePinDialog"));
-    dialog.setPreferredSize(QSize(400, 260));
+    dialog.setPreferredSize(QSize(430, 325));
 
     auto *pinEdit = new FluentQt::PasswordLineEdit(dialog.widget());
     pinEdit->setObjectName(QStringLiteral("pinInput"));

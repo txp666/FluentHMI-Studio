@@ -10,6 +10,7 @@
 #include "core/isotp.h"
 #include "core/manual_command.h"
 #include "core/mc_protocol.h"
+#include "core/project_logic.h"
 #include "core/scpi.h"
 #include "core/sidecar_plugin.h"
 
@@ -692,6 +693,56 @@ QList<WidgetMeta> displayWidgets()
               str(QStringLiteral("roiHPoint"), QT_TR_NOOP("ROI 高度数据点"), QString()),
               boolean(QStringLiteral("recordToFault"), QT_TR_NOOP("NG 时关联故障录波"), true)},
              180, 120),
+        []() {
+            QList<PropDef> props{
+                str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("倒计时")),
+                choice(QStringLiteral("cardStyle"), QT_TR_NOOP("卡片风格"), QStringLiteral("标准"), // i18n: value
+                       {QStringLiteral("标准"), QStringLiteral("透明"), QStringLiteral("描边")}) // i18n: value
+                    .withHelp("widget.appearance"),
+                choice(QStringLiteral("timerMode"), QT_TR_NOOP("计时模式"), TimerMode::Countdown,
+                       TimerMode::options()),
+                integer(QStringLiteral("durationSeconds"), QT_TR_NOOP("设定时长(秒)"), 60, 1, 35999999)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                str(QStringLiteral("durationPoint"), QT_TR_NOOP("时长数据点"), QString())
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                str(QStringLiteral("triggerPoint"), QT_TR_NOOP("启停控制点"), QString())
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                str(QStringLiteral("resetPoint"), QT_TR_NOOP("复位控制点"), QString())
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                real(QStringLiteral("remainingSeconds"), QT_TR_NOOP("外部剩余秒数"), 60, 0, 35999999, true)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}),
+                integer(QStringLiteral("sourceTimeoutMs"), QT_TR_NOOP("外部数据超时(ms)"), 5000, 100, 86400000)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}),
+                choice(QStringLiteral("timeFormat"), QT_TR_NOOP("时间格式"), QStringLiteral("HH:mm:ss"),
+                       {QStringLiteral("HH:mm:ss"), QStringLiteral("mm:ss"), QStringLiteral("自动")}), // i18n: value
+                integer(QStringLiteral("warningSeconds"), QT_TR_NOOP("到期预警(秒)"), 10, 0, 86400)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::ExternalRemaining}),
+                choice(QStringLiteral("expiredSemantic"), QT_TR_NOOP("到期状态色"), QStringLiteral("完成(绿)"), // i18n: value
+                       {QStringLiteral("完成(绿)"), QStringLiteral("警示(红)")}) // i18n: value
+                    .visibleWhen("timerMode", {TimerMode::Stopwatch}, true),
+                integer(QStringLiteral("fontSize"), QT_TR_NOOP("数字字号"), 28, 12, 72),
+                boolean(QStringLiteral("showControls"), QT_TR_NOOP("显示控制按钮"), true)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                boolean(QStringLiteral("showProgress"), QT_TR_NOOP("显示进度条"), true)
+                    .visibleWhen("timerMode", {TimerMode::Stopwatch}, true),
+                boolean(QStringLiteral("editableInRuntime"), QT_TR_NOOP("运行时可改时长"), true)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                boolean(QStringLiteral("confirmControl"), QT_TR_NOOP("操作前二次确认"), false)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                boolean(QStringLiteral("autoStart"), QT_TR_NOOP("运行时自动开始"), false)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                boolean(QStringLiteral("autoRepeat"), QT_TR_NOOP("到期自动循环"), false)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                choice(QStringLiteral("requiredRole"), QT_TR_NOOP("操作权限"), QString(),
+                       {QString(), QStringLiteral("operator"), QStringLiteral("engineer"),
+                        QStringLiteral("admin")}),
+            };
+            props += notification(QT_TR_NOOP("到期通知"), QT_TR_NOOP("计时已到期"), QStringLiteral("成功")); // i18n: value
+            WidgetMeta m = meta(QStringLiteral("Timer"), QT_TR_NOOP("定时/倒计时"), WidgetCategory::Display,
+                                QStringLiteral("stop_watch"), 248, 132, std::move(props), 128, 56);
+            m.displayNameEn = QStringLiteral("Timer / Countdown");
+            return m;
+        }(),
     };
 }
 

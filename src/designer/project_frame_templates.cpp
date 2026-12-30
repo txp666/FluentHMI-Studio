@@ -56,6 +56,16 @@ bool usesTemplate(const Project &project, const QString &id)
 {
     if (project.serial.value(FrameTemplates::ReceiveId).toString() == id)
         return true;
+    for (const auto &entry : project.logic.value(QStringLiteral("rules")).toArray()) {
+        const auto rule = entry.toObject();
+        for (const auto &actVal : rule.value(QStringLiteral("actions")).toArray()) {
+            const auto action = actVal.toObject();
+            if (action.value(QStringLiteral("kind")).toString() != AutomationActionKind::SendCommand)
+                continue;
+            if (FrameTemplates::sendIds(action.value(QStringLiteral("commandSpec")).toObject()).contains(id))
+                return true;
+        }
+    }
     return !visitWidgets(project.widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
         return !FrameTemplates::receiveIds(props).contains(id) && !FrameTemplates::sendIds(props).contains(id);

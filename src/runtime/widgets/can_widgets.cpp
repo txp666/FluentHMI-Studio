@@ -620,7 +620,7 @@ void CanConfigCardWidget::refreshChannels(bool announce)
                 if (result->models.size() > 1) {
                     AppDialog dialog(tr("选择 CAN 设备"), visibleWindow(this));
                     dialog.setObjectName(QStringLiteral("canDevicePicker"));
-                    dialog.setPreferredSize(QSize(420, 240));
+                    dialog.setPreferredSize(QSize(440, 280));
                     dialog.viewLayout()->addWidget(new FluentQt::BodyLabel(tr("检测到的型号"), &dialog));
                     auto *models = new FluentQt::ComboBox(&dialog);
                     models->addItems(result->models);
