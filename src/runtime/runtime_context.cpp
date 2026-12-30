@@ -1191,7 +1191,11 @@ bool RuntimeContext::acceptsMessage(const BindingEntry &binding, const Message &
 void RuntimeContext::configureData(const Project &project)
 {
     m_projectBaseDir = project.assetBaseDir();
-    SidecarPluginRegistry::instance().discoverPluginsForProjectPath(project.filePath);
+    if (!project.filePath.trimmed().isEmpty()) {
+        SidecarPluginRegistry::instance().discoverPluginsForProjectPath(project.filePath);
+    } else {
+        SidecarPluginRegistry::instance().discoverPluginsForProjectDir(project.assetBaseDirOverride());
+    }
     const QString path = QFileInfo(project.filePath).canonicalFilePath();
     m_projectPreferencesGroup.clear();
     if (!path.isEmpty()) {

@@ -30,6 +30,7 @@ class MainWindow : public FluentQt::FluentWindow
 
   private:
     void exportApplication();
+    void openTemplateGallery();
     void openWidgetPackManager();
     void refreshWidgetPacks();
     void updateTitle();

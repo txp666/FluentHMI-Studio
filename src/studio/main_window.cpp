@@ -1,10 +1,13 @@
 #include "studio/main_window.h"
 
+#include "core/sealed_project.h"
 #include "core/widget_pack.h"
 #include "designer/canvas_item.h"
 #include "designer/design_scene.h"
 #include "designer/project_logic_workspace.h"
 #include "designer/property_editor.h"
+#include "designer/sealed_export_dialog.h"
+#include "designer/template_gallery_dialog.h"
 #include "designer/widget_outline.h"
 #include "designer/widget_pack_dialog.h"
 #include "designer/widget_palette.h"
@@ -66,7 +69,9 @@ QString firstProjectUrl(const QMimeData *mime)
             continue;
         }
         const QString file = url.toLocalFile();
-        if (file.endsWith(QLatin1String(".uidp"), Qt::CaseInsensitive) && QFileInfo(file).isFile()) {
+        if ((file.endsWith(QLatin1String(".uidp"), Qt::CaseInsensitive) ||
+             file.endsWith(QLatin1String(".uidpk"), Qt::CaseInsensitive)) &&
+            QFileInfo(file).isFile()) {
             return file;
         }
     }
@@ -211,6 +216,20 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
     connect(m_data, &ProjectDataPage::showDesignRequested, this, [this] { switchTo("design"); });
     connect(m_data, &ProjectDataPage::showDataRequested, this, [this] { switchTo("data"); });
     addSubInterface(m_preview, FluentQt::icon(FluentQt::FluentIcon::Play), tr("预览运行"), QStringLiteral("preview"));
+    auto *templatesAction = new QAction(tr("行业模板"), this);
+    templatesAction->setObjectName(QStringLiteral("templateGalleryAction"));
+    templatesAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
+    addAction(templatesAction);
+    connect(templatesAction, &QAction::triggered, this, &MainWindow::openTemplateGallery);
+    if (auto *templatesNav = navigationInterface()->addItem(QStringLiteral("templates"),
+                                                            FluentQt::icon(FluentQt::FluentIcon::BookShelf),
+                                                            tr("行业模板"), FluentQt::NavigationItemPosition::Bottom,
+                                                            QString(), false)) {
+        templatesNav->setToolTip(QStringLiteral("%1 (%2)").arg(
+            tr("行业模板"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N).toString(QKeySequence::NativeText)));
+        templatesNav->setAccessibleName(tr("行业模板"));
+        connect(templatesNav, &FluentQt::NavigationWidget::clicked, templatesAction, &QAction::trigger);
+    }
     if (auto *recentNav = navigationInterface()->addItem(QStringLiteral("recent"),
                                                          FluentQt::icon(FluentQt::FluentIcon::History),
                                                          tr("最近打开"), FluentQt::NavigationItemPosition::Bottom,
@@ -266,18 +285,21 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
 
     connect(m_designer, &DesignerPage::projectChanged, this, [this](bool keepPreview) {
         const Project snap = m_designer->snapshot();
-        if (snap.filePath != m_loadedPackProjectPath) {
-            m_loadedPackProjectPath = snap.filePath;
+        const QString packAnchor = snap.resourceAnchorDir();
+        if (packAnchor != m_loadedPackProjectPath) {
+            m_loadedPackProjectPath = packAnchor;
             const QString oldActiveDir = SvgWidgetPackRegistry::instance().activeProjectDir();
-            const QString targetDir =
-                snap.filePath.trimmed().isEmpty() ? QString() : QFileInfo(snap.filePath).absolutePath();
+            const QString targetDir = packAnchor.trimmed().isEmpty()
+                                          ? QString()
+                                          : (QFileInfo(packAnchor).isDir() ? QFileInfo(packAnchor).absoluteFilePath()
+                                                                           : QFileInfo(packAnchor).absolutePath());
             const bool projectDirChanged = targetDir != oldActiveDir;
             if (projectDirChanged) {
                 if (auto *props = m_designer->findChild<PropertyEditor *>()) {
                     props->showItem(nullptr);
                 }
             }
-            SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(snap.filePath);
+            SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(packAnchor);
             if (projectDirChanged) {
                 refreshWidgetPacks();
                 return;
@@ -350,6 +372,22 @@ void MainWindow::openProject(const QString &path)
 {
     m_loadedPackProjectPath.clear();
     m_designer->openProject(path);
+}
+
+void MainWindow::openTemplateGallery()
+{
+    TemplateGalleryDialog dialog(TemplateGalleryDialog::defaultTemplates(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString selected = dialog.selectedTemplatePath();
+    if (selected.isEmpty()) {
+        return;
+    }
+    m_loadedPackProjectPath.clear();
+    if (m_designer->openProjectAsTemplate(selected)) {
+        switchTo(QStringLiteral("design"));
+    }
 }
 
 void MainWindow::openWidgetPackManager()
@@ -464,14 +502,101 @@ void MainWindow::exportApplication()
         return;
     }
     const Project project = m_designer->snapshot();
+    SealedExportDialog exportDialog(this);
+    if (exportDialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    ExportService::SealExportConfig sealConfig;
+    sealConfig.enabled = exportDialog.sealEnabled();
+    sealConfig.protection = exportDialog.protection();
+    sealConfig.publisher = exportDialog.publisher();
+    sealConfig.passphrase = exportDialog.passphrase();
+    sealConfig.signingSecretKey = exportDialog.signingSecretKey();
+
     const QString remembered = QSettings().value(LastExportDirKey).toString();
-    QString start = !remembered.isEmpty() && QDir(remembered).exists()
-                        ? remembered
-                        : (project.filePath.isEmpty()
-                               ? QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)
-                               : QFileInfo(project.filePath).absolutePath());
+    const QString start = !remembered.isEmpty() && QDir(remembered).exists()
+                              ? remembered
+                              : (project.filePath.isEmpty()
+                                     ? QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)
+                                     : QFileInfo(project.filePath).absolutePath());
+
+    if (exportDialog.exportTarget() == SealedExportDialog::ExportTarget::SealedPackageOnly) {
+        QFileDialog saveDialog(this, tr("导出只读运行包 (.uidpk)"), start, tr("FluentHMI 只读运行包 (*.uidpk)"));
+        saveDialog.setAcceptMode(QFileDialog::AcceptSave);
+        saveDialog.setDefaultSuffix(QStringLiteral("uidpk"));
+        saveDialog.selectFile(ExportService::safeName(project.appName) + QStringLiteral(".uidpk"));
+        if (saveDialog.exec() != QDialog::Accepted || saveDialog.selectedFiles().isEmpty()) {
+            sealConfig.wipeSecrets();
+            return;
+        }
+        QString file = saveDialog.selectedFiles().first();
+        if (file.isEmpty()) {
+            sealConfig.wipeSecrets();
+            return;
+        }
+        const QString originalFile = file;
+        if (!file.endsWith(QLatin1String(".uidpk"), Qt::CaseInsensitive)) {
+            file += QStringLiteral(".uidpk");
+        }
+        if (file != originalFile && QFileInfo::exists(file)) {
+            FluentQt::MessageBox confirm(tr("覆盖现有文件？"),
+                                         tr("“%1”已存在，是否覆盖？").arg(QDir::toNativeSeparators(file)), this);
+            confirm.yesButton()->setText(tr("覆盖"));
+            confirm.cancelButton()->setText(tr("取消"));
+            if (confirm.exec() != QDialog::Accepted) {
+                sealConfig.wipeSecrets();
+                return;
+            }
+        }
+        const QString outDir = QFileInfo(file).absolutePath();
+        QSettings().setValue(LastExportDirKey, outDir);
+
+        m_exporting = true;
+        auto *progress = new ExportProgressDialog(project.appName, this);
+        progress->setAttribute(Qt::WA_DeleteOnClose);
+
+        auto *thread = QThread::create([window = QPointer<MainWindow>(this),
+                                        progress = QPointer<ExportProgressDialog>(progress), project, file, outDir,
+                                        sealConfig = std::move(sealConfig)]() mutable {
+            QString error;
+            QString fingerprint;
+            const bool ok = ExportService::exportSealedPackage(project, file, sealConfig, &error, &fingerprint);
+            sealConfig.wipeSecrets();
+            if (!window) {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                window,
+                [window, progress, file, outDir, ok, error, fingerprint]() {
+                    if (progress) {
+                        progress->allowClose();
+                        progress->accept();
+                    }
+                    if (!window) {
+                        return;
+                    }
+                    window->m_exporting = false;
+                    if (!ok) {
+                        showInfoBar(window, tr("导出失败"), error, NotifyType::Error, 5000);
+                        return;
+                    }
+                    showInfoBar(window, tr("签封导出完成"),
+                                tr("%1（签名指纹：%2）").arg(QDir::toNativeSeparators(file), fingerprint),
+                                NotifyType::Success, 5000);
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(outDir));
+                },
+                Qt::QueuedConnection);
+        });
+        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+        thread->start();
+        progress->exec();
+        return;
+    }
+
     const QString dir = QFileDialog::getExistingDirectory(this, tr("选择导出目录"), start);
     if (dir.isEmpty()) {
+        sealConfig.wipeSecrets();
         return;
     }
     QSettings().setValue(LastExportDirKey, dir);
@@ -484,17 +609,20 @@ void MainWindow::exportApplication()
         confirm.yesButton()->setText(tr("覆盖"));
         confirm.cancelButton()->setText(tr("取消"));
         if (confirm.exec() != QDialog::Accepted) {
+            sealConfig.wipeSecrets();
             return;
         }
         overwrite = true;
     }
 
     // Ensure project-tier widget packs are discovered on the GUI thread before spawning the export worker.
-    if (!project.filePath.trimmed().isEmpty()) {
-        const QString projectDir = QFileInfo(project.filePath).absolutePath();
+    const QString packAnchor = project.resourceAnchorDir();
+    if (!packAnchor.isEmpty()) {
+        const QString projectDir =
+            QFileInfo(packAnchor).isDir() ? QFileInfo(packAnchor).absoluteFilePath() : QFileInfo(packAnchor).absolutePath();
         if (SvgWidgetPackRegistry::instance().activeProjectDir() != projectDir) {
             SvgWidgetPackRegistry::instance().discoverPacksForProjectDir(projectDir);
-            m_loadedPackProjectPath = project.filePath;
+            m_loadedPackProjectPath = packAnchor;
         }
     }
 
@@ -504,9 +632,12 @@ void MainWindow::exportApplication()
     progress->setAttribute(Qt::WA_DeleteOnClose);
 
     auto *thread = QThread::create([window = QPointer<MainWindow>(this), progress = QPointer<ExportProgressDialog>(progress),
-                                    project, dir, overwrite, appearance]() {
+                                    project, dir, overwrite, appearance,
+                                    sealConfig = std::move(sealConfig)]() mutable {
         QString error;
-        const QString created = ExportService::exportApplication(project, dir, &error, overwrite, appearance);
+        const QString created =
+            ExportService::exportApplication(project, dir, &error, overwrite, appearance, sealConfig);
+        sealConfig.wipeSecrets();
         if (!window) {
             return;
         }
@@ -549,6 +680,11 @@ void MainWindow::dropEvent(QDropEvent *event)
     const QString file = firstProjectUrl(event->mimeData());
     if (!file.isEmpty()) {
         event->acceptProposedAction();
+        if (SealedProject::isSealedProjectPath(file)) {
+            const QString msg = tr("“%1”为已签封的只读运行包 (.uidpk)，仅可在 FluentHMI Runtime 中运行，不支持在 Studio 中编辑或反编译。");
+            showInfoBar(this, tr("只读运行包"), msg.arg(QFileInfo(file).fileName()), NotifyType::Warning, 5000);
+            return;
+        }
         openProject(file);
         return;
     }

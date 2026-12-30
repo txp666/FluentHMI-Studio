@@ -155,6 +155,7 @@ For a heartbeat, create a numeric project parameter named `hb` with an initial v
 - **Digital timing.** Choose per-channel binding on the timing chart, then select a CAN signal or project data point for each channel. Import a recording to inspect its waveforms and use **Resume live** to return to the running signals. [Dynamic widget gallery](../examples/industrial/动态控件全景.uidp) · [Timing chart reference in Chinese](uidp/electronics.md#共享位定义与复合反馈)
 - **Vision feed & SVG widget packs.** Use `VisionView` with local/synthetic sources, HTTP MJPEG, HTTP snapshot polling, or WebSocket frame streams, synchronized with 4D fault-recorder keyframes and offline SHA-256 forensic evidence bundles. Open **Widget Pack Manager…** in the palette to import or project-embed `.fhmipack` declarative SVG widgets. [Vision & widget packs reference in Chinese](uidp/vision-and-packs.md) · [Vision forensics example](../examples/vision-forensics-demo.uidp)
 - **Beckhoff ADS/AMS & Automated Test Sequencer.** Use `AdsConfigCard` for pure-TCP Beckhoff TwinCAT PLC connectivity (symbolic addressing, `0xF080` SumUp batch reads, and bidirectional scaling), and author visual ATE/EOL QC test sequences with guaranteed safety cleanup steps, fault-recorder triggering, and offline HTML/JSON/CSV reports under **Project data → Test sequences**. [Beckhoff ADS & Test Sequencer reference in Chinese](uidp/test-sequencer-and-ads.md) · [ATE EOL workstation demo](../examples/ate-eol-workstation-demo.uidp)
+- **Industry Template Gallery.** Click **Templates** on the designer toolbar to open built-in benchmark workstations as unsaved copies, including the [EV BMS 72h Burn-In Bench](../examples/bms-ate-aging-bench.uidp), [E-Drive & Servo PID Commissioning Bench](../examples/servo-drive-commissioning-bench.uidp), and [PLC + Machine Vision + Barcode EOL Station](../examples/plc-vision-eol-station.uidp).
 
 ## Edit a project with the AI assistant
 
@@ -185,6 +186,8 @@ While you read older rows, **Export messages** uses the latest retained records 
 ## Save, export, and upgrade
 
 Save the `.uidp` in **Design** and verify the readings and commands in Preview. Click **Export app** and choose a folder. Move the complete export to a computer with a compatible platform and architecture. Windows uses the whole folder, macOS uses the app bundle, and Linux uses `start.sh` in the extracted archive. The package includes the runtime, project, images, and DBCs. [Install and export](build.en.md#exported-apps)
+
+For tamper-evident production or customer delivery, choose a sealed `.uidpk` mode (App-bound encrypted seal, Passphrase-encrypted seal, or Ed25519 signed) in the export dialog to bundle a read-only Monocypher-protected `project.uidpk` (no plaintext `.uidp`) with `expectedPublicKey` pinned in `deployment.json`. [Sealed delivery reference in Chinese](uidp/sealed-delivery.md)
 
 Studio reads UIDP 1.0 through 1.5 and saves both new and older projects in the lowest format that supports their features. Multi-target TCP, multi-channel CAN cards, CAN multi-frame protocols and `canPrefix` bindings, 64-bit Modbus types and byte-swapped register orders, shared enums, range colors, and commands that wait for a device reply require a runtime with the corresponding 1.4 support.
 

@@ -35,11 +35,13 @@
 #include <QtCore/QAbstractTableModel>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QLocale>
 #include <QtCore/QSaveFile>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QSortFilterProxyModel>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
 #include <QtCore/QTimeZone>
 #include <QtCore/QUrl>
@@ -2295,7 +2297,47 @@ CanMonitorWidget::~CanMonitorWidget() { m_recorder->stop(); }
 
 QString CanMonitorWidget::recordingDirectory() const
 {
-    return m_captureDirectory.isEmpty() ? QString() : QDir(assetBaseDir()).absoluteFilePath(m_captureDirectory);
+    if (m_captureDirectory.isEmpty()) {
+        return QString();
+    }
+    if (!QDir::isRelativePath(m_captureDirectory)) {
+        return QDir::cleanPath(m_captureDirectory);
+    }
+    QString baseDir = assetBaseDir();
+    const auto isInsideTempPath = [](const QString &dirPath) {
+        if (dirPath.isEmpty()) {
+            return false;
+        }
+        const auto canonicalOrAbs = [](const QString &p) {
+            const QFileInfo fi(p);
+            const QString c = fi.canonicalFilePath();
+            return QDir::cleanPath(c.isEmpty() ? fi.absoluteFilePath() : c);
+        };
+        const QString cleanDir = canonicalOrAbs(dirPath);
+        const QString cleanTemp = canonicalOrAbs(QDir::tempPath());
+        if (cleanDir.isEmpty() || cleanTemp.isEmpty()) {
+            return false;
+        }
+#if defined(Q_OS_WIN)
+        constexpr Qt::CaseSensitivity fsCase = Qt::CaseInsensitive;
+#else
+        constexpr Qt::CaseSensitivity fsCase = Qt::CaseSensitive;
+#endif
+        const QString tempPrefix =
+            cleanTemp.endsWith(QLatin1Char('/')) ? cleanTemp : (cleanTemp + QLatin1Char('/'));
+        return cleanDir.compare(cleanTemp, fsCase) == 0 || cleanDir.startsWith(tempPrefix, fsCase);
+    };
+    if (baseDir.isEmpty() || isInsideTempPath(baseDir)) {
+        if (context() && !context()->deploymentDir().isEmpty()) {
+            baseDir = context()->deploymentDir();
+        } else if (isInsideTempPath(baseDir)) {
+            const QString writableDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+            if (!writableDir.isEmpty()) {
+                baseDir = writableDir;
+            }
+        }
+    }
+    return QDir(baseDir).absoluteFilePath(m_captureDirectory);
 }
 
 void CanMonitorWidget::showRecordingDirectoryMenu()

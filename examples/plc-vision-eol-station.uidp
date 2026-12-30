@@ -1,0 +1,866 @@
+{
+  "version": "1.6",
+  "requiredFeatures": [
+    "runtime.testSequencer.v1",
+    "widget.timer.v1",
+    "widget.visionView.v1"
+  ],
+  "appName": "PLC + 机器视觉 + 扫码 EOL 终检站",
+  "canvas": {
+    "width": 1320,
+    "height": 820,
+    "gridSize": 10
+  },
+  "serial": {
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "alarm_banner",
+      "type": "AlarmBanner",
+      "geometry": {
+        "x": 20,
+        "y": 16,
+        "w": 1280,
+        "h": 54
+      },
+      "properties": {}
+    },
+    {
+      "id": "s7_line",
+      "type": "S7ConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 84,
+        "w": 400,
+        "h": 194
+      },
+      "properties": {
+        "title": "西门子 S7-1500 产线工装 PLC",
+        "host": "127.0.0.1",
+        "port": 102,
+        "rack": 0,
+        "slot": 1,
+        "connectionType": 1,
+        "period": 200,
+        "timeout": 1000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectInterval": 2000
+      }
+    },
+    {
+      "id": "opcua_mes",
+      "type": "OpcUaConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 292,
+        "w": 400,
+        "h": 194
+      },
+      "properties": {
+        "title": "OPC UA MES / 视觉网关",
+        "endpointUrl": "opc.tcp://127.0.0.1:4840",
+        "securityPolicy": "None",
+        "securityMode": "None",
+        "authMode": "Anonymous",
+        "username": "",
+        "trustAnyServerCertificate": false,
+        "publishingIntervalMs": 250,
+        "samplingIntervalMs": 250,
+        "timeoutMs": 3000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "eol_vision",
+      "type": "VisionView",
+      "geometry": {
+        "x": 436,
+        "y": 84,
+        "w": 520,
+        "h": 402
+      },
+      "properties": {
+        "title": "同轴外观 AOI 视觉终检",
+        "sourceMode": "本地图像/测试源",
+        "sourceUrl": "sim://inspection",
+        "aspectMode": "保持比例",
+        "resultPoint": "Vision_Verdict",
+        "snPoint": "Product_SN",
+        "scorePoint": "Vision_Score",
+        "showHud": true,
+        "showCrosshair": true,
+        "roiEnabled": true,
+        "roiLabel": "外观基准 ROI",
+        "roiX": 0.2,
+        "roiY": 0.2,
+        "roiW": 0.6,
+        "roiH": 0.6,
+        "roiXPoint": "ROI_X",
+        "roiYPoint": "ROI_Y",
+        "recordToFault": true
+      }
+    },
+    {
+      "id": "takt_timer",
+      "type": "Timer",
+      "geometry": {
+        "x": 972,
+        "y": 84,
+        "w": 328,
+        "h": 164
+      },
+      "properties": {
+        "title": "工位节拍看门狗",
+        "cardStyle": "标准",
+        "timerMode": "倒计时",
+        "durationSeconds": 45,
+        "timeFormat": "mm:ss",
+        "warningSeconds": 10,
+        "expiredSemantic": "警示(红)",
+        "fontSize": 28,
+        "showControls": true,
+        "showProgress": true,
+        "editableInRuntime": true,
+        "notify": true,
+        "notifyTitle": "工位节拍超时",
+        "notifyContent": "EOL 终检单件节拍已超过 45s，请核查气密或视觉阻塞",
+        "notifyType": "警告"
+      }
+    },
+    {
+      "id": "sn_input",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 972,
+        "y": 260,
+        "w": 328,
+        "h": 76
+      },
+      "properties": {
+        "title": "工件条码 / SN",
+        "placeholderText": "扫描或输入 SN-XXXXXX",
+        "inputType": "text",
+        "parameterName": "Product_SN",
+        "text": "SN-2026A001",
+        "inputOnly": true
+      }
+    },
+    {
+      "id": "led_clamp_locked",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 972,
+        "y": 348,
+        "w": 158,
+        "h": 38
+      },
+      "properties": {
+        "label": "夹具锁紧",
+        "color": "blue",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Clamp_Locked"
+      }
+    },
+    {
+      "id": "led_takt_overrun",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1142,
+        "y": 348,
+        "w": 158,
+        "h": 38
+      },
+      "properties": {
+        "label": "节拍超时",
+        "color": "orange",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Takt_Overrun"
+      }
+    },
+    {
+      "id": "led_eol_pass",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 972,
+        "y": 394,
+        "w": 158,
+        "h": 38
+      },
+      "properties": {
+        "label": "EOL PASS",
+        "color": "green",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "EOL_Pass"
+      }
+    },
+    {
+      "id": "led_eol_ng",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1142,
+        "y": 394,
+        "w": 158,
+        "h": 38
+      },
+      "properties": {
+        "label": "EOL NG",
+        "color": "red",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "EOL_NG"
+      }
+    },
+    {
+      "id": "btn_fixture_reset",
+      "type": "PushButton",
+      "geometry": {
+        "x": 972,
+        "y": 444,
+        "w": 328,
+        "h": 42
+      },
+      "properties": {
+        "text": "夹具复位",
+        "buttonStyle": "强调",
+        "commandMode": "S7",
+        "commandTargetId": "s7_line",
+        "s7Command": {
+          "address": "DB10.DBX0.0",
+          "dataType": "BOOL",
+          "value": "0",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "s7WritePoint": "Clamp_Cmd"
+      }
+    },
+    {
+      "id": "kpi_pressure",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 20,
+        "y": 502,
+        "w": 248,
+        "h": 144
+      },
+      "properties": {
+        "title": "气密测试腔压",
+        "unit": "kPa",
+        "decimals": "1",
+        "value": "215.4",
+        "fontSize": 28,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#ca5010"
+          },
+          {
+            "min": 180,
+            "color": "#107c10"
+          },
+          {
+            "min": 250,
+            "color": "#d13438"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Station_Pressure_kPa"
+      }
+    },
+    {
+      "id": "kpi_leak_rate",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 284,
+        "y": 502,
+        "w": 248,
+        "h": 144
+      },
+      "properties": {
+        "title": "压降泄漏率",
+        "unit": "Pa/s",
+        "decimals": "2",
+        "value": "0.35",
+        "fontSize": 28,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#107c10"
+          },
+          {
+            "min": 1.5,
+            "color": "#ca5010"
+          },
+          {
+            "min": 2.0,
+            "color": "#d13438"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Leak_Rate_Pa_s"
+      }
+    },
+    {
+      "id": "kpi_insulation",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 20,
+        "y": 660,
+        "w": 248,
+        "h": 144
+      },
+      "properties": {
+        "title": "耐压绝缘电阻",
+        "unit": "MΩ",
+        "decimals": "1",
+        "value": "528.0",
+        "fontSize": 28,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#d13438"
+          },
+          {
+            "min": 100,
+            "color": "#ca5010"
+          },
+          {
+            "min": 200,
+            "color": "#107c10"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Insulation_MOhm"
+      }
+    },
+    {
+      "id": "kpi_vision_score",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 284,
+        "y": 660,
+        "w": 248,
+        "h": 144
+      },
+      "properties": {
+        "title": "AOI 视觉置信度",
+        "unit": "%",
+        "decimals": "1",
+        "value": "98.4",
+        "fontSize": 28,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#d13438"
+          },
+          {
+            "min": 85,
+            "color": "#ca5010"
+          },
+          {
+            "min": 92,
+            "color": "#107c10"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Vision_Score"
+      }
+    },
+    {
+      "id": "eol_record_table",
+      "type": "DataTable",
+      "geometry": {
+        "x": 548,
+        "y": 502,
+        "w": 752,
+        "h": 302
+      },
+      "properties": {
+        "recordMode": "逐行记录",
+        "recordSource": "points",
+        "recordIntervalMs": 1000,
+        "maxRows": 1000,
+        "recordColumns": [
+          {
+            "field": "@time",
+            "label": "时间"
+          },
+          {
+            "field": "Product_SN",
+            "label": "条码 SN"
+          },
+          {
+            "field": "Station_Pressure_kPa",
+            "label": "腔压(kPa)"
+          },
+          {
+            "field": "Leak_Rate_Pa_s",
+            "label": "泄漏(Pa/s)"
+          },
+          {
+            "field": "Insulation_MOhm",
+            "label": "绝缘(MΩ)"
+          },
+          {
+            "field": "Vision_Score",
+            "label": "视觉(%)"
+          }
+        ]
+      }
+    }
+  ],
+  "logic": {
+    "id": "plc-vision-eol-station-v19",
+    "dataPointGroups": [
+      "S7 产线 PLC",
+      "OPC UA 视觉与 MES",
+      "终检判定",
+      "工位参数"
+    ],
+    "points": [
+      {
+        "name": "Clamp_Cmd",
+        "group": "S7 产线 PLC",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7_line",
+          "s7": {
+            "address": "DB10.DBX0.0",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        }
+      },
+      {
+        "name": "Clamp_Locked",
+        "group": "S7 产线 PLC",
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7_line",
+          "s7": {
+            "address": "DB10.DBX0.1",
+            "dataType": "BOOL",
+            "period": 0
+          }
+        }
+      },
+      {
+        "name": "Station_Pressure_kPa",
+        "group": "S7 产线 PLC",
+        "unit": "kPa",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7_line",
+          "s7": {
+            "address": "DB10.DBD4",
+            "dataType": "REAL",
+            "period": 0
+          }
+        }
+      },
+      {
+        "name": "Leak_Rate_Pa_s",
+        "group": "S7 产线 PLC",
+        "unit": "Pa/s",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7_line",
+          "s7": {
+            "address": "DB10.DBD8",
+            "dataType": "REAL",
+            "period": 0
+          }
+        }
+      },
+      {
+        "name": "Insulation_MOhm",
+        "group": "S7 产线 PLC",
+        "unit": "MΩ",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "S7",
+          "sourceCardId": "s7_line",
+          "s7": {
+            "address": "DB10.DBD12",
+            "dataType": "REAL",
+            "period": 0
+          }
+        }
+      },
+      {
+        "name": "Vision_Score",
+        "group": "OPC UA 视觉与 MES",
+        "unit": "%",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcua_mes",
+          "opcua": {
+            "nodeId": "ns=2;s=Vision.ConfidenceScore",
+            "dataType": "Double",
+            "samplingMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Vision_Verdict",
+        "group": "OPC UA 视觉与 MES",
+        "decimals": 0,
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcua_mes",
+          "opcua": {
+            "nodeId": "ns=2;s=Vision.VerdictCode",
+            "dataType": "Int32",
+            "samplingMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "ROI_X",
+        "group": "OPC UA 视觉与 MES",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcua_mes",
+          "opcua": {
+            "nodeId": "ns=2;s=Vision.RoiX",
+            "dataType": "Double",
+            "samplingMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "ROI_Y",
+        "group": "OPC UA 视觉与 MES",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "OPC UA",
+          "sourceCardId": "opcua_mes",
+          "opcua": {
+            "nodeId": "ns=2;s=Vision.RoiY",
+            "dataType": "Double",
+            "samplingMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "EOL_Pass",
+        "group": "终检判定",
+        "expression": "1 if (T[\"Vision_Verdict\"] == 1 and T[\"Leak_Rate_Pa_s\"] <= 2.0 and T[\"Insulation_MOhm\"] >= 200.0) else 0"
+      },
+      {
+        "name": "EOL_NG",
+        "group": "终检判定",
+        "expression": "1 if (T[\"Vision_Verdict\"] == 2 or T[\"Leak_Rate_Pa_s\"] > 2.0 or T[\"Insulation_MOhm\"] < 200.0) else 0"
+      },
+      {
+        "name": "Product_SN",
+        "group": "工位参数",
+        "initialValue": "SN-2026A001"
+      },
+      {
+        "name": "Takt_Overrun",
+        "group": "工位参数",
+        "initialValue": 0
+      }
+    ],
+    "alarms": [
+      {
+        "id": "TaktOverrunAlarm",
+        "text": "EOL 工位节拍超时（> 45 s），请核查阻塞原因",
+        "condition": "T[\"Takt_Overrun\"] != 0",
+        "level": 2,
+        "ackRequired": true
+      },
+      {
+        "id": "AirLeakageNG",
+        "text": "气密压降泄漏率超限（> 2.0 Pa/s）",
+        "condition": "T[\"Leak_Rate_Pa_s\"] > 2.0",
+        "clearCondition": "T[\"Leak_Rate_Pa_s\"] <= 1.5",
+        "raiseDelayMs": 500,
+        "clearDelayMs": 1500,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "InsulationFailNG",
+        "text": "耐压绝缘电阻不合格（< 200 MΩ）",
+        "condition": "T[\"Insulation_MOhm\"] < 200.0",
+        "clearCondition": "T[\"Insulation_MOhm\"] >= 220.0",
+        "raiseDelayMs": 500,
+        "clearDelayMs": 1500,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "VisionDefectNG",
+        "text": "同轴 AOI 外观视觉判定 NG，已触发 4D 故障取证",
+        "condition": "T[\"Vision_Verdict\"] == 2",
+        "level": 3,
+        "ackRequired": true
+      }
+    ],
+    "rules": [
+      {
+        "id": "rule_takt_overrun",
+        "name": "工位节拍看门狗超时置位",
+        "enabled": true,
+        "trigger": "timerExpired",
+        "timerWidgetId": "takt_timer",
+        "condition": "",
+        "actions": [
+          {
+            "kind": "setParameter",
+            "target": "Takt_Overrun",
+            "expression": "1"
+          }
+        ]
+      }
+    ],
+    "testSequences": [
+      {
+        "id": "seq_eol_full_inspection",
+        "name": "EOL 扫码+气密+视觉全自动终检",
+        "description": "扫码校验 SN -> 驱动 S7 气动夹紧 -> 等待锁紧到位 -> 检验腔压与泄漏率 -> 同轴 AOI 视觉抓拍留证 -> 校验绝缘电阻 -> 清理步骤自动松开夹具",
+        "requireSerialNumber": true,
+        "serialPattern": "^SN-[A-Z0-9]{6,}$",
+        "stopOnFirstFail": true,
+        "triggerFaultRecorderOnFail": true,
+        "autoExportReport": true,
+        "steps": [
+          {
+            "id": "step_clamp_lock",
+            "name": "下发 S7 气动夹具夹紧指令",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "Clamp_Cmd",
+            "targetValue": "1",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 1,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_wait_clamp_locked",
+            "name": "等待气动夹具锁紧到位",
+            "kind": "waitCondition",
+            "enabled": true,
+            "pointName": "",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "T[\"Clamp_Locked\"] == 1",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 5000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_pressure",
+            "name": "校验气密测试腔压 (180–250 kPa)",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "Station_Pressure_kPa",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 180.0,
+            "hasMaxLimit": true,
+            "maxLimit": 250.0,
+            "expectedText": "",
+            "settleMs": 300,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_leak_rate",
+            "name": "校验压降泄漏率 (<= 2.0 Pa/s)",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "Leak_Rate_Pa_s",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 0.0,
+            "hasMaxLimit": true,
+            "maxLimit": 2.0,
+            "expectedText": "",
+            "settleMs": 500,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_capture_aoi",
+            "name": "同轴外观 AOI 视觉抓拍留证",
+            "kind": "captureVision",
+            "enabled": true,
+            "pointName": "",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "eol_vision",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_vision_verdict",
+            "name": "校验视觉外观判定结果 (OK = 1)",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "Vision_Verdict",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 1.0,
+            "hasMaxLimit": true,
+            "maxLimit": 1.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_insulation",
+            "name": "校验耐压绝缘电阻 (>= 200 MΩ)",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "Insulation_MOhm",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 200.0,
+            "hasMaxLimit": false,
+            "maxLimit": 2000.0,
+            "expectedText": "",
+            "settleMs": 200,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          }
+        ],
+        "cleanupSteps": [
+          {
+            "id": "cleanup_unclamp_fixture",
+            "name": "安全释放气动工装夹具",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "Clamp_Cmd",
+            "targetValue": "0",
+            "verifyReadback": false,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": true
+          }
+        ]
+      }
+    ]
+  }
+}

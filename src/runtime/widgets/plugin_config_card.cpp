@@ -293,9 +293,12 @@ void PluginConfigCardWidget::onAttached()
         const auto found = SidecarPluginRegistry::instance().findPlugin(pluginId);
         if (found && found->sourceTier == QLatin1String("project")) {
             const QString deployDir = context()->deploymentDir();
-            const bool isExportedStandaloneRuntime =
+            const bool hasBundledProject =
                 !deployDir.isEmpty() &&
-                QFileInfo(QDir(deployDir).filePath(QStringLiteral("project.uidp"))).isFile() &&
+                (QFileInfo(QDir(deployDir).filePath(QStringLiteral("project.uidpk"))).isFile() ||
+                 QFileInfo(QDir(deployDir).filePath(QStringLiteral("project.uidp"))).isFile());
+            const bool isExportedStandaloneRuntime =
+                hasBundledProject &&
                 QCoreApplication::applicationName() != QLatin1String("FluentHMI Studio");
             if (!isExportedStandaloneRuntime) {
                 allowAutoConnect = false;

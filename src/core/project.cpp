@@ -24,6 +24,7 @@
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
 #include "core/runtime_policy.h"
+#include "core/sealed_project.h"
 #include "core/test_sequence.h"
 #include "core/widget_meta.h"
 #include "core/widget_pack.h"
@@ -2210,6 +2211,10 @@ bool Project::load(const QString &path, Project *out, QString *error)
 
 bool Project::loadForEditing(const QString &path, Project *out, QString *error)
 {
+    if (SealedProject::isSealedProjectPath(path)) {
+        const QString msg = QCoreApplication::translate("fhmi", "“%1”为已签封的只读运行包 (.uidpk)，仅可在 FluentHMI Runtime 中运行，不支持在 Studio 中编辑或反编译。");
+        return fail(error, msg.arg(QFileInfo(path).fileName()));
+    }
     return readProject(path, out, error, true);
 }
 
@@ -2227,7 +2232,20 @@ bool Project::saveForEditing(const QString &path, QString *error) const
 
 QString Project::assetBaseDir() const
 {
+    if (!m_assetBaseDirOverride.isEmpty()) {
+        return m_assetBaseDirOverride;
+    }
     return filePath.isEmpty() ? QDir::currentPath() : QFileInfo(filePath).absolutePath();
+}
+
+void Project::setAssetBaseDir(const QString &dir)
+{
+    m_assetBaseDirOverride = dir.trimmed();
+}
+
+QString Project::resourceAnchorDir() const
+{
+    return !filePath.trimmed().isEmpty() ? QFileInfo(filePath).absolutePath() : m_assetBaseDirOverride;
 }
 
 QString Project::iconPath() const

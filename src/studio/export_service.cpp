@@ -7,6 +7,8 @@
 #include "runtime/appearance.h"
 #include "runtime/endpoint_overrides.h"
 
+#include "monocypher.h"
+
 #include <FluentQtWidgets/Config.h>
 
 #include <QtCore/QBuffer>
@@ -42,6 +44,43 @@
 namespace fhmi {
 
 namespace {
+
+void wipeByteArray(QByteArray &buf)
+{
+    if (!buf.isEmpty()) {
+        crypto_wipe(buf.data(), size_t(buf.size()));
+        buf.clear();
+    }
+}
+
+void wipeString(QString &str)
+{
+    if (!str.isEmpty()) {
+        crypto_wipe(str.data(), size_t(str.size()) * sizeof(QChar));
+        str.clear();
+    }
+}
+
+bool hasExternalExtensionDependencies(const Project &project)
+{
+    if (SidecarPlugin::usesSidecarPlugin(project.widgets, project.logic)) {
+        return true;
+    }
+    bool found = false;
+    visitWidgets(project.widgets, [&found](const QJsonObject &widget) {
+        const QString type = widget.value(QStringLiteral("type")).toString();
+        const QJsonObject props = widget.value(QStringLiteral("properties")).toObject();
+        const QJsonObject binding = widget.value(QStringLiteral("binding")).toObject();
+        if (isExtensionPackWidgetType(type) || type == QLatin1String("PluginConfigCard") ||
+            binding.value(QStringLiteral("parseMode")).toString() == ParseMode::Plugin ||
+            props.value(QStringLiteral("commandMode")).toString() == ParseMode::Plugin) {
+            found = true;
+            return false;
+        }
+        return true;
+    });
+    return found;
+}
 
 bool fail(QString *error, const QString &message)
 {
@@ -935,7 +974,87 @@ RecipeSeedState classifyRecipesJson(const QByteArray &bytes)
     return isValidNonEmptyRecipeObject(root) ? RecipeSeedState::NonEmpty : RecipeSeedState::Invalid;
 }
 
-bool bundleDeploymentAndSeeds(const Project &project, const QString &stagedResources, QString *error)
+#ifdef Q_OS_MACOS
+bool isMachOBinary(const QString &filePath)
+{
+    const QFileInfo fi(filePath);
+    if (!fi.isFile() || fi.isSymLink() || fi.size() < 4) {
+        return false;
+    }
+    // Java .class files share 0xCAFEBABE with Mach-O universal fat binaries.
+    if (fi.fileName().endsWith(QLatin1String(".class"), Qt::CaseInsensitive)) {
+        return false;
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray head = file.read(4);
+    if (head.size() < 4) {
+        return false;
+    }
+    const quint32 magic = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(head.constData()));
+    return magic == 0xFEEDFACEu || magic == 0xFEEDFACFu || magic == 0xCEFAEDFEu || magic == 0xCFFAEDFEu ||
+           magic == 0xCAFEBABEu || magic == 0xBEBAFECAu;
+}
+
+bool signMachOPluginBinaries(const QString &codesign, const QString &pluginsRoot, QString *error)
+{
+    if (!QFileInfo(pluginsRoot).isDir()) {
+        return true;
+    }
+    QStringList binaries;
+    QDirIterator it(pluginsRoot, QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString candidate = it.next();
+        const QFileInfo fi = it.fileInfo();
+        if (fi.isSymLink()) {
+            continue;
+        }
+        // Never re-sign vendor-signed PCBUSB binaries.
+        if (fi.fileName().contains(QStringLiteral("PCBUSB"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        if (isMachOBinary(candidate)) {
+            binaries.append(candidate);
+        }
+    }
+    // Inner-to-outer: deepest path first; shared libraries before executables at the same depth.
+    std::sort(binaries.begin(), binaries.end(), [](const QString &a, const QString &b) {
+        const qsizetype depthA = a.count(QLatin1Char('/'));
+        const qsizetype depthB = b.count(QLatin1Char('/'));
+        if (depthA != depthB) {
+            return depthA > depthB;
+        }
+        const bool libA = a.endsWith(QLatin1String(".dylib"), Qt::CaseInsensitive) ||
+                          a.endsWith(QLatin1String(".so"), Qt::CaseInsensitive);
+        const bool libB = b.endsWith(QLatin1String(".dylib"), Qt::CaseInsensitive) ||
+                          b.endsWith(QLatin1String(".so"), Qt::CaseInsensitive);
+        if (libA != libB) {
+            return libA;
+        }
+        return a < b;
+    });
+
+    for (const QString &binary : std::as_const(binaries)) {
+        QProcess sign;
+        sign.setProcessChannelMode(QProcess::MergedChannels);
+        sign.start(codesign, {QStringLiteral("--force"), QStringLiteral("--sign"), QStringLiteral("-"), binary});
+        if (!sign.waitForFinished(60000) || sign.exitStatus() != QProcess::NormalExit || sign.exitCode() != 0) {
+            const QString detail = QString::fromLocal8Bit(sign.readAll()).trimmed();
+            return fail(error, detail.isEmpty()
+                                   ? QCoreApplication::translate("fhmi", "为协议插件二进制签名失败: %1")
+                                         .arg(QFileInfo(binary).fileName())
+                                   : QCoreApplication::translate("fhmi", "为协议插件二进制签名失败 (%1): %2")
+                                         .arg(QFileInfo(binary).fileName(), detail));
+        }
+    }
+    return true;
+}
+#endif
+
+bool bundleDeploymentAndSeeds(const Project &project, const QString &stagedResources, QString *error,
+                              const QByteArray &expectedPublicKey = {})
 {
     const RuntimePolicy policy = RuntimePolicy::fromJson(project.runtimePolicy);
     const QString deploymentId = ExportService::resolveDeploymentId(project);
@@ -946,12 +1065,15 @@ bool bundleDeploymentAndSeeds(const Project &project, const QString &stagedResou
         {QStringLiteral("autoStartDataRecorder"), policy.deployment.autoStartDataRecorder},
         {QStringLiteral("autoArmFaultRecorder"), policy.deployment.autoArmFaultRecorder},
     };
-    const QJsonObject manifest{
+    QJsonObject manifest{
         {QStringLiteral("version"), 1},
         {QStringLiteral("deploymentId"), deploymentId},
         {QStringLiteral("appName"), project.appName},
         {QStringLiteral("deployment"), deploymentDefaults},
     };
+    if (!expectedPublicKey.isEmpty()) {
+        manifest.insert(QStringLiteral("expectedPublicKey"), QString::fromLatin1(expectedPublicKey.toBase64()));
+    }
     if (!writeJsonAtomic(QDir(stagedResources).filePath(QStringLiteral("deployment.json")),
                          QJsonDocument(manifest).toJson(QJsonDocument::Indented), error)) {
         return false;
@@ -1062,6 +1184,74 @@ bool bundleDeploymentAndSeeds(const Project &project, const QString &stagedResou
 
 } // namespace
 
+ExportService::SealExportConfig::SealExportConfig(const SealExportConfig &other)
+    : enabled(other.enabled), protection(other.protection), publisher(other.publisher),
+      passphrase(other.passphrase.isEmpty() ? QString()
+                                            : QString(other.passphrase.constData(), other.passphrase.size())),
+      signingSecretKey(other.signingSecretKey.isEmpty()
+                           ? QByteArray()
+                           : QByteArray(other.signingSecretKey.constData(), other.signingSecretKey.size())),
+      kdfBlocks(other.kdfBlocks), kdfIterations(other.kdfIterations)
+{
+}
+
+ExportService::SealExportConfig &ExportService::SealExportConfig::operator=(const SealExportConfig &other)
+{
+    if (this != &other) {
+        wipeSecrets();
+        enabled = other.enabled;
+        protection = other.protection;
+        publisher = other.publisher;
+        passphrase = other.passphrase.isEmpty() ? QString()
+                                                : QString(other.passphrase.constData(), other.passphrase.size());
+        signingSecretKey = other.signingSecretKey.isEmpty()
+                               ? QByteArray()
+                               : QByteArray(other.signingSecretKey.constData(), other.signingSecretKey.size());
+        kdfBlocks = other.kdfBlocks;
+        kdfIterations = other.kdfIterations;
+    }
+    return *this;
+}
+
+ExportService::SealExportConfig::SealExportConfig(SealExportConfig &&other) noexcept
+    : enabled(other.enabled), protection(other.protection), publisher(std::move(other.publisher)),
+      passphrase(std::move(other.passphrase)), signingSecretKey(std::move(other.signingSecretKey)),
+      kdfBlocks(other.kdfBlocks), kdfIterations(other.kdfIterations)
+{
+    other.enabled = false;
+    other.passphrase.clear();
+    other.signingSecretKey.clear();
+}
+
+ExportService::SealExportConfig &ExportService::SealExportConfig::operator=(SealExportConfig &&other) noexcept
+{
+    if (this != &other) {
+        wipeSecrets();
+        enabled = other.enabled;
+        protection = other.protection;
+        publisher = std::move(other.publisher);
+        passphrase = std::move(other.passphrase);
+        signingSecretKey = std::move(other.signingSecretKey);
+        kdfBlocks = other.kdfBlocks;
+        kdfIterations = other.kdfIterations;
+        other.enabled = false;
+        other.passphrase.clear();
+        other.signingSecretKey.clear();
+    }
+    return *this;
+}
+
+ExportService::SealExportConfig::~SealExportConfig()
+{
+    wipeSecrets();
+}
+
+void ExportService::SealExportConfig::wipeSecrets()
+{
+    wipeByteArray(signingSecretKey);
+    wipeString(passphrase);
+}
+
 QString ExportService::resolveDeploymentId(const Project &project)
 {
     const RuntimePolicy policy = RuntimePolicy::fromJson(project.runtimePolicy);
@@ -1147,8 +1337,14 @@ QString ExportService::targetPath(const Project &project, const QString &outputD
 }
 
 QString ExportService::exportApplication(const Project &project, const QString &outputDir, QString *error,
-                                         bool overwrite, const std::optional<Appearance> &appearance)
+                                         bool overwrite, const std::optional<Appearance> &appearance,
+                                         const std::optional<SealExportConfig> &sealConfig)
 {
+    if (sealConfig && sealConfig->enabled &&
+        sealConfig->protection == SealedProject::Protection::PassphraseAead && sealConfig->passphrase.isEmpty()) {
+        fail(error, QCoreApplication::translate("fhmi", "口令加密签封模式必须提供解锁口令"));
+        return QString();
+    }
     const QString runtime = runtimePath();
     if (runtime.isEmpty()) {
         fail(error, QCoreApplication::translate("fhmi", "找不到 FluentHMI Runtime，请确认它与 Studio 一同安装"));
@@ -1223,6 +1419,8 @@ QString ExportService::exportApplication(const Project &project, const QString &
         }
         if (!project.filePath.trimmed().isEmpty()) {
             scanPackDir(registry.projectPackDir(project.filePath), QStringLiteral("project"));
+        } else if (QDir(project.assetBaseDir()).exists(QStringLiteral("widget-packs"))) {
+            scanPackDir(registry.projectPackDir(project.assetBaseDir()), QStringLiteral("project"));
         }
         for (const QString &packId : std::as_const(requiredPackIds)) {
             const auto packInfo = registry.findPack(packId);
@@ -1323,8 +1521,16 @@ QString ExportService::exportApplication(const Project &project, const QString &
         for (const QString &bundledDir : pluginRegistry.bundledPluginDirs()) {
             scanPluginDir(bundledDir, QStringLiteral("bundled"));
         }
-        if (!project.filePath.trimmed().isEmpty()) {
-            const QString projectPluginsDir = pluginRegistry.projectPluginDir(project.filePath);
+        QString projectPluginAnchor = project.filePath.trimmed();
+        if (projectPluginAnchor.isEmpty()) {
+            const QString assetBase = project.assetBaseDir();
+            const QFileInfo assetPluginsFi(QDir(assetBase).filePath(QStringLiteral("plugins")));
+            if (assetPluginsFi.exists() || isSymLinkOrJunction(assetPluginsFi)) {
+                projectPluginAnchor = assetBase;
+            }
+        }
+        if (!projectPluginAnchor.isEmpty()) {
+            const QString projectPluginsDir = pluginRegistry.projectPluginDir(projectPluginAnchor);
             if (isSymLinkOrJunction(QFileInfo(projectPluginsDir))) {
                 fail(error, QCoreApplication::translate("fhmi", "导出失败：工程协议插件目录不允许为符号链接: %1")
                                 .arg(QDir::toNativeSeparators(projectPluginsDir)));
@@ -1357,7 +1563,7 @@ QString ExportService::exportApplication(const Project &project, const QString &
             }
             const auto found = pluginRegistry.findPlugin(pluginId);
             if (found && !found->pluginDir.isEmpty()) {
-                if (found->sourceTier == QLatin1String("project") && !project.filePath.trimmed().isEmpty()) {
+                if (found->sourceTier == QLatin1String("project") && !projectPluginAnchor.isEmpty()) {
                     continue;
                 }
                 SidecarPluginInfo validatedInfo;
@@ -1557,7 +1763,24 @@ QString ExportService::exportApplication(const Project &project, const QString &
         }
         exported.icon = QStringLiteral("assets/") + copy;
     }
-    if (!exported.save(QDir(stagedResources).filePath(QStringLiteral("project.uidp")), error)) {
+    QByteArray usedPublicKey;
+    if (sealConfig && sealConfig->enabled) {
+        SealedProject::SealOptions sealOpts;
+        sealOpts.protection = sealConfig->protection;
+        sealOpts.publisher = sealConfig->publisher;
+        sealOpts.passphrase = sealConfig->passphrase;
+        sealOpts.signingSecretKey = sealConfig->signingSecretKey;
+        sealOpts.embedRelativeAssets = false;
+        sealOpts.kdfBlocks = sealConfig->kdfBlocks;
+        sealOpts.kdfIterations = sealConfig->kdfIterations;
+        // Guarantee zero plaintext project.uidp inside staged resources when exporting sealed.
+        QFile::remove(QDir(stagedResources).filePath(QStringLiteral("project.uidp")));
+        if (!SealedProject::sealProjectToFile(exported,
+                                              QDir(stagedResources).filePath(QStringLiteral("project.uidpk")), sealOpts,
+                                              error, &usedPublicKey)) {
+            return abort(QString());
+        }
+    } else if (!exported.save(QDir(stagedResources).filePath(QStringLiteral("project.uidp")), error)) {
         return abort(QString());
     }
     for (const QString &packId : std::as_const(requiredPackIds)) {
@@ -1579,22 +1802,25 @@ QString ExportService::exportApplication(const Project &project, const QString &
                          resolvedAppearance.localeName, error)) {
         return abort(QString());
     }
-    if (!bundleDeploymentAndSeeds(exported, stagedResources, error)) {
+    if (!bundleDeploymentAndSeeds(exported, stagedResources, error, usedPublicKey)) {
         return abort(QString());
     }
 
 #ifdef Q_OS_MACOS
-    // Editing the bundle invalidates its signature; re-sign ad hoc so it still launches.
+    // Editing the bundle invalidates its signature; re-sign ad hoc inner-to-outer so it still launches.
     const QString codesign = QStandardPaths::findExecutable(QStringLiteral("codesign"));
     if (codesign.isEmpty()) {
         fail(error, QCoreApplication::translate("fhmi", "未找到 codesign，无法为导出的 macOS 应用签名"));
+        return abort(QString());
+    }
+    if (!signMachOPluginBinaries(codesign, QDir(stagedResources).filePath(QStringLiteral("plugins")), error)) {
         return abort(QString());
     }
     {
         QProcess sign;
         sign.setProcessChannelMode(QProcess::MergedChannels);
         QStringList arguments{QStringLiteral("--force"), QStringLiteral("--sign"), QStringLiteral("-"), staging};
-        // Leave the vendor signature on PCBUSB intact. The runtime's other nested code was copied unchanged.
+        // Leave the vendor signature on PCBUSB intact. Inner plugin Mach-O binaries were signed above.
         if (!QFileInfo::exists(QDir(staging).filePath(pcanBundlePath))) {
             arguments.prepend(QStringLiteral("--deep"));
         }
@@ -1644,6 +1870,39 @@ QString ExportService::exportApplication(const Project &project, const QString &
     QDir(staging).removeRecursively();
 #endif
     return target;
+}
+
+bool ExportService::exportSealedPackage(const Project &project, const QString &targetUidpkPath,
+                                        const SealExportConfig &sealConfig, QString *error,
+                                        QString *fingerprintOut)
+{
+    if (targetUidpkPath.trimmed().isEmpty()) {
+        return fail(error, QCoreApplication::translate("fhmi", "未指定只读运行包输出路径"));
+    }
+    if (hasExternalExtensionDependencies(project)) {
+        return fail(error, QCoreApplication::translate("fhmi", "当前工程依赖外部控件包或协议插件（.fhmipack / .fhmiplugin），请使用“导出独立应用程序（含 .uidpk 加密签封）”以完整打包依赖。"));
+    }
+    Project validated;
+    if (!Project::fromJson(project.toJson(), &validated, error)) {
+        return false;
+    }
+    SealedProject::SealOptions opts;
+    opts.protection = sealConfig.protection;
+    opts.publisher = sealConfig.publisher;
+    opts.passphrase = sealConfig.passphrase;
+    opts.signingSecretKey = sealConfig.signingSecretKey;
+    opts.embedRelativeAssets = true;
+    opts.kdfBlocks = sealConfig.kdfBlocks;
+    opts.kdfIterations = sealConfig.kdfIterations;
+
+    QByteArray usedPublicKey;
+    if (!SealedProject::sealProjectToFile(project, targetUidpkPath, opts, error, &usedPublicKey)) {
+        return false;
+    }
+    if (fingerprintOut) {
+        *fingerprintOut = SealedProject::publicKeyFingerprint(usedPublicKey);
+    }
+    return true;
 }
 
 } // namespace fhmi

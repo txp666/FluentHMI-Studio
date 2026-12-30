@@ -1,0 +1,767 @@
+{
+  "version": "1.6",
+  "requiredFeatures": [
+    "chart.multiAxis.v1",
+    "chart.xyPlot.v1",
+    "comm.mitsubishiMc.v1",
+    "comm.sidecarPlugin.v1",
+    "widget.timer.v1"
+  ],
+  "appName": "电驱与伺服参数整定联调台",
+  "canvas": {
+    "width": 1320,
+    "height": 820,
+    "gridSize": 10
+  },
+  "serial": {
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "alarm_banner",
+      "type": "AlarmBanner",
+      "geometry": {
+        "x": 20,
+        "y": 16,
+        "w": 1280,
+        "h": 54
+      },
+      "properties": {}
+    },
+    {
+      "id": "mc_plc",
+      "type": "McConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 84,
+        "w": 400,
+        "h": 190
+      },
+      "properties": {
+        "title": "三菱 iQ-R 运动 PLC",
+        "host": "127.0.0.1",
+        "port": 5000,
+        "frameType": "3E Binary",
+        "plcSeries": "iQ-R / Q / L",
+        "networkNo": 0,
+        "pcNo": 255,
+        "ioNo": 1023,
+        "stationNo": 0,
+        "periodMs": 100,
+        "timeoutMs": 1000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "ethercat_servo",
+      "type": "PluginConfigCard",
+      "geometry": {
+        "x": 436,
+        "y": 84,
+        "w": 400,
+        "h": 190
+      },
+      "properties": {
+        "title": "EtherCAT CoE CiA-402 伺服驱动器",
+        "pluginId": "demo.ethercat.slave",
+        "endpoint": "ecat://eth0/slave0",
+        "optionsJson": "{\"cia402\":true,\"cycleUs\":1000}",
+        "periodMs": 50,
+        "timeoutMs": 1500,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "dwell_timer",
+      "type": "Timer",
+      "geometry": {
+        "x": 852,
+        "y": 84,
+        "w": 252,
+        "h": 190
+      },
+      "properties": {
+        "title": "阶跃稳态驻留",
+        "cardStyle": "标准",
+        "timerMode": "倒计时",
+        "durationSeconds": 30,
+        "timeFormat": "mm:ss",
+        "warningSeconds": 5,
+        "expiredSemantic": "完成(绿)",
+        "fontSize": 28,
+        "showControls": true,
+        "showProgress": true,
+        "editableInRuntime": true,
+        "notify": true,
+        "notifyTitle": "阶跃驻留完成",
+        "notifyContent": "30s 阶跃稳态驻留已完成，已自动复位阶跃激励标志",
+        "notifyType": "成功"
+      }
+    },
+    {
+      "id": "led_servo_ready",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1120,
+        "y": 84,
+        "w": 180,
+        "h": 40
+      },
+      "properties": {
+        "label": "伺服就绪",
+        "color": "green",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Servo_Ready"
+      }
+    },
+    {
+      "id": "led_drive_fault",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1120,
+        "y": 132,
+        "w": 180,
+        "h": 40
+      },
+      "properties": {
+        "label": "驱动故障",
+        "color": "red",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Drive_Fault"
+      }
+    },
+    {
+      "id": "btn_servo_enable",
+      "type": "PushButton",
+      "geometry": {
+        "x": 1120,
+        "y": 182,
+        "w": 180,
+        "h": 40
+      },
+      "properties": {
+        "text": "伺服使能",
+        "buttonStyle": "强调",
+        "commandMode": "三菱 MC",
+        "commandTargetId": "mc_plc",
+        "mcCommand": {
+          "address": "M10",
+          "dataType": "bool",
+          "wordOrder": "低字在前(CD AB)",
+          "value": "1",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "mcWritePoint": "Servo_Enable_Cmd"
+      }
+    },
+    {
+      "id": "btn_estop_reset",
+      "type": "PushButton",
+      "geometry": {
+        "x": 1120,
+        "y": 232,
+        "w": 180,
+        "h": 40
+      },
+      "properties": {
+        "text": "急停复位",
+        "buttonStyle": "描边",
+        "commandMode": "三菱 MC",
+        "commandTargetId": "mc_plc",
+        "mcCommand": {
+          "address": "M12",
+          "dataType": "bool",
+          "wordOrder": "低字在前(CD AB)",
+          "value": "1",
+          "onValue": "1",
+          "offValue": "0"
+        },
+        "mcWritePoint": "Drive_Fault_Reset"
+      }
+    },
+    {
+      "id": "speed_gauge",
+      "type": "GaugeMeter",
+      "geometry": {
+        "x": 20,
+        "y": 288,
+        "w": 220,
+        "h": 194
+      },
+      "properties": {
+        "title": "伺服实际转速",
+        "minimum": 0,
+        "maximum": 4500,
+        "unit": "RPM",
+        "value": 1800,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#107c10"
+          },
+          {
+            "min": 3000,
+            "color": "#ca5010"
+          },
+          {
+            "min": 4000,
+            "color": "#d13438"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Actual_Speed_RPM"
+      }
+    },
+    {
+      "id": "kpi_torque",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 256,
+        "y": 288,
+        "w": 249,
+        "h": 92
+      },
+      "properties": {
+        "title": "输出电磁转矩",
+        "unit": "N·m",
+        "decimals": "2",
+        "value": "18.40",
+        "fontSize": 26
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Servo_Torque_Nm"
+      }
+    },
+    {
+      "id": "kpi_dcbus",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 521,
+        "y": 288,
+        "w": 249,
+        "h": 92
+      },
+      "properties": {
+        "title": "直流母线电压",
+        "unit": "V",
+        "decimals": "1",
+        "value": "540.2",
+        "fontSize": 26
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "DcBus_Voltage_V"
+      }
+    },
+    {
+      "id": "kpi_winding_temp",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 786,
+        "y": 288,
+        "w": 249,
+        "h": 92
+      },
+      "properties": {
+        "title": "定子绕组温度",
+        "unit": "°C",
+        "decimals": "1",
+        "value": "58.6",
+        "fontSize": 26,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#107c10"
+          },
+          {
+            "min": 75,
+            "color": "#ca5010"
+          },
+          {
+            "min": 95,
+            "color": "#d13438"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Winding_Temp_C"
+      }
+    },
+    {
+      "id": "kpi_following_err",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 1051,
+        "y": 288,
+        "w": 249,
+        "h": 92
+      },
+      "properties": {
+        "title": "位置跟随误差",
+        "unit": "cnt",
+        "decimals": "0",
+        "value": "12",
+        "fontSize": 26
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Following_Error_cnt"
+      }
+    },
+    {
+      "id": "input_kp",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 256,
+        "y": 394,
+        "w": 200,
+        "h": 88
+      },
+      "properties": {
+        "title": "速度环比例增益 Kp",
+        "placeholderText": "0.1 - 200",
+        "inputType": "decimal",
+        "inputMin": "0.1",
+        "inputMax": "200",
+        "outOfRange": "clamp",
+        "parameterName": "Kp_Gain",
+        "text": "24.5",
+        "inputOnly": true
+      }
+    },
+    {
+      "id": "input_ki",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 470,
+        "y": 394,
+        "w": 200,
+        "h": 88
+      },
+      "properties": {
+        "title": "速度环积分增益 Ki",
+        "placeholderText": "0.01 - 100",
+        "inputType": "decimal",
+        "inputMin": "0.01",
+        "inputMax": "100",
+        "outOfRange": "clamp",
+        "parameterName": "Ki_Gain",
+        "text": "3.2",
+        "inputOnly": true
+      }
+    },
+    {
+      "id": "input_target_rpm",
+      "type": "LineEdit",
+      "geometry": {
+        "x": 684,
+        "y": 394,
+        "w": 220,
+        "h": 88
+      },
+      "properties": {
+        "title": "阶跃目标转速 (RPM)",
+        "placeholderText": "0 - 4500",
+        "inputType": "integer",
+        "inputMin": "0",
+        "inputMax": "4500",
+        "outOfRange": "clamp",
+        "parameterName": "Target_Speed_RPM",
+        "text": "1800",
+        "inputOnly": true
+      }
+    },
+    {
+      "id": "btn_step_excite",
+      "type": "PushButton",
+      "geometry": {
+        "x": 918,
+        "y": 416,
+        "w": 184,
+        "h": 44
+      },
+      "properties": {
+        "text": "阶跃激励",
+        "buttonStyle": "强调",
+        "commandMode": "协议插件",
+        "commandTargetId": "ethercat_servo",
+        "pluginCommand": {
+          "address": "sdo.0x60FF.0",
+          "dataType": "float64",
+          "value": "1800.0",
+          "onValue": "1800.0",
+          "offValue": "0.0"
+        },
+        "pluginWritePoint": "Target_Speed_Cmd"
+      }
+    },
+    {
+      "id": "led_step_active",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1116,
+        "y": 416,
+        "w": 184,
+        "h": 44
+      },
+      "properties": {
+        "label": "阶跃激励激活",
+        "color": "cyan",
+        "ledShape": "胶囊灯牌"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Step_Active"
+      }
+    },
+    {
+      "id": "xy_torque_speed_chart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 20,
+        "y": 498,
+        "w": 540,
+        "h": 306
+      },
+      "properties": {
+        "title": "转矩-转速外特性安全包络 (X-Y 轨迹)",
+        "plotMode": "X-Y 轨迹",
+        "displayPoints": 300,
+        "xyEnvelopeEnabled": true,
+        "xyEnvelopeXMin": 0.0,
+        "xyEnvelopeXMax": 4000.0,
+        "xyEnvelopeYMin": -40.0,
+        "xyEnvelopeYMax": 40.0,
+        "curveCount": 2,
+        "_curve_0_name": "伺服转速 (RPM)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "Servo_Speed_RPM",
+        "_curve_1_name": "电磁转矩 (N·m)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "Servo_Torque_Nm"
+      }
+    },
+    {
+      "id": "step_response_chart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 576,
+        "y": 498,
+        "w": 724,
+        "h": 306
+      },
+      "properties": {
+        "title": "速度阶跃响应 (左轴 RPM) vs 相电流 (右轴 A)",
+        "xAxisMode": "真实时间",
+        "plotMode": "时序曲线",
+        "yAxisLayout": "左右双轴",
+        "displayPoints": 300,
+        "curveCount": 3,
+        "_curve_0_name": "目标转速 (RPM)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "Target_Speed_RPM",
+        "_curve_0_yAxis": "左轴",
+        "_curve_1_name": "实际转速 (RPM)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "Actual_Speed_RPM",
+        "_curve_1_yAxis": "左轴",
+        "_curve_2_name": "相电流 RMS (A)",
+        "_curve_2_parseMode": "工程数据点",
+        "_curve_2_key": "Phase_Current_A",
+        "_curve_2_yAxis": "右轴"
+      }
+    }
+  ],
+  "logic": {
+    "id": "servo-drive-commissioning-bench-v19",
+    "dataPointGroups": [
+      "三菱 MC 运动 PLC",
+      "EtherCAT CoE 伺服",
+      "整定参数",
+      "计算点"
+    ],
+    "points": [
+      {
+        "name": "Servo_Enable_Cmd",
+        "group": "三菱 MC 运动 PLC",
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mc_plc",
+          "mc": {
+            "address": "M10",
+            "dataType": "bool",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 100,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "Drive_Fault_Reset",
+        "group": "三菱 MC 运动 PLC",
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mc_plc",
+          "mc": {
+            "address": "M12",
+            "dataType": "bool",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 100,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "Servo_Ready",
+        "group": "三菱 MC 运动 PLC",
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mc_plc",
+          "mc": {
+            "address": "M20",
+            "dataType": "bool",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 100,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Drive_Fault",
+        "group": "三菱 MC 运动 PLC",
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mc_plc",
+          "mc": {
+            "address": "M21",
+            "dataType": "bool",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 100,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "DcBus_Voltage_V",
+        "group": "三菱 MC 运动 PLC",
+        "unit": "V",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mc_plc",
+          "mc": {
+            "address": "D200",
+            "dataType": "float32",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 100,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Winding_Temp_C",
+        "group": "三菱 MC 运动 PLC",
+        "unit": "°C",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "三菱 MC",
+          "sourceCardId": "mc_plc",
+          "mc": {
+            "address": "D202",
+            "dataType": "float32",
+            "wordOrder": "低字在前(CD AB)",
+            "periodMs": 200,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Target_Speed_Cmd",
+        "group": "EtherCAT CoE 伺服",
+        "unit": "RPM",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ethercat_servo",
+          "plugin": {
+            "address": "sdo.0x60FF.0",
+            "dataType": "float64",
+            "periodMs": 50,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "Actual_Speed_RPM",
+        "group": "EtherCAT CoE 伺服",
+        "unit": "RPM",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ethercat_servo",
+          "plugin": {
+            "address": "sdo.0x606C.0",
+            "dataType": "float64",
+            "periodMs": 50,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Servo_Torque_Nm",
+        "group": "EtherCAT CoE 伺服",
+        "unit": "N·m",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ethercat_servo",
+          "plugin": {
+            "address": "sdo.0x6077.0",
+            "dataType": "float64",
+            "periodMs": 50,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Phase_Current_A",
+        "group": "EtherCAT CoE 伺服",
+        "unit": "A",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ethercat_servo",
+          "plugin": {
+            "address": "pdo.phase_current_rms",
+            "dataType": "float64",
+            "periodMs": 50,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Following_Error_cnt",
+        "group": "EtherCAT CoE 伺服",
+        "unit": "cnt",
+        "decimals": 0,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ethercat_servo",
+          "plugin": {
+            "address": "sdo.0x60F4.0",
+            "dataType": "int64",
+            "periodMs": 50,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "Servo_Speed_RPM",
+        "group": "计算点",
+        "unit": "RPM",
+        "decimals": 1,
+        "expression": "T[\"Actual_Speed_RPM\"]"
+      },
+      {
+        "name": "Speed_Error_RPM",
+        "group": "计算点",
+        "unit": "RPM",
+        "decimals": 1,
+        "expression": "T[\"Target_Speed_RPM\"] - T[\"Actual_Speed_RPM\"]"
+      },
+      {
+        "name": "Kp_Gain",
+        "group": "整定参数",
+        "decimals": 2,
+        "initialValue": 24.5
+      },
+      {
+        "name": "Ki_Gain",
+        "group": "整定参数",
+        "decimals": 2,
+        "initialValue": 3.2
+      },
+      {
+        "name": "Target_Speed_RPM",
+        "group": "整定参数",
+        "unit": "RPM",
+        "decimals": 0,
+        "initialValue": 1800
+      },
+      {
+        "name": "Step_Active",
+        "group": "整定参数",
+        "initialValue": 1
+      }
+    ],
+    "alarms": [
+      {
+        "id": "DriveOverCurrent",
+        "text": "伺服相电流过流保护（> 35 A）",
+        "condition": "T[\"Phase_Current_A\"] > 35",
+        "clearCondition": "T[\"Phase_Current_A\"] <= 30",
+        "raiseDelayMs": 500,
+        "clearDelayMs": 2000,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "WindingOverTemp",
+        "text": "电机定子绕组过温告警（> 95 °C）",
+        "condition": "T[\"Winding_Temp_C\"] > 95",
+        "clearCondition": "T[\"Winding_Temp_C\"] <= 85",
+        "raiseDelayMs": 2000,
+        "clearDelayMs": 3000,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "FollowingErrorExcess",
+        "text": "伺服位置跟随误差超限（|err| > 500 cnt）",
+        "condition": "abs(T[\"Following_Error_cnt\"]) > 500",
+        "clearCondition": "abs(T[\"Following_Error_cnt\"]) <= 200",
+        "raiseDelayMs": 500,
+        "clearDelayMs": 1500,
+        "level": 2,
+        "ackRequired": true
+      }
+    ],
+    "rules": [
+      {
+        "id": "rule_dwell_complete",
+        "name": "阶跃稳态驻留到期复位激励",
+        "enabled": true,
+        "trigger": "timerExpired",
+        "timerWidgetId": "dwell_timer",
+        "condition": "",
+        "actions": [
+          {
+            "kind": "setParameter",
+            "target": "Step_Active",
+            "expression": "0"
+          }
+        ]
+      }
+    ]
+  }
+}
