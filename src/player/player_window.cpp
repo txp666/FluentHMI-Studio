@@ -149,6 +149,13 @@ bool writeJsonObjectAtomic(const QString &path, const QJsonObject &obj)
     return file.commit();
 }
 
+bool projectHasVisionWidgets(const QJsonArray &widgets)
+{
+    return !visitWidgets(widgets, [](const QJsonObject &widget) {
+        return widget.value(QStringLiteral("type")).toString() != QLatin1String("VisionView");
+    });
+}
+
 } // namespace
 
 PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRuntime, bool kioskMode,
@@ -182,12 +189,14 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
         auto *toolsLayout = new QHBoxLayout(tools);
         toolsLayout->setContentsMargins(0, 0, 6, 0);
         toolsLayout->setSpacing(4);
-        if (!project.logic.value(QStringLiteral("points")).toArray().isEmpty()) {
+        const bool hasPoints = !project.logic.value(QStringLiteral("points")).toArray().isEmpty();
+        const bool hasVision = projectHasVisionWidgets(project.widgets);
+        const QJsonObject logic = project.logic;
+        if (hasPoints) {
             auto *monitor = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::View),
                                                                 tr("工程数据监视"), tools);
             monitor->setObjectName(QStringLiteral("playerDataMonitorButton"));
             monitor->setFixedHeight(26);
-            const QJsonObject logic = project.logic;
             connect(monitor, &QPushButton::clicked, this, [this, logic]() {
                 openProjectDataMonitor(logic, m_surface->context()->projectData(), this);
             });
@@ -206,7 +215,8 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                              : PlayerWindow::tr("数据记录"));
             });
             toolsLayout->addWidget(recorderBtn);
-
+        }
+        if (hasPoints || hasVision) {
             auto *faultBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::Ringer),
                                                                  tr("故障录波"), tools);
             faultBtn->setObjectName(QStringLiteral("playerFaultRecorderButton"));
@@ -224,7 +234,8 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                     faultBtn->setText(PlayerWindow::tr("故障录波"));
             });
             toolsLayout->addWidget(faultBtn);
-
+        }
+        if (hasPoints) {
             auto *recipeBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::Document),
                                                                   tr("参数配方"), tools);
             recipeBtn->setObjectName(QStringLiteral("playerRecipeManagerButton"));

@@ -1,5 +1,6 @@
 #include "studio/preview_page.h"
 
+#include "core/project.h"
 #include "core/runtime_policy.h"
 #include "runtime/access_control.h"
 #include "runtime/audit_log_view.h"
@@ -32,6 +33,17 @@
 #include <QtWidgets/QVBoxLayout>
 
 namespace fhmi {
+
+namespace {
+
+bool projectHasVisionWidgets(const QJsonArray &widgets)
+{
+    return !visitWidgets(widgets, [](const QJsonObject &widget) {
+        return widget.value(QStringLiteral("type")).toString() != QLatin1String("VisionView");
+    });
+}
+
+} // namespace
 
 void showInfoBar(QWidget *parent, const QString &title, const QString &content, const QString &type, int durationMs)
 {
@@ -247,9 +259,10 @@ void PreviewPage::start()
     m_run->setIcon(FluentQt::icon(FluentQt::FluentIcon::Pause));
     m_status->setText(tr("运行中 · 用链路卡片连接设备"));
     const bool hasPoints = !m_project.logic.value(QStringLiteral("points")).toArray().isEmpty();
+    const bool hasVision = projectHasVisionWidgets(m_project.widgets);
     m_dataMonitor->setVisible(hasPoints);
     m_recorderBtn->setVisible(hasPoints);
-    m_faultRecorderBtn->setVisible(hasPoints);
+    m_faultRecorderBtn->setVisible(hasPoints || hasVision);
     m_recipeBtn->setVisible(hasPoints);
     m_simulatorBtn->setVisible(hasPoints);
     updateSimulatorUi();

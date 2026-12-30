@@ -104,6 +104,7 @@ class DesignerPage : public QWidget
     void fitCanvas();
     void showItemContextMenu(CanvasItem *target, const QPoint &globalPos);
     void applyAiProject(const Project &patched, const QStringList &selectIds);
+    void openSidecarPluginManager();
 
     Project m_project;
     const Project *m_activeSnapshot = nullptr;

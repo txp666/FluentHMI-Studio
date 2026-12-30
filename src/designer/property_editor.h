@@ -99,6 +99,10 @@ class PropertyEditor : public FluentQt::ScrollArea
     void editPropertyRows(const PropDef &def);
     void addS7Rows(QFormLayout *form, const PropDef &def);
     void addOpcUaRows(QFormLayout *form, const PropDef &def);
+    void addMcRows(QFormLayout *form, const PropDef &def);
+    void addScpiRows(QFormLayout *form, const PropDef &def);
+    void addPluginRows(QFormLayout *form, const PropDef &def);
+    void updatePluginPointSuggestions(const QString &sourceCardId);
     void addPageRows(QFormLayout *form);
     void buildBindingForm(QFormLayout *form);
     void updateModbusMapPicker(const QJsonArray &widgets, const DataRoute &route, bool active);

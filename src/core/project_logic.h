@@ -69,6 +69,9 @@ QString widgetInputId(const QString &id);
 QString widgetIdForInput(const QString &id);
 inline const QString S7WritePoint = QStringLiteral("s7WritePoint");
 inline const QString OpcUaWritePoint = QStringLiteral("opcuaWritePoint");
+inline const QString McWritePoint = QStringLiteral("mcWritePoint");
+inline const QString ScpiWritePoint = QStringLiteral("scpiWritePoint");
+inline const QString PluginWritePoint = QStringLiteral("pluginWritePoint");
 inline const QString ModbusWritePoint = QStringLiteral("mbWritePoint");
 QString writePointKey(QStringView mode);
 std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, const QJsonObject &point,

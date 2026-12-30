@@ -232,6 +232,7 @@ class CommDiagnosticsWindow final : public FluentQt::FluentWidget
         m_connectionsTable = new FluentQt::TableWidget(connPane);
         m_connectionsTable->setObjectName(QStringLiteral("commConnectionsTable"));
         configureTablePanel(m_connectionsTable, 36);
+        m_connectionsTable->setWordWrap(false);
         enableHorizontalWheelScroll(m_connectionsTable);
         m_connectionsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_connectionsTable->setColumnCount(10);
@@ -242,14 +243,14 @@ class CommDiagnosticsWindow final : public FluentQt::FluentWidget
         connHeader->setStretchLastSection(false);
         connHeader->setSectionResizeMode(QHeaderView::Interactive);
         connHeader->setSectionResizeMode(9, QHeaderView::Stretch);
-        m_connectionsTable->setColumnWidth(0, 118);
-        m_connectionsTable->setColumnWidth(1, 180);
+        m_connectionsTable->setColumnWidth(0, 122);
+        m_connectionsTable->setColumnWidth(1, 232);
         m_connectionsTable->setColumnWidth(2, 68);
         m_connectionsTable->setColumnWidth(3, 84);
-        m_connectionsTable->setColumnWidth(4, 84);
+        m_connectionsTable->setColumnWidth(4, 96);
         m_connectionsTable->setColumnWidth(5, 118);
         m_connectionsTable->setColumnWidth(6, 108);
-        m_connectionsTable->setColumnWidth(7, 220);
+        m_connectionsTable->setColumnWidth(7, 256);
         m_connectionsTable->setColumnWidth(8, 72);
         connLayout->addWidget(m_connectionsTable, 1);
 
@@ -263,6 +264,7 @@ class CommDiagnosticsWindow final : public FluentQt::FluentWidget
         m_blocksTable = new FluentQt::TableWidget(blockPane);
         m_blocksTable->setObjectName(QStringLiteral("commBlocksTable"));
         configureTablePanel(m_blocksTable, 34);
+        m_blocksTable->setWordWrap(false);
         enableHorizontalWheelScroll(m_blocksTable);
         m_blocksTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         m_blocksTable->setColumnCount(8);
@@ -272,10 +274,10 @@ class CommDiagnosticsWindow final : public FluentQt::FluentWidget
         blockHeader->setStretchLastSection(false);
         blockHeader->setSectionResizeMode(QHeaderView::Interactive);
         blockHeader->setSectionResizeMode(7, QHeaderView::Stretch);
-        m_blocksTable->setColumnWidth(0, 118);
-        m_blocksTable->setColumnWidth(1, 210);
+        m_blocksTable->setColumnWidth(0, 122);
+        m_blocksTable->setColumnWidth(1, 240);
         m_blocksTable->setColumnWidth(2, 84);
-        m_blocksTable->setColumnWidth(3, 84);
+        m_blocksTable->setColumnWidth(3, 96);
         m_blocksTable->setColumnWidth(4, 118);
         m_blocksTable->setColumnWidth(5, 100);
         m_blocksTable->setColumnWidth(6, 72);
@@ -283,8 +285,9 @@ class CommDiagnosticsWindow final : public FluentQt::FluentWidget
 
         splitter->addWidget(connPane);
         splitter->addWidget(blockPane);
-        splitter->setStretchFactor(0, 3);
-        splitter->setStretchFactor(1, 2);
+        splitter->setStretchFactor(0, 1);
+        splitter->setStretchFactor(1, 1);
+        splitter->setSizes({230, 320});
         root->addWidget(splitter, 1);
 
         auto *footer = new QHBoxLayout;

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.16.0
+    VERSION 0.17.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -67,6 +67,10 @@ endfunction()
 # Qt Core only, so every rule here is unit-testable without a GUI.
 # ---------------------------------------------------------------------------
 add_library(fhmi_core STATIC
+    src/core/point_session.h src/core/point_session.cpp
+    src/core/mc_protocol.h src/core/mc_protocol.cpp
+    src/core/scpi.h src/core/scpi.cpp
+    src/core/sidecar_plugin.h src/core/sidecar_plugin.cpp
     src/core/opcua.h src/core/opcua.cpp
     src/core/s7.h src/core/s7.cpp
     src/core/s7_address.h src/core/s7_address.cpp
@@ -151,6 +155,10 @@ target_link_libraries(fhmi_core PUBLIC Qt6::Core)
 # fhmi_comm: transport links (serial, TCP, MQTT, UDP, CAN) behind one hub.
 # ---------------------------------------------------------------------------
 add_library(fhmi_comm STATIC
+    src/comm/point_session_client.h
+    src/comm/mc/mc_client.h src/comm/mc/mc_client.cpp
+    src/comm/scpi/scpi_client.h src/comm/scpi/scpi_client.cpp
+    src/comm/plugin/provider_host.h src/comm/plugin/provider_host.cpp
     src/comm/opcua/opcua_pki.h src/comm/opcua/opcua_pki.cpp
     src/comm/opcua/opcua_client.h src/comm/opcua/opcua_client.cpp
     src/comm/s7/s7_client.h src/comm/s7/s7_client.cpp
@@ -219,6 +227,9 @@ endif()
 # exported applications all build their controls from this one library.
 # ---------------------------------------------------------------------------
 add_library(fhmi_runtime STATIC
+    src/runtime/widgets/mc_config_card.cpp src/runtime/widgets/mc_config_card.h
+    src/runtime/widgets/scpi_config_card.cpp src/runtime/widgets/scpi_config_card.h
+    src/runtime/widgets/plugin_config_card.cpp src/runtime/widgets/plugin_config_card.h
     src/runtime/widgets/opcua_config_card.cpp src/runtime/widgets/opcua_config_card.h
     src/runtime/widgets/s7_config_card.cpp src/runtime/widgets/s7_config_card.h
     src/runtime/widgets/industrial_widget.cpp
@@ -386,6 +397,8 @@ add_library(fhmi_designer STATIC
     src/designer/can_signal_editor.h
     src/designer/runtime_policy_dialog.cpp
     src/designer/runtime_policy_dialog.h
+    src/designer/sidecar_plugin_dialog.cpp
+    src/designer/sidecar_plugin_dialog.h
     src/designer/widget_outline.cpp
     src/designer/widget_outline.h
     src/designer/widget_pack_dialog.cpp
@@ -574,6 +587,20 @@ if(FHMI_BUILD_TESTS)
     target_compile_definitions(tst_opcua PRIVATE FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples")
     add_test(NAME opcua COMMAND tst_opcua)
     set_tests_properties(opcua PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(tst_protocols_v017 tests/tst_protocols_v017.cpp
+        src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
+    target_link_libraries(tst_protocols_v017 PRIVATE fhmi_studio Qt6::Test)
+    if(WIN32)
+        target_link_libraries(tst_protocols_v017 PRIVATE ole32)
+    endif()
+    target_compile_definitions(tst_protocols_v017 PRIVATE
+        FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+        FHMI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    fhmi_warnings(tst_protocols_v017)
+    add_dependencies(tst_protocols_v017 FluentHMIRuntime)
+    add_test(NAME protocols_v017 COMMAND tst_protocols_v017)
+    set_tests_properties(protocols_v017 PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file modbus_map)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)
         target_link_libraries(tst_${test_name} PRIVATE fhmi_core Qt6::Test)

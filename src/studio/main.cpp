@@ -1,3 +1,4 @@
+#include "core/sidecar_plugin.h"
 #include "core/widget_pack.h"
 #include "runtime/appearance.h"
 #include "studio/export_service.h"
@@ -48,6 +49,7 @@ int main(int argc, char *argv[])
     FluentQt::ThemeManager::instance()->setTheme(FluentQt::FluentConfig::instance()->themeMode());
     FluentQt::ThemeManager::instance()->setAccentColor(FluentQt::FluentConfig::instance()->themeColor());
     fhmi::SvgWidgetPackRegistry::instance().discoverDefaultPacks();
+    fhmi::SidecarPluginRegistry::instance().discoverDefaultPlugins();
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("FluentHMI Studio"));

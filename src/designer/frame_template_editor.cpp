@@ -4,10 +4,13 @@
 #include "core/frame_templates.h"
 #include "core/hex_utils.h"
 #include "core/i18n.h"
+#include "core/mc_protocol.h"
 #include "core/opcua.h"
 #include "core/project.h"
 #include "core/project_logic.h"
 #include "core/protocol_parser.h"
+#include "core/scpi.h"
+#include "core/sidecar_plugin.h"
 #include "designer/canvas_item.h"
 #include "designer/command_inputs_editor.h"
 #include "designer/connection_source_edit.h"
@@ -77,9 +80,42 @@ QString dialogTitle(InputListMode mode)
         return tr("S7 写入配置");
     if (mode == InputListMode::OpcUaValue)
         return tr("OPC UA 写入配置");
+    if (mode == InputListMode::McValue)
+        return tr("三菱 MC 写入配置");
+    if (mode == InputListMode::ScpiValue)
+        return tr("SCPI 写入配置");
+    if (mode == InputListMode::PluginValue)
+        return tr("协议插件写入配置");
     if (mode == InputListMode::ModbusValue)
         return tr("Modbus 操作配置");
     return tr("发送配置");
+}
+
+std::optional<SidecarPluginInfo> pluginInfoForCard(const QJsonArray &widgets, const QString &cardId)
+{
+    QString pluginId;
+    QString solePluginId;
+    int cardCount = 0;
+    visitWidgets(widgets, [&](const QJsonObject &widget) {
+        if (widget.value(QStringLiteral("type")).toString() != QLatin1String("PluginConfigCard"))
+            return true;
+        ++cardCount;
+        const QString id = widget.value(QStringLiteral("id")).toString();
+        const QString pid =
+            widget.value(QStringLiteral("properties")).toObject().value(QStringLiteral("pluginId")).toString().trimmed();
+        if (!cardId.isEmpty() && id == cardId) {
+            pluginId = pid;
+            return false;
+        }
+        if (cardCount == 1)
+            solePluginId = pid;
+        return true;
+    });
+    if (pluginId.isEmpty() && cardId.isEmpty() && cardCount == 1)
+        pluginId = solePluginId;
+    if (pluginId.isEmpty())
+        return std::nullopt;
+    return SidecarPluginRegistry::instance().findPlugin(pluginId);
 }
 
 QStringList signalNames(const QJsonObject &properties, const QList<CanPreviewSource> &sources)
@@ -359,6 +395,42 @@ class FrameTemplateEditor : public AppDialog
             connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
                 setOpcUaSetting(QStringLiteral("value"), text);
             });
+        } else if (m_mode == InputListMode::McValue) {
+            auto settings = item.propertyValue(QStringLiteral("mcCommand")).toObject();
+            auto *label = new FluentQt::BodyLabel(fhmi::tr("写入值"), m_staticSettings);
+            auto *edit = new FluentQt::LineEdit(m_staticSettings);
+            edit->setObjectName(QStringLiteral("mcWriteValue"));
+            edit->setText(settings.value(QStringLiteral("value")).toVariant().toString());
+            label->setBuddy(edit);
+            fixedValue->addWidget(label);
+            fixedValue->addWidget(edit, 1);
+            connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setMcSetting(QStringLiteral("value"), text);
+            });
+        } else if (m_mode == InputListMode::ScpiValue) {
+            auto settings = item.propertyValue(QStringLiteral("scpiCommand")).toObject();
+            auto *label = new FluentQt::BodyLabel(fhmi::tr("写入值"), m_staticSettings);
+            auto *edit = new FluentQt::LineEdit(m_staticSettings);
+            edit->setObjectName(QStringLiteral("scpiWriteValue"));
+            edit->setText(settings.value(QStringLiteral("value")).toVariant().toString());
+            label->setBuddy(edit);
+            fixedValue->addWidget(label);
+            fixedValue->addWidget(edit, 1);
+            connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setScpiSetting(QStringLiteral("value"), text);
+            });
+        } else if (m_mode == InputListMode::PluginValue) {
+            auto settings = item.propertyValue(QStringLiteral("pluginCommand")).toObject();
+            auto *label = new FluentQt::BodyLabel(fhmi::tr("写入值"), m_staticSettings);
+            auto *edit = new FluentQt::LineEdit(m_staticSettings);
+            edit->setObjectName(QStringLiteral("pluginWriteValue"));
+            edit->setText(settings.value(QStringLiteral("value")).toVariant().toString());
+            label->setBuddy(edit);
+            fixedValue->addWidget(label);
+            fixedValue->addWidget(edit, 1);
+            connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setPluginSetting(QStringLiteral("value"), text);
+            });
         } else if (hasTemplate) {
             addSetting(fixedValue, item, QStringLiteral("command"));
         } else {
@@ -514,6 +586,30 @@ class FrameTemplateEditor : public AppDialog
                     error = fhmi::tr("OPC UA 只读节点不支持写入");
                 else if (point)
                     error = OpcUa::writeValueProblem(props, point->dataType, u"PushButton");
+            }
+            if (error.isEmpty() && m_mode == InputListMode::McValue) {
+                const auto point = Mc::point(props.value(QStringLiteral("mcCommand")).toObject(), &error);
+                if (point && !point->isWritable())
+                    error = fhmi::tr("三菱 MC 只读软元件不支持写入");
+                else if (point)
+                    error = Mc::writeValueProblem(props, *point, u"PushButton");
+            }
+            if (error.isEmpty() && m_mode == InputListMode::ScpiValue) {
+                QJsonObject scpiObj = props.value(QStringLiteral("scpiCommand")).toObject();
+                if (!scpiObj.contains(QStringLiteral("access")))
+                    scpiObj.insert(QStringLiteral("access"), QStringLiteral("W"));
+                const auto point = Scpi::point(scpiObj, &error);
+                if (point && !point->isWritable())
+                    error = fhmi::tr("SCPI 只读点不支持写入");
+                else if (point)
+                    error = Scpi::writeValueProblem(props, *point, u"PushButton");
+            }
+            if (error.isEmpty() && m_mode == InputListMode::PluginValue) {
+                const auto point = SidecarPlugin::point(props.value(QStringLiteral("pluginCommand")).toObject(), &error);
+                if (point && !point->isWritable())
+                    error = fhmi::tr("协议插件只读点位不支持写入");
+                else if (point)
+                    error = SidecarPlugin::writeValueProblem(props, point->dataType, u"PushButton");
             }
             if (error.isEmpty() && !m_sequenceEnabled && !usesMappedFields() && m_expression && !m_hasInputs &&
                 !props.value(QStringLiteral("command")).toString().trimmed().isEmpty()) {
@@ -727,10 +823,51 @@ class FrameTemplateEditor : public AppDialog
         refreshPreview();
     }
 
+    void setMcSetting(const QString &key, const QJsonValue &value)
+    {
+        constexpr auto settings = QLatin1String("mcCommand");
+        auto current = m_editedSettings.value(settings).toObject();
+        if (!m_editedSettings.contains(settings))
+            current = m_properties.value(settings).toObject();
+        current.insert(key, value);
+        m_editedSettings.insert(settings, current);
+        refreshPreview();
+    }
+
+    void setScpiSetting(const QString &key, const QJsonValue &value)
+    {
+        constexpr auto settings = QLatin1String("scpiCommand");
+        auto current = m_editedSettings.value(settings).toObject();
+        if (!m_editedSettings.contains(settings))
+            current = m_properties.value(settings).toObject();
+        current.insert(key, value);
+        if (key == QLatin1String("writeTemplate")) {
+            current.insert(QStringLiteral("command"), value);
+            if (!current.contains(QStringLiteral("access")))
+                current.insert(QStringLiteral("access"), QStringLiteral("W"));
+        }
+        m_editedSettings.insert(settings, current);
+        refreshPreview();
+    }
+
+    void setPluginSetting(const QString &key, const QJsonValue &value)
+    {
+        constexpr auto settings = QLatin1String("pluginCommand");
+        auto current = m_editedSettings.value(settings).toObject();
+        if (!m_editedSettings.contains(settings))
+            current = m_properties.value(settings).toObject();
+        current.insert(key, value);
+        m_editedSettings.insert(settings, current);
+        refreshPreview();
+    }
+
     void buildAddressSettings(QVBoxLayout *layout, const CanvasItem &item)
     {
         const bool isS7 = m_mode == InputListMode::S7Value;
         const bool isOpcUa = m_mode == InputListMode::OpcUaValue;
+        const bool isMc = m_mode == InputListMode::McValue;
+        const bool isScpi = m_mode == InputListMode::ScpiValue;
+        const bool isPlugin = m_mode == InputListMode::PluginValue;
         const auto key = writePointKey(m_properties.value(QStringLiteral("commandMode")).toString());
         auto *point = new PointChoiceBox(this);
         point->setObjectName(QStringLiteral("writeDevicePoint"));
@@ -823,6 +960,112 @@ class FrameTemplateEditor : public AppDialog
                     selectValue(targetGuard, picked->sourceCardId);
                 nodeGuard->setText(picked->point.nodeId.canonical);
                 selectValue(typeGuard, picked->point.dataType);
+            });
+        } else if (isMc) {
+            const auto settings = m_properties.value(QStringLiteral("mcCommand")).toObject();
+            auto *address = new FluentQt::LineEdit(m_manualAddress);
+            address->setObjectName(QStringLiteral("mcWriteAddress"));
+            address->setText(settings.value(QStringLiteral("address")).toString());
+            address->setPlaceholderText(QStringLiteral("D100 / D100.5 / M0 / X0"));
+            form->addRow(fhmi::tr("MC 软元件地址"), address);
+
+            auto *type = new FluentQt::ComboBox(m_manualAddress);
+            type->setObjectName(QStringLiteral("mcWriteDataType"));
+            addValueItems(type, Mc::dataTypes());
+            selectValue(type, settings.value(QStringLiteral("dataType")).toString(QStringLiteral("uint16")));
+            form->addRow(fhmi::tr("MC 数据类型"), type);
+
+            auto *order = new FluentQt::ComboBox(m_manualAddress);
+            order->setObjectName(QStringLiteral("mcWriteWordOrder"));
+            addValueItems(order, Mc::wordOrders());
+            selectValue(order, settings.value(QStringLiteral("wordOrder")).toString(Mc::WordOrderLowFirst));
+            form->addRow(fhmi::tr("MC 字序"), order);
+
+            auto *stringLen = new FluentQt::SpinBox(m_manualAddress);
+            stringLen->setObjectName(QStringLiteral("mcWriteStringLen"));
+            stringLen->setRange(1, 128);
+            stringLen->setValue(settings.value(QStringLiteral("stringLen")).toInt(16));
+            form->addRow(fhmi::tr("MC 字符串长度"), stringLen);
+            form->setRowVisible(stringLen, selectedValue(type) == QLatin1String("string"));
+
+            connect(address, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setMcSetting(QStringLiteral("address"), text.trimmed());
+            });
+            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, form, type, stringLen] {
+                const QString selectedType = selectedValue(type);
+                form->setRowVisible(stringLen, selectedType == QLatin1String("string"));
+                setMcSetting(QStringLiteral("dataType"), selectedType);
+            });
+            connect(order, &FluentQt::ComboBox::currentIndexChanged, this, [this, order] {
+                setMcSetting(QStringLiteral("wordOrder"), selectedValue(order));
+            });
+            connect(stringLen, qOverload<int>(&QSpinBox::valueChanged), this, [this](int len) {
+                setMcSetting(QStringLiteral("stringLen"), len);
+            });
+        } else if (isScpi) {
+            const auto settings = m_properties.value(QStringLiteral("scpiCommand")).toObject();
+            auto *writeTempl = new FluentQt::LineEdit(m_manualAddress);
+            writeTempl->setObjectName(QStringLiteral("scpiWriteTemplate"));
+            QString initialTempl = settings.value(QStringLiteral("writeTemplate")).toString();
+            if (initialTempl.isEmpty())
+                initialTempl = settings.value(QStringLiteral("command")).toString();
+            writeTempl->setText(initialTempl);
+            writeTempl->setPlaceholderText(QStringLiteral(":SOUR:VOLT {value}"));
+            form->addRow(fhmi::tr("SCPI 写入命令"), writeTempl);
+
+            auto *type = new FluentQt::ComboBox(m_manualAddress);
+            type->setObjectName(QStringLiteral("scpiWriteDataType"));
+            addValueItems(type, Scpi::dataTypes());
+            selectValue(type, settings.value(QStringLiteral("dataType")).toString(QStringLiteral("float64")));
+            form->addRow(fhmi::tr("SCPI 数据类型"), type);
+
+            connect(writeTempl, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setScpiSetting(QStringLiteral("writeTemplate"), text);
+            });
+            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, type] {
+                setScpiSetting(QStringLiteral("dataType"), selectedValue(type));
+            });
+        } else if (isPlugin) {
+            const auto settings = m_properties.value(QStringLiteral("pluginCommand")).toObject();
+            auto *addressCombo = new FluentQt::EditableComboBox(m_manualAddress);
+            addressCombo->setObjectName(QStringLiteral("pluginWriteAddress"));
+            addressCombo->setPlaceholderText(fhmi::tr("选择或输入可写插件点位地址"));
+            const auto populatePluginPoints = [this, target, addressCombo](const QString &keepText) {
+                const QSignalBlocker blocker(addressCombo);
+                addressCombo->clear();
+                if (const auto info = pluginInfoForCard(m_project.widgets, selectedValue(target))) {
+                    for (const SidecarPointDecl &decl : info->points) {
+                        if (decl.access == QLatin1String("R"))
+                            continue;
+                        addressCombo->addItem(decl.address, {}, decl.dataType);
+                    }
+                }
+                addressCombo->setCurrentText(keepText);
+            };
+            populatePluginPoints(settings.value(QStringLiteral("address")).toString());
+            form->addRow(fhmi::tr("插件点位地址"), addressCombo);
+
+            auto *type = new FluentQt::ComboBox(m_manualAddress);
+            type->setObjectName(QStringLiteral("pluginWriteDataType"));
+            addValueItems(type, SidecarPlugin::dataTypes());
+            selectValue(type, settings.value(QStringLiteral("dataType")).toString(QStringLiteral("float64")));
+            form->addRow(fhmi::tr("插件数据类型"), type);
+
+            connect(addressCombo, &FluentQt::EditableComboBox::currentTextChanged, this, [this](const QString &text) {
+                setPluginSetting(QStringLiteral("address"), text.trimmed());
+            });
+            connect(addressCombo, &FluentQt::EditableComboBox::activated, this, [addressCombo, type](int index) {
+                if (index < 0)
+                    return;
+                const QString dt = addressCombo->itemData(index).toString().trimmed();
+                if (!dt.isEmpty())
+                    selectValue(type, dt);
+            });
+            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, type] {
+                setPluginSetting(QStringLiteral("dataType"), selectedValue(type));
+            });
+            connect(target, &FluentQt::ComboBox::currentIndexChanged, this, [populatePluginPoints, addressCombo] {
+                populatePluginPoints(addressCombo->currentText());
             });
         } else {
             auto *endpoint = new FluentQt::LineEdit(m_manualAddress);

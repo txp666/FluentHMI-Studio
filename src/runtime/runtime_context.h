@@ -1,8 +1,12 @@
 #pragma once
 
 #include "comm/comm_hub.h"
+#include "comm/mc/mc_client.h"
 #include "comm/opcua/opcua_client.h"
+#include "comm/plugin/provider_host.h"
+#include "comm/point_session_client.h"
 #include "comm/s7/s7_client.h"
+#include "comm/scpi/scpi_client.h"
 #include "core/binding.h"
 #include "core/command_encoder.h"
 #include "core/project.h"
@@ -59,9 +63,14 @@ class RuntimeContext : public QObject
     CommHub *hub() const { return m_hub; }
     S7Client *s7Client() const { return m_s7; }
     OpcUaClient *opcuaClient() const { return m_opcua; }
+    McClient *mcClient() const { return m_mc; }
+    ScpiClient *scpiClient() const { return m_scpi; }
+    ProviderHost *providerHost() const { return m_providerHost; }
+    IPointSession *pointSession(const QString &protocolId) const { return m_pointSessions.value(protocolId, nullptr); }
     PeriodicSender *periodicSender() const { return m_periodic; }
     void setS7CurveNeeds(const QObject *chart, const QList<S7::Need> &needs);
     void setOpcUaCurveNeeds(const QObject *chart, const QList<OpcUa::Need> &needs);
+    void setSessionCurveNeeds(const QString &protocolId, const QObject *chart, const QList<PointNeed> &needs);
     // Reads the Modbus bindings and curves while the context is active; every running project has one, set
     // up by its link cards.
     ModbusPoller *modbusPoller() const { return m_poller; }
@@ -148,6 +157,7 @@ class RuntimeContext : public QObject
     void activeChanged(bool active);
     void s7Sample(const fhmi::S7::Sample &sample);
     void opcuaSample(const fhmi::OpcUa::Sample &sample);
+    void sessionSampleReceived(const fhmi::PointSample &sample);
     void modbusReadUnavailable(const fhmi::Link &link, const QString &endpoint, const fhmi::ModbusBlock &block,
                                int fallbackSlave);
     void bitProfilesChanged();
@@ -163,8 +173,14 @@ class RuntimeContext : public QObject
         QList<QPointer<ModbusSlave>> slaves;
         quint64 s7Session = 0;
         quint64 opcuaSession = 0;
+        QString sessionProtocol;
+        quint64 sessionToken = 0;
 
-        qsizetype size() const { return links.size() + slaves.size() + (s7Session ? 1 : 0) + (opcuaSession ? 1 : 0); }
+        qsizetype size() const
+        {
+            return links.size() + slaves.size() + (s7Session ? 1 : 0) + (opcuaSession ? 1 : 0) +
+                   (sessionToken ? 1 : 0);
+        }
         bool operator==(const CommandTargets &other) const;
     };
     CommandTargets commandTargets(const EncodedCommand &command) const;
@@ -244,6 +260,8 @@ class RuntimeContext : public QObject
     void refreshMultiPointWidget(const MultiPointWidget &entry);
     void refreshMultiPointWidgets(const Message *changed = nullptr);
     int resolveBindingDisplayBits(const BindingEntry &binding) const;
+    void indexBinding(size_t idx);
+    void rebuildBindingIndices();
 
     AutomationEngine *m_automation = nullptr;
     bool m_stoppingAutomation = false;
@@ -257,6 +275,12 @@ class RuntimeContext : public QObject
     OpcUaClient *m_opcua = nullptr;
     QTimer *m_opcuaTimer = nullptr;
     QHash<const QObject *, QList<OpcUa::Need>> m_opcuaCurves;
+    McClient *m_mc = nullptr;
+    ScpiClient *m_scpi = nullptr;
+    ProviderHost *m_providerHost = nullptr;
+    QHash<QString, IPointSession *> m_pointSessions;
+    QTimer *m_sessionTimer = nullptr;
+    QHash<QString, QHash<const QObject *, QList<PointNeed>>> m_sessionCurves;
     ModbusPoller *m_poller = nullptr;
     CommDiagnostics *m_diagnostics = nullptr;
     PointSimulator *m_simulator = nullptr;
@@ -274,12 +298,14 @@ class RuntimeContext : public QObject
     WriteTransaction m_activeWriteTx;
     QHash<QString, QList<WriteTransaction>> m_pendingS7Audits;
     QHash<QString, QList<WriteTransaction>> m_pendingOpcUaAudits;
+    QHash<QString, QList<WriteTransaction>> m_pendingSessionAudits;
     QString m_currentParameterActor;
     qint64 m_lastIsolationToastMs = -10000;
     QTimer *m_writeDrainTimer = nullptr;
     QList<SendTarget> m_pendingLinks;
     QHash<QString, quint64> m_pendingS7Sessions;
     QHash<QString, quint64> m_pendingOpcUaSessions;
+    QHash<QString, quint64> m_pendingSessionWrites;
     QPointer<AppDialog> m_sendConfirmation;
     AccessRole m_sendConfirmationRequiredRole = AccessRole::Operator;
     ReplyWaits m_replyWaits;
@@ -293,6 +319,10 @@ class RuntimeContext : public QObject
     std::vector<BindingEntry> m_bindings;
     QList<MultiPointWidget> m_multiPointWidgets;
     QHash<quint64, QList<size_t>> m_canBindings; // CanId::key() -> the CAN信号 bindings' indices in m_bindings
+    QHash<QString, QList<size_t>> m_dataPointBindings;
+    QHash<QString, QList<size_t>> m_s7Bindings;
+    QHash<QString, QList<size_t>> m_opcuaBindings;
+    QHash<QString, QList<size_t>> m_sessionBindings;
     QList<size_t> m_parsedProjectBindings;
     QList<QPair<const QObject *, QList<ModbusNeed>>> m_curveNeeds; // in the order charts registered
     bool m_active = false;

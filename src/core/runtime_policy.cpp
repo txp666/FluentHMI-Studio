@@ -507,6 +507,9 @@ QStringList supportedRequiredFeatures()
         QLatin1String(RequiredFeatures::XyPlotChart),
         QLatin1String(RequiredFeatures::VisionView),
         QLatin1String(RequiredFeatures::SvgWidgetPack),
+        QLatin1String(RequiredFeatures::MitsubishiMc),
+        QLatin1String(RequiredFeatures::Scpi),
+        QLatin1String(RequiredFeatures::SidecarPlugin),
     };
 }
 

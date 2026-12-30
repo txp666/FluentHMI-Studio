@@ -2,6 +2,7 @@
 
 #include "comm/comm_hub.h"
 #include "comm/opcua/opcua_client.h"
+#include "comm/point_session_client.h"
 #include "comm/s7/s7_client.h"
 #include "runtime/modbus_poller.h"
 
@@ -88,6 +89,7 @@ class CommDiagnostics : public QObject
     explicit CommDiagnostics(CommHub *hub, ModbusPoller *poller, S7Client *s7, QObject *parent = nullptr,
                              OpcUaClient *opcua = nullptr);
 
+    void registerPointSession(IPointSession *session);
     void setConfiguredCards(const QJsonArray &connectionCards, const QString &projectParser);
     void reset();
     void setPaused(bool paused);
@@ -121,6 +123,7 @@ class CommDiagnostics : public QObject
         bool fromHubLink = false;
         bool isS7 = false;
         bool isOpcUa = false;
+        QString pointSessionProtocol;
         double rttSumMs = 0.0;
         quint64 rttSamples = 0;
         qint64 lastRxAtMs = -1;
@@ -145,6 +148,7 @@ class CommDiagnostics : public QObject
     QPointer<ModbusPoller> m_poller;
     QPointer<S7Client> m_s7;
     QPointer<OpcUaClient> m_opcua;
+    QHash<QString, QPointer<IPointSession>> m_pointSessions;
     QTimer *m_rateTimer = nullptr;
     QTimer *m_jitterTimer = nullptr;
     QElapsedTimer m_steady;

@@ -3,8 +3,11 @@
 #include "runtime/audit_store.h"
 #include "runtime/periodic_sender.h"
 #include "runtime/widgets/alarm_widgets.h"
+#include "runtime/widgets/mc_config_card.h"
 #include "runtime/widgets/opcua_config_card.h"
+#include "runtime/widgets/plugin_config_card.h"
 #include "runtime/widgets/s7_config_card.h"
+#include "runtime/widgets/scpi_config_card.h"
 
 #include "core/i18n.h"
 #include "core/industrial_catalog.h"
@@ -406,6 +409,9 @@ const QHash<QString, Factory> &factories()
         {QStringLiteral("ModbusSlaveTable"), make<ModbusSlaveTableWidget>()},
         {QStringLiteral("DataRecvCard"), make<DataRecvCardWidget>()},
         {QStringLiteral("DataSendCard"), make<DataSendCardWidget>()},
+        {QStringLiteral("McConfigCard"), make<McConfigCardWidget>()},
+        {QStringLiteral("ScpiConfigCard"), make<ScpiConfigCardWidget>()},
+        {QStringLiteral("PluginConfigCard"), make<PluginConfigCardWidget>()},
         {QStringLiteral("OpcUaConfigCard"), make<OpcUaConfigCardWidget>()},
         {QStringLiteral("S7ConfigCard"), make<S7ConfigCardWidget>()},
         {QStringLiteral("SerialConfigCard"), make<SerialConfigCardWidget>()},

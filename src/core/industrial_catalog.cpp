@@ -12,6 +12,7 @@
 #include <QtCore/QSet>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 static void initializeIndustrialResources() { Q_INIT_RESOURCE(industrial); }
 
@@ -354,7 +355,16 @@ IndustrialCapabilities capabilitiesOf(const QJsonObject &definition, QStringView
 
     if (!capabilities.states.isEmpty())
         capabilities.sampleMaximum = int(capabilities.states.size()) - 1;
-    else if (mode == QLatin1String("byte") || mode == QLatin1String("flags"))
+    else if (mode == QLatin1String("flags")) {
+        const QJsonValue maxVal = definition.value(QStringLiteral("maximum"));
+        if ((maxVal.isUndefined() || maxVal.isNull()) && !capabilities.flags.isEmpty() &&
+            capabilities.flags.size() <= 31) {
+            const int n = int(capabilities.flags.size());
+            capabilities.sampleMaximum = (n == 31) ? std::numeric_limits<int>::max() : ((1 << n) - 1);
+        } else {
+            capabilities.sampleMaximum = maxVal.toInt();
+        }
+    } else if (mode == QLatin1String("byte"))
         capabilities.sampleMaximum = definition.value(QStringLiteral("maximum")).toInt();
     else if (mode == QLatin1String("word") || mode == QLatin1String("timing"))
         capabilities.sampleMaximum = 65535;

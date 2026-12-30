@@ -1,0 +1,54 @@
+{
+  "formatVersion": 1,
+  "protocolVersion": "1.0",
+  "pluginId": "demo.thermo.chamber",
+  "name": "高低温湿热试验箱",
+  "nameEn": "Thermal Humidity Chamber",
+  "version": "1.0.0",
+  "author": "FluentHMI",
+  "description": "FluentHMI v0.17.0 参考协议插件（NDJSON-RPC 2.0）：模拟高低温湿热试验箱温湿度一阶热力学响应、设定点写入与运行使能控制",
+  "defaultEndpoint": "127.0.0.1:9100",
+  "defaultPeriodMs": 250,
+  "entry": {
+    "type": "python3",
+    "command": "chamber_provider.py",
+    "args": []
+  },
+  "points": [
+    {
+      "address": "chamber.temp_pv",
+      "label": "温箱当前温度",
+      "dataType": "float64",
+      "access": "R",
+      "unit": "°C"
+    },
+    {
+      "address": "chamber.temp_sv",
+      "label": "温箱目标温度",
+      "dataType": "float64",
+      "access": "RW",
+      "unit": "°C"
+    },
+    {
+      "address": "chamber.humidity_pv",
+      "label": "温箱当前湿度",
+      "dataType": "float64",
+      "access": "R",
+      "unit": "%RH"
+    },
+    {
+      "address": "chamber.power_pct",
+      "label": "温箱加热功率",
+      "dataType": "float64",
+      "access": "R",
+      "unit": "%"
+    },
+    {
+      "address": "chamber.run",
+      "label": "温箱运行使能",
+      "dataType": "bool",
+      "access": "RW",
+      "unit": ""
+    }
+  ]
+}

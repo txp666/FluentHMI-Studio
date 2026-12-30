@@ -3,8 +3,11 @@
 #include "core/bit_profile.h"
 #include "core/project_logic.h"
 #include "core/project_diagnostics.h"
+#include "core/mc_protocol.h"
 #include "core/opcua.h"
 #include "core/s7.h"
+#include "core/scpi.h"
+#include "core/sidecar_plugin.h"
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
 
@@ -274,11 +277,17 @@ bool bindingFieldTypes(const QJsonObject &binding, const QString &owner, QString
         fieldsHaveType(binding, QJsonValue::Double, {"byteOffset", "mbPeriod", "mbBit", "mbRegIndex", "mbSlaveFilter",
         "mbFcFilter", "canStartBit", "canBitLength", "canFactor", "canOffset"}, owner, error) &&
         fieldsHaveType(binding, QJsonValue::Bool, {"canSigned"}, owner, error) &&
-        fieldsHaveType(binding, QJsonValue::Object, {"s7", "opcua"}, owner, error) &&
+        fieldsHaveType(binding, QJsonValue::Object, {"s7", "opcua", "mc", "scpi", "plugin"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::String, {"address", "dataType"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::Double, {"period"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("opcua")).toObject(), QJsonValue::String, {"nodeId", "dataType", "access"}, owner, error) &&
-        fieldsHaveType(binding.value(QStringLiteral("opcua")).toObject(), QJsonValue::Double, {"samplingMs"}, owner, error);
+        fieldsHaveType(binding.value(QStringLiteral("opcua")).toObject(), QJsonValue::Double, {"samplingMs"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("mc")).toObject(), QJsonValue::String, {"address", "dataType", "wordOrder", "access"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("mc")).toObject(), QJsonValue::Double, {"stringLen", "periodMs"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("scpi")).toObject(), QJsonValue::String, {"command", "dataType", "writeTemplate", "blockElement", "blockMetric", "access"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("scpi")).toObject(), QJsonValue::Double, {"fieldIndex", "scale", "offset", "periodMs"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("plugin")).toObject(), QJsonValue::String, {"pluginId", "address", "dataType", "access"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("plugin")).toObject(), QJsonValue::Double, {"periodMs"}, owner, error);
 }
 
 bool objectRows(const QJsonObject &object, const QString &key, std::initializer_list<const char *> textFields,
@@ -390,10 +399,15 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
     }
     if (!bindingFieldTypes(item.value(QStringLiteral("binding")).toObject(), id, error) ||
         !fieldsHaveType(props, QJsonValue::String, {"commandTargetId", "commandEndpoint", "sourceCardId", "sourceEndpoint",
-            "mbWritePoint", "s7WritePoint", "s7InputId", "opcuaWritePoint", "opcuaInputId", "mbInputId", "parameterName",
+            "mbWritePoint", "s7WritePoint", "s7InputId", "opcuaWritePoint", "opcuaInputId",
+            "mcWritePoint", "mcInputId", "scpiWritePoint", "scpiInputId", "pluginWritePoint", "pluginInputId",
+            "mbInputId", "parameterName",
             "recordTriggerPoint", "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId", "sendValueExpression"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("s7Command")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("opcuaCommand")).toObject(), QJsonValue::String, {"nodeId", "dataType"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("mcCommand")).toObject(), QJsonValue::String, {"address", "dataType", "wordOrder"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("scpiCommand")).toObject(), QJsonValue::String, {"command", "writeTemplate", "dataType"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("pluginCommand")).toObject(), QJsonValue::String, {"pluginId", "address", "dataType"}, id, error) ||
         !fieldsHaveType(props, QJsonValue::Object, {"sendConfiguration"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("sendConfiguration")).toObject(), QJsonValue::String,
                        {"commandMode", "commandTargetId", "commandEndpoint", "onCommand", "offCommand"}, id, error))
@@ -937,7 +951,8 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
             return fail(error, QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
         const QString id = object.value(idKey).toString();
         if (id == DataRoute::Broadcast && transport != RouteTransport::S7 && transport != RouteTransport::OpcUa &&
-            transport != RouteTransport::ModbusSlave)
+            transport != RouteTransport::Mc && transport != RouteTransport::Scpi &&
+            transport != RouteTransport::Plugin && transport != RouteTransport::ModbusSlave)
             return true;
         if (id.isEmpty() || (allowExternal && !cards.contains(id)))
             return true;
@@ -1016,6 +1031,21 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                     const auto ua = OpcUa::point(resolved->value(QStringLiteral("opcuaCommand")).toObject(), &problem);
                     if (ua)
                         problem = OpcUa::writeValueProblem(*resolved, ua->dataType, type);
+                } else if (resolved && sendMode == ParseMode::Mc) {
+                    const auto mc = Mc::point(resolved->value(QStringLiteral("mcCommand")).toObject(), &problem);
+                    if (mc)
+                        problem = Mc::writeValueProblem(*resolved, *mc, type);
+                } else if (resolved && sendMode == ParseMode::Scpi) {
+                    auto scpiObj = resolved->value(QStringLiteral("scpiCommand")).toObject();
+                    if (!scpiObj.contains(QStringLiteral("access")))
+                        scpiObj.insert(QStringLiteral("access"), QStringLiteral("W"));
+                    const auto scpi = Scpi::point(scpiObj, &problem);
+                    if (scpi)
+                        problem = Scpi::writeValueProblem(*resolved, *scpi, type);
+                } else if (resolved && sendMode == ParseMode::Plugin) {
+                    const auto plugin = SidecarPlugin::point(resolved->value(QStringLiteral("pluginCommand")).toObject(), &problem);
+                    if (plugin)
+                        problem = SidecarPlugin::writeValueProblem(*resolved, plugin->dataType, type);
                 }
                 if (!resolved || !problem.isEmpty())
                     return fail(error, QCoreApplication::translate("fhmi", "%1 · %2").arg(
@@ -1041,6 +1071,13 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                      !props.value(QStringLiteral("s7Command")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
                     (sendMode == ParseMode::OpcUa &&
                      !props.value(QStringLiteral("opcuaCommand")).toObject().value(QStringLiteral("nodeId")).toString().isEmpty()) ||
+                    (sendMode == ParseMode::Mc &&
+                     !props.value(QStringLiteral("mcCommand")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
+                    (sendMode == ParseMode::Scpi &&
+                     (!props.value(QStringLiteral("scpiCommand")).toObject().value(QStringLiteral("writeTemplate")).toString().isEmpty() ||
+                      !props.value(QStringLiteral("scpiCommand")).toObject().value(QStringLiteral("command")).toString().isEmpty())) ||
+                    (sendMode == ParseMode::Plugin &&
+                     !props.value(QStringLiteral("pluginCommand")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
                     !props.value(QStringLiteral("command")).toString().trimmed().isEmpty() ||
                     !props.value(QStringLiteral("releaseCommand")).toString().trimmed().isEmpty();
                 if (authored) {
@@ -1232,6 +1269,12 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
         return reject(tr("请选择 S7 连接"));
     if (transport == RouteTransport::OpcUa && route.connectionId.isEmpty())
         return reject(tr("请选择 OPC UA 连接"));
+    if (transport == RouteTransport::Mc && route.connectionId.isEmpty())
+        return reject(tr("请选择三菱 MC 连接"));
+    if (transport == RouteTransport::Scpi && route.connectionId.isEmpty())
+        return reject(tr("请选择 SCPI 连接"));
+    if (transport == RouteTransport::Plugin && route.connectionId.isEmpty())
+        return reject(tr("请选择协议插件连接"));
     auto matches = routeConnections(widgets, filter, !route.endpoint.isEmpty(), projectParser);
     const bool explicitCard = !route.connectionId.isEmpty() && !route.isBroadcast();
     if (transport == RouteTransport::Modbus && parserChoice == ModbusParserChoice::OnConnect &&
@@ -1254,7 +1297,9 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
     if (route.isBroadcast()) {
         if (purpose == RoutePurpose::DataPoint)
             return reject(tr("工程数据点需要唯一来源，可用计算点汇总多路数据"));
-        if (transport == RouteTransport::S7 || transport == RouteTransport::OpcUa)
+        if (transport == RouteTransport::S7 || transport == RouteTransport::OpcUa ||
+            transport == RouteTransport::Mc || transport == RouteTransport::Scpi ||
+            transport == RouteTransport::Plugin)
             return reject(tr("连接 %1 与收发模式不匹配").arg(route.connectionId));
         return route;
     }
@@ -1416,10 +1461,18 @@ Project::Project()
 QStringList Project::requiredFeatures(const QJsonArray &widgets, const QJsonObject &logic,
                                       const QJsonObject &runtimePolicy)
 {
-    Q_UNUSED(logic);
     QSet<QString> features;
     if (requiresAccessControlFeature(RuntimePolicy::fromJson(runtimePolicy))) {
         features.insert(QLatin1String(RequiredFeatures::AccessControl));
+    }
+    if (Mc::usesMc(widgets, logic)) {
+        features.insert(QLatin1String(RequiredFeatures::MitsubishiMc));
+    }
+    if (Scpi::usesScpi(widgets, logic)) {
+        features.insert(QLatin1String(RequiredFeatures::Scpi));
+    }
+    if (SidecarPlugin::usesSidecarPlugin(widgets, logic)) {
+        features.insert(QLatin1String(RequiredFeatures::SidecarPlugin));
     }
     visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
@@ -1939,7 +1992,10 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         return false;
     if (!validateRoutes(withPoints, parser, logic.toObject(), error, allowExternalReferences, checkUniqueRoutes) ||
         !S7::validateWidgets(withPoints, error, allowExternalReferences) ||
-        !OpcUa::validateWidgets(withPoints, error, allowExternalReferences))
+        !OpcUa::validateWidgets(withPoints, error, allowExternalReferences) ||
+        !Mc::validateWidgets(withPoints, error, allowExternalReferences) ||
+        !Scpi::validateWidgets(withPoints, error, allowExternalReferences) ||
+        !SidecarPlugin::validateWidgets(withPoints, error, allowExternalReferences))
         return false;
     if (widgets != data.value(QStringLiteral("widgets")).toArray())
         data.insert(QStringLiteral("widgets"), widgets);
@@ -2015,10 +2071,13 @@ bool readProject(const QString &path, Project *out, QString *error, bool editing
         return fail(error, QCoreApplication::translate("fhmi", "项目根节点必须是对象"));
     }
     const QString previousProjectDir = SvgWidgetPackRegistry::instance().activeProjectDir();
+    const QString previousPluginProjectDir = SidecarPluginRegistry::instance().activeProjectDir();
     SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(path);
+    SidecarPluginRegistry::instance().discoverPluginsForProjectPath(path);
     Project project;
     if (!(editing ? Project::fromJsonForEditing(doc.object(), &project, error) : Project::fromJson(doc.object(), &project, error))) {
         SvgWidgetPackRegistry::instance().discoverPacksForProjectDir(previousProjectDir);
+        SidecarPluginRegistry::instance().discoverPluginsForProjectDir(previousPluginProjectDir);
         return false;
     }
     project.filePath = QFileInfo(path).absoluteFilePath();

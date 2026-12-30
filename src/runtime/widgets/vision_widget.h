@@ -66,6 +66,7 @@ class VisionViewWidget : public HmiWidget
     VisionStreamClient *m_stream = nullptr;
     QImage m_currentFrame;
     qint64 m_currentFrameTsMs = 0;
+    bool m_hasLiveRuntimeFrame = false;
     QString m_streamStatus;
     QString m_streamError;
     bool m_streamConnected = false;

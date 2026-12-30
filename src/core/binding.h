@@ -2,8 +2,11 @@
 #include "core/data_source.h"
 
 #include "core/can_signal.h"
+#include "core/mc_protocol.h"
 #include "core/opcua.h"
 #include "core/s7.h"
+#include "core/scpi.h"
+#include "core/sidecar_plugin.h"
 #include "core/protocol_parser.h"
 
 #include <QtCore/QJsonObject>
@@ -47,6 +50,9 @@ inline const QString JsonPath = QStringLiteral("JSON路径");    // i18n: value
 inline const QString HexBytes = QStringLiteral("HEX字节提取"); // i18n: value
 inline const QString S7 = QStringLiteral("S7");
 inline const QString OpcUa = QStringLiteral("OPC UA");
+inline const QString Mc = QStringLiteral("三菱 MC"); // i18n: value
+inline const QString Scpi = QStringLiteral("SCPI");
+inline const QString Plugin = QStringLiteral("协议插件"); // i18n: value
 inline const QString Modbus = QStringLiteral("Modbus");
 inline const QString CanSignal = QStringLiteral("CAN信号"); // i18n: value
 inline const QString CanField = QStringLiteral("CAN 信号名称"); // i18n: value
@@ -60,6 +66,12 @@ inline RouteTransport bindingRouteTransport(QStringView mode)
         return RouteTransport::S7;
     if (mode == ParseMode::OpcUa)
         return RouteTransport::OpcUa;
+    if (mode == ParseMode::Mc)
+        return RouteTransport::Mc;
+    if (mode == ParseMode::Scpi)
+        return RouteTransport::Scpi;
+    if (mode == ParseMode::Plugin)
+        return RouteTransport::Plugin;
     if (mode == ParseMode::Modbus)
         return RouteTransport::Modbus;
     return mode == ParseMode::HexBytes ? RouteTransport::Bytes : RouteTransport::Any;
@@ -145,6 +157,9 @@ class BindingEntry
     DataRoute route() const { return {sourceCardId, sourceEndpoint}; }
     std::optional<S7::Point> s7;
     std::optional<OpcUa::Point> opcua;
+    std::optional<Mc::Point> mc;
+    std::optional<Scpi::Point> scpi;
+    std::optional<SidecarPointBinding> plugin;
     QString widgetId;
     QString projectPoint; // Internal destination, separate from widget IDs.
     QString typeName;
@@ -187,7 +202,8 @@ class BindingEntry
     bool usesParsedData() const
     {
         return parseMode != ParseMode::DataPoint && parseMode != ParseMode::HexBytes &&
-               parseMode != ParseMode::CanSignal && parseMode != ParseMode::S7 && parseMode != ParseMode::OpcUa;
+               parseMode != ParseMode::CanSignal && parseMode != ParseMode::S7 && parseMode != ParseMode::OpcUa &&
+               parseMode != ParseMode::Mc && parseMode != ParseMode::Scpi && parseMode != ParseMode::Plugin;
     }
     bool usesRawData() const { return parseMode == ParseMode::HexBytes; }
 

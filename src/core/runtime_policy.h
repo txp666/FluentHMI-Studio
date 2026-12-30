@@ -126,6 +126,9 @@ inline constexpr auto MultiAxisChart = "chart.multiAxis.v1";
 inline constexpr auto XyPlotChart = "chart.xyPlot.v1";
 inline constexpr const char *VisionView = "widget.visionView.v1";
 inline constexpr const char *SvgWidgetPack = "widget.svgPack.v1";
+inline constexpr const char *MitsubishiMc = "comm.mitsubishiMc.v1";
+inline constexpr const char *Scpi = "comm.scpi.v1";
+inline constexpr const char *SidecarPlugin = "comm.sidecarPlugin.v1";
 using fhmi::supportedRequiredFeatures;
 } // namespace RequiredFeatures
 

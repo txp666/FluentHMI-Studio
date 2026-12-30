@@ -661,7 +661,8 @@ QString IndustrialWidget::sampleText() const
         }
         const auto labels = m_definition.value(english ? QStringLiteral("flagsEn") : QStringLiteral("flags")).toArray();
         QStringList activeLabels;
-        for (int bit = 0; bit < labels.size() && bit < 8; ++bit) {
+        const int maxBit = std::min<int>(int(labels.size()), 31);
+        for (int bit = 0; bit < maxBit; ++bit) {
             if (bits & (1 << bit))
                 activeLabels.append(labels.at(bit).toString());
         }

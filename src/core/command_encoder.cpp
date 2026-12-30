@@ -48,6 +48,12 @@ Mode commandMode(QStringView value)
         return Mode::S7;
     if (value == ParseMode::OpcUa)
         return Mode::OpcUa;
+    if (value == ParseMode::Mc)
+        return Mode::Mc;
+    if (value == ParseMode::Scpi)
+        return Mode::Scpi;
+    if (value == ParseMode::Plugin)
+        return Mode::Plugin;
     return Mode::Unknown;
 }
 
@@ -250,6 +256,21 @@ QString describe(const EncodedCommand &command, const QString &mode)
     case EncodedCommand::Kind::OpcUa: {
         const auto &ua = command.opcua;
         return tr("写入 %1 (%2)\n值 %3").arg(ua.point.nodeId.canonical, ua.point.dataType, displayString(ua.value));
+    }
+    case EncodedCommand::Kind::Mc: {
+        const auto &pw = command.pointWrite;
+        return tr("写入 %1 (%2)\n值 %3").arg(pw.address, pw.dataType, displayString(pw.value));
+    }
+    case EncodedCommand::Kind::Scpi: {
+        const auto &pw = command.pointWrite;
+        const QString formatted = pw.extra.value(QStringLiteral("formattedCommand")).toString();
+        return formatted.isEmpty()
+                   ? tr("发送 SCPI 命令\n%1").arg(pw.address)
+                   : tr("发送 SCPI 命令\n%1").arg(formatted);
+    }
+    case EncodedCommand::Kind::Plugin: {
+        const auto &pw = command.pointWrite;
+        return tr("写入 %1 (%2)\n值 %3").arg(pw.address, pw.dataType, displayString(pw.value));
     }
     case EncodedCommand::Kind::Can:
         return tr("CAN 报文 %1").arg(command.can.target) + u'\n' + tr("信号赋值 %1").arg(command.can.assignments);
@@ -1232,6 +1253,133 @@ CommandResult opcuaFromProperties(const QJsonObject &props, const std::optional<
     return CommandResult::ok(command);
 }
 
+CommandResult mcFromProperties(const QJsonObject &props, const std::optional<QString> &value)
+{
+    if (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
+    const auto settings = props.value(QStringLiteral("mcCommand")).toObject();
+    QString error;
+    const auto point = Mc::point(settings, &error);
+    const QString target = props.value(QStringLiteral("commandTargetId")).toString();
+    if (!point)
+        return CommandResult::failure(error);
+    if (target.isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "请选择三菱 MC 目标连接"));
+    if (!point->isWritable())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "三菱 MC 只读软元件不支持写入"));
+
+    const QVariant raw = value ? QVariant(*value)
+                               : settings.value(QStringLiteral("value")).isUndefined()
+                                     ? QVariant(QStringLiteral("1"))
+                                     : settings.value(QStringLiteral("value")).toVariant();
+    QVariant validatedValue = raw;
+    if (point->isBitAccess()) {
+        bool b = false;
+        if (!Mc::encodePointToBool(raw, &b, &error))
+            return CommandResult::failure(error);
+        validatedValue = QVariant(b);
+    } else {
+        QList<quint16> words;
+        if (!Mc::encodePointToWords(*point, raw, &words, &error))
+            return CommandResult::failure(error);
+        const QVariant decoded = Mc::decodePointFromWords(*point, words, 0);
+        if (decoded.isValid())
+            validatedValue = decoded;
+    }
+
+    EncodedCommand command;
+    command.route = {target, QString()};
+    command.kind = EncodedCommand::Kind::Mc;
+    command.pointWrite.protocolId = QStringLiteral("mc");
+    command.pointWrite.targetId = target;
+    command.pointWrite.address = point->address.canonical;
+    command.pointWrite.dataType = point->dataType;
+    command.pointWrite.value = validatedValue;
+    command.pointWrite.extra = Mc::pointJson(*point);
+    return CommandResult::ok(command);
+}
+
+CommandResult scpiFromProperties(const QJsonObject &props, const std::optional<QString> &value)
+{
+    if (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
+    QJsonObject settings = props.value(QStringLiteral("scpiCommand")).toObject();
+    if (!settings.contains(QStringLiteral("access")))
+        settings.insert(QStringLiteral("access"), QStringLiteral("W"));
+    QString error;
+    const auto point = Scpi::point(settings, &error);
+    const QString target = props.value(QStringLiteral("commandTargetId")).toString();
+    if (!point)
+        return CommandResult::failure(error);
+    if (target.isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "请选择 SCPI 目标连接"));
+    if (!point->isWritable())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "SCPI 只读点不支持写入"));
+
+    QString writeTempl = point->writeTemplate.trimmed();
+    if (writeTempl.isEmpty()) {
+        if (point->isReadable() || point->command.contains(QLatin1Char('?')))
+            return CommandResult::failure(
+                QCoreApplication::translate("fhmi", "可读写 SCPI 点位缺少写入命令模板 (writeTemplate)"));
+        writeTempl = point->command.trimmed();
+    }
+    const QVariant raw = value ? QVariant(*value)
+                               : settings.value(QStringLiteral("value")).isUndefined()
+                                     ? QVariant(QStringLiteral("1"))
+                                     : settings.value(QStringLiteral("value")).toVariant();
+    QString formatted;
+    if (!Scpi::formatWriteCommand(writeTempl, raw, &formatted, &error))
+        return CommandResult::failure(error);
+
+    EncodedCommand command;
+    command.route = {target, QString()};
+    command.kind = EncodedCommand::Kind::Scpi;
+    command.pointWrite.protocolId = QStringLiteral("scpi");
+    command.pointWrite.targetId = target;
+    command.pointWrite.address = point->command;
+    command.pointWrite.dataType = point->dataType;
+    command.pointWrite.value = raw;
+    QJsonObject extra = Scpi::pointJson(*point);
+    extra.insert(QStringLiteral("formattedCommand"), formatted);
+    command.pointWrite.extra = extra;
+    return CommandResult::ok(command);
+}
+
+CommandResult pluginFromProperties(const QJsonObject &props, const std::optional<QString> &value)
+{
+    if (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
+    const auto settings = props.value(QStringLiteral("pluginCommand")).toObject();
+    QString error;
+    const auto point = SidecarPlugin::point(settings, &error);
+    const QString target = props.value(QStringLiteral("commandTargetId")).toString();
+    if (!point)
+        return CommandResult::failure(error);
+    if (target.isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "请选择协议插件目标连接"));
+    if (!point->isWritable())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "协议插件只读点位不支持写入"));
+
+    const QVariant raw = value ? QVariant(*value)
+                               : settings.value(QStringLiteral("value")).isUndefined()
+                                     ? QVariant(QStringLiteral("1"))
+                                     : settings.value(QStringLiteral("value")).toVariant();
+    QVariant parsed;
+    if (!SidecarPlugin::parseValueForType(raw, point->dataType, &parsed, &error))
+        return CommandResult::failure(error);
+
+    EncodedCommand command;
+    command.route = {target, QString()};
+    command.kind = EncodedCommand::Kind::Plugin;
+    command.pointWrite.protocolId = QStringLiteral("plugin");
+    command.pointWrite.targetId = target;
+    command.pointWrite.address = point->address;
+    command.pointWrite.dataType = point->dataType;
+    command.pointWrite.value = parsed;
+    command.pointWrite.extra = SidecarPlugin::pointJson(*point);
+    return CommandResult::ok(command);
+}
+
 CommandResult modbusFromProperties(const QJsonObject &props, const std::optional<QString> &value)
 {
     const auto slave = integerProp(props, "mbSlave", 1);
@@ -1299,7 +1447,8 @@ bool hasConfiguredSendRoute(const QJsonObject &props, QStringView widgetType)
     if (widgetType == u"DataSendCard" || !commandActivationProperty(widgetType).isEmpty())
         return true;
     const auto mode = props.value("commandMode").toString();
-    if (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == u"CAN" || mode == ParseMode::Modbus ||
+    if (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == ParseMode::Mc || mode == ParseMode::Scpi ||
+        mode == ParseMode::Plugin || mode == u"CAN" || mode == ParseMode::Modbus ||
         !props.value("commandTargetId").toString().isEmpty() || !props.value("commandEndpoint").toString().isEmpty())
         return true;
     for (const auto *field : {"command", "commandTemplate", "releaseCommand", "onCommand", "offCommand"})
@@ -1314,6 +1463,9 @@ RouteFilter sendRouteFilter(const QJsonObject &props, QStringView widgetType)
     case Mode::Can: return RouteTransport::Can;
     case Mode::S7: return RouteTransport::S7;
     case Mode::OpcUa: return RouteTransport::OpcUa;
+    case Mode::Mc: return RouteTransport::Mc;
+    case Mode::Scpi: return RouteTransport::Scpi;
+    case Mode::Plugin: return RouteTransport::Plugin;
     case Mode::Modbus:
         return ModbusDestination{int(integerProp(props, "mbSlave", 1).value_or(1)),
             widgetType == QLatin1String("ToggleSwitch") ? modbusSwitchFunction(props)
@@ -1327,6 +1479,9 @@ RouteFilter sendRouteFilter(const EncodedCommand &command)
     switch (command.kind) {
     case EncodedCommand::Kind::S7: return RouteTransport::S7;
     case EncodedCommand::Kind::OpcUa: return RouteTransport::OpcUa;
+    case EncodedCommand::Kind::Mc: return RouteTransport::Mc;
+    case EncodedCommand::Kind::Scpi: return RouteTransport::Scpi;
+    case EncodedCommand::Kind::Plugin: return RouteTransport::Plugin;
     case EncodedCommand::Kind::Can:
     case EncodedCommand::Kind::CanFrame: return RouteTransport::Can;
     case EncodedCommand::Kind::Modbus: return command.modbus.destination();
@@ -1346,6 +1501,9 @@ InputListMode inputListMode(const QJsonObject &props)
         return functionCode(prop(props, "mbFunc", {})) == 0x10 ? InputListMode::Registers : InputListMode::ModbusValue;
     case Mode::S7: return InputListMode::S7Value;
     case Mode::OpcUa: return InputListMode::OpcUaValue;
+    case Mode::Mc: return InputListMode::McValue;
+    case Mode::Scpi: return InputListMode::ScpiValue;
+    case Mode::Plugin: return InputListMode::PluginValue;
     case Mode::Unknown: break;
     }
     return InputListMode::None;
@@ -1365,6 +1523,12 @@ QString singleInputProperty(InputListMode mode)
         return QStringLiteral("s7InputId");
     if (mode == InputListMode::OpcUaValue)
         return QStringLiteral("opcuaInputId");
+    if (mode == InputListMode::McValue)
+        return QStringLiteral("mcInputId");
+    if (mode == InputListMode::ScpiValue)
+        return QStringLiteral("scpiInputId");
+    if (mode == InputListMode::PluginValue)
+        return QStringLiteral("pluginInputId");
     return {};
 }
 
@@ -1525,7 +1689,9 @@ void mapInputIds(QJsonObject &properties, const std::function<QString(const QStr
         if (before != after)
             object.insert(key, after);
     };
-    for (const auto &key : {QStringLiteral("s7InputId"), QStringLiteral("opcuaInputId"), QStringLiteral("mbInputId")})
+    for (const auto &key : {QStringLiteral("s7InputId"), QStringLiteral("opcuaInputId"), QStringLiteral("mcInputId"),
+                            QStringLiteral("scpiInputId"), QStringLiteral("pluginInputId"),
+                            QStringLiteral("mbInputId")})
         update(properties, key);
     const auto mapRows = [&update](QJsonObject &object, const QString &key) {
         const auto original = object.value(key).toArray();
@@ -1626,6 +1792,24 @@ CommandResult switchFromProperties(const QJsonObject &props, bool checked, const
         const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
         return opcuaFromProperties(props, value.isUndefined() ? (checked ? QStringLiteral("true") : QStringLiteral("false"))
                                                               : value.toVariant().toString());
+    }
+    if (mode == ParseMode::Mc) {
+        const auto config = props.value(QStringLiteral("mcCommand")).toObject();
+        const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
+        return mcFromProperties(props, value.isUndefined() ? QString::number(checked ? 1 : 0)
+                                                           : value.toVariant().toString());
+    }
+    if (mode == ParseMode::Scpi) {
+        const auto config = props.value(QStringLiteral("scpiCommand")).toObject();
+        const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
+        return scpiFromProperties(props, value.isUndefined() ? (checked ? QStringLiteral("ON") : QStringLiteral("OFF"))
+                                                             : value.toVariant().toString());
+    }
+    if (mode == ParseMode::Plugin) {
+        const auto config = props.value(QStringLiteral("pluginCommand")).toObject();
+        const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
+        return pluginFromProperties(props, value.isUndefined() ? (checked ? QStringLiteral("true") : QStringLiteral("false"))
+                                                               : value.toVariant().toString());
     }
     const QString value = prop(props, checked ? "onCommand" : "offCommand", {}).trimmed();
     return value.isEmpty() ? CommandResult{} : encode(props, value, nullptr, frameTemplates);
@@ -2127,6 +2311,12 @@ CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrame
         return s7FromProperties(props, value);
     if (mode == Mode::OpcUa)
         return opcuaFromProperties(props, value);
+    if (mode == Mode::Mc)
+        return mcFromProperties(props, value);
+    if (mode == Mode::Scpi)
+        return scpiFromProperties(props, value);
+    if (mode == Mode::Plugin)
+        return pluginFromProperties(props, value);
     if (mode == Mode::Modbus) {
         return modbusFromProperties(props, value);
     }
@@ -2187,17 +2377,18 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
             if (!input)
                 return missingInput(0, inputs.first());
         }
-        const auto value = input
-                               ? std::optional(listMode == InputListMode::OpcUaValue ? input->value
-                                                                                     : input->value.trimmed())
-                               : std::nullopt;
+        const bool keepSpaces = listMode == InputListMode::OpcUaValue || listMode == InputListMode::McValue ||
+                                listMode == InputListMode::ScpiValue || listMode == InputListMode::PluginValue;
+        const auto value = input ? std::optional(keepSpaces ? input->value : input->value.trimmed()) : std::nullopt;
         QJsonObject command = props;
         if (listMode == InputListMode::ModbusValue && !command.contains(QStringLiteral("mbFunc")))
             command.insert(QStringLiteral("mbFunc"), functionOptions({0x03}).first());
-        auto result = listMode == InputListMode::S7Value
-                          ? s7FromProperties(props, value)
-                          : listMode == InputListMode::OpcUaValue ? opcuaFromProperties(props, value)
-                                                                  : modbusFromProperties(command, value);
+        auto result = listMode == InputListMode::S7Value        ? s7FromProperties(props, value)
+                      : listMode == InputListMode::OpcUaValue   ? opcuaFromProperties(props, value)
+                      : listMode == InputListMode::McValue      ? mcFromProperties(props, value)
+                      : listMode == InputListMode::ScpiValue    ? scpiFromProperties(props, value)
+                      : listMode == InputListMode::PluginValue  ? pluginFromProperties(props, value)
+                                                                : modbusFromProperties(command, value);
         if (input && result.command)
             result.command->inputValues.append(*input);
         return result;
@@ -2250,9 +2441,12 @@ CommandResult buttonReleaseFromProperties(const QJsonObject &props, BinaryFrameL
     }
     if (value.isEmpty())
         return {};
-    return mode == Mode::S7      ? s7FromProperties(props, value)
-           : mode == Mode::OpcUa ? opcuaFromProperties(props, value)
-                                 : encode(props, value, layout, frameTemplates);
+    return mode == Mode::S7       ? s7FromProperties(props, value)
+           : mode == Mode::OpcUa  ? opcuaFromProperties(props, value)
+           : mode == Mode::Mc     ? mcFromProperties(props, value)
+           : mode == Mode::Scpi   ? scpiFromProperties(props, value)
+           : mode == Mode::Plugin ? pluginFromProperties(props, value)
+                                  : encode(props, value, layout, frameTemplates);
 }
 
 } // namespace fhmi::CommandEncoder

@@ -6,9 +6,12 @@
 #include "core/expression.h"
 #include "core/frame_templates.h"
 #include "core/industrial_catalog.h"
+#include "core/mc_protocol.h"
 #include "core/project.h"
 #include "core/project_logic.h"
 #include "core/runtime_policy.h"
+#include "core/scpi.h"
+#include "core/sidecar_plugin.h"
 #include "core/tcp_targets.h"
 #include "core/value_text.h"
 #include "core/widget_meta.h"
@@ -348,14 +351,22 @@ class Inspector
         const DataRoute route{binding.value("sourceCardId").toString(), binding.value("sourceEndpoint").toString()};
         const auto entry = BindingEntry::fromWidget({{"type", "NumericDisplay"}, {"binding", binding}});
         if (entry || !route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7 ||
-            mode == ParseMode::OpcUa)
+            mode == ParseMode::OpcUa || mode == ParseMode::Mc || mode == ParseMode::Scpi ||
+            mode == ParseMode::Plugin)
             checkRoute("widget.bindingRoute", slot, bindingRouteTransport(mode), route, RoutePurpose::Binding);
-        if (!entry && (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == ParseMode::CanSignal)) {
+        if (!entry && (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == ParseMode::Mc ||
+                       mode == ParseMode::Scpi || mode == ParseMode::Plugin || mode == ParseMode::CanSignal)) {
             QString problem;
             if (mode == ParseMode::S7)
                 S7::point(binding.value("s7").toObject(), &problem);
             else if (mode == ParseMode::OpcUa)
                 OpcUa::point(binding.value("opcua").toObject(), &problem);
+            else if (mode == ParseMode::Mc)
+                Mc::point(binding.value("mc").toObject(), &problem);
+            else if (mode == ParseMode::Scpi)
+                Scpi::point(binding.value("scpi").toObject(), &problem);
+            else if (mode == ParseMode::Plugin)
+                SidecarPlugin::point(binding.value("plugin").toObject(), &problem);
             else
                 problem = canSignalProblem(binding);
             issue("binding.invalid", slot, {}, problem);
@@ -455,16 +466,21 @@ class Inspector
             reference(QStringLiteral("roiHPoint"), props.value(QStringLiteral("roiHPoint")).toString().trimmed(),
                       tr("%1 · ROI 高度数据点").arg(key));
         }
-        for (const auto &field : {S7WritePoint, OpcUaWritePoint, ModbusWritePoint}) {
+        for (const auto &field : {S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint, PluginWritePoint,
+                                  ModbusWritePoint}) {
             const auto target = props.value(field).toString();
             if (target.isEmpty())
                 continue;
             reference(field, target, tr("%1 · 写入地址").arg(key));
             if (activeDiagnose() && points.contains(target)) {
                 auto command = props;
-                command.insert("commandMode", field == S7WritePoint
-                                                  ? ParseMode::S7
-                                                  : field == OpcUaWritePoint ? ParseMode::OpcUa : ParseMode::Modbus);
+                const QString mode = field == S7WritePoint      ? ParseMode::S7
+                                     : field == OpcUaWritePoint ? ParseMode::OpcUa
+                                     : field == McWritePoint    ? ParseMode::Mc
+                                     : field == ScpiWritePoint  ? ParseMode::Scpi
+                                     : field == PluginWritePoint ? ParseMode::Plugin
+                                                                 : ParseMode::Modbus;
+                command.insert("commandMode", mode);
                 QString problem;
                 resolvePointWritePoint(command, points.value(target), project.widgets, parser, &problem, type,
                                        ModbusParserChoice::OnConnect);
@@ -504,6 +520,18 @@ class Inspector
             QString problem;
             OpcUa::config(props, &problem);
             issue("widget.opcuaConfig", "properties", {}, problem);
+        } else if (type == u"McConfigCard") {
+            QString problem;
+            Mc::config(props, &problem);
+            issue("widget.mcConfig", "properties", {}, problem);
+        } else if (type == u"ScpiConfigCard") {
+            QString problem;
+            Scpi::config(props, &problem);
+            issue("widget.scpiConfig", "properties", {}, problem);
+        } else if (type == u"PluginConfigCard") {
+            QString problem;
+            SidecarPlugin::config(props, &problem);
+            issue("widget.pluginConfig", "properties", {}, problem);
         }
         const DataRoute source{props.value("sourceCardId").toString(), props.value("sourceEndpoint").toString()};
         if (!source.connectionId.isEmpty() || !source.endpoint.isEmpty())
@@ -527,6 +555,30 @@ class Inspector
                     problem = !point->isWritable() ? tr("OPC UA 只读节点不支持写入")
                                                    : OpcUa::writeValueProblem(props, point->dataType, type);
                 issue("widget.opcuaCommand", "opcuaCommand", {}, problem);
+            } else if (mode == ParseMode::Mc && props.value(McWritePoint).toString().isEmpty()) {
+                QString problem;
+                const auto point = Mc::point(props.value("mcCommand").toObject(), &problem);
+                if (point)
+                    problem = !point->isWritable() ? tr("三菱 MC 只读软元件不支持写入")
+                                                   : Mc::writeValueProblem(props, *point, type);
+                issue("widget.mcCommand", "mcCommand", {}, problem);
+            } else if (mode == ParseMode::Scpi && props.value(ScpiWritePoint).toString().isEmpty()) {
+                QString problem;
+                auto scpiObj = props.value("scpiCommand").toObject();
+                if (!scpiObj.contains(QStringLiteral("access")))
+                    scpiObj.insert(QStringLiteral("access"), QStringLiteral("W"));
+                const auto point = Scpi::point(scpiObj, &problem);
+                if (point)
+                    problem = !point->isWritable() ? tr("SCPI 只读点不支持写入")
+                                                   : Scpi::writeValueProblem(props, *point, type);
+                issue("widget.scpiCommand", "scpiCommand", {}, problem);
+            } else if (mode == ParseMode::Plugin && props.value(PluginWritePoint).toString().isEmpty()) {
+                QString problem;
+                const auto point = SidecarPlugin::point(props.value("pluginCommand").toObject(), &problem);
+                if (point)
+                    problem = !point->isWritable() ? tr("协议插件只读点位不支持写入")
+                                                   : SidecarPlugin::writeValueProblem(props, point->dataType, type);
+                issue("widget.pluginCommand", "pluginCommand", {}, problem);
             }
         }
     }
