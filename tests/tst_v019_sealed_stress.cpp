@@ -1636,6 +1636,19 @@ class TestV019SealedStress : public QObject
         // Sealed standalone deployment must allow bundled project-tier plugin autoConnect.
         QTRY_VERIFY_WITH_TIMEOUT(surface.context()->providerHost()->connected(QStringLiteral("sealedPlugCard")), 5000);
         surface.clear();
+
+        // Unsaved template copy (empty filePath + assetBaseDirOverride) must preserve project-tier
+        // plugin discovery across RuntimeContext::configureData() when starting preview.
+        Project unsavedTemplate = project;
+        unsavedTemplate.filePath.clear();
+        unsavedTemplate.setAssetBaseDir(deployDir);
+        surface.context()->setDeploymentDir(QString());
+        surface.context()->setRuntimeMode(RuntimeContext::RuntimeMode::SelfCheck);
+        surface.build(unsavedTemplate, true);
+        const auto templateFound = reg.findPlugin(QStringLiteral("test.sealedauto"));
+        QVERIFY(templateFound.has_value());
+        QCOMPARE(templateFound->sourceTier, QStringLiteral("project"));
+        surface.clear();
     }
 };
 

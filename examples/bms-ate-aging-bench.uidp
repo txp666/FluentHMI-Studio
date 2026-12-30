@@ -848,7 +848,7 @@
             "enabled": true,
             "pointName": "Pack_Voltage_V",
             "targetValue": "54.4",
-            "verifyReadback": true,
+            "verifyReadback": false,
             "readbackTolerance": 0.5,
             "expression": "",
             "hasMinLimit": false,
