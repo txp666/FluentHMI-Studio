@@ -4,6 +4,7 @@
 #include "core/command_encoder.h"
 #include "core/i18n.h"
 #include "core/industrial_catalog.h"
+#include "core/project_logic.h"
 #include "core/widget_pack.h"
 
 #include <QtCore/QCoreApplication>
@@ -118,6 +119,7 @@ QString WidgetMeta::bindProperty() const
         {QStringLiteral("Slider"), QStringLiteral("value")},
         {QStringLiteral("SpinBox"), QStringLiteral("value")},
         {QStringLiteral("VisionView"), QStringLiteral("verdict")},
+        {QStringLiteral("Timer"), QStringLiteral("remainingSeconds")},
     };
     return mapping.value(typeName);
 }
@@ -367,6 +369,8 @@ bool widgetReadsStoredBinding(const WidgetMeta &meta, const QJsonObject &propert
         return false;
     if (meta.typeName == u"ToggleSwitch" && !widgetSendsCommands(meta.typeName, properties))
         return false;
+    if (meta.typeName == u"Timer")
+        return properties.value(QStringLiteral("timerMode")).toString() == TimerMode::ExternalRemaining;
     if (!meta.bindProperty().isEmpty())
         return true;
     const auto readOnly = properties.value(QStringLiteral("readOnly"));

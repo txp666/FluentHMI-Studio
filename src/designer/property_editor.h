@@ -102,6 +102,7 @@ class PropertyEditor : public FluentQt::ScrollArea
     void addMcRows(QFormLayout *form, const PropDef &def);
     void addScpiRows(QFormLayout *form, const PropDef &def);
     void addPluginRows(QFormLayout *form, const PropDef &def);
+    void addAdsRows(QFormLayout *form, const PropDef &def);
     void updatePluginPointSuggestions(const QString &sourceCardId);
     void addPageRows(QFormLayout *form);
     void buildBindingForm(QFormLayout *form);

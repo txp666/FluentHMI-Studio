@@ -105,6 +105,8 @@ QByteArray terminatorBytes(QStringView terminator);
 FrameStatus inspectResponse(const QByteArray &buffer, const QString &terminator, ParsedFrame *out,
                             QString *error = nullptr, bool expectBinaryBlock = false);
 bool decodeResponse(const Point &point, const ParsedFrame &frame, DecodedValue *out, QString *error = nullptr);
+bool invertNumericWriteScaling(const Point &point, const QVariant &engValue, QVariant *wireValueOut,
+                               QString *error = nullptr);
 bool formatWriteCommand(const QString &writeTemplate, const QVariant &value, QString *out, QString *error = nullptr);
 
 std::optional<Config> config(const QJsonObject &properties, QString *error = nullptr);

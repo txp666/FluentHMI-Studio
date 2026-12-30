@@ -510,6 +510,10 @@ QStringList supportedRequiredFeatures()
         QLatin1String(RequiredFeatures::MitsubishiMc),
         QLatin1String(RequiredFeatures::Scpi),
         QLatin1String(RequiredFeatures::SidecarPlugin),
+        QLatin1String(RequiredFeatures::BeckhoffAds),
+        QLatin1String(RequiredFeatures::TestSequencer),
+        QLatin1String(RequiredFeatures::TimerWidget),
+        QLatin1String(RequiredFeatures::AutomationCommand),
     };
 }
 

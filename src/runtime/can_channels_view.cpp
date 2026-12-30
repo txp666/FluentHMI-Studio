@@ -209,7 +209,7 @@ class CanChannelsDialog : public AppDialog
         auto *dialog = new AppDialog(tr("修改参数…") + QStringLiteral(" · ") + canChannelLabel(target), this);
         dialog->setObjectName(QStringLiteral("canEditChannelDialog"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setPreferredSize(QSize(462, 356));
+        dialog->setPreferredSize(QSize(480, 400));
         m_editDialog = dialog;
         m_actions->setEnabled(false);
         m_table->setEnabled(false);
@@ -348,14 +348,13 @@ std::function<CanChannelTarget()> addCanChannelFields(QFormLayout *form, const C
     form->addRow(tr("数据域波特率"), data);
 
     if (mode == CanChannelEditMode::Project) {
-        auto *path = new QWidget(parent);
-        auto *layout = new QHBoxLayout(path);
+        auto *layout = new QHBoxLayout;
         layout->setContentsMargins(0, 0, 0, 0);
-        dbc = new FluentQt::LineEdit(path);
+        dbc = new FluentQt::LineEdit(parent);
         dbc->setText(target.dbcFile);
         dbc->setPlaceholderText(tr("跟随卡片"));
         dbc->setObjectName(QStringLiteral("canEditDbcFile"));
-        auto *browse = new FluentQt::ToolButton(path);
+        auto *browse = new FluentQt::ToolButton(parent);
         browse->setIcon(FluentQt::icon(FluentQt::FluentIcon::Folder));
         fluentToolTip(browse, tr("浏览…"));
         keepSquareBeside(browse, dbc);
@@ -369,7 +368,7 @@ std::function<CanChannelTarget()> addCanChannelFields(QFormLayout *form, const C
             if (!file.isEmpty())
                 dbc->setText(assetBaseDir.isEmpty() ? file : base.relativeFilePath(file));
         });
-        form->addRow(tr("DBC 文件"), path);
+        form->addRow(tr("DBC 文件"), layout);
         transport = overrideChoice(parent, CanTransportMode::options(), target.canTransport);
         form->addRow(tr("多帧协议"), transport);
         address = new FluentQt::LineEdit(parent);

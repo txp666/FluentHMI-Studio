@@ -486,7 +486,7 @@ void OpcUaConfigCardWidget::promptUntrustedCertificate(const QString &thumbprint
     auto *dialog = new AppDialog(tr("服务端证书未受信任"), visibleWindow(this));
     dialog->setObjectName(QStringLiteral("opcuaCertTrustDialog"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setPreferredSize(QSize(520, 340));
+    dialog->setPreferredSize(QSize(540, 405));
 
     auto *intro = new FluentQt::BodyLabel(tr("无法验证 OPC UA 服务端证书。请确认以下证书信息后再决定是否信任并重连："), dialog->widget());
     intro->setWordWrap(true);

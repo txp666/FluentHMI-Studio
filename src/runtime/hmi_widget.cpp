@@ -2,6 +2,7 @@
 #include "runtime/access_control.h"
 #include "runtime/audit_store.h"
 #include "runtime/periodic_sender.h"
+#include "runtime/widgets/ads_config_card.h"
 #include "runtime/widgets/alarm_widgets.h"
 #include "runtime/widgets/mc_config_card.h"
 #include "runtime/widgets/opcua_config_card.h"
@@ -23,6 +24,7 @@
 #include "runtime/widgets/digital_timing_widget.h"
 #include "runtime/widgets/display_widgets.h"
 #include "runtime/widgets/link_cards.h"
+#include "runtime/widgets/timer_widget.h"
 #include "runtime/widgets/vision_widget.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -390,6 +392,7 @@ const QHash<QString, Factory> &factories()
         {QStringLiteral("AlarmBanner"), make<AlarmBannerWidget>()},
         {QStringLiteral("AlarmList"), make<AlarmListWidget>()},
         {QStringLiteral("NumericDisplay"), make<NumericDisplayWidget>()},
+        {QStringLiteral("Timer"), make<TimerWidget>()},
         {QStringLiteral("ProgressBar"), make<ProgressBarWidget>()},
         {QStringLiteral("ProgressRingDisplay"), make<ProgressRingWidget>()},
         {QStringLiteral("ImageDisplay"), make<ImageWidget>()},
@@ -409,6 +412,7 @@ const QHash<QString, Factory> &factories()
         {QStringLiteral("ModbusSlaveTable"), make<ModbusSlaveTableWidget>()},
         {QStringLiteral("DataRecvCard"), make<DataRecvCardWidget>()},
         {QStringLiteral("DataSendCard"), make<DataSendCardWidget>()},
+        {QStringLiteral("AdsConfigCard"), make<AdsConfigCardWidget>()},
         {QStringLiteral("McConfigCard"), make<McConfigCardWidget>()},
         {QStringLiteral("ScpiConfigCard"), make<ScpiConfigCardWidget>()},
         {QStringLiteral("PluginConfigCard"), make<PluginConfigCardWidget>()},

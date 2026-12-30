@@ -2,6 +2,7 @@
 #include "core/widget_meta.h"
 #include "core/industrial_catalog.h"
 
+#include "core/ads_protocol.h"
 #include "core/binding.h"
 #include "core/can_settings.h"
 #include "core/chart_limits.h"
@@ -9,6 +10,7 @@
 #include "core/isotp.h"
 #include "core/manual_command.h"
 #include "core/mc_protocol.h"
+#include "core/project_logic.h"
 #include "core/scpi.h"
 #include "core/sidecar_plugin.h"
 
@@ -109,7 +111,7 @@ const QStringList &kCommandModes()
     static const QStringList list = {QStringLiteral("文本"), // i18n: value
                                      QStringLiteral("HEX"), QStringLiteral("JSON"), QStringLiteral("Modbus"),
                                      QStringLiteral("CAN"), QStringLiteral("S7"), ParseMode::OpcUa,
-                                     ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin};
+                                     ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin, ParseMode::Ads};
     return list;
 }
 const QStringList &kHexTypes()
@@ -303,8 +305,15 @@ QList<PropDef> s7Command()
                     QJsonObject{{QStringLiteral("address"), QStringLiteral("setpoint.ch1")},
                                 {QStringLiteral("dataType"), QStringLiteral("float64")},
                                 {QStringLiteral("value"), QStringLiteral("1")},
-                                {QStringLiteral("onValue"), QStringLiteral("true")},
-                                {QStringLiteral("offValue"), QStringLiteral("false")}},
+                                {QStringLiteral("onValue"), QStringLiteral("1")},
+                                {QStringLiteral("offValue"), QStringLiteral("0")}},
+                    {}, std::nullopt, std::nullopt, false, {}},
+            PropDef{QStringLiteral("adsCommand"), QT_TR_NOOP("倍福 ADS 写入"), PropType::Object,
+                    QJsonObject{{QStringLiteral("address"), QStringLiteral("MAIN.fSetpoint")},
+                                {QStringLiteral("dataType"), QStringLiteral("float32")},
+                                {QStringLiteral("value"), QStringLiteral("1")},
+                                {QStringLiteral("onValue"), QStringLiteral("1")},
+                                {QStringLiteral("offValue"), QStringLiteral("0")}},
                     {}, std::nullopt, std::nullopt, false, {}}};
 }
 
@@ -684,6 +693,56 @@ QList<WidgetMeta> displayWidgets()
               str(QStringLiteral("roiHPoint"), QT_TR_NOOP("ROI 高度数据点"), QString()),
               boolean(QStringLiteral("recordToFault"), QT_TR_NOOP("NG 时关联故障录波"), true)},
              180, 120),
+        []() {
+            QList<PropDef> props{
+                str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("倒计时")),
+                choice(QStringLiteral("cardStyle"), QT_TR_NOOP("卡片风格"), QStringLiteral("标准"), // i18n: value
+                       {QStringLiteral("标准"), QStringLiteral("透明"), QStringLiteral("描边")}) // i18n: value
+                    .withHelp("widget.appearance"),
+                choice(QStringLiteral("timerMode"), QT_TR_NOOP("计时模式"), TimerMode::Countdown,
+                       TimerMode::options()),
+                integer(QStringLiteral("durationSeconds"), QT_TR_NOOP("设定时长(秒)"), 60, 1, 35999999)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                str(QStringLiteral("durationPoint"), QT_TR_NOOP("时长数据点"), QString())
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                str(QStringLiteral("triggerPoint"), QT_TR_NOOP("启停控制点"), QString())
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                str(QStringLiteral("resetPoint"), QT_TR_NOOP("复位控制点"), QString())
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                real(QStringLiteral("remainingSeconds"), QT_TR_NOOP("外部剩余秒数"), 60, 0, 35999999, true)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}),
+                integer(QStringLiteral("sourceTimeoutMs"), QT_TR_NOOP("外部数据超时(ms)"), 5000, 100, 86400000)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}),
+                choice(QStringLiteral("timeFormat"), QT_TR_NOOP("时间格式"), QStringLiteral("HH:mm:ss"),
+                       {QStringLiteral("HH:mm:ss"), QStringLiteral("mm:ss"), QStringLiteral("自动")}), // i18n: value
+                integer(QStringLiteral("warningSeconds"), QT_TR_NOOP("到期预警(秒)"), 10, 0, 86400)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::ExternalRemaining}),
+                choice(QStringLiteral("expiredSemantic"), QT_TR_NOOP("到期状态色"), QStringLiteral("完成(绿)"), // i18n: value
+                       {QStringLiteral("完成(绿)"), QStringLiteral("警示(红)")}) // i18n: value
+                    .visibleWhen("timerMode", {TimerMode::Stopwatch}, true),
+                integer(QStringLiteral("fontSize"), QT_TR_NOOP("数字字号"), 28, 12, 72),
+                boolean(QStringLiteral("showControls"), QT_TR_NOOP("显示控制按钮"), true)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                boolean(QStringLiteral("showProgress"), QT_TR_NOOP("显示进度条"), true)
+                    .visibleWhen("timerMode", {TimerMode::Stopwatch}, true),
+                boolean(QStringLiteral("editableInRuntime"), QT_TR_NOOP("运行时可改时长"), true)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                boolean(QStringLiteral("confirmControl"), QT_TR_NOOP("操作前二次确认"), false)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                boolean(QStringLiteral("autoStart"), QT_TR_NOOP("运行时自动开始"), false)
+                    .visibleWhen("timerMode", {TimerMode::ExternalRemaining}, true),
+                boolean(QStringLiteral("autoRepeat"), QT_TR_NOOP("到期自动循环"), false)
+                    .visibleWhen("timerMode", {TimerMode::Countdown, TimerMode::CountUp}),
+                choice(QStringLiteral("requiredRole"), QT_TR_NOOP("操作权限"), QString(),
+                       {QString(), QStringLiteral("operator"), QStringLiteral("engineer"),
+                        QStringLiteral("admin")}),
+            };
+            props += notification(QT_TR_NOOP("到期通知"), QT_TR_NOOP("计时已到期"), QStringLiteral("成功")); // i18n: value
+            WidgetMeta m = meta(QStringLiteral("Timer"), QT_TR_NOOP("定时/倒计时"), WidgetCategory::Display,
+                                QStringLiteral("stop_watch"), 248, 132, std::move(props), 128, 56);
+            m.displayNameEn = QStringLiteral("Timer / Countdown");
+            return m;
+        }(),
     };
 }
 
@@ -694,7 +753,8 @@ QList<PropDef> chartSeriesProperties(bool timing)
         ? QStringList{ParseMode::None, ParseMode::CanField, ParseMode::CanSignal, ParseMode::DataPoint}
         : QStringList{ParseMode::None, ParseMode::DataPoint, ParseMode::KeyValue, ParseMode::JsonPath,
                       ParseMode::HexBytes, ParseMode::Modbus, ParseMode::CanField, ParseMode::CanSignal,
-                      ParseMode::S7, ParseMode::OpcUa, ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin};
+                      ParseMode::S7, ParseMode::OpcUa, ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin,
+                      ParseMode::Ads};
     QList<PropDef> properties{
         integer(QStringLiteral("curveCount"), timing ? QT_TR_NOOP("通道数量") : QT_TR_NOOP("曲线数量"), 1, 1, limit),
         integer(QStringLiteral("currentCurve"), timing ? QT_TR_NOOP("当前编辑通道") : QT_TR_NOOP("当前编辑曲线"), 0, 0, limit - 1),
@@ -731,6 +791,11 @@ QList<PropDef> chartSeriesProperties(bool timing)
                                          {QStringLiteral("dataType"), QStringLiteral("float64")},
                                          {QStringLiteral("periodMs"), 0}};
         properties.append({QStringLiteral("curvePlugin"), QT_TR_NOOP("协议插件采集"), PropType::Object, pluginDefaults,
+                           {}, std::nullopt, std::nullopt, false, {}});
+        const QJsonObject adsDefaults{{QStringLiteral("address"), QStringLiteral("MAIN.fValue")},
+                                      {QStringLiteral("dataType"), QStringLiteral("float32")},
+                                      {QStringLiteral("periodMs"), 0}};
+        properties.append({QStringLiteral("curveAds"), QT_TR_NOOP("倍福 ADS 采集"), PropType::Object, adsDefaults,
                            {}, std::nullopt, std::nullopt, false, {}});
     }
     properties.append(str(QStringLiteral("curveKey"), timing ? QT_TR_NOOP("绑定字段") : QT_TR_NOOP("匹配键"), QString()));
@@ -838,6 +903,21 @@ QList<WidgetMeta> chartWidgets()
 QList<WidgetMeta> commWidgets()
 {
     return {
+        meta(QStringLiteral("AdsConfigCard"), QT_TR_NOOP("倍福 ADS 连接卡片"), WidgetCategory::Comm,
+             QStringLiteral("globe"), 440, 260,
+             {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("倍福 ADS")),
+              str(QStringLiteral("host"), QT_TR_NOOP("地址"), QStringLiteral("127.0.0.1")),
+              integer(QStringLiteral("port"), QT_TR_NOOP("TCP 端口"), Ads::DefaultTcpPort, 1, 65535),
+              str(QStringLiteral("targetNetId"), QT_TR_NOOP("目标 AmsNetId"), QStringLiteral("auto")),
+              integer(QStringLiteral("amsPort"), QT_TR_NOOP("目标 AMS 端口"), Ads::DefaultAmsPort, 1, 65535),
+              str(QStringLiteral("sourceNetId"), QT_TR_NOOP("本机 AmsNetId"), QStringLiteral("auto")),
+              integer(QStringLiteral("periodMs"), QT_TR_NOOP("默认轮询(ms)"), 250, 10, 60000),
+              integer(QStringLiteral("timeoutMs"), QT_TR_NOOP("响应超时(ms)"), 1500, 50, 60000),
+              boolean(QStringLiteral("autoConnect"), QT_TR_NOOP("自动连接"), false),
+              boolean(QStringLiteral("autoReconnect"), QT_TR_NOOP("自动重连"), true),
+              integer(QStringLiteral("reconnectIntervalMs"), QT_TR_NOOP("重连间隔(ms)"), 2000, 200, 60000)
+                  .visibleWhen("autoReconnect", {true})},
+             380, 50),
         meta(QStringLiteral("McConfigCard"), QT_TR_NOOP("三菱 MC 连接卡片"), WidgetCategory::Comm,
              QStringLiteral("globe"), 440, 250,
              {str(QStringLiteral("title"), QT_TR_NOOP("标题"), QT_TR_NOOP("三菱 MC")),

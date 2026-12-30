@@ -1,6 +1,7 @@
 #include "player/player_window.h"
 
 #include "core/runtime_policy.h"
+#include "core/test_sequence.h"
 #include "runtime/access_control.h"
 #include "runtime/audit_log_view.h"
 #include "runtime/comm_diagnostics_view.h"
@@ -16,6 +17,8 @@
 #include "runtime/recipe_manager_view.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
+#include "runtime/test_sequencer.h"
+#include "runtime/test_sequencer_view.h"
 #include "runtime/ui_helpers.h"
 
 #include <FluentQtWidgets/Config.h>
@@ -249,6 +252,22 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                         : PlayerWindow::tr("参数配方"));
             });
             toolsLayout->addWidget(recipeBtn);
+        }
+        if (hasTestSequences(project.logic)) {
+            auto *testSeqBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::Completed),
+                                                                   tr("自动测试"), tools);
+            testSeqBtn->setObjectName(QStringLiteral("playerTestSequencerButton"));
+            testSeqBtn->setFixedHeight(26);
+            auto *sequencer = m_surface->context()->testSequencer();
+            connect(testSeqBtn, &QPushButton::clicked, this, [this, project]() {
+                openTestSequencerDialog(project, m_surface->context(), this);
+            });
+            connect(sequencer, &TestSequencer::stateChanged, testSeqBtn,
+                    [sequencer, testSeqBtn](TestSequencer::State, TestSequencer::Verdict) {
+                        testSeqBtn->setText(sequencer->isRunning() ? PlayerWindow::tr("自动测试 (执行中)")
+                                                                   : PlayerWindow::tr("自动测试"));
+                    });
+            toolsLayout->addWidget(testSeqBtn);
         }
         auto *commDiag = new FluentQt::TransparentPushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh),
                                                              tr("通信诊断"), tools);

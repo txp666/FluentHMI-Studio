@@ -1,6 +1,8 @@
 #pragma once
 #include "designer/project_edits.h"
+#include <QtCore/QJsonObject>
 #include <QtWidgets/QWidget>
+#include <optional>
 
 class QFormLayout;
 class QLabel;
@@ -10,6 +12,10 @@ class LineEdit;
 class TableWidget;
 }
 namespace fhmi {
+QString summarizeAutomationCommandSpec(const QJsonObject &spec);
+std::optional<QJsonObject> editAutomationCommandSpec(const QJsonObject &initialSpec, const Project &draft,
+                                                     QWidget *parent = nullptr);
+
 class AutomationRulesPage : public QWidget
 {
   public:

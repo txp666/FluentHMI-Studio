@@ -1,0 +1,89 @@
+{
+  "formatVersion": 1,
+  "protocolVersion": "1.0",
+  "pluginId": "demo.ethercat.slave",
+  "name": "EtherCAT 从站调参参考插件 (CiA-402 CoE)",
+  "nameEn": "EtherCAT Slave CoE Reference Plugin (CiA-402)",
+  "version": "1.0.0",
+  "author": "FluentHMI",
+  "description": "L2 out-of-process EtherCAT CoE servo & distributed IO sidecar plugin (NDJSON-RPC 2.0)",
+  "defaultEndpoint": "ecat://eth0/slave0",
+  "defaultPeriodMs": 100,
+  "entry": {
+    "type": "python3",
+    "command": "ethercat_provider.py",
+    "args": []
+  },
+  "points": [
+    {
+      "address": "ecat.al_state",
+      "label": "AL 状态 (1=INIT 2=PREOP 4=SAFEOP 8=OP)",
+      "dataType": "int64",
+      "access": "RW",
+      "unit": ""
+    },
+    {
+      "address": "ecat.wkc",
+      "label": "工作计数器 WKC",
+      "dataType": "int64",
+      "access": "R",
+      "unit": ""
+    },
+    {
+      "address": "ecat.dc_jitter_ns",
+      "label": "分布式时钟抖动",
+      "dataType": "float64",
+      "access": "R",
+      "unit": "ns"
+    },
+    {
+      "address": "sdo.0x6040.0",
+      "label": "CiA-402 控制字 0x6040",
+      "dataType": "int64",
+      "access": "RW",
+      "unit": ""
+    },
+    {
+      "address": "sdo.0x6041.0",
+      "label": "CiA-402 状态字 0x6041",
+      "dataType": "int64",
+      "access": "R",
+      "unit": ""
+    },
+    {
+      "address": "sdo.0x607A.0",
+      "label": "目标位置 0x607A",
+      "dataType": "float64",
+      "access": "RW",
+      "unit": "mm"
+    },
+    {
+      "address": "sdo.0x6064.0",
+      "label": "实际位置 0x6064",
+      "dataType": "float64",
+      "access": "R",
+      "unit": "mm"
+    },
+    {
+      "address": "sdo.0x6077.0",
+      "label": "实际转矩 0x6077",
+      "dataType": "float64",
+      "access": "R",
+      "unit": "%"
+    },
+    {
+      "address": "pdo.do_clamp",
+      "label": "工装夹紧输出 DO0",
+      "dataType": "bool",
+      "access": "RW",
+      "unit": ""
+    },
+    {
+      "address": "pdo.di_ready",
+      "label": "伺服就绪输入 DI0",
+      "dataType": "bool",
+      "access": "R",
+      "unit": ""
+    }
+  ]
+}

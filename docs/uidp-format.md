@@ -12,7 +12,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。打开或导出�
 | 1.3 | 工程数据和报警、工程帧模板、下发确认、组合发送、周期任务、输入和选项的新属性、扩展 CAN 设置 |
 | 1.4 | [联动规则 `logic.rules`](uidp/alarms.md#联动规则)、多状态小灯、工程共享枚举（含下拉选项）、数值卡、仪表与进度条区间颜色、TCP 卡片多目标设备、按钮点动与按下即发、开关自锁样式、条件表达式、[等待设备回复](uidp/commands.md#等待设备回复)、[CAN 多帧与扩展按位绑定](uidp/can.md#can-multiframe)、[CAN 卡片多通道](uidp/can.md#can-multichannel)、[64 位 Modbus 类型与扩展字节序](uidp/connections.md#modbus-主站与从站)、[连接卡点表 `modbusMapFile`、双向换算 `mbScale`/`mbOffset`、读写权限 `mbAccess` 与单寄存器 FC16 `mbWriteFunc`](uidp/modbus-map.md) |
 | 1.5 | [参数开关与可调 Modbus 采集周期](uidp/connections.md#由操作员启停自动读取)、[输入框数值类型、范围及提示](uidp/commands.md#限制输入框的数值范围)、[HEX 发送前的数值换算](uidp/commands.md#hex-发送前的数值换算)、[报警防抖与回差](uidp/alarms.md#报警防抖与回差) |
-| 1.6 | [交付与权限策略 `runtimePolicy`、能力声明 `requiredFeatures`、多轴 / X-Y 曲线](uidp/runtime-policy.md)、[视觉画面 / 4D 视觉取证 / SVG 扩展控件包](uidp/vision-and-packs.md)与[三菱 MC 3E / 零依赖 SCPI / 外置协议插件](uidp/protocols-and-plugins.md) |
+| 1.6 | [交付与权限策略 `runtimePolicy`、能力声明 `requiredFeatures`、多轴 / X-Y 曲线](uidp/runtime-policy.md)、[视觉画面 / 4D 视觉取证 / SVG 扩展控件包](uidp/vision-and-packs.md)、[三菱 MC 3E / 零依赖 SCPI / 外置协议插件](uidp/protocols-and-plugins.md)与[倍福 ADS/AMS / 自动测试序列](uidp/test-sequencer-and-ads.md) |
 
 设备点、计算点和工程参数均支持可选的 `logic.points[].group` 字符串，例如 `"group": "BMS电芯"`。分类名去除首尾空白，未分类时省略 `group`。可选的 `logic.dataPointGroups` 字符串数组保存显式创建的分类，包括空分类。使用分类的最低工程版本为 1.3，同时使用联动规则或多通道 CAN 等特性时至少为 1.4。
 
@@ -64,6 +64,7 @@ Studio 在保存时按工程使用的功能选择 UIDP 版本。打开或导出�
 | 读 PLC 寄存器，或在桌面模拟从站 | [Modbus 轮询与从站](uidp/connections.md#modbus-主站与从站) | [PLC 压力监控](../examples/tutorials/10-PLC恒压供水.uidp)、[温控仪模拟器](../examples/tutorials/11-温控仪模拟器.uidp) |
 | 连接经典 S7 PLC，按类型读写绝对地址 | [S7 连接、绑定与命令](s7.md) | [本地 S7 模拟器](../examples/s7-demo.uidp) |
 | 连接三菱 MC PLC、SCPI 仪器或 `.fhmiplugin` 协议插件 | [MC 3E、SCPI 与外置协议插件](uidp/protocols-and-plugins.md) | [智能实验工位综合监控](../examples/smart-lab-station-demo.uidp) |
+| 连接倍福 ADS PLC、编排 ATE/EOL 自动测试序列与离线质检报告 | [倍福 ADS 与自动测试序列](uidp/test-sequencer-and-ads.md) | [ATE 伺服 EOL 终检工位](../examples/ate-eol-workstation-demo.uidp) |
 | 向设备发命令、预览编码或增加下发确认 | [命令格式与触发时机](uidp/commands.md) | [AT 指令助手](../examples/tutorials/05-AT指令调试助手.uidp) |
 | 用表格记录收到的指定字段 | [数据表格](uidp/data.md#数据表格) | |
 | 在 Studio 连接 CAN 总线，使用 DBC 或多帧协议 | [CAN 卡片、信号与命令](uidp/can.md) | [12 CAN 收发](../examples/tutorials/12-CAN收发测试.uidp)（[DBC](../examples/tutorials/12-CAN收发测试.dbc)）· [18 多帧与 UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) |
@@ -148,8 +149,8 @@ Modbus 点表附件（`modbusMapFile`）、双向换算（`mbScale`、`mbOffset`
 
 - 基础控件：`PushButton` 按钮（120×36）、`Label` 标签（120×30）、`LineEdit` 输入框（200×36）、`ComboBox` 下拉框（160×36）、`ToggleSwitch` 开关（140×30）、`Slider` 滑块（200×30）、`SpinBox` 数值框（140×36）
 - 布局容器：`HBoxLayout` 水平布局（300×80）、`VBoxLayout` 垂直布局（200×200）、`FlexLayout` 弹性布局（400×200）、`GroupBox` 分组框（280×180）、`TabWidget` 分页容器（350×250）、`Separator` 分割线（200×2）、`CardContainer` 卡片容器（300×200）
-- 显示控件：`LEDIndicator` LED指示灯（140×30）、`AlarmBanner` 报警栏（650×65）、`AlarmList` 报警列表（800×320）、`NumericDisplay` 数值显示（160×90）、`ProgressBar` 进度条（250×20）、`ProgressRingDisplay` 进度环（120×130）、`ImageDisplay` 图片显示（200×150）、`VisionView` 视觉画面（420×280）
+- 显示控件：`LEDIndicator` LED指示灯（140×30）、`AlarmBanner` 报警栏（650×65）、`AlarmList` 报警列表（800×320）、`NumericDisplay` 数值显示（160×90）、`ProgressBar` 进度条（250×20）、`ProgressRingDisplay` 进度环（120×130）、`ImageDisplay` 图片显示（200×150）、`VisionView` 视觉画面（420×280）、`Timer` 定时/倒计时（248×132）
 - 图表控件：`RealtimeChart` 实时曲线（400×280）、`GaugeMeter` 仪表盘（180×180）、`DataTable` 数据表格（350×250）
-- 通信控件：`McConfigCard` 三菱 MC 连接卡片（440×250）、`ScpiConfigCard` SCPI 仪器连接卡片（440×260）、`PluginConfigCard` 协议插件连接卡片（440×250）、`OpcUaConfigCard` OPC UA 连接卡片（440×250）、`S7ConfigCard` S7 连接卡片（420×240）、`SerialConfigCard` 串口配置卡片（360×320）、`TcpConfigCard` TCP 配置卡片（360×250）、`UdpConfigCard` UDP 配置卡片（360×220）、`MqttConfigCard` MQTT 配置卡片（380×390）、`CanConfigCard` CAN 配置卡片（380×270）、`DataSendCard` 数据发送卡片（350×140）、`DataRecvCard` 数据接收卡片（350×250）、`LogBox` 日志显示框（400×200）、`CanMonitor` 报文监视（560×280）、`ModbusSlaveTable` 从站寄存器表（260×300）
+- 通信控件：`AdsConfigCard` 倍福 ADS 连接卡片（440×260）、`McConfigCard` 三菱 MC 连接卡片（440×250）、`ScpiConfigCard` SCPI 仪器连接卡片（440×260）、`PluginConfigCard` 协议插件连接卡片（440×250）、`OpcUaConfigCard` OPC UA 连接卡片（440×250）、`S7ConfigCard` S7 连接卡片（420×240）、`SerialConfigCard` 串口配置卡片（360×320）、`TcpConfigCard` TCP 配置卡片（360×250）、`UdpConfigCard` UDP 配置卡片（360×220）、`MqttConfigCard` MQTT 配置卡片（380×390）、`CanConfigCard` CAN 配置卡片（380×270）、`DataSendCard` 数据发送卡片（350×140）、`DataRecvCard` 数据接收卡片（350×250）、`LogBox` 日志显示框（400×200）、`CanMonitor` 报文监视（560×280）、`ModbusSlaveTable` 从站寄存器表（260×300）
 - [工业设备与工业仪表的类型和默认值](uidp/industrial.md)
 - [汽车电子、电子 DIY 与嵌入式的类型和状态](uidp/electronics.md)

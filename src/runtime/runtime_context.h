@@ -1,5 +1,6 @@
 #pragma once
 
+#include "comm/ads/ads_client.h"
 #include "comm/comm_hub.h"
 #include "comm/mc/mc_client.h"
 #include "comm/opcua/opcua_client.h"
@@ -39,6 +40,8 @@ class ModbusPoller;
 class PeriodicSender;
 class PointSimulator;
 class RecipeManager;
+class TestSequencer;
+class TimerWidget;
 
 namespace NotifyType {
 inline const QString Success = QStringLiteral("成功"); // i18n: value
@@ -56,7 +59,7 @@ class RuntimeContext : public QObject
 
   public:
     enum class RuntimeMode { Normal, SelfCheck };
-    enum class WriteActor { User, Recipe, Automation };
+    enum class WriteActor { User, Recipe, Automation, TestSequencer };
 
     explicit RuntimeContext(QObject *parent = nullptr);
 
@@ -65,6 +68,7 @@ class RuntimeContext : public QObject
     OpcUaClient *opcuaClient() const { return m_opcua; }
     McClient *mcClient() const { return m_mc; }
     ScpiClient *scpiClient() const { return m_scpi; }
+    AdsClient *adsClient() const { return m_ads; }
     ProviderHost *providerHost() const { return m_providerHost; }
     IPointSession *pointSession(const QString &protocolId) const { return m_pointSessions.value(protocolId, nullptr); }
     PeriodicSender *periodicSender() const { return m_periodic; }
@@ -79,6 +83,7 @@ class RuntimeContext : public QObject
     DataRecorder *dataRecorder() const { return m_recorder; }
     FaultRecorder *faultRecorder() const { return m_faultRecorder; }
     RecipeManager *recipeManager() const { return m_recipeManager; }
+    TestSequencer *testSequencer() const { return m_testSequencer; }
     AccessController *accessController() const { return m_accessControl; }
     AuditStore *auditStore() const { return m_auditStore; }
     const RuntimePolicy &runtimePolicy() const { return m_runtimePolicy; }
@@ -90,16 +95,32 @@ class RuntimeContext : public QObject
     bool authorizeRoleAction(AccessRole minRole, const QString &actionKind, const QString &target,
                              const QString &actionSummary, QWidget *dialogParent = nullptr);
     void recordAuditEvent(const QString &actionKind, const QString &target, const QString &oldValue,
-                          const QString &newValue, WriteOutcome outcome, const QString &detail = {});
+                          const QString &newValue, WriteOutcome outcome, const QString &detail = {},
+                          const QString &actorSourceOverride = {}, const QString &actorRoleOverride = {});
     bool authorizeWidgetAction(const HmiWidget *widget, const QString &actionSummary, QWidget *dialogParent = nullptr);
-    bool sendFromAutomation(const CommandResult &result);
+    AccessRole effectiveTimerRequiredRole(const QString &timerWidgetId, AccessRole ownRole) const;
+    AccessRole parameterWriteRequiredRole(const QString &paramName) const;
+    bool sendFromAutomation(const CommandResult &result, QString *errorOut = nullptr);
+    bool lastWriteIsolated() const { return m_lastWriteIsolated; }
+    void clearLastWriteIsolated();
+    QString lastWriteOperationId() const { return m_lastWriteOperationId; }
+    bool lastWriteWasAsync() const { return m_lastWriteWasAsync; }
+    void registerPendingTimerAction(const QString &operationId, TimerWidget *timer, quint64 runId);
+    void seedExternalTimerFromProjectData(TimerWidget *timer);
+
+    void registerTimerWidget(TimerWidget *timer);
+    void unregisterTimerWidget(TimerWidget *timer);
+    void tickTimers();
 
     bool writeDataPoint(const QString &pointName, const QVariant &value, QString *error = nullptr,
                         const QString &actor = {});
     bool writeDataPointFromAutomation(const QString &pointName, const QVariant &value, QString *error = nullptr);
+    bool writeDataPointFromSequencer(const QString &pointName, const QVariant &value, bool isCleanup,
+                                     QString *error = nullptr);
 
     void registerWidget(const QString &id, HmiWidget *widget);
     HmiWidget *registeredWidget(const QString &id) const;
+    QList<HmiWidget *> registeredWidgets() const;
     AutomationEngine *automation() const { return m_automation; }
     QString widgetPreferencesGroup(const HmiWidget &widget) const;
     std::optional<CommandEncoder::InputValue> inputValue(const QString &id, bool forAutomation = false) const;
@@ -191,10 +212,11 @@ class RuntimeContext : public QObject
     bool interceptWriteIfIsolated(const EncodedCommand &command, const CommandTargets &targets,
                                   const QString &mode = {});
     void tryLoopbackIsolatedWrite(const EncodedCommand &command);
-    bool dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite);
+    bool dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite,
+                  QString *errorOut = nullptr);
     bool hasPendingWrites();
     bool writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
-                                const QString &actorLabel, WriteActor actorKind);
+                                const QString &actorLabel, WriteActor actorKind, bool isCleanup = false);
 
     using ReplyChannel = QPair<Link *, QString>;
     struct WriteTransaction
@@ -251,6 +273,14 @@ class RuntimeContext : public QObject
     void onCanFrame(const CanFrame &frame, const Message &message, const DataSource &source);
     void push(const BindingEntry &binding, const QVariant &raw, const DataSource &source = {});
     void applyWidgetSample(const BindingEntry &binding, const DataPointSample &sample);
+    bool isWidgetPollingActive(const HmiWidget *widget) const;
+    void deliverExternalTimerSample(HmiWidget *widget, const BindingEntry &binding, const QVariant &rawValue,
+                                    DataQuality quality, const DataSource &source, quint64 sessionOverride = 0);
+    void flushDeferredExternalTimerSamples();
+    void settlePendingTimerAction(const QString &operationId, bool success, const QString &error);
+    void armTimers();
+    void disarmTimers();
+    void updateTimerSchedulerState();
     struct MultiPointWidget
     {
         QString widgetId;
@@ -277,6 +307,7 @@ class RuntimeContext : public QObject
     QHash<const QObject *, QList<OpcUa::Need>> m_opcuaCurves;
     McClient *m_mc = nullptr;
     ScpiClient *m_scpi = nullptr;
+    AdsClient *m_ads = nullptr;
     ProviderHost *m_providerHost = nullptr;
     QHash<QString, IPointSession *> m_pointSessions;
     QTimer *m_sessionTimer = nullptr;
@@ -287,6 +318,7 @@ class RuntimeContext : public QObject
     DataRecorder *m_recorder = nullptr;
     FaultRecorder *m_faultRecorder = nullptr;
     RecipeManager *m_recipeManager = nullptr;
+    TestSequencer *m_testSequencer = nullptr;
     AccessController *m_accessControl = nullptr;
     AuditStore *m_auditStore = nullptr;
     RuntimePolicy m_runtimePolicy;
@@ -299,6 +331,26 @@ class RuntimeContext : public QObject
     QHash<QString, QList<WriteTransaction>> m_pendingS7Audits;
     QHash<QString, QList<WriteTransaction>> m_pendingOpcUaAudits;
     QHash<QString, QList<WriteTransaction>> m_pendingSessionAudits;
+    struct PendingTimerAction
+    {
+        QPointer<TimerWidget> timer;
+        quint64 runId = 0;
+    };
+    QHash<QString, PendingTimerAction> m_pendingTimerActions;
+    QString m_lastWriteOperationId;
+    bool m_lastWriteWasAsync = false;
+    quint64 m_asyncOpSeq = 0;
+    struct DeferredTimerSample
+    {
+        QPointer<HmiWidget> widget;
+        BindingEntry binding;
+        QVariant rawValue;
+        DataQuality quality = DataQuality::Invalid;
+        DataSource source;
+        quint64 sessionOverride = 0;
+    };
+    bool m_deferExternalTimerSamples = false;
+    QList<DeferredTimerSample> m_deferredExternalTimerSamples;
     QString m_currentParameterActor;
     qint64 m_lastIsolationToastMs = -10000;
     QTimer *m_writeDrainTimer = nullptr;
@@ -326,6 +378,9 @@ class RuntimeContext : public QObject
     QList<size_t> m_parsedProjectBindings;
     QList<QPair<const QObject *, QList<ModbusNeed>>> m_curveNeeds; // in the order charts registered
     bool m_active = false;
+    bool m_lastWriteIsolated = false;
+    QTimer *m_timerScheduler = nullptr;
+    QList<QPointer<TimerWidget>> m_timers;
     QJsonObject m_bitProfiles;
     QJsonObject m_frameTemplates;
     mutable QHash<QString, std::shared_ptr<const CanSignalSet>> m_canSignalSets;

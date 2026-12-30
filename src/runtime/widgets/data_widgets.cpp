@@ -2840,6 +2840,7 @@ void RealtimeChartWidget::onAttached()
     QList<PointNeed> mcNeeds;
     QList<PointNeed> scpiNeeds;
     QList<PointNeed> pluginNeeds;
+    QList<PointNeed> adsNeeds;
     for (const Curve &curve : m_curves) {
         if (!curve.binding)
             continue;
@@ -2855,11 +2856,16 @@ void RealtimeChartWidget::onAttached()
             pluginNeeds.append(PointNeed{QStringLiteral("plugin"), curve.binding->sourceCardId,
                                          curve.binding->plugin->address, curve.binding->plugin->dataType,
                                          curve.binding->plugin->periodMs, SidecarPlugin::pointJson(*curve.binding->plugin)});
+        } else if (curve.binding->ads && curve.binding->ads->isReadable()) {
+            adsNeeds.append(PointNeed{QStringLiteral("ads"), curve.binding->sourceCardId,
+                                      curve.binding->ads->address.canonical, curve.binding->ads->dataType,
+                                      curve.binding->ads->periodMs, Ads::pointJson(*curve.binding->ads)});
         }
     }
     context()->setSessionCurveNeeds(QStringLiteral("mc"), this, mcNeeds);
     context()->setSessionCurveNeeds(QStringLiteral("scpi"), this, scpiNeeds);
     context()->setSessionCurveNeeds(QStringLiteral("plugin"), this, pluginNeeds);
+    context()->setSessionCurveNeeds(QStringLiteral("ads"), this, adsNeeds);
     live(connect(context(), &RuntimeContext::sessionSampleReceived, this, [this](const PointSample &sample) {
         const QString key = sample.matchKey();
         for (size_t i = 0; i < m_curves.size(); ++i) {
@@ -2876,6 +2882,9 @@ void RealtimeChartWidget::onAttached()
             else if (binding->plugin)
                 curveKey = pointSessionMatchKey(u"plugin", binding->sourceCardId, binding->plugin->address,
                                                 binding->plugin->dataType);
+            else if (binding->ads)
+                curveKey = pointSessionMatchKey(u"ads", binding->sourceCardId, binding->ads->sampleAddress(),
+                                                binding->ads->dataType);
             else
                 continue;
             if (curveKey != key)
@@ -2979,6 +2988,7 @@ void RealtimeChartWidget::onDetached()
     context()->setSessionCurveNeeds(QStringLiteral("mc"), this, {});
     context()->setSessionCurveNeeds(QStringLiteral("scpi"), this, {});
     context()->setSessionCurveNeeds(QStringLiteral("plugin"), this, {});
+    context()->setSessionCurveNeeds(QStringLiteral("ads"), this, {});
     for (const auto &history : m_histories) {
         history->clear();
     }

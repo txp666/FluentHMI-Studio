@@ -368,7 +368,7 @@ void SidecarPluginDialog::createStarterTemplate()
 {
     AppDialog prompt(tr("创建示例协议插件模板"), this);
     prompt.setObjectName(QStringLiteral("createSidecarTemplateDialog"));
-    prompt.setPreferredSize(QSize(520, 260));
+    prompt.setPreferredSize(QSize(600, 330));
 
     auto *form = new QFormLayout;
     form->setHorizontalSpacing(10);
@@ -379,23 +379,25 @@ void SidecarPluginDialog::createStarterTemplate()
     idEdit->setText(QStringLiteral("acme.demo_device"));
     idEdit->setPlaceholderText(tr("至少两段小写标识，如 acme.beckhoff"));
 
-    auto *dirRow = new QWidget(prompt.widget());
-    auto *dirLayout = new QHBoxLayout(dirRow);
+    auto *dirLayout = new QHBoxLayout;
     dirLayout->setContentsMargins(0, 0, 0, 0);
     dirLayout->setSpacing(6);
-    auto *dirEdit = new FluentQt::LineEdit(dirRow);
+    auto *dirEdit = new FluentQt::LineEdit(prompt.widget());
     dirEdit->setObjectName(QStringLiteral("starterPluginDirEdit"));
     const QString defaultDir = !m_projectFilePath.trimmed().isEmpty()
                                    ? SidecarPluginRegistry::instance().projectPluginDir(m_projectFilePath)
                                    : SidecarPluginRegistry::instance().userPluginDir();
     dirEdit->setText(QDir::toNativeSeparators(defaultDir));
-    auto *browseBtn = new FluentQt::PushButton(tr("选择目录..."), dirRow);
+    dirEdit->setCursorPosition(0);
+    auto *browseBtn = new FluentQt::PushButton(tr("选择目录..."), prompt.widget());
     dirLayout->addWidget(dirEdit, 1);
     dirLayout->addWidget(browseBtn);
     connect(browseBtn, &QPushButton::clicked, &prompt, [&prompt, dirEdit]() {
         const QString picked = QFileDialog::getExistingDirectory(&prompt, tr("选择保存示例插件的父目录"), dirEdit->text());
-        if (!picked.isEmpty())
+        if (!picked.isEmpty()) {
             dirEdit->setText(QDir::toNativeSeparators(picked));
+            dirEdit->setCursorPosition(0);
+        }
     });
 
     auto *hint = new FluentQt::CaptionLabel(
@@ -404,7 +406,7 @@ void SidecarPluginDialog::createStarterTemplate()
     hint->setWordWrap(true);
 
     form->addRow(tr("插件 ID"), idEdit);
-    form->addRow(tr("输出目录"), dirRow);
+    form->addRow(tr("输出目录"), dirLayout);
     prompt.viewLayout()->addLayout(form);
     prompt.viewLayout()->addWidget(hint);
 
@@ -456,7 +458,7 @@ void SidecarPluginDialog::importDeclaredPoints()
         chosenCardId = cards.first().first;
     } else if (cards.size() > 1) {
         AppDialog pick(tr("选择目标协议插件卡片"), this);
-        pick.setPreferredSize(QSize(420, 190));
+        pick.setPreferredSize(QSize(440, 240));
         auto *form = new QFormLayout;
         auto *box = new FluentQt::ComboBox(pick.widget());
         for (const auto &[id, label] : cards)

@@ -27,7 +27,7 @@ class PushButtonWidget : public HmiWidget
 {
   public:
     PushButtonWidget(const WidgetMeta &meta, QWidget *parent);
-    bool triggerProgrammatically();
+    bool triggerProgrammatically(QString *errorOut = nullptr);
     void finishMomentaryRelease();
     void setProperties(const QJsonObject &props) override;
     void applyBoundValue(const QVariant &value, const BindingEntry &binding) override;

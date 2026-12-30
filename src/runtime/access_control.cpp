@@ -241,7 +241,7 @@ bool AccessController::ensureAuthorized(AccessRole required, const QString &acti
     QPointer<AccessController> self(this);
     AppDialog dialog(tr("权限验证"), visibleWindow(parent));
     dialog.setObjectName(QStringLiteral("accessAuthDialog"));
-    dialog.setPreferredSize(QSize(440, 310));
+    dialog.setPreferredSize(QSize(460, 365));
 
     const QString detailText =
         actionSummary.trimmed().isEmpty()
@@ -349,7 +349,7 @@ bool AccessController::verifyPinForRole(AccessRole minRole, const QString &actio
     QPointer<AccessController> self(this);
     AppDialog dialog(tr("权限验证"), visibleWindow(parent));
     dialog.setObjectName(QStringLiteral("accessVerifyPinDialog"));
-    dialog.setPreferredSize(QSize(440, 310));
+    dialog.setPreferredSize(QSize(460, 365));
 
     const QString detailText =
         actionSummary.trimmed().isEmpty()
@@ -460,7 +460,7 @@ bool AccessController::showRoleSwitchDialog(QWidget *parent)
     QPointer<AccessController> self(this);
     AppDialog dialog(tr("切换操作角色"), visibleWindow(parent));
     dialog.setObjectName(QStringLiteral("accessRoleSwitchDialog"));
-    dialog.setPreferredSize(QSize(440, 320));
+    dialog.setPreferredSize(QSize(460, 390));
 
     auto *statusLabel =
         new FluentQt::BodyLabel(tr("当前角色：%1").arg(roleDisplayName(m_currentRole)), dialog.widget());

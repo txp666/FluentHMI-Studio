@@ -1237,7 +1237,23 @@ bool ScpiClient::write(const PointWriteCommand &command, QString *error)
             }
             writeTemplate = candidate;
         }
-        if (!Scpi::formatWriteCommand(writeTemplate, command.value, &formatted, error))
+        QVariant wireVal = command.value;
+        if (writeTemplate.contains(QLatin1String("{value}"))) {
+            Scpi::Point pt;
+            const QString extraType = command.extra.value(QStringLiteral("dataType")).toString().trimmed();
+            pt.dataType = !extraType.isEmpty()
+                              ? extraType
+                              : (command.dataType.isEmpty() ? QStringLiteral("float64") : command.dataType);
+            const auto scaleVal = command.extra.value(QStringLiteral("scale"));
+            if (!scaleVal.isUndefined() && !scaleVal.isNull())
+                pt.scale = scaleVal.isDouble() ? scaleVal.toDouble() : std::numeric_limits<double>::quiet_NaN();
+            const auto offsetVal = command.extra.value(QStringLiteral("offset"));
+            if (!offsetVal.isUndefined() && !offsetVal.isNull())
+                pt.offset = offsetVal.isDouble() ? offsetVal.toDouble() : std::numeric_limits<double>::quiet_NaN();
+            if (!Scpi::invertNumericWriteScaling(pt, command.value, &wireVal, error))
+                return false;
+        }
+        if (!Scpi::formatWriteCommand(writeTemplate, wireVal, &formatted, error))
             return false;
     } else if (containsControlChars(rawFormatted)) {
         if (error)

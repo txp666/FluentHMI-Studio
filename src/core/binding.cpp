@@ -249,6 +249,7 @@ QJsonObject chartCurveBinding(const QJsonObject &props, int curve)
         {QStringLiteral("mc"), field("mc", QJsonObject())},
         {QStringLiteral("scpi"), field("scpi", QJsonObject())},
         {QStringLiteral("plugin"), field("plugin", QJsonObject())},
+        {QStringLiteral("ads"), field("ads", QJsonObject())},
         {QStringLiteral("expression"), field("expression", QString())},
         {QStringLiteral("key"), field("key", QString())},
         {QStringLiteral("jsonPath"), field("jsonPath", QString())},
@@ -439,6 +440,7 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
         (mode == ParseMode::Scpi && Scpi::point(binding.value(QStringLiteral("scpi")).toObject()).has_value()) ||
         (mode == ParseMode::Plugin &&
          SidecarPlugin::point(binding.value(QStringLiteral("plugin")).toObject()).has_value()) ||
+        (mode == ParseMode::Ads && Ads::point(binding.value(QStringLiteral("ads")).toObject()).has_value()) ||
         can.has_value();
     const QString endpoint = binding.value(QStringLiteral("sourceEndpoint")).toString();
     if (!configured || (!endpoint.isEmpty() && !allowsRouteEndpoint(bindingRouteTransport(mode)))) {
@@ -455,6 +457,7 @@ std::optional<BindingEntry> BindingEntry::fromWidget(const QJsonObject &widget)
     if (mode == ParseMode::Mc) entry.mc = Mc::point(binding.value(QStringLiteral("mc")).toObject());
     if (mode == ParseMode::Scpi) entry.scpi = Scpi::point(binding.value(QStringLiteral("scpi")).toObject());
     if (mode == ParseMode::Plugin) entry.plugin = SidecarPlugin::point(binding.value(QStringLiteral("plugin")).toObject());
+    if (mode == ParseMode::Ads) entry.ads = Ads::point(binding.value(QStringLiteral("ads")).toObject());
     entry.widgetId = widget.value(QStringLiteral("id")).toString();
     entry.typeName = type;
     entry.propName = meta && !meta->bindProperty().isEmpty() ? meta->bindProperty() : QStringLiteral("text");
@@ -879,6 +882,8 @@ int BindingEntry::intrinsicBitWidth() const
         return scpi ? Scpi::integerBitWidth(scpi->dataType) : 0;
     if (parseMode == ParseMode::Plugin)
         return plugin ? SidecarPlugin::integerBitWidth(plugin->dataType) : 0;
+    if (parseMode == ParseMode::Ads)
+        return (ads && ads->scale == 1.0 && ads->offset == 0.0) ? Ads::integerBitWidth(ads->dataType) : 0;
     if (parseMode == ParseMode::CanSignal) {
         return (canSignal.valueType == CanSignalDef::ValueType::Integer && canSignal.factor == 1.0 &&
                 canSignal.offset == 0.0 && canSignal.length > 1)

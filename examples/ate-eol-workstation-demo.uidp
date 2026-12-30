@@ -1,0 +1,866 @@
+{
+  "version": "1.6",
+  "requiredFeatures": [
+    "comm.beckhoffAds.v1",
+    "comm.scpi.v1",
+    "comm.sidecarPlugin.v1",
+    "runtime.testSequencer.v1",
+    "widget.visionView.v1"
+  ],
+  "appName": "ATE 伺服执行器 EOL 终检工位 (v0.18.0)",
+  "canvas": {
+    "width": 1280,
+    "height": 820,
+    "gridSize": 10
+  },
+  "serial": {
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "adsPlc",
+      "type": "AdsConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 20,
+        "w": 400,
+        "h": 200
+      },
+      "properties": {
+        "title": "倍福 TwinCAT 3 工装 PLC",
+        "host": "127.0.0.1",
+        "port": 48898,
+        "targetNetId": "127.0.0.1.1.1",
+        "amsPort": 851,
+        "sourceNetId": "auto",
+        "periodMs": 200,
+        "timeoutMs": 1500,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "ecatServo",
+      "type": "PluginConfigCard",
+      "geometry": {
+        "x": 440,
+        "y": 20,
+        "w": 400,
+        "h": 200
+      },
+      "properties": {
+        "title": "EtherCAT CoE 伺服执行器",
+        "pluginId": "demo.ethercat.slave",
+        "endpoint": "ecat://eth0/slave0",
+        "optionsJson": "{}",
+        "periodMs": 100,
+        "timeoutMs": 2000,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "dcPower",
+      "type": "ScpiConfigCard",
+      "geometry": {
+        "x": 860,
+        "y": 20,
+        "w": 400,
+        "h": 200
+      },
+      "properties": {
+        "title": "SCPI 程控直流母线电源",
+        "transport": "TCP Raw",
+        "host": "127.0.0.1",
+        "port": 5025,
+        "terminator": "LF (\\n)",
+        "queryIdnOnConnect": true,
+        "checkSystErr": false,
+        "periodMs": 250,
+        "timeoutMs": 1500,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "servoPosGauge",
+      "type": "GaugeMeter",
+      "geometry": {
+        "x": 20,
+        "y": 240,
+        "w": 230,
+        "h": 190
+      },
+      "properties": {
+        "title": "伺服实际行程",
+        "minimum": 0,
+        "maximum": 200,
+        "unit": "mm"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "servo_actual_pos"
+      }
+    },
+    {
+      "id": "pressureDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 270,
+        "y": 240,
+        "w": 230,
+        "h": 88
+      },
+      "properties": {
+        "title": "工装夹具气压",
+        "decimals": "2",
+        "unit": "MPa"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "plc_fixture_pressure"
+      }
+    },
+    {
+      "id": "torqueDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 520,
+        "y": 240,
+        "w": 230,
+        "h": 88
+      },
+      "properties": {
+        "title": "伺服保持转矩",
+        "decimals": "1",
+        "unit": "%"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "servo_torque_pct"
+      }
+    },
+    {
+      "id": "busVoltDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 270,
+        "y": 342,
+        "w": 230,
+        "h": 88
+      },
+      "properties": {
+        "title": "直流母线电压",
+        "decimals": "2",
+        "unit": "V"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "bus_voltage_v"
+      }
+    },
+    {
+      "id": "dcJitterDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 520,
+        "y": 342,
+        "w": 230,
+        "h": 88
+      },
+      "properties": {
+        "title": "EtherCAT DC 抖动",
+        "decimals": "1",
+        "unit": "ns"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "ecat_dc_jitter"
+      }
+    },
+    {
+      "id": "clampLed",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 20,
+        "y": 446,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "label": "工装夹紧到位",
+        "color": "green"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "fixture_clamped"
+      }
+    },
+    {
+      "id": "servoReadyLed",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 270,
+        "y": 446,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "label": "EtherCAT 伺服就绪",
+        "color": "green"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "servo_ready"
+      }
+    },
+    {
+      "id": "drivePowerDisplay",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 520,
+        "y": 446,
+        "w": 230,
+        "h": 88
+      },
+      "properties": {
+        "title": "母线实时功耗",
+        "decimals": "1",
+        "unit": "W"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "drive_power_w"
+      }
+    },
+    {
+      "id": "clampSwitch",
+      "type": "ToggleSwitch",
+      "geometry": {
+        "x": 20,
+        "y": 496,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "label": "工装夹具夹紧",
+        "commandMode": "倍福 ADS",
+        "commandTargetId": "adsPlc",
+        "adsCommand": {
+          "address": "MAIN.bFixtureClamp",
+          "dataType": "bool",
+          "value": "true",
+          "onValue": "true",
+          "offValue": "false"
+        },
+        "adsWritePoint": "fixture_clamp"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "fixture_clamp"
+      }
+    },
+    {
+      "id": "servoPosSpin",
+      "type": "SpinBox",
+      "geometry": {
+        "x": 270,
+        "y": 496,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "numberMode": "小数",
+        "decimals": 1,
+        "minimum": 0,
+        "maximum": 200,
+        "value": 120,
+        "singleStep": 5,
+        "suffix": " mm",
+        "sendOnChange": true,
+        "commandMode": "协议插件",
+        "commandTargetId": "ecatServo",
+        "pluginCommand": {
+          "address": "sdo.0x607A.0",
+          "dataType": "float64",
+          "value": "120.0",
+          "onValue": "120.0",
+          "offValue": "0.0"
+        },
+        "pluginWritePoint": "servo_target_pos"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "servo_target_pos"
+      }
+    },
+    {
+      "id": "psuVoltSpin",
+      "type": "SpinBox",
+      "geometry": {
+        "x": 20,
+        "y": 552,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "numberMode": "小数",
+        "decimals": 2,
+        "minimum": 0,
+        "maximum": 48,
+        "value": 24,
+        "singleStep": 0.5,
+        "suffix": " V",
+        "sendOnChange": true,
+        "commandMode": "SCPI",
+        "commandTargetId": "dcPower",
+        "scpiCommand": {
+          "command": ":SOUR:VOLT {value}",
+          "writeTemplate": ":SOUR:VOLT {value}",
+          "dataType": "float64",
+          "value": "24.0",
+          "onValue": "24.0",
+          "offValue": "0.0"
+        },
+        "scpiWritePoint": "bus_voltage_v"
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "bus_voltage_v"
+      }
+    },
+    {
+      "id": "strokePresetBtn",
+      "type": "PushButton",
+      "geometry": {
+        "x": 270,
+        "y": 552,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "text": "PLC 目标行程 120mm",
+        "commandMode": "倍福 ADS",
+        "commandTargetId": "adsPlc",
+        "adsCommand": {
+          "address": "MAIN.fTargetStroke",
+          "dataType": "float32",
+          "value": "120.0",
+          "onValue": "120.0",
+          "offValue": "0.0"
+        },
+        "adsWritePoint": "plc_target_stroke"
+      }
+    },
+    {
+      "id": "servoHomeBtn",
+      "type": "PushButton",
+      "geometry": {
+        "x": 520,
+        "y": 552,
+        "w": 230,
+        "h": 40
+      },
+      "properties": {
+        "text": "伺服一键归零",
+        "commandMode": "协议插件",
+        "commandTargetId": "ecatServo",
+        "pluginCommand": {
+          "address": "sdo.0x607A.0",
+          "dataType": "float64",
+          "value": "0.0",
+          "onValue": "0.0",
+          "offValue": "0.0"
+        },
+        "pluginWritePoint": "servo_target_pos"
+      }
+    },
+    {
+      "id": "eolCamera",
+      "type": "VisionView",
+      "geometry": {
+        "x": 770,
+        "y": 240,
+        "w": 490,
+        "h": 352
+      },
+      "properties": {
+        "title": "同轴光学视觉终检",
+        "sourceMode": "本地图像/测试源",
+        "sourceUrl": "sim://inspection",
+        "aspectMode": "保持比例",
+        "showHud": true,
+        "showCrosshair": true,
+        "roiEnabled": true,
+        "roiLabel": "EOL-ROI",
+        "roiX": 0.2,
+        "roiY": 0.2,
+        "roiW": 0.6,
+        "roiH": 0.6,
+        "recordToFault": true
+      }
+    },
+    {
+      "id": "eolTrendChart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 20,
+        "y": 608,
+        "w": 1240,
+        "h": 192
+      },
+      "properties": {
+        "title": "EOL 终检工位实时曲线",
+        "xAxisMode": "真实时间",
+        "displayPoints": 200,
+        "curveCount": 3,
+        "_curve_0_name": "伺服实际行程 (mm)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "servo_actual_pos",
+        "_curve_1_name": "伺服保持转矩 (%)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "servo_torque_pct",
+        "_curve_2_name": "直流母线电压 (V)",
+        "_curve_2_parseMode": "工程数据点",
+        "_curve_2_key": "bus_voltage_v"
+      }
+    }
+  ],
+  "logic": {
+    "dataPointGroups": [
+      "倍福 ADS PLC",
+      "EtherCAT 伺服",
+      "SCPI 电源",
+      "计算点"
+    ],
+    "points": [
+      {
+        "name": "plc_fixture_pressure",
+        "group": "倍福 ADS PLC",
+        "unit": "MPa",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "倍福 ADS",
+          "sourceCardId": "adsPlc",
+          "ads": {
+            "address": "MAIN.fFixturePressure",
+            "dataType": "float32",
+            "periodMs": 200,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "fixture_clamp",
+        "group": "倍福 ADS PLC",
+        "binding": {
+          "parseMode": "倍福 ADS",
+          "sourceCardId": "adsPlc",
+          "ads": {
+            "address": "MAIN.bFixtureClamp",
+            "dataType": "bool",
+            "periodMs": 200,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "plc_target_stroke",
+        "group": "倍福 ADS PLC",
+        "unit": "mm",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "倍福 ADS",
+          "sourceCardId": "adsPlc",
+          "ads": {
+            "address": "MAIN.fTargetStroke",
+            "dataType": "float32",
+            "periodMs": 200,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "servo_target_pos",
+        "group": "EtherCAT 伺服",
+        "unit": "mm",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ecatServo",
+          "plugin": {
+            "address": "sdo.0x607A.0",
+            "dataType": "float64",
+            "periodMs": 100,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "servo_actual_pos",
+        "group": "EtherCAT 伺服",
+        "unit": "mm",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ecatServo",
+          "plugin": {
+            "address": "sdo.0x6064.0",
+            "dataType": "float64",
+            "periodMs": 100,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "servo_torque_pct",
+        "group": "EtherCAT 伺服",
+        "unit": "%",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ecatServo",
+          "plugin": {
+            "address": "sdo.0x6077.0",
+            "dataType": "float64",
+            "periodMs": 100,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "ecat_al_state",
+        "group": "EtherCAT 伺服",
+        "decimals": 0,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ecatServo",
+          "plugin": {
+            "address": "ecat.al_state",
+            "dataType": "int64",
+            "periodMs": 200,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "ecat_dc_jitter",
+        "group": "EtherCAT 伺服",
+        "unit": "ns",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ecatServo",
+          "plugin": {
+            "address": "ecat.dc_jitter_ns",
+            "dataType": "float64",
+            "periodMs": 200,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "servo_ready",
+        "group": "EtherCAT 伺服",
+        "binding": {
+          "parseMode": "协议插件",
+          "sourceCardId": "ecatServo",
+          "plugin": {
+            "address": "pdo.di_ready",
+            "dataType": "bool",
+            "periodMs": 100,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "bus_voltage_v",
+        "group": "SCPI 电源",
+        "unit": "V",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "dcPower",
+          "scpi": {
+            "command": ":MEAS:VOLT:DC?",
+            "writeTemplate": ":SOUR:VOLT {value}",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "bus_current_a",
+        "group": "SCPI 电源",
+        "unit": "A",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "dcPower",
+          "scpi": {
+            "command": ":MEAS:CURR:DC?",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "fixture_clamped",
+        "group": "计算点",
+        "expression": "1 if T[\"fixture_clamp\"] else 0"
+      },
+      {
+        "name": "drive_power_w",
+        "group": "计算点",
+        "unit": "W",
+        "decimals": 1,
+        "expression": "T[\"bus_voltage_v\"] * T[\"bus_current_a\"]"
+      },
+      {
+        "name": "mech_efficiency_pct",
+        "group": "计算点",
+        "unit": "%",
+        "decimals": 1,
+        "expression": "clamp((T[\"servo_torque_pct\"] * 1.8) / max(T[\"drive_power_w\"], 0.1), 0.0, 100.0)"
+      }
+    ],
+    "alarms": [
+      {
+        "id": "ServoOverTorque",
+        "text": "伺服保持转矩超限（> 75 %）",
+        "condition": "T[\"servo_torque_pct\"] > 75",
+        "clearCondition": "T[\"servo_torque_pct\"] <= 65",
+        "raiseDelayMs": 1000,
+        "clearDelayMs": 2000,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "BusVoltageAbnormal",
+        "text": "直流母线电压偏离 24V 标称范围",
+        "condition": "T[\"bus_voltage_v\"] < 21.5 or T[\"bus_voltage_v\"] > 26.5",
+        "clearCondition": "T[\"bus_voltage_v\"] >= 22.0 and T[\"bus_voltage_v\"] <= 26.0",
+        "raiseDelayMs": 1500,
+        "clearDelayMs": 2000,
+        "level": 2,
+        "ackRequired": true
+      }
+    ],
+    "testSequences": [
+      {
+        "id": "seq_eol_servo",
+        "name": "EOL 伺服执行器终检流程",
+        "description": "倍福 ADS 夹具控制 + EtherCAT CoE 伺服定位 + SCPI 母线电源检测 + 同轴视觉抓拍留证",
+        "requireSerialNumber": true,
+        "serialPattern": "^SN-[0-9A-Z-]{4,32}$",
+        "stopOnFirstFail": true,
+        "triggerFaultRecorderOnFail": true,
+        "autoExportReport": true,
+        "steps": [
+          {
+            "id": "step_clamp_on",
+            "name": "夹紧工装夹具",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "fixture_clamp",
+            "targetValue": "true",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 1,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_move_target",
+            "name": "下发伺服目标行程",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "servo_target_pos",
+            "targetValue": "120.0",
+            "verifyReadback": true,
+            "readbackTolerance": 0.5,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_wait_in_pos",
+            "name": "等待伺服到达目标位置",
+            "kind": "waitCondition",
+            "enabled": true,
+            "pointName": "",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "abs(T[\"servo_actual_pos\"] - 120.0) <= 1.5 and T[\"servo_ready\"] == 1",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 5000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_torque",
+            "name": "校验伺服保持转矩",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "servo_torque_pct",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 5.0,
+            "hasMaxLimit": true,
+            "maxLimit": 65.0,
+            "expectedText": "",
+            "settleMs": 200,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_capture_vision",
+            "name": "光学同轴视觉抓拍留证",
+            "kind": "captureVision",
+            "enabled": true,
+            "pointName": "",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "eolCamera",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_bus_volt",
+            "name": "校验母线功耗效率",
+            "kind": "checkExpression",
+            "enabled": true,
+            "pointName": "",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "T[\"bus_voltage_v\"] >= 22.0 and T[\"bus_voltage_v\"] <= 26.0",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 100,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          }
+        ],
+        "cleanupSteps": [
+          {
+            "id": "cleanup_servo_home",
+            "name": "伺服归零复位",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "servo_target_pos",
+            "targetValue": "0.0",
+            "verifyReadback": false,
+            "readbackTolerance": 0.5,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": true
+          },
+          {
+            "id": "cleanup_clamp_release",
+            "name": "释放工装夹具",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "fixture_clamp",
+            "targetValue": "false",
+            "verifyReadback": false,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": true
+          }
+        ]
+      }
+    ]
+  }
+}

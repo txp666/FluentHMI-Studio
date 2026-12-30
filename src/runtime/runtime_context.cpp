@@ -24,8 +24,10 @@
 #include "runtime/periodic_sender.h"
 #include "runtime/point_simulator.h"
 #include "runtime/recipe_manager.h"
+#include "runtime/test_sequencer.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/basic_widgets.h"
+#include "runtime/widgets/timer_widget.h"
 #include <FluentQtWidgets/Widgets/Label.h>
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <QtCore/QCryptographicHash>
@@ -99,6 +101,7 @@ QString commandSummary(const EncodedCommand &command, const QString &mode)
     case EncodedCommand::Kind::Mc:
     case EncodedCommand::Kind::Scpi:
     case EncodedCommand::Kind::Plugin:
+    case EncodedCommand::Kind::Ads:
         return CommandEncoder::describe(command, mode).simplified();
     }
     return {};
@@ -158,6 +161,7 @@ QString protocolIdForCommandKind(EncodedCommand::Kind kind)
     case EncodedCommand::Kind::Mc: return QStringLiteral("mc");
     case EncodedCommand::Kind::Scpi: return QStringLiteral("scpi");
     case EncodedCommand::Kind::Plugin: return QStringLiteral("plugin");
+    case EncodedCommand::Kind::Ads: return QStringLiteral("ads");
     default: return {};
     }
 }
@@ -170,6 +174,8 @@ QString protocolDisplayTitle(const QString &protocolId)
         return QCoreApplication::translate("fhmi", "SCPI 写入");
     if (protocolId == QLatin1String("plugin"))
         return QCoreApplication::translate("fhmi", "协议插件写入");
+    if (protocolId == QLatin1String("ads"))
+        return QCoreApplication::translate("fhmi", "倍福 ADS 写入");
     return protocolId;
 }
 
@@ -181,6 +187,8 @@ QString bindingSessionKey(const BindingEntry &binding)
         return pointSessionMatchKey(u"scpi", binding.sourceCardId, binding.scpi->sampleAddress(), binding.scpi->dataType);
     if (binding.plugin)
         return pointSessionMatchKey(u"plugin", binding.sourceCardId, binding.plugin->address, binding.plugin->dataType);
+    if (binding.ads)
+        return pointSessionMatchKey(u"ads", binding.sourceCardId, binding.ads->sampleAddress(), binding.ads->dataType);
     return {};
 }
 
@@ -244,7 +252,12 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             const QString problemText = fault ? dataQualityText(sample.quality) : QString();
             for (const size_t idx : *boundIt) {
                 const auto &binding = m_bindings[idx];
-                if (const auto widget = m_widgets.value(binding.widgetId)) {
+                const auto widget = m_widgets.value(binding.widgetId);
+                if (widget && widget->typeName() == QLatin1String("Timer")) {
+                    applyWidgetSample(binding, sample);
+                    continue;
+                }
+                if (widget) {
                     widget->setBindingProblem(problemText, sample.detail);
                     if (fault)
                         widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
@@ -261,6 +274,9 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             QApplication::beep();
     });
     m_automation = new AutomationEngine(this);
+    m_timerScheduler = new QTimer(this);
+    m_timerScheduler->setInterval(100);
+    connect(m_timerScheduler, &QTimer::timeout, this, &RuntimeContext::tickTimers);
     m_poller = new ModbusPoller(this);
     m_writeDrainTimer = new QTimer(this);
     m_writeDrainTimer->setInterval(10);
@@ -272,9 +288,11 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_opcua = new OpcUaClient(this);
     m_mc = new McClient(this);
     m_scpi = new ScpiClient(this);
+    m_ads = new AdsClient(this);
     m_providerHost = new ProviderHost(this);
     m_pointSessions.insert(m_mc->protocolId(), m_mc);
     m_pointSessions.insert(m_scpi->protocolId(), m_scpi);
+    m_pointSessions.insert(m_ads->protocolId(), m_ads);
     m_pointSessions.insert(m_providerHost->protocolId(), m_providerHost);
     m_diagnostics = new CommDiagnostics(m_hub, m_poller, m_s7, this, m_opcua);
     for (IPointSession *session : std::as_const(m_pointSessions))
@@ -309,6 +327,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_recipeManager->setIsolationCheck([this]() {
         return isSelfCheck() || (m_simulator && m_simulator->shouldIsolateHardwareWrites());
     });
+    m_testSequencer = new TestSequencer(this, this);
     m_accessControl = new AccessController(this);
     m_auditStore = new AuditStore(this);
     connect(m_auditStore, &AuditStore::storageError, this,
@@ -370,7 +389,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         QList<S7::Need> needs;
         for(const auto &binding:m_bindings) {
             const auto widget=m_widgets.value(binding.widgetId);
-            if (binding.s7 && (!binding.projectPoint.isEmpty() || (widget && widget->isVisible())))
+            if (binding.s7 && (!binding.projectPoint.isEmpty() || isWidgetPollingActive(widget)))
                 needs.append({binding.sourceCardId, *binding.s7});
         }
         for(const auto &curves:m_s7Curves) needs.append(curves);
@@ -395,13 +414,16 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                 } else if (auto widget = m_widgets.value(binding.widgetId)) {
                     widget->setProperty("s7Quality",sample.quality);
                     widget->setProperty("s7Timestamp",sample.timestamp);
+                    const DataSource source{sample.sourceCardId, m_s7->sendSession(sample.sourceCardId), sample.address};
                     if (sample.quality != QLatin1String("good")) {
                         if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
                             widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
                         widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
+                        if (widget->typeName() == QLatin1String("Timer"))
+                            deliverExternalTimerSample(widget, binding, {}, DataQuality::Old, source);
                     } else {
                         widget->setToolTip(QString());
-                        push(binding, sample.value);
+                        push(binding, sample.value, source);
                     }
                 }
             }
@@ -412,6 +434,14 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     connect(m_s7, &S7Client::statusChanged, this, [this](const QString &id, bool connected, const QString &message) {
         if (!connected) {
             settlePendingProtocolAudits(m_pendingS7Audits, id, tr("连接已断开，写入结果未知"));
+            for (const auto &binding : m_bindings) {
+                if (binding.s7 && binding.projectPoint.isEmpty() && binding.sourceCardId == id) {
+                    if (auto widget = m_widgets.value(binding.widgetId);
+                        widget && widget->typeName() == QLatin1String("Timer")) {
+                        deliverExternalTimerSample(widget, binding, {}, DataQuality::Old, DataSource{id, 0, {}});
+                    }
+                }
+            }
         }
         emit m_hub->linkInfo(message, DataSource{id, 0, {}});
     });
@@ -419,25 +449,33 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         emit m_hub->linkError(message, DataSource{id, 0, {}});
     });
     connect(m_s7,&S7Client::writeFinished,this,[this](const QString &id,bool success,const QString &error) {
+        QPointer<RuntimeContext> self(this);
         WriteTransaction tx;
         bool matched = false;
         const quint64 finishedSession = m_s7->sendSession(id);
         if (auto auditIt = m_pendingS7Audits.find(id); auditIt != m_pendingS7Audits.end() && !auditIt->isEmpty()) {
             while (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
                    auditIt->first().sendSession < finishedSession) {
-                recordAudit(auditIt->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+                const WriteTransaction staleTx = auditIt->takeFirst();
+                recordAudit(staleTx, WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+                settlePendingTimerAction(staleTx.operationId, false, tr("连接已重建，写入结果未知"));
+                if (!self)
+                    return;
+                auditIt = m_pendingS7Audits.find(id);
+                if (auditIt == m_pendingS7Audits.end())
+                    break;
             }
-            if (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
-                auditIt->first().sendSession > finishedSession) {
+            if (auditIt != m_pendingS7Audits.end() && !auditIt->isEmpty() && finishedSession != 0 &&
+                auditIt->first().sendSession != 0 && auditIt->first().sendSession > finishedSession) {
                 return;
             }
-            if (!auditIt->isEmpty() &&
+            if (auditIt != m_pendingS7Audits.end() && !auditIt->isEmpty() &&
                 (finishedSession == 0 || auditIt->first().sendSession == 0 ||
                  auditIt->first().sendSession == finishedSession)) {
                 tx = auditIt->takeFirst();
                 matched = true;
             }
-            if (auditIt->isEmpty()) {
+            if (auditIt != m_pendingS7Audits.end() && auditIt->isEmpty()) {
                 m_pendingS7Audits.erase(auditIt);
             }
         }
@@ -451,6 +489,11 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         }
         recordAudit(tx, success ? WriteOutcome::Acknowledged : WriteOutcome::Failed,
                     success ? tr("S7 写入已收到设备应答") : error);
+        if (matched) {
+            settlePendingTimerAction(tx.operationId, success, error);
+            if (!self)
+                return;
+        }
         DataSource source;
         source.connectionId = id;
         if (success)
@@ -466,7 +509,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         QList<OpcUa::Need> needs;
         for (const auto &binding : m_bindings) {
             const auto widget = m_widgets.value(binding.widgetId);
-            if (binding.opcua && (!binding.projectPoint.isEmpty() || (widget && widget->isVisible())))
+            if (binding.opcua && (!binding.projectPoint.isEmpty() || isWidgetPollingActive(widget)))
                 needs.append(OpcUa::Need{binding.sourceCardId, *binding.opcua});
         }
         for (const auto &curves : m_opcuaCurves)
@@ -493,13 +536,16 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                 } else if (auto widget = m_widgets.value(binding.widgetId)) {
                     widget->setProperty("opcuaQuality", sample.quality);
                     widget->setProperty("opcuaTimestamp", sample.timestamp);
+                    const DataSource source{sample.sourceCardId, m_opcua->sendSession(sample.sourceCardId), sample.nodeId};
                     if (sample.quality != QLatin1String("good")) {
                         if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
                             widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
                         widget->setBindingProblem(dataQualityText(DataQuality::Old), sample.quality);
+                        if (widget->typeName() == QLatin1String("Timer"))
+                            deliverExternalTimerSample(widget, binding, {}, DataQuality::Old, source);
                     } else {
                         widget->setToolTip(QString());
-                        push(binding, sample.value);
+                        push(binding, sample.value, source);
                     }
                 }
             }
@@ -528,6 +574,14 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             [this](const QString &id, bool connected, const QString &message) {
                 if (!connected) {
                     settlePendingProtocolAudits(m_pendingOpcUaAudits, id, tr("连接已断开，写入结果未知"));
+                    for (const auto &binding : m_bindings) {
+                        if (binding.opcua && binding.projectPoint.isEmpty() && binding.sourceCardId == id) {
+                            if (auto widget = m_widgets.value(binding.widgetId);
+                                widget && widget->typeName() == QLatin1String("Timer")) {
+                                deliverExternalTimerSample(widget, binding, {}, DataQuality::Old, DataSource{id, 0, {}});
+                            }
+                        }
+                    }
                 }
                 emit m_hub->linkInfo(message, DataSource{id, 0, {}});
             });
@@ -535,6 +589,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         emit m_hub->linkError(message, DataSource{id, 0, {}});
     });
     connect(m_opcua, &OpcUaClient::writeFinished, this, [this](const QString &id, bool success, const QString &error) {
+        QPointer<RuntimeContext> self(this);
         WriteTransaction tx;
         bool matched = false;
         const quint64 finishedSession = m_opcua->sendSession(id);
@@ -542,19 +597,26 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
             auditIt != m_pendingOpcUaAudits.end() && !auditIt->isEmpty()) {
             while (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
                    auditIt->first().sendSession < finishedSession) {
-                recordAudit(auditIt->takeFirst(), WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+                const WriteTransaction staleTx = auditIt->takeFirst();
+                recordAudit(staleTx, WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+                settlePendingTimerAction(staleTx.operationId, false, tr("连接已重建，写入结果未知"));
+                if (!self)
+                    return;
+                auditIt = m_pendingOpcUaAudits.find(id);
+                if (auditIt == m_pendingOpcUaAudits.end())
+                    break;
             }
-            if (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
-                auditIt->first().sendSession > finishedSession) {
+            if (auditIt != m_pendingOpcUaAudits.end() && !auditIt->isEmpty() && finishedSession != 0 &&
+                auditIt->first().sendSession != 0 && auditIt->first().sendSession > finishedSession) {
                 return;
             }
-            if (!auditIt->isEmpty() &&
+            if (auditIt != m_pendingOpcUaAudits.end() && !auditIt->isEmpty() &&
                 (finishedSession == 0 || auditIt->first().sendSession == 0 ||
                  auditIt->first().sendSession == finishedSession)) {
                 tx = auditIt->takeFirst();
                 matched = true;
             }
-            if (auditIt->isEmpty()) {
+            if (auditIt != m_pendingOpcUaAudits.end() && auditIt->isEmpty()) {
                 m_pendingOpcUaAudits.erase(auditIt);
             }
         }
@@ -568,6 +630,11 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         }
         recordAudit(tx, success ? WriteOutcome::Acknowledged : WriteOutcome::Failed,
                     success ? tr("OPC UA 写入已收到设备应答") : error);
+        if (matched) {
+            settlePendingTimerAction(tx.operationId, success, error);
+            if (!self)
+                return;
+        }
         DataSource source;
         source.connectionId = id;
         if (success)
@@ -583,7 +650,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         QHash<QString, QList<PointNeed>> needsByProto;
         for (const auto &binding : m_bindings) {
             const auto widget = m_widgets.value(binding.widgetId);
-            const bool activeNeed = !binding.projectPoint.isEmpty() || (widget && widget->isVisible());
+            const bool activeNeed = !binding.projectPoint.isEmpty() || isWidgetPollingActive(widget);
             if (!activeNeed)
                 continue;
             if (binding.mc) {
@@ -599,6 +666,10 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                     PointNeed{QStringLiteral("plugin"), binding.sourceCardId, binding.plugin->address,
                               binding.plugin->dataType, binding.plugin->periodMs,
                               SidecarPlugin::pointJson(*binding.plugin)});
+            } else if (binding.ads && binding.ads->isReadable()) {
+                needsByProto[QStringLiteral("ads")].append(
+                    PointNeed{QStringLiteral("ads"), binding.sourceCardId, binding.ads->address.canonical,
+                              binding.ads->dataType, binding.ads->periodMs, Ads::pointJson(*binding.ads)});
             }
         }
         for (auto protoIt = m_sessionCurves.constBegin(); protoIt != m_sessionCurves.constEnd(); ++protoIt) {
@@ -614,7 +685,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     for (auto it = m_pointSessions.constBegin(); it != m_pointSessions.constEnd(); ++it) {
         const QString proto = it.key();
         IPointSession *session = it.value();
-        connect(session, &IPointSession::samplesReceived, this, [this](const QList<PointSample> &samples) {
+        connect(session, &IPointSession::samplesReceived, this, [this, session](const QList<PointSample> &samples) {
             if (!m_active || samples.isEmpty())
                 return;
             for (const PointSample &sample : samples) {
@@ -638,21 +709,28 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                         } else if (auto widget = m_widgets.value(binding.widgetId)) {
                             widget->setProperty("pointQuality", sample.quality);
                             widget->setProperty("pointTimestamp", sample.timestamp);
+                            const DataSource source{sample.sourceCardId, session->sendSession(sample.sourceCardId),
+                                                    sample.address};
                             if (quality != DataQuality::Current) {
                                 if (quality == DataQuality::Invalid) {
                                     widget->setBindingStatus(HmiWidget::BindingStatus::Live);
                                     widget->setBindingProblem(dataQualityText(quality),
                                                               sample.detail.isEmpty() ? sample.quality : sample.detail);
-                                    widget->applyBoundValue({}, binding);
+                                    if (widget->typeName() == QLatin1String("Timer"))
+                                        deliverExternalTimerSample(widget, binding, {}, quality, source);
+                                    else
+                                        widget->applyBoundValue({}, binding);
                                 } else {
                                     if (widget->bindingStatus() == HmiWidget::BindingStatus::Live)
                                         widget->setBindingStatus(HmiWidget::BindingStatus::Stale);
                                     widget->setBindingProblem(dataQualityText(quality),
                                                               sample.detail.isEmpty() ? sample.quality : sample.detail);
+                                    if (widget->typeName() == QLatin1String("Timer"))
+                                        deliverExternalTimerSample(widget, binding, {}, quality, source);
                                 }
                             } else {
                                 widget->setToolTip(QString());
-                                push(binding, sample.value);
+                                push(binding, sample.value, source);
                             }
                         }
                     }
@@ -666,6 +744,19 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                     if (!connected) {
                         settlePendingProtocolAudits(m_pendingSessionAudits, sessionAuditKey(proto, id),
                                                     tr("连接已断开，写入结果未知"));
+                        for (const auto &binding : m_bindings) {
+                            const bool matchesProto =
+                                (proto == QLatin1String("mc") && binding.mc) ||
+                                (proto == QLatin1String("scpi") && binding.scpi) ||
+                                (proto == QLatin1String("plugin") && binding.plugin) ||
+                                (proto == QLatin1String("ads") && binding.ads);
+                            if (matchesProto && binding.projectPoint.isEmpty() && binding.sourceCardId == id) {
+                                if (auto widget = m_widgets.value(binding.widgetId);
+                                    widget && widget->typeName() == QLatin1String("Timer")) {
+                                    deliverExternalTimerSample(widget, binding, {}, DataQuality::Old, DataSource{id, 0, {}});
+                                }
+                            }
+                        }
                     }
                     emit m_hub->linkInfo(message, DataSource{id, 0, {}});
                 });
@@ -674,6 +765,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
         });
         connect(session, &IPointSession::writeFinished, this,
                 [this, proto](const QString &id, quint64 finishedSession, bool success, const QString &error) {
+                    QPointer<RuntimeContext> self(this);
                     const QString auditKey = sessionAuditKey(proto, id);
                     WriteTransaction tx;
                     bool matched = false;
@@ -681,20 +773,26 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                         auditIt != m_pendingSessionAudits.end() && !auditIt->isEmpty()) {
                         while (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
                                auditIt->first().sendSession < finishedSession) {
-                            recordAudit(auditIt->takeFirst(), WriteOutcome::TimeoutUnknown,
-                                        tr("连接已重建，写入结果未知"));
+                            const WriteTransaction staleTx = auditIt->takeFirst();
+                            recordAudit(staleTx, WriteOutcome::TimeoutUnknown, tr("连接已重建，写入结果未知"));
+                            settlePendingTimerAction(staleTx.operationId, false, tr("连接已重建，写入结果未知"));
+                            if (!self)
+                                return;
+                            auditIt = m_pendingSessionAudits.find(auditKey);
+                            if (auditIt == m_pendingSessionAudits.end())
+                                break;
                         }
-                        if (!auditIt->isEmpty() && finishedSession != 0 && auditIt->first().sendSession != 0 &&
-                            auditIt->first().sendSession > finishedSession) {
+                        if (auditIt != m_pendingSessionAudits.end() && !auditIt->isEmpty() && finishedSession != 0 &&
+                            auditIt->first().sendSession != 0 && auditIt->first().sendSession > finishedSession) {
                             return;
                         }
-                        if (!auditIt->isEmpty() &&
+                        if (auditIt != m_pendingSessionAudits.end() && !auditIt->isEmpty() &&
                             (finishedSession == 0 || auditIt->first().sendSession == 0 ||
                              auditIt->first().sendSession == finishedSession)) {
                             tx = auditIt->takeFirst();
                             matched = true;
                         }
-                        if (auditIt->isEmpty())
+                        if (auditIt != m_pendingSessionAudits.end() && auditIt->isEmpty())
                             m_pendingSessionAudits.erase(auditIt);
                     }
                     if (!matched) {
@@ -708,6 +806,11 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                     const QString ackText = tr("%1已收到设备应答").arg(protocolDisplayTitle(proto));
                     recordAudit(tx, success ? WriteOutcome::Acknowledged : WriteOutcome::Failed,
                                 success ? ackText : error);
+                    if (matched) {
+                        settlePendingTimerAction(tx.operationId, success, error);
+                        if (!self)
+                            return;
+                    }
                     DataSource source;
                     source.connectionId = id;
                     if (success)
@@ -748,6 +851,17 @@ void RuntimeContext::registerWidget(const QString &id, HmiWidget *widget)
 HmiWidget *RuntimeContext::registeredWidget(const QString &id) const
 {
     return m_widgets.value(id);
+}
+
+QList<HmiWidget *> RuntimeContext::registeredWidgets() const
+{
+    QList<HmiWidget *> out;
+    out.reserve(m_widgets.size());
+    for (auto it = m_widgets.constBegin(); it != m_widgets.constEnd(); ++it) {
+        if (it.value())
+            out.append(it.value().data());
+    }
+    return out;
 }
 
 QString RuntimeContext::widgetPreferencesGroup(const HmiWidget &widget) const
@@ -1120,6 +1234,8 @@ void RuntimeContext::configureData(const Project &project)
     m_recorder->configureProject(project.logic, project.appName, simKey);
     m_faultRecorder->configureProject(project.logic, project.appName, simKey);
     m_recipeManager->configureProject(project.logic, project.appName, simKey, project.filePath);
+    if (m_testSequencer)
+        m_testSequencer->configureProject(project, EndpointOverrides::deploymentKey(project, m_deploymentDir));
     m_runtimePolicy = RuntimePolicy::fromJson(project.runtimePolicy);
     {
         const QScopedValueRollback<bool> policyGuard(m_configuringPolicy, true);
@@ -1163,6 +1279,8 @@ void RuntimeContext::configureData(const Project &project)
 
 void RuntimeContext::clear()
 {
+    disarmTimers();
+    m_timers.clear();
     m_projectBaseDir.clear();
     setProperty("fhmiProjectDeploymentKey", QString());
     m_automation->configure({});
@@ -1181,6 +1299,12 @@ void RuntimeContext::clear()
     m_faultRecorder->configureProject({}, {});
     m_recipeManager->cancelApply();
     m_recipeManager->configureProject({}, {});
+    if (m_testSequencer) {
+        m_testSequencer->stopForTeardown(tr("运行已停止"));
+        m_testSequencer->configureProject({});
+    }
+    m_pendingTimerActions.clear();
+    m_deferredExternalTimerSamples.clear();
     settleAllPendingProtocolAudits(tr("运行已停止，写入结果未知"));
     m_runtimePolicy = RuntimePolicy{};
     {
@@ -1228,7 +1352,7 @@ QList<ModbusNeed> RuntimeContext::modbusNeeds() const
     for (const BindingEntry &binding : m_bindings) {
         if (auto need = modbusNeed(binding)) {
             const QPointer<HmiWidget> widget = m_widgets.value(binding.widgetId);
-            need->visible = !binding.projectPoint.isEmpty() || (widget && widget->isVisible());
+            need->visible = !binding.projectPoint.isEmpty() || isWidgetPollingActive(widget);
             needs.append(*need);
         }
     }
@@ -1325,7 +1449,10 @@ void RuntimeContext::setSessionCurveNeeds(const QString &protocolId, const QObje
 void RuntimeContext::setActive(bool active)
 {
     if (!active) {
+        disarmTimers();
         const QScopedValueRollback<bool> tracking(m_stoppingAutomation, true);
+        if (m_testSequencer)
+            m_testSequencer->stopForTeardown(tr("运行已停止"));
         m_automation->stop();
     }
     m_active = active;
@@ -1335,6 +1462,8 @@ void RuntimeContext::setActive(bool active)
         m_alarmSound->stop();
     if (!active) {
         clearReplyWaits();
+        m_pendingTimerActions.clear();
+        m_deferredExternalTimerSamples.clear();
         settleAllPendingProtocolAudits(tr("运行已停止，写入结果未知"));
         m_periodic->stopAll();
         m_recorder->stop();
@@ -1384,6 +1513,8 @@ void RuntimeContext::setActive(bool active)
             m_faultRecorder->setArmed(true);
         m_hub->deliverSlaveStart(); // the bound controls start from the slaves' tables
         m_automation->start();
+        if (!isSelfCheck())
+            armTimers();
     }
 }
 
@@ -1511,6 +1642,7 @@ void RuntimeContext::setRuntimeMode(RuntimeMode mode)
             session->setIsolatedMode(isolated);
     }
     if (isolated) {
+        disarmTimers();
         if (m_alarmSound) {
             m_alarmSound->stop();
             m_alarmSound->setProperty("enabled", false);
@@ -1518,6 +1650,8 @@ void RuntimeContext::setRuntimeMode(RuntimeMode mode)
         if (m_periodic && m_periodic->count() > 0) {
             m_periodic->stopAll();
         }
+    } else if (m_active) {
+        armTimers();
     }
 }
 
@@ -1557,16 +1691,28 @@ bool RuntimeContext::authorizeRoleAction(AccessRole minRole, const QString &acti
 }
 
 void RuntimeContext::recordAuditEvent(const QString &actionKind, const QString &target, const QString &oldValue,
-                                      const QString &newValue, WriteOutcome outcome, const QString &detail)
+                                      const QString &newValue, WriteOutcome outcome, const QString &detail,
+                                      const QString &actorSourceOverride, const QString &actorRoleOverride)
 {
     if (!m_auditStore) {
         return;
     }
+    const bool isTimerAutomationEvent =
+        actionKind == QLatin1String("timer.expired") || actionKind == QLatin1String("timer.action") ||
+        actionKind == QLatin1String("timer.fault") || actionKind == QLatin1String("timer.cyclesSkipped");
     AuditLogEntry entry;
     entry.operationId = m_auditStore->nextOperationId();
-    entry.actorRole = currentActorRole();
-    if (actionKind.startsWith(QLatin1String("kiosk"), Qt::CaseInsensitive)) {
+    entry.actorRole = !actorRoleOverride.isEmpty()
+                          ? actorRoleOverride
+                          : (isTimerAutomationEvent ? QStringLiteral("system") : currentActorRole());
+    if (!actorSourceOverride.isEmpty()) {
+        entry.actorSource = actorSourceOverride;
+    } else if (isTimerAutomationEvent) {
+        entry.actorSource = QStringLiteral("Automation");
+    } else if (actionKind.startsWith(QLatin1String("kiosk"), Qt::CaseInsensitive)) {
         entry.actorSource = QStringLiteral("Kiosk");
+    } else if (actionKind.startsWith(QLatin1String("test_sequence."), Qt::CaseInsensitive)) {
+        entry.actorSource = QStringLiteral("TestSequencer");
     } else if (actionKind.startsWith(QLatin1String("role_"), Qt::CaseInsensitive) ||
                actionKind.startsWith(QLatin1String("login_"), Qt::CaseInsensitive)) {
         entry.actorSource = QStringLiteral("Access");
@@ -1582,17 +1728,126 @@ void RuntimeContext::recordAuditEvent(const QString &actionKind, const QString &
     m_auditStore->record(entry);
 }
 
+AccessRole RuntimeContext::effectiveTimerRequiredRole(const QString &timerWidgetId, AccessRole ownRole) const
+{
+    AccessRole effective = ownRole;
+    if (timerWidgetId.trimmed().isEmpty())
+        return effective;
+    const QJsonArray rules = m_projectLogic.value(QStringLiteral("rules")).toArray();
+    for (const QJsonValue &entry : rules) {
+        const QJsonObject rule = entry.toObject();
+        if (!rule.value(QStringLiteral("enabled")).toBool(true))
+            continue;
+        if (rule.value(QStringLiteral("trigger")).toString() != AutomationTrigger::TimerExpired)
+            continue;
+        if (rule.value(QStringLiteral("timerWidgetId")).toString().trimmed() != timerWidgetId)
+            continue;
+        for (const QJsonValue &actVal : rule.value(QStringLiteral("actions")).toArray()) {
+            const QJsonObject act = actVal.toObject();
+            const QString kind = act.value(QStringLiteral("kind")).toString();
+            if (kind == AutomationActionKind::TriggerButton) {
+                const QString targetId = act.value(QStringLiteral("target")).toString().trimmed();
+                if (const HmiWidget *btn = registeredWidget(targetId)) {
+                    effective = std::max(effective, widgetRequiredRole(btn));
+                }
+            } else if (kind == AutomationActionKind::SetParameter) {
+                effective = std::max(effective, AccessRole::Engineer);
+            }
+        }
+    }
+    return effective;
+}
+
+AccessRole RuntimeContext::parameterWriteRequiredRole(const QString &paramName) const
+{
+    AccessRole required = AccessRole::Engineer;
+    const QString trimmed = paramName.trimmed();
+    if (trimmed.isEmpty())
+        return required;
+    for (const QPointer<HmiWidget> &w : std::as_const(m_widgets)) {
+        if (!w || w->typeName() != QLatin1String("Timer"))
+            continue;
+        const QJsonObject props = w->properties();
+        const QString trig = props.value(QStringLiteral("triggerPoint")).toString().trimmed();
+        const QString rst = props.value(QStringLiteral("resetPoint")).toString().trimmed();
+        if (trig == trimmed || rst == trimmed) {
+            const QString id = w->property("fhmiWidgetId").toString().trimmed();
+            required = std::max(required, effectiveTimerRequiredRole(id, widgetRequiredRole(w)));
+        }
+    }
+    return required;
+}
+
+void RuntimeContext::clearLastWriteIsolated()
+{
+    m_lastWriteIsolated = false;
+    m_lastWriteOperationId.clear();
+    m_lastWriteWasAsync = false;
+}
+
+void RuntimeContext::registerPendingTimerAction(const QString &operationId, TimerWidget *timer, quint64 runId)
+{
+    if (operationId.isEmpty() || !timer)
+        return;
+    m_pendingTimerActions.insert(operationId, PendingTimerAction{timer, runId});
+}
+
+void RuntimeContext::settlePendingTimerAction(const QString &operationId, bool success, const QString &error)
+{
+    if (operationId.isEmpty())
+        return;
+    const auto it = m_pendingTimerActions.find(operationId);
+    if (it == m_pendingTimerActions.end())
+        return;
+    const PendingTimerAction entry = std::move(*it);
+    m_pendingTimerActions.erase(it);
+    if (success)
+        return;
+    if (entry.timer && entry.timer->runId() == entry.runId) {
+        entry.timer->recordAsyncActionFault(error);
+    }
+}
+
+void RuntimeContext::seedExternalTimerFromProjectData(TimerWidget *timer)
+{
+    if (!timer || !m_active || isSelfCheck() || !m_data)
+        return;
+    const QString id = timer->property("fhmiWidgetId").toString().trimmed();
+    if (id.isEmpty())
+        return;
+    for (const BindingEntry &binding : m_bindings) {
+        if (binding.widgetId != id || !binding.projectPoint.isEmpty())
+            continue;
+        if (binding.parseMode != ParseMode::DataPoint || binding.key.isEmpty())
+            continue;
+        const auto sample = m_data->sample(binding.key);
+        if (sample.quality == DataQuality::Current && sample.value.isValid() && !sample.value.isNull()) {
+            applyWidgetSample(binding, sample);
+        }
+        break;
+    }
+}
+
 bool RuntimeContext::authorizeWidgetAction(const HmiWidget *widget, const QString &actionSummary, QWidget *dialogParent)
 {
     if (!m_accessControl || !m_accessControl->isEnabled()) {
         return true;
     }
-    const AccessRole required = widgetRequiredRole(widget);
+    AccessRole required = widgetRequiredRole(widget);
+    if (widget) {
+        if (widget->typeName() == QLatin1String("Timer")) {
+            required = effectiveTimerRequiredRole(widget->property("fhmiWidgetId").toString().trimmed(), required);
+        }
+        const QString paramName = widget->properties().value(QStringLiteral("parameterName")).toString().trimmed();
+        if (!paramName.isEmpty()) {
+            required = std::max(required, parameterWriteRequiredRole(paramName));
+        }
+    }
     QWidget *host = dialogParent ? dialogParent : visibleWindow(const_cast<HmiWidget *>(widget));
     return m_accessControl->ensureAuthorized(required, actionSummary, host);
 }
 
-bool RuntimeContext::sendFromAutomation(const CommandResult &result)
+bool RuntimeContext::sendFromAutomation(const CommandResult &result, QString *errorOut)
 {
     WriteTransaction tx;
     tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
@@ -1601,7 +1856,135 @@ bool RuntimeContext::sendFromAutomation(const CommandResult &result)
     tx.actionKind = QStringLiteral("command_send");
     tx.active = true;
     const QScopedValueRollback<WriteTransaction> txGuard(m_activeWriteTx, tx);
-    return send(result);
+    return dispatch(result, nullptr, m_stoppingAutomation, errorOut);
+}
+
+void RuntimeContext::registerTimerWidget(TimerWidget *timer)
+{
+    if (!timer)
+        return;
+    for (const auto &existing : std::as_const(m_timers)) {
+        if (existing.data() == timer)
+            return;
+    }
+    m_timers.append(timer);
+    if (m_active && !isSelfCheck())
+        timer->onRuntimeArmed(now());
+    updateTimerSchedulerState();
+}
+
+void RuntimeContext::unregisterTimerWidget(TimerWidget *timer)
+{
+    m_timers.removeIf([timer](const QPointer<TimerWidget> &entry) { return entry.isNull() || entry.data() == timer; });
+    updateTimerSchedulerState();
+}
+
+void RuntimeContext::tickTimers()
+{
+    QPointer<RuntimeContext> self(this);
+    if (!m_active || isSelfCheck())
+        return;
+    const qint64 t = now();
+    const auto snapshot = m_timers;
+    for (const QPointer<TimerWidget> &timer : snapshot) {
+        if (!self || !self->m_active || self->isSelfCheck())
+            return;
+        if (timer)
+            timer->onSchedulerTick(t);
+    }
+    if (self)
+        self->updateTimerSchedulerState();
+}
+
+void RuntimeContext::armTimers()
+{
+    QPointer<RuntimeContext> self(this);
+    if (!m_active || isSelfCheck())
+        return;
+    const qint64 t = now();
+    const auto snapshot = m_timers;
+    for (const QPointer<TimerWidget> &timer : snapshot) {
+        if (!self || !self->m_active || self->isSelfCheck())
+            return;
+        if (timer)
+            timer->onRuntimeArmed(t);
+    }
+    if (self)
+        self->updateTimerSchedulerState();
+}
+
+void RuntimeContext::disarmTimers()
+{
+    if (m_timerScheduler)
+        m_timerScheduler->stop();
+    const auto snapshot = m_timers;
+    for (const QPointer<TimerWidget> &timer : snapshot) {
+        if (timer)
+            timer->onRuntimeDisarmed();
+    }
+}
+
+void RuntimeContext::updateTimerSchedulerState()
+{
+    m_timers.removeIf([](const QPointer<TimerWidget> &entry) { return entry.isNull(); });
+    if (!m_timerScheduler)
+        return;
+    const bool shouldRun = m_active && !isSelfCheck() && !m_timers.isEmpty();
+    if (shouldRun && !m_timerScheduler->isActive())
+        m_timerScheduler->start();
+    else if (!shouldRun && m_timerScheduler->isActive())
+        m_timerScheduler->stop();
+}
+
+bool RuntimeContext::isWidgetPollingActive(const HmiWidget *widget) const
+{
+    if (!widget)
+        return false;
+    if (widget->isVisible())
+        return true;
+    return widget->typeName() == QLatin1String("Timer") &&
+           widget->properties().value(QStringLiteral("timerMode")).toString() == TimerMode::ExternalRemaining;
+}
+
+void RuntimeContext::deliverExternalTimerSample(HmiWidget *widget, const BindingEntry &binding,
+                                                const QVariant &rawValue, DataQuality quality,
+                                                const DataSource &source, quint64 sessionOverride)
+{
+    auto *timer = dynamic_cast<TimerWidget *>(widget);
+    if (!timer)
+        return;
+    if (m_deferExternalTimerSamples) {
+        m_deferredExternalTimerSamples.append({widget, binding, rawValue, quality, source, sessionOverride});
+        return;
+    }
+    QString sourceKey;
+    if (binding.parseMode == ParseMode::DataPoint) {
+        sourceKey = source.connectionId.isEmpty()
+                        ? QStringLiteral("dp:%1").arg(binding.key)
+                        : QStringLiteral("dp:%1|%2|%3")
+                              .arg(binding.key, source.connectionId, source.deviceKey().toString());
+    } else {
+        sourceKey = QStringLiteral("%1|%2|%3")
+                        .arg(binding.parseMode, source.connectionId, source.deviceKey().toString());
+    }
+    const quint64 sessionGen = sessionOverride ? sessionOverride : source.stream;
+    timer->onExternalSample(rawValue, quality, sourceKey, sessionGen, now());
+}
+
+void RuntimeContext::flushDeferredExternalTimerSamples()
+{
+    if (m_deferredExternalTimerSamples.isEmpty())
+        return;
+    const auto batch = std::move(m_deferredExternalTimerSamples);
+    m_deferredExternalTimerSamples.clear();
+    QPointer<RuntimeContext> self(this);
+    for (const auto &item : batch) {
+        if (!self || !self->m_active)
+            break;
+        if (item.widget)
+            deliverExternalTimerSample(item.widget, item.binding, item.rawValue, item.quality, item.source,
+                                       item.sessionOverride);
+    }
 }
 
 QString RuntimeContext::currentActorRole() const
@@ -1616,7 +1999,7 @@ QString RuntimeContext::linkedWritePointName(const HmiWidget *widget) const
     }
     const auto props = widget->properties();
     for (const QString &key : {ModbusWritePoint, S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint,
-                               PluginWritePoint, QStringLiteral("parameterName")}) {
+                               PluginWritePoint, AdsWritePoint, QStringLiteral("parameterName")}) {
         const QString point = props.value(key).toString().trimmed();
         if (!point.isEmpty()) {
             return point;
@@ -1691,8 +2074,12 @@ void RuntimeContext::settlePendingProtocolAudits(QHash<QString, QList<WriteTrans
     }
     const QList<WriteTransaction> pending = std::move(*it);
     pendingMap.erase(it);
+    QPointer<RuntimeContext> self(this);
     for (const WriteTransaction &tx : pending) {
         recordAudit(tx, WriteOutcome::TimeoutUnknown, reason);
+        settlePendingTimerAction(tx.operationId, false, reason);
+        if (!self)
+            return;
     }
 }
 
@@ -2172,10 +2559,14 @@ void RuntimeContext::sendMomentaryRelease(const CommandResult &release)
     dispatch(release, nullptr, true);
 }
 
-bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite)
+bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite,
+                              QString *errorOut)
 {
+    clearLastWriteIsolated();
     if (!result.command) {
-        if (!result.error.isEmpty())
+        if (errorOut)
+            *errorOut = result.error.isEmpty() ? tr("发送指令配置无效") : result.error;
+        else if (!result.error.isEmpty())
             notify(tr("提示"), result.error, NotifyType::Error);
         return false;
     }
@@ -2183,7 +2574,10 @@ bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *se
     QString error;
     const auto target = resolveCommandRoute(command, &error);
     if (!target) {
-        notify(tr("提示"), error, NotifyType::Warning);
+        if (errorOut)
+            *errorOut = error.isEmpty() ? tr("无可用发送连接") : error;
+        else
+            notify(tr("提示"), error, NotifyType::Warning);
         return false;
     }
     command.route = *target;
@@ -2200,7 +2594,7 @@ bool RuntimeContext::dispatch(const CommandResult &result, QList<QByteArray> *se
             m_pendingSessionWrites.insert(sessionAuditKey(targets.sessionProtocol, target->connectionId),
                                           targets.sessionToken);
     }
-    const bool accepted = sendResolved(command, targets, sent);
+    const bool accepted = sendResolved(command, targets, sent, errorOut);
     if (trackPendingWrite && hasPendingWrites() && !m_writeDrainTimer->isActive())
         m_writeDrainTimer->start();
     return accepted;
@@ -2349,6 +2743,9 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
         } else if (command.kind == EncodedCommand::Kind::Scpi) {
             if (const auto scpiPoint = Scpi::point(command.pointWrite.extra))
                 matchAddress = scpiPoint->sampleAddress();
+        } else if (command.kind == EncodedCommand::Kind::Ads) {
+            if (const auto adsPoint = Ads::point(command.pointWrite.extra))
+                matchAddress = adsPoint->sampleAddress();
         }
         const QString exactKey =
             pointSessionMatchKey(proto, targetId, matchAddress, command.pointWrite.dataType);
@@ -2450,9 +2847,16 @@ bool RuntimeContext::writeDataPointFromAutomation(const QString &pointName, cons
     return writeDataPointInternal(pointName, value, error, tr("联动规则"), WriteActor::Automation);
 }
 
-bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
-                                            const QString &actor, WriteActor actorKind)
+bool RuntimeContext::writeDataPointFromSequencer(const QString &pointName, const QVariant &value, bool isCleanup,
+                                                 QString *error)
 {
+    return writeDataPointInternal(pointName, value, error, tr("测试序列"), WriteActor::TestSequencer, isCleanup);
+}
+
+bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
+                                            const QString &actor, WriteActor actorKind, bool isCleanup)
+{
+    clearLastWriteIsolated();
     const auto setErr = [error](const QString &msg) {
         if (error)
             *error = msg;
@@ -2464,6 +2868,7 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
 
     const bool automation = (actorKind == WriteActor::Automation);
     const bool recipe = (actorKind == WriteActor::Recipe);
+    const bool sequencer = (actorKind == WriteActor::TestSequencer);
     const QString actorLabel = actor.trimmed().isEmpty() ? tr("运行时写入") : actor.trimmed();
     const QString oldValue = currentPointValueText(pointName);
     const QString newValue = value.typeId() == QMetaType::Bool
@@ -2474,19 +2879,21 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
     tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
     tx.actorRole = automation ? QStringLiteral("system") : currentActorRole();
     tx.actorSource = automation ? QStringLiteral("Automation")
-                                : (recipe ? QStringLiteral("Recipe") : QStringLiteral("UI"));
+                                : (recipe ? QStringLiteral("Recipe")
+                                          : (sequencer ? QStringLiteral("TestSequencer") : QStringLiteral("UI")));
     tx.target = pointName;
     tx.oldValue = oldValue;
     tx.newValue = newValue;
     tx.active = true;
 
     const bool isParam = isProjectParameter(point);
-    if (!automation && m_accessControl && m_accessControl->isEnabled()) {
+    if (!automation && !(sequencer && isCleanup) && m_accessControl && m_accessControl->isEnabled()) {
         m_accessControl->checkInactivityTimeout();
-        const AccessRole required = (isParam && !recipe) ? AccessRole::Engineer : AccessRole::Operator;
+        const AccessRole required =
+            (isParam && !recipe && !sequencer) ? parameterWriteRequiredRole(pointName) : AccessRole::Operator;
         if (!m_accessControl->isAuthorized(required)) {
             tx.actionKind = isParam ? QStringLiteral("set_parameter") : QStringLiteral("write_point");
-            if (isParam && !recipe) {
+            if (isParam && !recipe && !sequencer) {
                 tx.actorSource = QStringLiteral("Parameter");
             }
             const QString msg = tr("当前角色无权执行此操作");
@@ -2497,7 +2904,7 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
 
     if (isParam) {
         tx.actionKind = QStringLiteral("set_parameter");
-        if (!automation && !recipe) {
+        if (!automation && !recipe && !sequencer) {
             tx.actorSource = QStringLiteral("Parameter");
         }
         const QScopedValueRollback<QString> actorGuard(m_currentParameterActor, actorLabel);
@@ -2523,9 +2930,10 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
     const bool mc = props.contains(McWritePoint);
     const bool scpi = props.contains(ScpiWritePoint);
     const bool plugin = props.contains(PluginWritePoint);
+    const bool ads = props.contains(AdsWritePoint);
     QString resolveErr;
-    auto resolved =
-        pointWriteProperties(props, (s7 || opcua || mc || scpi || plugin) ? u"LineEdit" : u"PushButton", &resolveErr);
+    auto resolved = pointWriteProperties(
+        props, (s7 || opcua || mc || scpi || plugin || ads) ? u"LineEdit" : u"PushButton", &resolveErr);
     if (!resolved) {
         const QString msg = resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr;
         recordAudit(tx, WriteOutcome::Failed, msg);
@@ -2552,6 +2960,10 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
         if (value.typeId() == QMetaType::Bool)
             argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
         result = CommandEncoder::pluginFromProperties(*resolved, argument);
+    } else if (ads) {
+        if (value.typeId() == QMetaType::Bool)
+            argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        result = CommandEncoder::adsFromProperties(*resolved, argument);
     } else {
         const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
         if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
@@ -2620,7 +3032,9 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
 bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTargets &targets,
                                   QList<QByteArray> *sent, QString *errorOut)
 {
+    clearLastWriteIsolated();
     if (interceptWriteIfIsolated(command, targets)) {
+        m_lastWriteIsolated = !isSelfCheck();
         if (errorOut)
             *errorOut = isSelfCheck() ? tr("自检模式已隔离真实设备写入") : tr("模拟写入隔离已拦截对真实设备的发送");
         return false;
@@ -2639,8 +3053,12 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
                 notify(tr("S7 写入"), error, NotifyType::Warning);
             return false;
         }
+        if (tx.operationId.isEmpty())
+            tx.operationId = QStringLiteral("async-%1").arg(++m_asyncOpSeq);
         recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
         m_pendingS7Audits[write.targetId].append(tx);
+        m_lastWriteOperationId = tx.operationId;
+        m_lastWriteWasAsync = true;
         if (sent)
             sent->append(write.bytes);
         if (!errorOut) {
@@ -2661,8 +3079,12 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
                 notify(tr("OPC UA 写入"), error, NotifyType::Warning);
             return false;
         }
+        if (tx.operationId.isEmpty())
+            tx.operationId = QStringLiteral("async-%1").arg(++m_asyncOpSeq);
         recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
         m_pendingOpcUaAudits[write.targetId].append(tx);
+        m_lastWriteOperationId = tx.operationId;
+        m_lastWriteWasAsync = true;
         if (!errorOut) {
             const QStringList labels = commandTargetLabels(command, targets);
             emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
@@ -2685,8 +3107,12 @@ bool RuntimeContext::sendResolved(const EncodedCommand &command, const CommandTa
                 notify(protocolDisplayTitle(proto), error, NotifyType::Warning);
             return false;
         }
+        if (tx.operationId.isEmpty())
+            tx.operationId = QStringLiteral("async-%1").arg(++m_asyncOpSeq);
         recordAudit(tx, WriteOutcome::Submitted, commandSummary(command, {}));
         m_pendingSessionAudits[sessionAuditKey(proto, write.targetId)].append(tx);
+        m_lastWriteOperationId = tx.operationId;
+        m_lastWriteWasAsync = true;
         if (!errorOut) {
             const QStringList labels = commandTargetLabels(command, targets);
             emit operationPerformed(tr("操作指令"), labels.join(QStringLiteral(", ")), commandSummary(command, {}));
@@ -2902,8 +3328,12 @@ void RuntimeContext::onUnit(const QByteArray &bytes, const Message &message, con
     if (!bytes.isEmpty())
         applyRaw(bytes, source, message.isEmpty());
     if (!message.isEmpty()) {
-        applyMessage(message, source);
+        {
+            const QScopedValueRollback<bool> deferGuard(m_deferExternalTimerSamples, true);
+            applyMessage(message, source);
+        }
         m_data->evaluate();
+        flushDeferredExternalTimerSamples();
     }
 }
 
@@ -2916,7 +3346,8 @@ void RuntimeContext::applyParsedBinding(const BindingEntry &binding, const Messa
                          binding.typeName == QLatin1String("RotaryEncoder") ||
                          binding.typeName == QLatin1String("StatusWordPanel") ||
                          binding.typeName == QLatin1String("BmsCellMatrix") ||
-                         binding.typeName == QLatin1String("DcPowerSupply");
+                         binding.typeName == QLatin1String("DcPowerSupply") ||
+                         binding.typeName == QLatin1String("Timer");
     bool explicitlyPresent = (special || !binding.projectPoint.isEmpty()) &&
                              binding.parseMode == ParseMode::KeyValue && message.contains(binding.key);
     if ((special || !binding.projectPoint.isEmpty()) && (!value.isValid() || value.isNull()) &&
@@ -3011,9 +3442,12 @@ void RuntimeContext::onCanFrame(const CanFrame &frame, const Message &message, c
                 applyBitBindings({id, true});
         }
     }
-    if (!message.isEmpty())
+    if (!message.isEmpty()) {
+        const QScopedValueRollback<bool> deferGuard(m_deferExternalTimerSamples, true);
         applyMessage(message, source, false);
+    }
     m_data->evaluate();
+    flushDeferredExternalTimerSamples();
     onReplyCanFrame(frame, source);
 }
 
@@ -3032,9 +3466,14 @@ void RuntimeContext::push(const BindingEntry &binding, const QVariant &raw, cons
         return;
     if (binding.parseMode == ParseMode::DataPoint || binding.parseMode == ParseMode::S7 ||
         binding.parseMode == ParseMode::OpcUa || binding.parseMode == ParseMode::Mc ||
-        binding.parseMode == ParseMode::Scpi || binding.parseMode == ParseMode::Plugin) {
-        if (present)
+        binding.parseMode == ParseMode::Scpi || binding.parseMode == ParseMode::Plugin ||
+        binding.parseMode == ParseMode::Ads) {
+        if (present) {
             applyWidgetSample(binding, {raw, source, {}, DataQuality::Current, {}});
+        } else if (auto widget = m_widgets.value(binding.widgetId);
+                   widget && widget->typeName() == QLatin1String("Timer")) {
+            deliverExternalTimerSample(widget, binding, {}, DataQuality::Invalid, source);
+        }
         return;
     }
     auto &sample = m_widgetSamples[binding.widgetId];
@@ -3045,17 +3484,20 @@ void RuntimeContext::push(const BindingEntry &binding, const QVariant &raw, cons
 void RuntimeContext::applyWidgetSample(const BindingEntry &binding, const DataPointSample &sample)
 {
     if (const auto widget = m_widgets.value(binding.widgetId)) {
+        const QString type = widget->typeName();
         if (sample.quality != DataQuality::Current) {
             const bool connected = sample.quality == DataQuality::Invalid;
             widget->setBindingStatus(connected ? HmiWidget::BindingStatus::Live : HmiWidget::BindingStatus::Stale);
             widget->setBindingProblem(dataQualityText(sample.quality), sample.detail);
-            if (connected)
+            if (type == QLatin1String("Timer")) {
+                deliverExternalTimerSample(widget, binding, {}, sample.quality, sample.source);
+            } else if (connected) {
                 widget->applyBoundValue({}, binding);
+            }
             return;
         }
         const auto &raw = sample.value;
         widget->setBindingStatus(HmiWidget::BindingStatus::Live);
-        const QString type = widget->typeName();
         const bool structured = (type == QLatin1String("BmsCellMatrix") || type == QLatin1String("DcPowerSupply")) &&
                                 (raw.typeId() == QMetaType::QVariantMap || raw.typeId() == QMetaType::QVariantList);
         QVariant value = raw;
@@ -3063,11 +3505,18 @@ void RuntimeContext::applyWidgetSample(const BindingEntry &binding, const DataPo
             value = binding.evaluateStrict(raw);
             if (!value.isValid()) {
                 widget->setBindingProblem(dataQualityText(DataQuality::ConversionFailed), binding.expression);
-                widget->applyBoundValue({}, binding);
+                if (type == QLatin1String("Timer"))
+                    deliverExternalTimerSample(widget, binding, {}, DataQuality::ConversionFailed, sample.source);
+                else
+                    widget->applyBoundValue({}, binding);
                 return;
             }
         }
         widget->setBindingProblem({});
+        if (type == QLatin1String("Timer")) {
+            deliverExternalTimerSample(widget, binding, value, DataQuality::Current, sample.source);
+            return;
+        }
         const BindingEntry *applied = &binding;
         BindingEntry dynamicBinding;
         if (binding.displayBits == 0 && binding.expression.trimmed().isEmpty()) {

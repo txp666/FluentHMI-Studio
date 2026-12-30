@@ -552,6 +552,41 @@ bool decodeResponse(const Point &point, const ParsedFrame &frame, DecodedValue *
     return fail(error, tr("不支持的 SCPI 数据类型：%1").arg(point.dataType));
 }
 
+bool invertNumericWriteScaling(const Point &point, const QVariant &engValue, QVariant *wireValueOut, QString *error)
+{
+    const bool numericType = (point.dataType == QLatin1String("float64") || point.dataType == QLatin1String("int64") ||
+                              point.dataType == QLatin1String("csv_index"));
+    if (!numericType || (point.scale == 1.0 && point.offset == 0.0)) {
+        if (wireValueOut)
+            *wireValueOut = engValue;
+        return true;
+    }
+    if (!std::isfinite(point.scale) || std::abs(point.scale) <= 1e-15 || !std::isfinite(point.offset))
+        return fail(error, tr("SCPI 缩放系数或偏移量无效"));
+
+    const auto eng = bindingFloat(engValue);
+    if (!eng)
+        return fail(error, tr("SCPI 写入值必须为有限数值"));
+
+    const double wireNum = (*eng - point.offset) / point.scale;
+    if (!std::isfinite(wireNum))
+        return fail(error, tr("SCPI 逆缩放计算结果溢出"));
+
+    if (point.dataType == QLatin1String("int64")) {
+        const double roundedD = std::round(wireNum);
+        if (!std::isfinite(roundedD) || roundedD < -9223372036854775808.0 || roundedD >= 9223372036854775808.0)
+            return fail(error, tr("SCPI 逆缩放结果超出 int64 范围"));
+        const qint64 rounded = static_cast<qint64>(std::llround(wireNum));
+        if (wireValueOut)
+            *wireValueOut = QVariant(qlonglong(rounded));
+        return true;
+    }
+
+    if (wireValueOut)
+        *wireValueOut = QVariant(wireNum);
+    return true;
+}
+
 bool formatWriteCommand(const QString &writeTemplate, const QVariant &value, QString *out, QString *error)
 {
     if (containsControlChars(writeTemplate))
@@ -752,7 +787,7 @@ std::optional<Point> point(const QJsonObject &object, QString *error)
 
     const auto scaleVal = object.value(QStringLiteral("scale"));
     if (!scaleVal.isUndefined() && !scaleVal.isNull()) {
-        if (!scaleVal.isDouble() || !std::isfinite(scaleVal.toDouble()) || scaleVal.toDouble() == 0.0) {
+        if (!scaleVal.isDouble() || !std::isfinite(scaleVal.toDouble()) || std::abs(scaleVal.toDouble()) <= 1e-15) {
             fail(error, tr("SCPI 缩放系数必须为有限非零数值"));
             return std::nullopt;
         }
@@ -816,10 +851,13 @@ QString writeValueProblem(const QJsonObject &properties, const Point &pt, QStrin
         const auto value = command.value(field);
         if (value.isUndefined() && !templ.contains(QLatin1String("{value}")))
             continue;
+        const QVariant rawVal = value.isUndefined() ? QVariant(QStringLiteral("1")) : value.toVariant();
+        QVariant wireVal = rawVal;
         QString formatted;
         QString error;
-        if (!formatWriteCommand(templ, value.isUndefined() ? QVariant(QStringLiteral("1")) : value.toVariant(),
-                                &formatted, &error))
+        if (templ.contains(QLatin1String("{value}")) && !invertNumericWriteScaling(pt, rawVal, &wireVal, &error))
+            return error;
+        if (!formatWriteCommand(templ, wireVal, &formatted, &error))
             return error;
     }
     return {};

@@ -125,6 +125,8 @@ QString pointSessionProtocolLabel(const QString &protocolId)
         return QStringLiteral("SCPI");
     if (protocolId == QLatin1String("plugin"))
         return QStringLiteral("Plugin");
+    if (protocolId == QLatin1String("ads"))
+        return QStringLiteral("ADS");
     return protocolId;
 }
 
@@ -572,6 +574,15 @@ void CommDiagnostics::setConfiguredCards(const QJsonArray &connectionCards, cons
             const quint16 port = quint16(std::clamp(props.value(QStringLiteral("port")).toInt(5000), 1, 65535));
             const QString frame = props.value(QStringLiteral("frameType")).toString(QStringLiteral("3E Binary"));
             entry.metrics.endpoint = QStringLiteral("%1 (%2)").arg(networkEndpoint(host, port), frame);
+        } else if (type == QLatin1String("AdsConfigCard")) {
+            entry.pointSessionProtocol = QStringLiteral("ads");
+            entry.metrics.protocol = QStringLiteral("ADS");
+            entry.metrics.isPolled = true;
+            entry.metrics.configuredPeriodMs = std::max(0, props.value(QStringLiteral("periodMs")).toInt(250));
+            const QString host = props.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+            const quint16 port = quint16(std::clamp(props.value(QStringLiteral("port")).toInt(48898), 1, 65535));
+            const int amsPort = std::clamp(props.value(QStringLiteral("amsPort")).toInt(851), 1, 65535);
+            entry.metrics.endpoint = QStringLiteral("%1 (AMS :%2)").arg(networkEndpoint(host, port)).arg(amsPort);
         } else if (type == QLatin1String("ScpiConfigCard")) {
             entry.pointSessionProtocol = QStringLiteral("scpi");
             entry.metrics.protocol = QStringLiteral("SCPI");

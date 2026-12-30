@@ -317,6 +317,8 @@ bool isBooleanDeviceBinding(const QJsonObject &bindingObj)
         return binding->scpi->dataType == QLatin1String("bool");
     if (binding->plugin)
         return binding->plugin->dataType == QLatin1String("bool");
+    if (binding->ads)
+        return binding->ads->address.isBit || binding->ads->dataType == QLatin1String("bool");
     if (binding->parseMode == ParseMode::Modbus) {
         const QString area = ModbusArea::prefix(binding->mbArea);
         if (area == QLatin1String("co"))
@@ -340,6 +342,8 @@ bool isTextDeviceBinding(const QJsonObject &bindingObj)
     if (binding->scpi && binding->scpi->dataType == QLatin1String("string"))
         return true;
     if (binding->plugin && binding->plugin->dataType == QLatin1String("string"))
+        return true;
+    if (binding->ads && binding->ads->dataType == QLatin1String("string"))
         return true;
     return false;
 }

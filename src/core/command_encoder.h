@@ -1,4 +1,5 @@
 #pragma once
+#include "core/ads_protocol.h"
 #include "core/can_frame.h"
 #include "core/hex_utils.h"
 #include "core/mc_protocol.h"
@@ -94,6 +95,7 @@ struct EncodedCommand
         Mc,
         Scpi,
         Plugin,
+        Ads,
         Bytes,
         Modbus,
         Can, // goes to CAN links only, as Bytes and Modbus go to the others
@@ -140,7 +142,7 @@ inline QStringList options() { return {Click, Momentary, Press}; }
 
 namespace CommandEncoder {
 
-enum class Mode { Text, Json, Hex, Can, Modbus, S7, OpcUa, Mc, Scpi, Plugin, Unknown };
+enum class Mode { Text, Json, Hex, Can, Modbus, S7, OpcUa, Mc, Scpi, Plugin, Ads, Unknown };
 Mode commandMode(QStringView value);
 // For an active sender, include interactive values as well as stored commands and explicit destinations.
 bool hasConfiguredSendRoute(const QJsonObject &properties, QStringView widgetType);
@@ -247,6 +249,7 @@ CommandResult opcuaFromProperties(const QJsonObject &props, const std::optional<
 CommandResult mcFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 CommandResult scpiFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 CommandResult pluginFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
+CommandResult adsFromProperties(const QJsonObject &props, const std::optional<QString> &value = std::nullopt);
 
 // A Modbus request from widget properties (mbSlave, mbFunc, mbAddress, mbValue, mbDataType,
 // mbRegOrder). `value` overrides mbValue. With FC 06 and an mbBit of 0–15 it writes that bit of the register:
@@ -267,7 +270,8 @@ enum class InputListMode
     OpcUaValue,
     McValue,
     ScpiValue,
-    PluginValue
+    PluginValue,
+    AdsValue
 };
 
 inline const QString SendValueExpression = QStringLiteral("sendValueExpression");

@@ -10,6 +10,7 @@
 #include <FluentQtWidgets/Widgets/LineEdit.h>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QJsonDocument>
+#include <QtGui/QColor>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QVBoxLayout>
 #include <cmath>
@@ -36,7 +37,7 @@ QJsonValue scalarValue(const QString &text)
 ThresholdAlarmConditions editThresholdAlarmConditions(const QStringList &names, QWidget *parent)
 {
     AppDialog dialog(tr("按阈值生成条件"), parent);
-    dialog.setPreferredSize(QSize(500, 360));
+    dialog.setPreferredSize(QSize(500, 395));
     auto *form = new QFormLayout;
     dialog.viewLayout()->addLayout(form);
     auto *point = new FluentQt::ComboBox(&dialog);
@@ -56,6 +57,8 @@ ThresholdAlarmConditions editThresholdAlarmConditions(const QStringList &names, 
     form->addRow(tr("阈值"), threshold);
     form->addRow(tr("回差"), hysteresis);
     auto *problem = new FluentQt::CaptionLabel(&dialog);
+    problem->setTextColor(QColor(0xC4, 0x2B, 0x1C), QColor(0xFF, 0x99, 0xA4));
+    problem->setWordWrap(true);
     form->addRow(problem);
     const auto supportsHysteresis = [](const QString &op) {
         return op == u">" || op == u">=" || op == u"<" || op == u"<=";

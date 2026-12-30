@@ -104,7 +104,7 @@ std::optional<QString> requestGroup(QWidget *parent, const QString &title, const
                                     const QString &initial, bool allowEmpty)
 {
     AppDialog dialog(title, parent->window());
-    dialog.setPreferredSize({440, 240});
+    dialog.setPreferredSize({440, 260});
     auto *edit = new FluentQt::EditableComboBox(&dialog);
     edit->setObjectName("groupDialogValue");
     edit->addItem({});
@@ -128,6 +128,8 @@ QString kindTitle(ProjectOwnerKind kind)
         return QObject::tr("报警");
     case ProjectOwnerKind::Rule:
         return QObject::tr("联动规则");
+    case ProjectOwnerKind::TestSequence:
+        return QObject::tr("测试序列");
     }
     return {};
 }
@@ -658,12 +660,13 @@ void DataPointsPage::addPoint(const QString &missing, const QString &slot)
         QJsonObject binding;
         if (!missing.isEmpty()) {
             if (slot == S7WritePoint || slot == OpcUaWritePoint || slot == McWritePoint || slot == ScpiWritePoint ||
-                slot == PluginWritePoint || slot == ModbusWritePoint) {
+                slot == PluginWritePoint || slot == AdsWritePoint || slot == ModbusWritePoint) {
                 const QString mode = slot == S7WritePoint       ? ParseMode::S7
                                      : slot == OpcUaWritePoint  ? ParseMode::OpcUa
                                      : slot == McWritePoint     ? ParseMode::Mc
                                      : slot == ScpiWritePoint   ? ParseMode::Scpi
                                      : slot == PluginWritePoint ? ParseMode::Plugin
+                                     : slot == AdsWritePoint    ? ParseMode::Ads
                                                                 : ParseMode::Modbus;
                 binding.insert("parseMode", mode);
                 point.insert("binding", binding);
@@ -695,6 +698,8 @@ void DataPointsPage::addPoint(const QString &missing, const QString &slot)
                         binding.insert("parseMode", ParseMode::Scpi);
                     else if (type == u"PluginConfigCard")
                         binding.insert("parseMode", ParseMode::Plugin);
+                    else if (type == u"AdsConfigCard")
+                        binding.insert("parseMode", ParseMode::Ads);
                     return false;
                 });
             }
