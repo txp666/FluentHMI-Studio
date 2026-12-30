@@ -130,7 +130,7 @@ QJsonObject reportToJson(const TestSequencer::SequenceRunReport &report)
     for (const auto &r : report.cleanupResults)
         cleanupArr.append(stepResultToJson(r));
 
-    return QJsonObject{
+    QJsonObject obj{
         {QStringLiteral("runId"), report.runId},
         {QStringLiteral("projectName"), report.projectName},
         {QStringLiteral("sequenceId"), report.sequenceId},
@@ -150,6 +150,9 @@ QJsonObject reportToJson(const TestSequencer::SequenceRunReport &report)
         {QStringLiteral("mainResults"), mainArr},
         {QStringLiteral("cleanupResults"), cleanupArr},
     };
+    if (!report.reportExportError.isEmpty())
+        obj.insert(QStringLiteral("reportExportError"), report.reportExportError);
+    return obj;
 }
 
 bool writeFileAtomic(const QString &path, const QByteArray &data, QString *error)
@@ -217,7 +220,8 @@ TestSequencer::TestSequencer(RuntimeContext *ctx, QObject *parent) : QObject(par
 
     if (m_ctx && m_ctx->projectData()) {
         connect(m_ctx->projectData(), &ProjectData::valuesChanged, this, [this](const Message &values) {
-            if (!m_activeWritePoint.isEmpty() && values.contains(m_activeWritePoint)) {
+            if (!m_activeWritePoint.isEmpty() && m_waitPhase != StepWaitPhase::WaitPendingDrain &&
+                values.contains(m_activeWritePoint)) {
                 if (!m_expectWriteAck || m_activeWriteAcked) {
                     m_sampleUpdatedDuringWrite = true;
                 }
@@ -416,6 +420,7 @@ void TestSequencer::resetActiveWriteState()
     m_activeWriteProto.clear();
     m_activeWriteCardId.clear();
     m_activeWriteSessionGen = 0;
+    m_writeDeadlineMs = 0;
     m_preWriteTimestamp = {};
     m_sampleUpdatedDuringWrite = false;
     m_expectWriteAck = false;
@@ -516,6 +521,12 @@ QVariant TestSequencer::parseTargetVariantForPoint(const QString &pointName, con
         const qlonglong iVal = QLocale::c().toLongLong(trimmed, &intOk);
         if (intOk)
             return QVariant(iVal);
+        if (!trimmed.startsWith(QLatin1Char('-'))) {
+            bool uintOk = false;
+            const qulonglong uVal = QLocale::c().toULongLong(trimmed, &uintOk);
+            if (uintOk)
+                return QVariant(uVal);
+        }
         bool dblOk = false;
         const double dVal = QLocale::c().toDouble(trimmed, &dblOk);
         if (dblOk && std::isfinite(dVal))
@@ -889,7 +900,6 @@ void TestSequencer::runCurrentStepAttempt()
     if (m_activeIndex >= activeStepList().size())
         return;
 
-    const quint64 gen = m_runGeneration;
     const TestStepDef step = activeStepList().at(m_activeIndex);
     activeResultList()[m_activeIndex].attempts = ++m_currentAttempt;
     m_waitPhase = StepWaitPhase::None;
@@ -903,9 +913,10 @@ void TestSequencer::runCurrentStepAttempt()
             completeCurrentStep(StepStatus::Fail, {}, tr("运行时上下文不可用"));
             return;
         }
-        const QVariant parsedTarget = parseTargetVariantForPoint(step.pointName, step.targetValue);
         const QJsonObject pointDef = m_pointDefs.value(step.pointName);
         const bool isParam = isProjectParameter(pointDef);
+        const int totalTimeoutMs = std::clamp(step.timeoutMs, 50, 600000);
+        m_writeDeadlineMs = QDateTime::currentMSecsSinceEpoch() + totalTimeoutMs;
 
         QString writeProto;
         QString writeCardId;
@@ -915,73 +926,22 @@ void TestSequencer::runCurrentStepAttempt()
         m_activeWriteProto = usesPointSession ? writeProto : QString();
         m_activeWriteCardId = usesPointSession ? writeCardId : QString();
         m_activeWriteSessionGen = 0;
+
         if (usesPointSession && !writeCardId.isEmpty()) {
-            if (IPointSession *session = m_ctx->pointSession(writeProto))
-                m_activeWriteSessionGen = session->sendSession(writeCardId);
-        }
-        m_preWriteTimestamp =
-            m_ctx->projectData() ? m_ctx->projectData()->sample(step.pointName).timestamp : QDateTime{};
-        m_sampleUpdatedDuringWrite = false;
-        m_expectWriteAck = false;
-        m_activeWriteAcked = false;
-        m_activeWriteFailed = false;
-        m_activeWriteError.clear();
-
-        QString writeErr;
-        bool writeOk = false;
-        {
-            const QScopedValueRollback<bool> dispatchGuard(m_inWriteDispatch, true);
-            writeOk = m_ctx->writeDataPointFromSequencer(step.pointName, parsedTarget, m_inCleanup, &writeErr);
-        }
-        if (m_runGeneration != gen || !isRunning())
-            return;
-
-        if (!writeOk) {
-            resetActiveWriteState();
-            completeCurrentStep(StepStatus::Fail, {},
-                                writeErr.isEmpty() ? tr("写入数据点 %1 失败").arg(step.pointName) : writeErr);
-            return;
-        }
-        if (m_activeWriteFailed) {
-            const QString err = m_activeWriteError;
-            resetActiveWriteState();
-            completeCurrentStep(StepStatus::Fail, {},
-                                err.isEmpty() ? tr("写入数据点 %1 被设备拒绝").arg(step.pointName) : err);
-            return;
-        }
-
-        if (isParam) {
-            // Local project parameters update synchronously (even if value was unchanged).
-            m_sampleUpdatedDuringWrite = true;
-        }
-
-        bool hasPendingSessionWrite = false;
-        if (!isParam && !m_sampleUpdatedDuringWrite && usesPointSession && !m_activeWriteAcked) {
-            if (IPointSession *session = m_ctx->pointSession(m_activeWriteProto)) {
-                hasPendingSessionWrite =
-                    m_activeWriteCardId.isEmpty() ||
-                    session->hasPendingWrites(m_activeWriteCardId, m_activeWriteSessionGen);
+            if (IPointSession *session = m_ctx->pointSession(writeProto)) {
+                const quint64 sess = session->sendSession(writeCardId);
+                m_activeWriteSessionGen = sess;
+                if (sess > 0 && session->hasPendingWrites(writeCardId, sess)) {
+                    m_waitPhase = StepWaitPhase::WaitPendingDrain;
+                    m_lastDetail = tr("等待前置写入队列排空…");
+                    m_timeoutTimer->start(totalTimeoutMs);
+                    m_pollTimer->start();
+                    return;
+                }
             }
         }
-        m_expectWriteAck = hasPendingSessionWrite;
 
-        if (!step.verifyReadback) {
-            if (hasPendingSessionWrite) {
-                m_waitPhase = StepWaitPhase::WriteAck;
-                m_timeoutTimer->start(std::clamp(step.timeoutMs, 50, 600000));
-                return;
-            }
-            resetActiveWriteState();
-            completeCurrentStep(StepStatus::Pass, step.targetValue.trimmed(), tr("已下发"));
-            return;
-        }
-
-        m_expectedReadback = parsedTarget;
-        m_waitPhase = StepWaitPhase::Readback;
-        m_timeoutTimer->start(std::clamp(step.timeoutMs, 50, 600000));
-        m_pollTimer->start();
-        if (m_sampleUpdatedDuringWrite)
-            evaluateActiveWait();
+        dispatchActiveWritePoint();
         return;
     }
 
@@ -1072,6 +1032,109 @@ void TestSequencer::runCurrentStepAttempt()
     }
 }
 
+void TestSequencer::dispatchActiveWritePoint()
+{
+    if (!isRunning() || m_activeIndex < 0 || m_activeIndex >= activeStepList().size())
+        return;
+    if (!m_ctx) {
+        resetActiveWriteState();
+        completeCurrentStep(StepStatus::Fail, {}, tr("运行时上下文不可用"));
+        return;
+    }
+
+    const quint64 gen = m_runGeneration;
+    const TestStepDef step = activeStepList().at(m_activeIndex);
+    const QVariant parsedTarget = parseTargetVariantForPoint(step.pointName, step.targetValue);
+    const QJsonObject pointDef = m_pointDefs.value(step.pointName);
+    const bool isParam = isProjectParameter(pointDef);
+    const bool usesPointSession = !isParam && !m_activeWriteProto.isEmpty();
+
+    const int totalTimeoutMs = std::clamp(step.timeoutMs, 50, 600000);
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const int remainingTimeoutMs =
+        (m_writeDeadlineMs > 0) ? std::clamp(int(m_writeDeadlineMs - nowMs), 50, totalTimeoutMs) : totalTimeoutMs;
+
+    if (usesPointSession && !m_activeWriteCardId.isEmpty()) {
+        if (IPointSession *session = m_ctx->pointSession(m_activeWriteProto)) {
+            const quint64 sess = session->sendSession(m_activeWriteCardId);
+            m_activeWriteSessionGen = sess;
+            if (sess > 0 && session->hasPendingWrites(m_activeWriteCardId, sess)) {
+                m_waitPhase = StepWaitPhase::WaitPendingDrain;
+                m_lastDetail = tr("等待前置写入队列排空…");
+                if (!m_timeoutTimer->isActive())
+                    m_timeoutTimer->start(remainingTimeoutMs);
+                if (!m_pollTimer->isActive())
+                    m_pollTimer->start();
+                return;
+            }
+        }
+    }
+
+    m_preWriteTimestamp =
+        m_ctx->projectData() ? m_ctx->projectData()->sample(step.pointName).timestamp : QDateTime{};
+    m_sampleUpdatedDuringWrite = false;
+    m_expectWriteAck = false;
+    m_activeWriteAcked = false;
+    m_activeWriteFailed = false;
+    m_activeWriteError.clear();
+
+    QString writeErr;
+    bool writeOk = false;
+    {
+        const QScopedValueRollback<bool> dispatchGuard(m_inWriteDispatch, true);
+        writeOk = m_ctx->writeDataPointFromSequencer(step.pointName, parsedTarget, m_inCleanup, &writeErr);
+    }
+    if (m_runGeneration != gen || !isRunning())
+        return;
+
+    if (!writeOk) {
+        resetActiveWriteState();
+        completeCurrentStep(StepStatus::Fail, {},
+                            writeErr.isEmpty() ? tr("写入数据点 %1 失败").arg(step.pointName) : writeErr);
+        return;
+    }
+    if (m_activeWriteFailed) {
+        const QString err = m_activeWriteError;
+        resetActiveWriteState();
+        completeCurrentStep(StepStatus::Fail, {},
+                            err.isEmpty() ? tr("写入数据点 %1 被设备拒绝").arg(step.pointName) : err);
+        return;
+    }
+
+    if (isParam) {
+        // Local project parameters update synchronously (even if value was unchanged).
+        m_sampleUpdatedDuringWrite = true;
+    }
+
+    bool hasPendingSessionWrite = false;
+    if (!isParam && !m_sampleUpdatedDuringWrite && usesPointSession && !m_activeWriteAcked) {
+        if (IPointSession *session = m_ctx->pointSession(m_activeWriteProto)) {
+            hasPendingSessionWrite =
+                m_activeWriteCardId.isEmpty() ||
+                session->hasPendingWrites(m_activeWriteCardId, m_activeWriteSessionGen);
+        }
+    }
+    m_expectWriteAck = hasPendingSessionWrite;
+
+    if (!step.verifyReadback) {
+        if (hasPendingSessionWrite) {
+            m_waitPhase = StepWaitPhase::WriteAck;
+            m_timeoutTimer->start(remainingTimeoutMs);
+            return;
+        }
+        resetActiveWriteState();
+        completeCurrentStep(StepStatus::Pass, step.targetValue.trimmed(), tr("已下发"));
+        return;
+    }
+
+    m_expectedReadback = parsedTarget;
+    m_waitPhase = StepWaitPhase::Readback;
+    m_timeoutTimer->start(remainingTimeoutMs);
+    m_pollTimer->start();
+    if (m_sampleUpdatedDuringWrite)
+        evaluateActiveWait();
+}
+
 void TestSequencer::onPointSessionWriteFinished(const QString &proto, const QString &id, quint64 sessionGen, bool ok,
                                                 const QString &err)
 {
@@ -1081,6 +1144,25 @@ void TestSequencer::onPointSessionWriteFinished(const QString &proto, const QStr
         return;
     if (!m_activeWriteCardId.isEmpty() && id != m_activeWriteCardId)
         return;
+
+    if (m_waitPhase == StepWaitPhase::WaitPendingDrain) {
+        if (!isRunning() || m_activeIndex < 0)
+            return;
+        // Ignore earlier unrelated write's ok/err; dispatch our step's write once the FIFO queue is drained.
+        IPointSession *session = m_ctx ? m_ctx->pointSession(m_activeWriteProto) : nullptr;
+        const quint64 curSess =
+            (session && !m_activeWriteCardId.isEmpty()) ? session->sendSession(m_activeWriteCardId) : 0;
+        if (!session || curSess == 0 || !session->hasPendingWrites(m_activeWriteCardId, curSess)) {
+            m_pollTimer->stop();
+            m_timeoutTimer->stop();
+            m_waitPhase = StepWaitPhase::None;
+            dispatchActiveWritePoint();
+        } else {
+            m_activeWriteSessionGen = curSess;
+        }
+        return;
+    }
+
     if (m_activeWriteSessionGen != 0 && sessionGen != 0 && sessionGen != m_activeWriteSessionGen)
         return;
 
@@ -1144,6 +1226,21 @@ void TestSequencer::evaluateActiveWait()
     if (m_activeIndex >= activeStepList().size())
         return;
     const TestStepDef step = activeStepList().at(m_activeIndex);
+
+    if (m_waitPhase == StepWaitPhase::WaitPendingDrain) {
+        IPointSession *session = m_ctx->pointSession(m_activeWriteProto);
+        const quint64 curSess =
+            (session && !m_activeWriteCardId.isEmpty()) ? session->sendSession(m_activeWriteCardId) : 0;
+        if (!session || curSess == 0 || !session->hasPendingWrites(m_activeWriteCardId, curSess)) {
+            m_pollTimer->stop();
+            m_timeoutTimer->stop();
+            m_waitPhase = StepWaitPhase::None;
+            dispatchActiveWritePoint();
+        } else {
+            m_activeWriteSessionGen = curSess;
+        }
+        return;
+    }
 
     if (m_waitPhase == StepWaitPhase::Readback) {
         if (m_activeWriteFailed) {
@@ -1215,7 +1312,9 @@ void TestSequencer::onActiveWaitTimeout()
 
     const int timeoutMs = (m_activeIndex < activeStepList().size()) ? activeStepList().at(m_activeIndex).timeoutMs : 0;
     QString detail;
-    if (phase == StepWaitPhase::WriteAck) {
+    if (phase == StepWaitPhase::WaitPendingDrain) {
+        detail = tr("等待前置写入队列排空超时 (%1 ms)").arg(timeoutMs);
+    } else if (phase == StepWaitPhase::WriteAck) {
         detail = tr("等待设备写入应答超时 (%1 ms)").arg(timeoutMs);
     } else if (phase == StepWaitPhase::Readback) {
         detail = m_lastDetail.isEmpty()
@@ -1508,14 +1607,23 @@ void TestSequencer::finishRun()
     m_state = State::Completed;
 
     const bool selfCheck = m_ctx && m_ctx->isSelfCheck();
+    m_currentReport.reportExportError.clear();
     if (m_activeSeq.autoExportReport && !selfCheck) {
         QString htmlPath;
         QString jsonPath;
         QString csvPath;
-        if (exportReport(m_currentReport, {}, &htmlPath, &jsonPath, &csvPath)) {
+        QString exportErr;
+        if (exportReport(m_currentReport, {}, &htmlPath, &jsonPath, &csvPath, &exportErr)) {
             m_currentReport.htmlReportPath = htmlPath;
             m_currentReport.jsonReportPath = jsonPath;
             m_currentReport.csvLogPath = csvPath;
+            m_currentReport.reportExportError.clear();
+        } else {
+            m_currentReport.reportExportError =
+                exportErr.isEmpty() ? tr("自动导出质检报告失败") : exportErr;
+            if (m_ctx) {
+                m_ctx->notify(tr("质检报告导出失败"), m_currentReport.reportExportError, NotifyType::Error, 5000);
+            }
         }
     }
 
@@ -1547,7 +1655,7 @@ bool TestSequencer::exportReport(const SequenceRunReport &report, const QString 
                                  QString *jsonPathOut, QString *csvPathOut, QString *error)
 {
     const QString targetDir = outputDir.trimmed().isEmpty() ? reportOutputDir() : outputDir.trimmed();
-    if (!QDir().mkpath(targetDir)) {
+    if (!QDir().mkpath(targetDir) || !QFileInfo(targetDir).isDir()) {
         if (error)
             *error = tr("无法创建报告输出目录：%1").arg(targetDir);
         return false;
@@ -1963,6 +2071,12 @@ QVariant TestSequencer::parseTargetVariant(const QString &raw)
     const qlonglong iVal = QLocale::c().toLongLong(trimmed, &intOk);
     if (intOk)
         return QVariant(iVal);
+    if (!trimmed.startsWith(QLatin1Char('-'))) {
+        bool uintOk = false;
+        const qulonglong uVal = QLocale::c().toULongLong(trimmed, &uintOk);
+        if (uintOk)
+            return QVariant(uVal);
+    }
     bool dblOk = false;
     const double dVal = QLocale::c().toDouble(trimmed, &dblOk);
     if (dblOk && std::isfinite(dVal))
@@ -1981,10 +2095,72 @@ bool TestSequencer::matchesReadback(const QVariant &actual, const QVariant &expe
         return actual.toString() == expected.toString() ||
                actual.toString().trimmed() == expected.toString().trimmed();
     }
+
+    const auto toExactUnsigned = [](const QVariant &v, quint64 *out) -> bool {
+        switch (v.typeId()) {
+        case QMetaType::UChar:
+        case QMetaType::UShort:
+        case QMetaType::UInt:
+        case QMetaType::ULong:
+        case QMetaType::ULongLong:
+            *out = v.toULongLong();
+            return true;
+        case QMetaType::Char:
+        case QMetaType::SChar:
+        case QMetaType::Short:
+        case QMetaType::Int:
+        case QMetaType::Long:
+        case QMetaType::LongLong: {
+            const qint64 sv = v.toLongLong();
+            if (sv < 0)
+                return false;
+            *out = static_cast<quint64>(sv);
+            return true;
+        }
+        default:
+            return false;
+        }
+    };
+
+    const auto toExactSigned = [](const QVariant &v, qint64 *out) -> bool {
+        switch (v.typeId()) {
+        case QMetaType::Char:
+        case QMetaType::SChar:
+        case QMetaType::Short:
+        case QMetaType::Int:
+        case QMetaType::Long:
+        case QMetaType::LongLong:
+            *out = v.toLongLong();
+            return true;
+        default:
+            return false;
+        }
+    };
+
+    const double tol = std::max(0.0, tolerance);
+    if (expected.typeId() == QMetaType::ULongLong || actual.typeId() == QMetaType::ULongLong) {
+        quint64 uExp = 0;
+        quint64 uAct = 0;
+        if (toExactUnsigned(expected, &uExp) && toExactUnsigned(actual, &uAct)) {
+            const quint64 diff = (uAct >= uExp) ? (uAct - uExp) : (uExp - uAct);
+            return tol == 0.0 ? (diff == 0) : (static_cast<double>(diff) <= tol);
+        }
+    }
+    if (expected.typeId() == QMetaType::LongLong && actual.typeId() == QMetaType::LongLong) {
+        qint64 iExp = 0;
+        qint64 iAct = 0;
+        if (toExactSigned(expected, &iExp) && toExactSigned(actual, &iAct)) {
+            const quint64 diff =
+                (iAct >= iExp) ? (static_cast<quint64>(iAct) - static_cast<quint64>(iExp))
+                               : (static_cast<quint64>(iExp) - static_cast<quint64>(iAct));
+            return tol == 0.0 ? (diff == 0) : (static_cast<double>(diff) <= tol);
+        }
+    }
+
     const auto expNum = bindingFloat(expected);
     const auto actNum = bindingFloat(actual);
     if (expNum && actNum) {
-        return std::abs(*actNum - *expNum) <= std::max(0.0, tolerance);
+        return std::abs(*actNum - *expNum) <= tol;
     }
     return actual.toString().trimmed() == rawExpected.trimmed();
 }

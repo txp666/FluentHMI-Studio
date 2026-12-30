@@ -110,6 +110,7 @@ struct AdsClient::Impl
     {
         Ads::Point point;
         qint64 nextDueMs = 0;
+        int resolveFailStreak = 0;
     };
 
     struct PendingWrite
@@ -156,6 +157,7 @@ struct AdsClient::Impl
         bool connected = false;
         bool pointsInitialized = false;
         bool sumUpSupported = true;
+        bool preferReadNext = false;
         bool needProbeDeviceInfo = false;
         bool needProbeState = false;
         bool hasDeviceVersion = false;
@@ -308,8 +310,12 @@ struct AdsClient::Impl
 
         s->pointsInitialized = true;
         QHash<QString, qint64> prevDue;
-        for (const PointSchedule &ps : std::as_const(s->points))
-            prevDue.insert(ps.point.sampleAddress() + QLatin1Char('|') + ps.point.dataType, ps.nextDueMs);
+        QHash<QString, int> prevFailStreak;
+        for (const PointSchedule &ps : std::as_const(s->points)) {
+            const QString key = ps.point.sampleAddress() + QLatin1Char('|') + ps.point.dataType;
+            prevDue.insert(key, ps.nextDueMs);
+            prevFailStreak.insert(key, ps.resolveFailStreak);
+        }
 
         const qint64 now = clock.elapsed();
         s->points.clear();
@@ -318,11 +324,15 @@ struct AdsClient::Impl
             PointSchedule ps;
             ps.point = pt;
             const QString key = pt.sampleAddress() + QLatin1Char('|') + pt.dataType;
+            ps.resolveFailStreak = prevFailStreak.value(key, 0);
             const auto dueIt = prevDue.constFind(key);
-            if (dueIt != prevDue.constEnd())
-                ps.nextDueMs = std::min(dueIt.value(), now + effectivePeriod(*s, pt));
-            else
+            if (dueIt != prevDue.constEnd()) {
+                const int maxClamp = ps.resolveFailStreak > 0 ? std::max(5000, effectivePeriod(*s, pt))
+                                                              : effectivePeriod(*s, pt);
+                ps.nextDueMs = std::min(dueIt.value(), now + maxClamp);
+            } else {
                 ps.nextDueMs = 0;
+            }
             s->points.append(std::move(ps));
         }
 
@@ -464,6 +474,9 @@ struct AdsClient::Impl
         s->rxBuffer.clear();
         s->symHandles.clear();
         s->pendingReleaseInvokeIds.clear();
+        s->preferReadNext = false;
+        for (PointSchedule &ps : s->points)
+            ps.resolveFailStreak = 0;
         if (s->socket) {
             s->socket->disconnect(q);
             if (graceful && s->socket->state() == QAbstractSocket::ConnectedState)
@@ -563,12 +576,15 @@ struct AdsClient::Impl
             sess->symHandles.clear();
             sess->inFlight = {};
             sess->sumUpSupported = true;
+            sess->preferReadNext = false;
             sess->needProbeDeviceInfo = true;
             sess->needProbeState = true;
             clearDeviceSummary(sess);
             resolveNetIds(sess);
-            for (PointSchedule &ps : sess->points)
+            for (PointSchedule &ps : sess->points) {
                 ps.nextDueMs = 0;
+                ps.resolveFailStreak = 0;
+            }
 
             const QString msg = tr("倍福 ADS 已连接 (%1)").arg(sess->endpoint());
             emit q->statusChanged(id, true, msg);
@@ -741,32 +757,50 @@ struct AdsClient::Impl
         std::stable_sort(dueIndices.begin(), dueIndices.end(),
                          [&s](int a, int b) { return s->points.at(a).nextDueMs < s->points.at(b).nextDueMs; });
 
-        // Resolve any missing symbol handle for due points first.
+        // Partition due points into ready-to-read vs unresolved symbols so missing symbols can never starve reads.
+        QList<int> dueReadyIndices;
+        QList<int> dueUnresolvedIndices;
+        dueReadyIndices.reserve(dueIndices.size());
         for (const int idx : dueIndices) {
             const Ads::Point &pt = s->points.at(idx).point;
-            if (pt.address.isSymbolic && !s->symHandles.contains(pt.address.symbolName)) {
-                quint32 inv = 0;
-                const Ads::AmsHeader hdr = makeHeader(s, &inv);
-                s->inFlight = {};
-                s->inFlight.kind = InFlightKind::PollResolveSymHandle;
-                s->inFlight.invokeId = inv;
-                s->inFlight.sentAtMs = now;
-                s->inFlight.symbolName = pt.address.symbolName;
-                s->inFlight.configuredPeriodMs = effectivePeriod(*s, pt);
-                for (int j = 0; j < s->points.size(); ++j) {
-                    const Ads::Point &cand = s->points.at(j).point;
-                    if (cand.address.isSymbolic && cand.address.symbolName == pt.address.symbolName) {
-                        s->inFlight.readPoints.append(cand);
-                        s->inFlight.configuredPeriodMs =
-                            std::min(s->inFlight.configuredPeriodMs, effectivePeriod(*s, cand));
-                    }
-                }
-                sendFrame(s, Ads::encodeGetSymHandleRequest(hdr, pt.address.symbolName));
-                return;
-            }
+            if (pt.address.isSymbolic && !s->symHandles.contains(pt.address.symbolName))
+                dueUnresolvedIndices.append(idx);
+            else
+                dueReadyIndices.append(idx);
         }
 
-        // All due points have ready addresses/handles: build batch up to Ads::MaxSumUpPoints.
+        const bool runResolve =
+            !dueUnresolvedIndices.isEmpty() &&
+            (dueReadyIndices.isEmpty() ||
+             (!s->preferReadNext &&
+              s->points.at(dueUnresolvedIndices.first()).nextDueMs < s->points.at(dueReadyIndices.first()).nextDueMs));
+
+        if (runResolve) {
+            s->preferReadNext = true;
+            const Ads::Point &pt = s->points.at(dueUnresolvedIndices.first()).point;
+            quint32 inv = 0;
+            const Ads::AmsHeader hdr = makeHeader(s, &inv);
+            s->inFlight = {};
+            s->inFlight.kind = InFlightKind::PollResolveSymHandle;
+            s->inFlight.invokeId = inv;
+            s->inFlight.sentAtMs = now;
+            s->inFlight.symbolName = pt.address.symbolName;
+            s->inFlight.configuredPeriodMs = effectivePeriod(*s, pt);
+            for (int j = 0; j < s->points.size(); ++j) {
+                const Ads::Point &cand = s->points.at(j).point;
+                if (cand.address.isSymbolic && cand.address.symbolName == pt.address.symbolName) {
+                    s->inFlight.readPoints.append(cand);
+                    s->inFlight.configuredPeriodMs =
+                        std::min(s->inFlight.configuredPeriodMs, effectivePeriod(*s, cand));
+                }
+            }
+            sendFrame(s, Ads::encodeGetSymHandleRequest(hdr, pt.address.symbolName));
+            return;
+        }
+
+        s->preferReadNext = false;
+
+        // Build ready read batch up to Ads::MaxSumUpPoints.
         QList<int> batchIndices;
         QList<Ads::Point> batchPoints;
         QList<Ads::SumUpReadItem> sumUpItems;
@@ -774,7 +808,7 @@ struct AdsClient::Impl
         int minPeriodMs = std::numeric_limits<int>::max();
 
         const int maxCount = s->sumUpSupported ? Ads::MaxSumUpPoints : 1;
-        for (const int idx : dueIndices) {
+        for (const int idx : dueReadyIndices) {
             if (batchIndices.size() >= maxCount)
                 break;
             const Ads::Point &pt = s->points.at(idx).point;
@@ -934,6 +968,10 @@ struct AdsClient::Impl
             if (decoded && errCode == 0 && payload.size() >= 4) {
                 const quint32 handle = qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(payload.constData()));
                 s->symHandles.insert(current.symbolName, handle);
+                for (PointSchedule &ps : s->points) {
+                    if (ps.point.address.isSymbolic && ps.point.address.symbolName == current.symbolName)
+                        ps.resolveFailStreak = 0;
+                }
                 schedulePump(s, 0);
                 return;
             }
@@ -944,8 +982,16 @@ struct AdsClient::Impl
                                                     : decodeErr);
             const qint64 now = clock.elapsed();
             for (PointSchedule &ps : s->points) {
-                if (ps.point.address.isSymbolic && ps.point.address.symbolName == current.symbolName)
-                    ps.nextDueMs = now + effectivePeriod(*s, ps.point);
+                if (ps.point.address.isSymbolic && ps.point.address.symbolName == current.symbolName) {
+                    ps.resolveFailStreak = std::min(ps.resolveFailStreak + 1, 16);
+                    const int basePeriod = effectivePeriod(*s, ps.point);
+                    const int backoffCap = std::max(5000, basePeriod);
+                    const int stepBase = std::max(basePeriod, 200);
+                    const int shift = std::min(ps.resolveFailStreak - 1, 5);
+                    const int backoffMs =
+                        int(std::min<qint64>(backoffCap, qint64(stepBase) * (1LL << shift)));
+                    ps.nextDueMs = now + backoffMs;
+                }
             }
             emit q->errorOccurred(s->id, errMsg);
             if (!isLiveSession(s))
@@ -1092,6 +1138,10 @@ struct AdsClient::Impl
                 if (s->symHandles.size() >= kMaxCachedSymHandles && !s->symHandles.contains(current.symbolName))
                     pruneUnreferencedSymHandles(s, current.symbolName);
                 s->symHandles.insert(current.symbolName, handle);
+                for (PointSchedule &ps : s->points) {
+                    if (ps.point.address.isSymbolic && ps.point.address.symbolName == current.symbolName)
+                        ps.resolveFailStreak = 0;
+                }
                 sendWriteWithResolvedAddress(s, current.write);
                 return;
             }

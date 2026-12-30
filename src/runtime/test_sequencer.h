@@ -94,6 +94,7 @@ class TestSequencer : public QObject
         QString htmlReportPath;
         QString jsonReportPath;
         QString csvLogPath;
+        QString reportExportError;
     };
 
     explicit TestSequencer(RuntimeContext *ctx, QObject *parent = nullptr);
@@ -139,6 +140,7 @@ class TestSequencer : public QObject
         None,
         Delay,
         Settle,
+        WaitPendingDrain,
         WriteAck,
         Readback,
         WaitCondition,
@@ -161,6 +163,7 @@ class TestSequencer : public QObject
     void scheduleNextStep(int delayMs = 0);
     void startNextStep();
     void runCurrentStepAttempt();
+    void dispatchActiveWritePoint();
     void evaluateActiveWait();
     void onActiveWaitTimeout();
     void evaluateCheckRangeOrExpr();
@@ -210,6 +213,7 @@ class TestSequencer : public QObject
     QString m_activeWriteProto;
     QString m_activeWriteCardId;
     quint64 m_activeWriteSessionGen = 0;
+    qint64 m_writeDeadlineMs = 0;
     QDateTime m_preWriteTimestamp;
     bool m_sampleUpdatedDuringWrite = false;
     bool m_expectWriteAck = false;

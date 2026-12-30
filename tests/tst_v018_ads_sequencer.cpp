@@ -36,12 +36,14 @@
 #include <QtCore/QScopeGuard>
 #include <QtCore/QSet>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
 #include <QtCore/QtEndian>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 #include <QtTest/QtTest>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QLabel>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QTableWidget>
@@ -140,6 +142,11 @@ class MockAdsServer : public QObject
     int singleReadCount() const { return m_singleReadCount; }
     int resolveHandleCount() const { return m_resolveHandleCount; }
     int releaseHandleCount() const { return m_releaseHandleCount; }
+    int writeRequestCount() const { return m_writeRequestCount; }
+
+    void setWriteDelayMs(int ms) { m_writeDelayMs = std::max(0, ms); }
+    void setResolveDelayMs(int ms) { m_resolveDelayMs = std::max(0, ms); }
+    void setScriptedWriteResults(const QList<quint32> &results) { m_scriptedWriteResults = results; }
 
     void setSumUpUnsupported(bool unsupported, quint32 errorCode = 0x0702)
     {
@@ -350,10 +357,30 @@ class MockAdsServer : public QObject
                 const quint32 idxOff = qFromLittleEndian<quint32>(raw + 4);
                 const quint32 writeLen = qFromLittleEndian<quint32>(raw + 8);
                 const QByteArray payload = frame.data.mid(12, qsizetype(writeLen));
-                const quint32 res = writeMemory(idxGrp, idxOff, payload);
+                quint32 res = 0;
+                if (idxGrp != Ads::IdxGrpSymReleaseHnd) {
+                    ++m_writeRequestCount;
+                    if (!m_scriptedWriteResults.isEmpty()) {
+                        res = m_scriptedWriteResults.takeFirst();
+                        if (res == 0)
+                            res = writeMemory(idxGrp, idxOff, payload);
+                    } else {
+                        res = writeMemory(idxGrp, idxOff, payload);
+                    }
+                } else {
+                    res = writeMemory(idxGrp, idxOff, payload);
+                }
                 QByteArray resp;
                 appendLe32(resp, res);
-                sendResponse(sock, hdr, resp);
+                if (idxGrp != Ads::IdxGrpSymReleaseHnd && m_writeDelayMs > 0) {
+                    const Ads::AmsHeader hdrCopy = hdr;
+                    QTimer::singleShot(m_writeDelayMs, this, [this, sockGuard, hdrCopy, resp]() {
+                        if (sockGuard)
+                            sendResponse(sockGuard.data(), hdrCopy, resp);
+                    });
+                } else {
+                    sendResponse(sock, hdr, resp);
+                }
                 continue;
             }
 
@@ -378,7 +405,15 @@ class MockAdsServer : public QObject
                         QByteArray resp;
                         appendLe32(resp, 0x0710); // symbol not found
                         appendLe32(resp, 0);
-                        sendResponse(sock, hdr, resp);
+                        if (m_resolveDelayMs > 0) {
+                            const Ads::AmsHeader hdrCopy = hdr;
+                            QTimer::singleShot(m_resolveDelayMs, this, [this, sockGuard, hdrCopy, resp]() {
+                                if (sockGuard)
+                                    sendResponse(sockGuard.data(), hdrCopy, resp);
+                            });
+                        } else {
+                            sendResponse(sock, hdr, resp);
+                        }
                         continue;
                     }
                     quint32 hnd = m_symbolToHandle.value(symName, 0);
@@ -450,6 +485,10 @@ class MockAdsServer : public QObject
     int m_singleReadCount = 0;
     int m_resolveHandleCount = 0;
     int m_releaseHandleCount = 0;
+    int m_writeRequestCount = 0;
+    int m_writeDelayMs = 0;
+    int m_resolveDelayMs = 0;
+    QList<quint32> m_scriptedWriteResults;
     bool m_sumUpUnsupported = false;
     quint32 m_sumUpUnsupportedCode = 0x0702;
     bool m_compactSumUpErrors = false;
@@ -1969,6 +2008,356 @@ class TestV018AdsSequencer : public QObject
             const QString bareReserved = TestSequencer::sanitizeFileToken(QStringLiteral("CON"));
             QVERIFY(bareReserved.compare(QLatin1String("CON"), Qt::CaseInsensitive) != 0);
             QVERIFY(!bareReserved.endsWith(QLatin1Char('.')));
+        }
+    }
+
+    // =========================================================================
+    // 9. PR #89 Codex Review P1/P2 Regressions
+    // =========================================================================
+    void pr89CodexP1P2Regressions()
+    {
+        // --- Finding 1 [P1]: Pre-existing pending write on IPointSession is drained before WritePoint dispatches ---
+        {
+            MockAdsServer plc;
+            QVERIFY(plc.start());
+            plc.setDirectBytes(Ads::IdxGrpPlcMemory, 40, packInt16(0)); // %MW20
+            plc.setDirectBytes(Ads::IdxGrpPlcMemory, 44, packInt16(0)); // %MW22
+            plc.setWriteDelayMs(90);
+
+            TestSequenceDef seq;
+            seq.id = QStringLiteral("seq_drain");
+            seq.name = QStringLiteral("Write Drain Correlation");
+            seq.requireSerialNumber = false;
+            seq.autoExportReport = false;
+            TestStepDef st;
+            st.id = QStringLiteral("st_wr");
+            st.name = QStringLiteral("Write Target");
+            st.kind = TestStepKind::WritePoint;
+            st.pointName = QStringLiteral("ads_target");
+            st.targetValue = QStringLiteral("444");
+            st.verifyReadback = false;
+            st.timeoutMs = 2000;
+            seq.steps = {st};
+
+            Project project;
+            project.appName = QStringLiteral("PR89 Drain Test");
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("adsCard")},
+                    {QStringLiteral("type"), QStringLiteral("AdsConfigCard")},
+                    {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 10},
+                                                             {QStringLiteral("w"), 360}, {QStringLiteral("h"), 200}}},
+                    {QStringLiteral("properties"),
+                     QJsonObject{
+                         {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+                         {QStringLiteral("port"), int(plc.port())},
+                         {QStringLiteral("targetNetId"), QStringLiteral("127.0.0.1.1.1")},
+                         {QStringLiteral("amsPort"), 851},
+                         {QStringLiteral("periodMs"), 100},
+                         {QStringLiteral("timeoutMs"), 1500},
+                         {QStringLiteral("autoConnect"), false},
+                         {QStringLiteral("autoReconnect"), false},
+                     }},
+                },
+            };
+            const auto makeDirectAdsPt = [](const QString &name, const QString &addr) {
+                return QJsonObject{
+                    {QStringLiteral("name"), name},
+                    {QStringLiteral("binding"),
+                     QJsonObject{
+                         {QStringLiteral("parseMode"), ParseMode::Ads},
+                         {QStringLiteral("sourceCardId"), QStringLiteral("adsCard")},
+                         {QStringLiteral("ads"),
+                          QJsonObject{
+                              {QStringLiteral("address"), addr},
+                              {QStringLiteral("dataType"), QStringLiteral("int16")},
+                              {QStringLiteral("periodMs"), 100},
+                              {QStringLiteral("access"), QStringLiteral("RW")},
+                          }},
+                     }},
+                };
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{makeDirectAdsPt(QStringLiteral("ads_other"), QStringLiteral("%MW20")),
+                            makeDirectAdsPt(QStringLiteral("ads_target"), QStringLiteral("%MW22"))}},
+            };
+            setTestSequencesInLogic(project.logic, {seq});
+
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setActive(true);
+            ctx->adsClient()->open(QStringLiteral("adsCard"));
+            QTRY_VERIFY_WITH_TIMEOUT(ctx->adsClient()->connected(QStringLiteral("adsCard")), 2000);
+            // Wait for initial handshake + first sample so the connection is idle
+            QTRY_VERIFY_WITH_TIMEOUT(
+                ctx->projectData()->sample(QStringLiteral("ads_target")).quality == DataQuality::Current, 2000);
+
+            const quint64 sess = ctx->adsClient()->sendSession(QStringLiteral("adsCard"));
+            QVERIFY(sess > 0);
+            TestSequencer *sequencer = ctx->testSequencer();
+            QVERIFY(sequencer);
+
+            // Case 1A: Earlier unrelated write succeeds (0), sequencer's own write fails (0x0701).
+            // The earlier write's writeFinished(true) must NEVER falsely pass the sequencer step!
+            {
+                plc.setScriptedWriteResults({0u, 0x0701u});
+                QString err;
+                QVERIFY2(ctx->writeDataPoint(QStringLiteral("ads_other"), 111, &err), qPrintable(err));
+                QVERIFY(ctx->adsClient()->hasPendingWrites(QStringLiteral("adsCard"), sess));
+
+                QSignalSpy doneSpy(sequencer, &TestSequencer::runFinished);
+                QVERIFY2(sequencer->start(QStringLiteral("seq_drain"), {}, {}, &err), qPrintable(err));
+                QTRY_COMPARE_WITH_TIMEOUT(doneSpy.count(), 1, 3000);
+                QCOMPARE(sequencer->currentReport().verdict, TestSequencer::Verdict::Fail);
+                QCOMPARE(sequencer->currentReport().mainResults.at(0).status, TestSequencer::StepStatus::Fail);
+                QVERIFY(plc.writeRequestCount() >= 2);
+            }
+
+            // Case 1B: Earlier unrelated write fails (0x0701), sequencer's own write succeeds (0).
+            // The earlier write's writeFinished(false) must NEVER fail the sequencer step!
+            {
+                plc.setScriptedWriteResults({0x0701u, 0u});
+                QString err;
+                QVERIFY2(ctx->writeDataPoint(QStringLiteral("ads_other"), 222, &err), qPrintable(err));
+                QVERIFY(ctx->adsClient()->hasPendingWrites(QStringLiteral("adsCard"), sess));
+
+                QSignalSpy doneSpy(sequencer, &TestSequencer::runFinished);
+                QVERIFY2(sequencer->start(QStringLiteral("seq_drain"), {}, {}, &err), qPrintable(err));
+                QTRY_COMPARE_WITH_TIMEOUT(doneSpy.count(), 1, 3000);
+                QCOMPARE(sequencer->currentReport().verdict, TestSequencer::Verdict::Pass);
+                QCOMPARE(sequencer->currentReport().mainResults.at(0).status, TestSequencer::StepStatus::Pass);
+                const QByteArray written = plc.directBytes(Ads::IdxGrpPlcMemory, 44, 2);
+                const qint16 val = qFromLittleEndian<qint16>(reinterpret_cast<const uchar *>(written.constData()));
+                QCOMPARE(val, qint16(444));
+            }
+
+            ctx->adsClient()->close(QStringLiteral("adsCard"));
+            surface.clear();
+        }
+
+        // --- Finding 2 [P2]: TestSequencer writes UINT64_MAX (18446744073709551615) to ADS uint64 point ---
+        {
+            MockAdsServer plc;
+            QVERIFY(plc.start());
+            plc.setSymbolBytes(QStringLiteral("MAIN.nMask64"), QByteArray(8, '\0'));
+
+            TestSequenceDef seq;
+            seq.id = QStringLiteral("seq_u64");
+            seq.name = QStringLiteral("Uint64 Max Write");
+            seq.requireSerialNumber = false;
+            seq.autoExportReport = false;
+            TestStepDef st1;
+            st1.id = QStringLiteral("st_u64_max");
+            st1.name = QStringLiteral("Write UINT64_MAX");
+            st1.kind = TestStepKind::WritePoint;
+            st1.pointName = QStringLiteral("ads_u64");
+            st1.targetValue = QStringLiteral("18446744073709551615");
+            st1.verifyReadback = true;
+            st1.readbackTolerance = 0.0;
+            st1.timeoutMs = 2000;
+            seq.steps = {st1};
+
+            Project project;
+            project.appName = QStringLiteral("PR89 Uint64 Test");
+            project.widgets = QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("adsCard")},
+                    {QStringLiteral("type"), QStringLiteral("AdsConfigCard")},
+                    {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 10},
+                                                             {QStringLiteral("w"), 360}, {QStringLiteral("h"), 200}}},
+                    {QStringLiteral("properties"),
+                     QJsonObject{
+                         {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+                         {QStringLiteral("port"), int(plc.port())},
+                         {QStringLiteral("targetNetId"), QStringLiteral("127.0.0.1.1.1")},
+                         {QStringLiteral("amsPort"), 851},
+                         {QStringLiteral("periodMs"), 40},
+                         {QStringLiteral("timeoutMs"), 1500},
+                         {QStringLiteral("autoConnect"), false},
+                         {QStringLiteral("autoReconnect"), false},
+                     }},
+                },
+            };
+            project.logic = QJsonObject{
+                {QStringLiteral("points"),
+                 QJsonArray{
+                     QJsonObject{
+                         {QStringLiteral("name"), QStringLiteral("ads_u64")},
+                         {QStringLiteral("binding"),
+                          QJsonObject{
+                              {QStringLiteral("parseMode"), ParseMode::Ads},
+                              {QStringLiteral("sourceCardId"), QStringLiteral("adsCard")},
+                              {QStringLiteral("ads"),
+                               QJsonObject{
+                                   {QStringLiteral("address"), QStringLiteral("MAIN.nMask64")},
+                                   {QStringLiteral("dataType"), QStringLiteral("uint64")},
+                                   {QStringLiteral("periodMs"), 40},
+                                   {QStringLiteral("access"), QStringLiteral("RW")},
+                               }},
+                          }},
+                     },
+                 }},
+            };
+            setTestSequencesInLogic(project.logic, {seq});
+
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setActive(true);
+            ctx->adsClient()->open(QStringLiteral("adsCard"));
+            QTRY_VERIFY_WITH_TIMEOUT(ctx->adsClient()->connected(QStringLiteral("adsCard")), 2000);
+            QTRY_VERIFY_WITH_TIMEOUT(
+                ctx->projectData()->sample(QStringLiteral("ads_u64")).quality == DataQuality::Current, 2000);
+
+            TestSequencer *sequencer = ctx->testSequencer();
+            QSignalSpy doneSpy(sequencer, &TestSequencer::runFinished);
+            QString err;
+            QVERIFY2(sequencer->start(QStringLiteral("seq_u64"), {}, {}, &err), qPrintable(err));
+            QTRY_COMPARE_WITH_TIMEOUT(doneSpy.count(), 1, 3000);
+            QCOMPARE(sequencer->currentReport().verdict, TestSequencer::Verdict::Pass);
+
+            const QByteArray wire = plc.symbolBytes(QStringLiteral("MAIN.nMask64"));
+            QCOMPARE(wire.size(), 8);
+            const quint64 wireVal = qFromLittleEndian<quint64>(reinterpret_cast<const uchar *>(wire.constData()));
+            QCOMPARE(wireVal, std::numeric_limits<quint64>::max());
+            QCOMPARE(sequencer->currentReport().mainResults.at(0).measuredText,
+                     QStringLiteral("18446744073709551615"));
+
+            ctx->adsClient()->close(QStringLiteral("adsCard"));
+            surface.clear();
+        }
+
+        // --- Finding 3 [P2]: Two missing ADS symbols (10ms period) do NOT starve healthy %MW10 point ---
+        {
+            MockAdsServer plc;
+            QVERIFY(plc.start());
+            plc.setDirectBytes(Ads::IdxGrpPlcMemory, 20, packInt16(1234)); // %MW10
+            plc.setResolveDelayMs(25);                                     // RTT (25ms) > period (10ms)
+
+            AdsClient client;
+            client.configure(QStringLiteral("adsCard"),
+                             QJsonObject{
+                                 {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+                                 {QStringLiteral("port"), int(plc.port())},
+                                 {QStringLiteral("targetNetId"), QStringLiteral("127.0.0.1.1.1")},
+                                 {QStringLiteral("amsPort"), 851},
+                                 {QStringLiteral("periodMs"), 10},
+                                 {QStringLiteral("timeoutMs"), 1500},
+                                 {QStringLiteral("autoConnect"), false},
+                                 {QStringLiteral("autoReconnect"), false},
+                             });
+
+            auto makeNeed = [](const QString &addr, const QString &dtype) {
+                PointNeed n;
+                n.protocolId = QStringLiteral("ads");
+                n.sourceCardId = QStringLiteral("adsCard");
+                n.address = addr;
+                n.dataType = dtype;
+                n.periodMs = 10;
+                n.extra = QJsonObject{{QStringLiteral("address"), addr},
+                                      {QStringLiteral("dataType"), dtype},
+                                      {QStringLiteral("periodMs"), 10}};
+                return n;
+            };
+            client.setNeeds({makeNeed(QStringLiteral("MAIN.missing_a"), QStringLiteral("float32")),
+                             makeNeed(QStringLiteral("MAIN.missing_b"), QStringLiteral("float32")),
+                             makeNeed(QStringLiteral("%MW10"), QStringLiteral("int16"))});
+
+            int healthyGoodReads = 0;
+            qint64 lastHealthyVal = 0;
+            QObject::connect(&client, &AdsClient::samplesReceived, &client,
+                             [&](const QList<PointSample> &samples) {
+                                 for (const PointSample &s : samples) {
+                                     if (s.address.startsWith(QLatin1String("%MW10")) &&
+                                         s.quality == QLatin1String("good")) {
+                                         ++healthyGoodReads;
+                                         lastHealthyVal = s.value.toLongLong();
+                                     }
+                                 }
+                             });
+
+            client.open(QStringLiteral("adsCard"));
+            QTRY_VERIFY_WITH_TIMEOUT(client.connected(QStringLiteral("adsCard")), 2000);
+            // Healthy %MW10 must accumulate multiple good reads despite 2 failing 10ms symbols with 25ms RTT!
+            QTRY_VERIFY_WITH_TIMEOUT(healthyGoodReads >= 8, 1500);
+            QCOMPARE(lastHealthyVal, qint64(1234));
+            // Backoff keeps missing-symbol resolve attempts low instead of hammering every 10ms
+            QVERIFY2(plc.resolveHandleCount() <= 8,
+                     qPrintable(QStringLiteral("Too many resolveHandle attempts: %1").arg(plc.resolveHandleCount())));
+
+            client.close(QStringLiteral("adsCard"));
+        }
+
+        // --- Finding 4 [P2]: Auto-export failure populates reportExportError & emits Error notification + banner ---
+        {
+            QTemporaryDir tempDir;
+            QVERIFY(tempDir.isValid());
+            const QString blockerPath = tempDir.filePath(QStringLiteral("not_a_directory.txt"));
+            {
+                QFile f(blockerPath);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("block");
+            }
+
+            TestSequenceDef seq;
+            seq.id = QStringLiteral("seq_export_fail");
+            seq.name = QStringLiteral("Export Failure Surfacing");
+            seq.requireSerialNumber = false;
+            seq.autoExportReport = true;
+            TestStepDef st;
+            st.id = QStringLiteral("st_delay");
+            st.name = QStringLiteral("Quick Delay");
+            st.kind = TestStepKind::Delay;
+            st.durationMs = 10;
+            seq.steps = {st};
+
+            Project project;
+            project.appName = QStringLiteral("PR89 Export Error Test");
+            setTestSequencesInLogic(project.logic, {seq});
+
+            RuntimeSurface surface;
+            surface.build(project);
+            RuntimeContext *ctx = surface.context();
+            ctx->setActive(true);
+            TestSequencer *sequencer = ctx->testSequencer();
+            QVERIFY(sequencer);
+            sequencer->setReportOutputDirForTest(blockerPath);
+
+            TestSequencerDialog dialog(project, ctx);
+            QSignalSpy notifySpy(ctx, &RuntimeContext::notificationRequested);
+            QSignalSpy doneSpy(sequencer, &TestSequencer::runFinished);
+
+            QString err;
+            QVERIFY2(sequencer->start(QStringLiteral("seq_export_fail"), QStringLiteral("SN-EXP"), {}, &err),
+                     qPrintable(err));
+            QTRY_COMPARE_WITH_TIMEOUT(doneSpy.count(), 1, 3000);
+
+            const TestSequencer::SequenceRunReport rep = sequencer->currentReport();
+            QCOMPARE(rep.verdict, TestSequencer::Verdict::Pass);
+            QVERIFY(rep.htmlReportPath.isEmpty());
+            QVERIFY(!rep.reportExportError.isEmpty());
+
+            bool sawErrorNotif = false;
+            for (const QList<QVariant> &args : notifySpy) {
+                if (args.size() >= 3 && args.at(2).toString() == NotifyType::Error &&
+                    args.at(1).toString() == rep.reportExportError) {
+                    sawErrorNotif = true;
+                }
+            }
+            QVERIFY2(sawErrorNotif, "Expected RuntimeContext::notificationRequested with NotifyType::Error");
+
+            bool sawBannerText = false;
+            for (QLabel *lbl : dialog.findChildren<QLabel *>()) {
+                if (!lbl->isHidden() && lbl->text().contains(rep.reportExportError)) {
+                    sawBannerText = true;
+                    break;
+                }
+            }
+            QVERIFY2(sawBannerText, "Expected TestSequencerDialog to show visible export failure banner");
+
+            surface.clear();
         }
     }
 };

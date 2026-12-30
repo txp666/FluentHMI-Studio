@@ -322,7 +322,9 @@ TestSequencerDialog::TestSequencerDialog(const Project &project, RuntimeContext 
             populateStepsFromReport(rep);
             refreshHistoryTable();
             syncFromSequencer();
-            if (!rep.htmlReportPath.isEmpty()) {
+            if (!rep.reportExportError.isEmpty()) {
+                showBannerNotice(tr("自动导出质检报告失败：%1").arg(rep.reportExportError), true);
+            } else if (!rep.htmlReportPath.isEmpty()) {
                 showBannerNotice(tr("已自动导出质检报告：%1").arg(QFileInfo(rep.htmlReportPath).fileName()), false);
             }
         });
@@ -332,6 +334,11 @@ TestSequencerDialog::TestSequencerDialog(const Project &project, RuntimeContext 
     reloadSequences();
     syncFromSequencer();
     refreshHistoryTable();
+    if (m_sequencer && m_sequencer->state() == TestSequencer::State::Completed) {
+        const auto rep = m_sequencer->currentReport();
+        if (!rep.reportExportError.isEmpty())
+            showBannerNotice(tr("自动导出质检报告失败：%1").arg(rep.reportExportError), true);
+    }
 }
 
 TestSequencerDialog::~TestSequencerDialog()
