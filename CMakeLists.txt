@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.18.0
+    VERSION 0.19.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -61,6 +61,16 @@ function(fhmi_warnings target)
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endif()
 endfunction()
+
+# ---------------------------------------------------------------------------
+# fhmi_monocypher: Ed25519 / XChaCha20-Poly1305 / Argon2id / BLAKE2b crypto core.
+# ---------------------------------------------------------------------------
+add_library(fhmi_monocypher STATIC
+    third_party/monocypher/monocypher.c
+    third_party/monocypher/monocypher-ed25519.c
+)
+target_include_directories(fhmi_monocypher PUBLIC third_party/monocypher)
+set_target_properties(fhmi_monocypher PROPERTIES C_STANDARD 99 AUTOMOC OFF AUTORCC OFF)
 
 # ---------------------------------------------------------------------------
 # fhmi_core: project model, widget metadata, parsers, bindings, command encoding.
@@ -139,6 +149,8 @@ add_library(fhmi_core STATIC
     src/core/project.h
     src/core/runtime_policy.cpp
     src/core/runtime_policy.h
+    src/core/sealed_project.cpp
+    src/core/sealed_project.h
     src/core/protocol_parser.cpp
     src/core/protocol_parser.h
     src/core/widget_meta.cpp
@@ -151,7 +163,7 @@ add_library(fhmi_core STATIC
 file(GLOB_RECURSE FHMI_INDUSTRIAL_ASSETS CONFIGURE_DEPENDS "resources/industrial/*.svg" "resources/industrial/catalog.json")
 qt_add_resources(fhmi_core industrial PREFIX "/fluenthmi" BASE "resources" FILES ${FHMI_INDUSTRIAL_ASSETS})
 target_include_directories(fhmi_core PUBLIC src)
-target_link_libraries(fhmi_core PUBLIC Qt6::Core)
+target_link_libraries(fhmi_core PUBLIC Qt6::Core PRIVATE fhmi_monocypher)
 
 # ---------------------------------------------------------------------------
 # fhmi_comm: transport links (serial, TCP, MQTT, UDP, CAN) behind one hub.
@@ -409,8 +421,12 @@ add_library(fhmi_designer STATIC
     src/designer/can_signal_editor.h
     src/designer/runtime_policy_dialog.cpp
     src/designer/runtime_policy_dialog.h
+    src/designer/sealed_export_dialog.cpp
+    src/designer/sealed_export_dialog.h
     src/designer/sidecar_plugin_dialog.cpp
     src/designer/sidecar_plugin_dialog.h
+    src/designer/template_gallery_dialog.cpp
+    src/designer/template_gallery_dialog.h
     src/designer/widget_outline.cpp
     src/designer/widget_outline.h
     src/designer/widget_pack_dialog.cpp
@@ -419,6 +435,7 @@ add_library(fhmi_designer STATIC
     src/designer/widget_palette.h
 )
 target_link_libraries(fhmi_designer PUBLIC fhmi_runtime)
+target_compile_definitions(fhmi_designer PRIVATE FHMI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 # ---------------------------------------------------------------------------
 # FluentHMIRuntime: the player that every exported application is made of.
@@ -443,13 +460,6 @@ set_target_properties(FluentHMIRuntime PROPERTIES
 # ---------------------------------------------------------------------------
 # FluentHMIStudio: the designer application.
 # ---------------------------------------------------------------------------
-add_library(fhmi_monocypher STATIC
-    third_party/monocypher/monocypher.c
-    third_party/monocypher/monocypher-ed25519.c
-)
-target_include_directories(fhmi_monocypher PUBLIC third_party/monocypher)
-set_target_properties(fhmi_monocypher PROPERTIES C_STANDARD 99 AUTOMOC OFF AUTORCC OFF)
-
 set(update_config "${CMAKE_CURRENT_SOURCE_DIR}/update-config.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${update_config}")
 file(READ "${update_config}" update_config_json)
@@ -627,6 +637,21 @@ if(FHMI_BUILD_TESTS)
     add_dependencies(tst_v018_ads_sequencer FluentHMIRuntime)
     add_test(NAME v018_ads_sequencer COMMAND tst_v018_ads_sequencer)
     set_tests_properties(v018_ads_sequencer PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(tst_v019_sealed_stress tests/tst_v019_sealed_stress.cpp
+        src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
+    target_link_libraries(tst_v019_sealed_stress PRIVATE fhmi_studio fhmi_monocypher Qt6::Test)
+    if(WIN32)
+        target_link_libraries(tst_v019_sealed_stress PRIVATE ole32)
+    endif()
+    target_compile_definitions(tst_v019_sealed_stress PRIVATE
+        FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+        FHMI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        FHMI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    fhmi_warnings(tst_v019_sealed_stress)
+    add_dependencies(tst_v019_sealed_stress FluentHMIRuntime)
+    add_test(NAME v019_sealed_stress COMMAND tst_v019_sealed_stress)
+    set_tests_properties(v019_sealed_stress PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file modbus_map)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)
         target_link_libraries(tst_${test_name} PRIVATE fhmi_core Qt6::Test)

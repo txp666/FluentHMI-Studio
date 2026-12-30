@@ -1,9 +1,11 @@
 #pragma once
 
 #include "core/project.h"
+#include "core/sealed_project.h"
 
 #include <FluentQtWidgets/Theme.h>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QString>
 #include <QtGui/QColor>
 
@@ -24,6 +26,26 @@ class ExportService
         QString localeName;
     };
 
+    struct SealExportConfig
+    {
+        bool enabled = false;
+        SealedProject::Protection protection = SealedProject::Protection::SealedAead;
+        QString publisher;
+        QString passphrase;
+        QByteArray signingSecretKey; // 64B Ed25519 secret key; if empty, generates fresh per-export seal key
+        int kdfBlocks = SealedProject::DefaultKdfBlocks;
+        int kdfIterations = SealedProject::DefaultKdfIterations;
+
+        SealExportConfig() = default;
+        SealExportConfig(const SealExportConfig &other);
+        SealExportConfig &operator=(const SealExportConfig &other);
+        SealExportConfig(SealExportConfig &&other) noexcept;
+        SealExportConfig &operator=(SealExportConfig &&other) noexcept;
+        ~SealExportConfig();
+
+        void wipeSecrets();
+    };
+
     // The runtime this studio ships with: a bundle on macOS, an executable elsewhere.
     static QString runtimePath();
 
@@ -37,7 +59,13 @@ class ExportService
     // <appName>/ with a start.sh. Returns the created path, or an empty string with *error set.
     static QString exportApplication(const Project &project, const QString &outputDir, QString *error,
                                      bool overwrite = false,
-                                     const std::optional<Appearance> &appearance = std::nullopt);
+                                     const std::optional<Appearance> &appearance = std::nullopt,
+                                     const std::optional<SealExportConfig> &sealConfig = std::nullopt);
+
+    // Exports a standalone self-contained .uidpk read-only runtime package with embedded relative assets.
+    static bool exportSealedPackage(const Project &project, const QString &targetUidpkPath,
+                                    const SealExportConfig &sealConfig, QString *error,
+                                    QString *fingerprintOut = nullptr);
 
     // A name every file system accepts, from the project's app name.
     static QString safeName(const QString &appName);

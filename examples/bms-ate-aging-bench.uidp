@@ -1,0 +1,994 @@
+{
+  "version": "1.6",
+  "requiredFeatures": [
+    "chart.multiAxis.v1",
+    "comm.scpi.v1",
+    "runtime.automationCommand.v1",
+    "runtime.testSequencer.v1",
+    "widget.timer.v1"
+  ],
+  "appName": "新能源 BMS / 程控电源 72h 老化测试台",
+  "canvas": {
+    "width": 1320,
+    "height": 820,
+    "gridSize": 10
+  },
+  "serial": {
+    "parser": "line",
+    "parserConfig": {
+      "separator": ","
+    }
+  },
+  "widgets": [
+    {
+      "id": "alarm_banner",
+      "type": "AlarmBanner",
+      "geometry": {
+        "x": 20,
+        "y": 16,
+        "w": 1280,
+        "h": 54
+      },
+      "properties": {}
+    },
+    {
+      "id": "can_bms",
+      "type": "CanConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 84,
+        "w": 400,
+        "h": 182
+      },
+      "properties": {
+        "title": "BMS CAN FD 总线",
+        "displayMode": "简洁",
+        "defaultAdapter": "虚拟 CAN",
+        "defaultBitrate": "500k",
+        "canFd": true,
+        "defaultDataBitrate": "2M",
+        "canBrs": true,
+        "canTransport": "关闭"
+      }
+    },
+    {
+      "id": "scpi_psu",
+      "type": "ScpiConfigCard",
+      "geometry": {
+        "x": 20,
+        "y": 280,
+        "w": 400,
+        "h": 216
+      },
+      "properties": {
+        "title": "SCPI 程控直流电源 / 电子负载",
+        "transport": "TCP Raw",
+        "host": "127.0.0.1",
+        "port": 5025,
+        "terminator": "LF (\\n)",
+        "queryIdnOnConnect": true,
+        "checkSystErr": false,
+        "periodMs": 250,
+        "timeoutMs": 1500,
+        "autoConnect": false,
+        "autoReconnect": true,
+        "reconnectIntervalMs": 2000
+      }
+    },
+    {
+      "id": "bms_cells",
+      "type": "BmsCellMatrix",
+      "geometry": {
+        "x": 436,
+        "y": 84,
+        "w": 544,
+        "h": 250
+      },
+      "properties": {
+        "title": "16 串电芯电压矩阵 (C1–C16)",
+        "inputSource": "工程数据点",
+        "cellPoints": [
+          "Cell01_V",
+          "Cell02_V",
+          "Cell03_V",
+          "Cell04_V",
+          "Cell05_V",
+          "Cell06_V",
+          "Cell07_V",
+          "Cell08_V",
+          "Cell09_V",
+          "Cell10_V",
+          "Cell11_V",
+          "Cell12_V",
+          "Cell13_V",
+          "Cell14_V",
+          "Cell15_V",
+          "Cell16_V"
+        ],
+        "cellUnit": "V",
+        "showLimits": true,
+        "lowLimit": 2.8,
+        "highLimit": 3.65
+      }
+    },
+    {
+      "id": "dc_psu",
+      "type": "DcPowerSupply",
+      "geometry": {
+        "x": 996,
+        "y": 84,
+        "w": 304,
+        "h": 250
+      },
+      "properties": {
+        "title": "程控直流电源面板",
+        "inputSource": "工程数据点",
+        "voltagePoint": "Pack_Voltage_V",
+        "currentPoint": "Pack_Current_A",
+        "modePoint": "PSU_Mode",
+        "ccModeRule": "非零为CC(恒流)"
+      }
+    },
+    {
+      "id": "aging_timer",
+      "type": "Timer",
+      "geometry": {
+        "x": 436,
+        "y": 348,
+        "w": 292,
+        "h": 148
+      },
+      "properties": {
+        "title": "72h 老化倒计时",
+        "cardStyle": "标准",
+        "timerMode": "倒计时",
+        "durationSeconds": 259200,
+        "timeFormat": "HH:mm:ss",
+        "warningSeconds": 300,
+        "expiredSemantic": "完成(绿)",
+        "fontSize": 28,
+        "showControls": true,
+        "showProgress": true,
+        "editableInRuntime": true,
+        "notify": true,
+        "notifyTitle": "BMS 老化完成",
+        "notifyContent": "72h 老化倒计时已到期，已自动切断直流电源输出 (:OUTP OFF)",
+        "notifyType": "成功"
+      }
+    },
+    {
+      "id": "kpi_soc",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 744,
+        "y": 348,
+        "w": 176,
+        "h": 96
+      },
+      "properties": {
+        "title": "电池组 SOC",
+        "unit": "%",
+        "decimals": "1",
+        "value": "78.5",
+        "fontSize": 26,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#d13438"
+          },
+          {
+            "min": 20,
+            "color": "#ca5010"
+          },
+          {
+            "min": 40,
+            "color": "#107c10"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Pack_SOC"
+      }
+    },
+    {
+      "id": "kpi_delta",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 934,
+        "y": 348,
+        "w": 176,
+        "h": 96
+      },
+      "properties": {
+        "title": "电芯压差",
+        "unit": "mV",
+        "decimals": "1",
+        "value": "18.0",
+        "fontSize": 26,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#107c10"
+          },
+          {
+            "min": 50,
+            "color": "#ca5010"
+          },
+          {
+            "min": 100,
+            "color": "#d13438"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Cell_Delta_mV"
+      }
+    },
+    {
+      "id": "kpi_temp",
+      "type": "NumericDisplay",
+      "geometry": {
+        "x": 1124,
+        "y": 348,
+        "w": 176,
+        "h": 96
+      },
+      "properties": {
+        "title": "模组最高温度",
+        "unit": "°C",
+        "decimals": "1",
+        "value": "36.2",
+        "fontSize": 26,
+        "colorRanges": [
+          {
+            "min": "",
+            "color": "#107c10"
+          },
+          {
+            "min": 45,
+            "color": "#ca5010"
+          },
+          {
+            "min": 55,
+            "color": "#d13438"
+          }
+        ]
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Pack_Temp_C"
+      }
+    },
+    {
+      "id": "led_aging_done",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 744,
+        "y": 456,
+        "w": 176,
+        "h": 40
+      },
+      "properties": {
+        "label": "老化完成",
+        "color": "green",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Aging_Done"
+      }
+    },
+    {
+      "id": "led_cc_mode",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 934,
+        "y": 456,
+        "w": 176,
+        "h": 40
+      },
+      "properties": {
+        "label": "恒流 CC",
+        "color": "blue",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "PSU_Mode"
+      }
+    },
+    {
+      "id": "led_pack_fault",
+      "type": "LEDIndicator",
+      "geometry": {
+        "x": 1124,
+        "y": 456,
+        "w": 176,
+        "h": 40
+      },
+      "properties": {
+        "label": "故障保护",
+        "color": "red",
+        "ledShape": "圆形",
+        "fontSize": 13
+      },
+      "binding": {
+        "parseMode": "工程数据点",
+        "key": "Pack_Fault"
+      }
+    },
+    {
+      "id": "bms_trend_chart",
+      "type": "RealtimeChart",
+      "geometry": {
+        "x": 20,
+        "y": 512,
+        "w": 1280,
+        "h": 292
+      },
+      "properties": {
+        "title": "BMS 72h 老化实时曲线 · 总压 / 最高单体 (左轴) vs 电流 / 温度 (右轴)",
+        "xAxisMode": "真实时间",
+        "plotMode": "时序曲线",
+        "yAxisLayout": "左右双轴",
+        "displayPoints": 300,
+        "curveCount": 4,
+        "_curve_0_name": "电池组总压 (V)",
+        "_curve_0_parseMode": "工程数据点",
+        "_curve_0_key": "Pack_Voltage_V",
+        "_curve_0_yAxis": "左轴",
+        "_curve_1_name": "最高单体电压 (V)",
+        "_curve_1_parseMode": "工程数据点",
+        "_curve_1_key": "Cell_Max_V",
+        "_curve_1_yAxis": "左轴",
+        "_curve_2_name": "充放电电流 (A)",
+        "_curve_2_parseMode": "工程数据点",
+        "_curve_2_key": "Pack_Current_A",
+        "_curve_2_yAxis": "右轴",
+        "_curve_3_name": "模组最高温度 (°C)",
+        "_curve_3_parseMode": "工程数据点",
+        "_curve_3_key": "Pack_Temp_C",
+        "_curve_3_yAxis": "右轴"
+      }
+    }
+  ],
+  "logic": {
+    "id": "bms-ate-aging-bench-v19",
+    "dataPointGroups": [
+      "BMS 电芯电压",
+      "BMS 状态",
+      "SCPI 程控电源",
+      "计算点",
+      "老化参数"
+    ],
+    "points": [
+      {
+        "name": "Cell01_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "181",
+          "canStartBit": 0,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell02_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "181",
+          "canStartBit": 16,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell03_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "181",
+          "canStartBit": 32,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell04_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "181",
+          "canStartBit": 48,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell05_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "182",
+          "canStartBit": 0,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell06_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "182",
+          "canStartBit": 16,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell07_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "182",
+          "canStartBit": 32,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell08_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "182",
+          "canStartBit": 48,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell09_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "183",
+          "canStartBit": 0,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell10_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "183",
+          "canStartBit": 16,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell11_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "183",
+          "canStartBit": 32,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell12_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "183",
+          "canStartBit": 48,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell13_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "184",
+          "canStartBit": 0,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell14_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "184",
+          "canStartBit": 16,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell15_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "184",
+          "canStartBit": 32,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Cell16_V",
+        "group": "BMS 电芯电压",
+        "unit": "V",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "184",
+          "canStartBit": 48,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.001,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Pack_SOC",
+        "group": "BMS 状态",
+        "unit": "%",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "185",
+          "canStartBit": 0,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": false,
+          "canFactor": 0.1,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Pack_Temp_C",
+        "group": "BMS 状态",
+        "unit": "°C",
+        "decimals": 1,
+        "binding": {
+          "parseMode": "CAN信号",
+          "sourceCardId": "can_bms",
+          "canId": "185",
+          "canStartBit": 16,
+          "canBitLength": 16,
+          "canByteOrder": "Intel",
+          "canSigned": true,
+          "canFactor": 0.1,
+          "canOffset": 0
+        }
+      },
+      {
+        "name": "Pack_Voltage_V",
+        "group": "SCPI 程控电源",
+        "unit": "V",
+        "decimals": 2,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "scpi_psu",
+          "scpi": {
+            "command": ":MEAS:VOLT:DC?",
+            "writeTemplate": ":SOUR:VOLT {value}",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "Pack_Current_A",
+        "group": "SCPI 程控电源",
+        "unit": "A",
+        "decimals": 3,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "scpi_psu",
+          "scpi": {
+            "command": ":MEAS:CURR:DC?",
+            "writeTemplate": ":SOUR:CURR {value}",
+            "dataType": "float64",
+            "periodMs": 250,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "PSU_Mode",
+        "group": "SCPI 程控电源",
+        "decimals": 0,
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "scpi_psu",
+          "scpi": {
+            "command": ":STAT:OPER:COND?",
+            "dataType": "int64",
+            "periodMs": 500,
+            "access": "R"
+          }
+        }
+      },
+      {
+        "name": "PSU_Output_En",
+        "group": "SCPI 程控电源",
+        "binding": {
+          "parseMode": "SCPI",
+          "sourceCardId": "scpi_psu",
+          "scpi": {
+            "command": ":OUTP?",
+            "writeTemplate": ":OUTP {value}",
+            "dataType": "bool",
+            "periodMs": 500,
+            "access": "RW"
+          }
+        }
+      },
+      {
+        "name": "Cell_Max_V",
+        "group": "计算点",
+        "unit": "V",
+        "decimals": 3,
+        "expression": "max(T[\"Cell01_V\"], T[\"Cell02_V\"], T[\"Cell03_V\"], T[\"Cell04_V\"], T[\"Cell05_V\"], T[\"Cell06_V\"], T[\"Cell07_V\"], T[\"Cell08_V\"], T[\"Cell09_V\"], T[\"Cell10_V\"], T[\"Cell11_V\"], T[\"Cell12_V\"], T[\"Cell13_V\"], T[\"Cell14_V\"], T[\"Cell15_V\"], T[\"Cell16_V\"])"
+      },
+      {
+        "name": "Cell_Min_V",
+        "group": "计算点",
+        "unit": "V",
+        "decimals": 3,
+        "expression": "min(T[\"Cell01_V\"], T[\"Cell02_V\"], T[\"Cell03_V\"], T[\"Cell04_V\"], T[\"Cell05_V\"], T[\"Cell06_V\"], T[\"Cell07_V\"], T[\"Cell08_V\"], T[\"Cell09_V\"], T[\"Cell10_V\"], T[\"Cell11_V\"], T[\"Cell12_V\"], T[\"Cell13_V\"], T[\"Cell14_V\"], T[\"Cell15_V\"], T[\"Cell16_V\"])"
+      },
+      {
+        "name": "Cell_Delta_mV",
+        "group": "计算点",
+        "unit": "mV",
+        "decimals": 1,
+        "expression": "(T[\"Cell_Max_V\"] - T[\"Cell_Min_V\"]) * 1000"
+      },
+      {
+        "name": "Pack_Fault",
+        "group": "计算点",
+        "expression": "1 if (T[\"Pack_Temp_C\"] > 55 or T[\"Pack_Voltage_V\"] > 58.4 or T[\"Cell_Max_V\"] > 3.65 or T[\"Cell_Min_V\"] < 2.8) else 0"
+      },
+      {
+        "name": "Aging_Done",
+        "group": "老化参数",
+        "initialValue": 0
+      }
+    ],
+    "alarms": [
+      {
+        "id": "PackOverTemp",
+        "text": "BMS 模组过温告警（> 55 °C）",
+        "condition": "T[\"Pack_Temp_C\"] > 55",
+        "clearCondition": "T[\"Pack_Temp_C\"] <= 50",
+        "raiseDelayMs": 2000,
+        "clearDelayMs": 3000,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "PackOverVoltage",
+        "text": "电池组总压过压告警（> 58.4 V）",
+        "condition": "T[\"Pack_Voltage_V\"] > 58.4",
+        "clearCondition": "T[\"Pack_Voltage_V\"] <= 57.6",
+        "raiseDelayMs": 1000,
+        "clearDelayMs": 2000,
+        "level": 3,
+        "ackRequired": true
+      },
+      {
+        "id": "CellImbalance",
+        "text": "电芯一致性压差超限（> 80 mV）",
+        "condition": "T[\"Cell_Delta_mV\"] > 80",
+        "clearCondition": "T[\"Cell_Delta_mV\"] <= 50",
+        "raiseDelayMs": 3000,
+        "clearDelayMs": 3000,
+        "level": 2,
+        "ackRequired": true
+      }
+    ],
+    "rules": [
+      {
+        "id": "rule_aging_complete",
+        "name": "72h 老化到期自动切断电源输出",
+        "enabled": true,
+        "trigger": "timerExpired",
+        "timerWidgetId": "aging_timer",
+        "condition": "",
+        "actions": [
+          {
+            "kind": "sendCommand",
+            "commandSpec": {
+              "commandMode": "SCPI",
+              "commandTargetId": "scpi_psu",
+              "scpiCommand": {
+                "command": ":OUTP OFF",
+                "writeTemplate": ":OUTP OFF",
+                "dataType": "string",
+                "value": "OFF"
+              }
+            }
+          },
+          {
+            "kind": "setParameter",
+            "target": "Aging_Done",
+            "expression": "1"
+          }
+        ]
+      }
+    ],
+    "testSequences": [
+      {
+        "id": "seq_bms_aging_precheck",
+        "name": "BMS 老化前点检与保护验证",
+        "description": "下发程控电源预充电电压 -> 使能输出 -> 稳态延时 -> 校验总压与模组温度安全范围 -> 结束后安全切断电源输出",
+        "requireSerialNumber": false,
+        "serialPattern": "",
+        "stopOnFirstFail": true,
+        "triggerFaultRecorderOnFail": true,
+        "autoExportReport": true,
+        "steps": [
+          {
+            "id": "step_set_psu_volt",
+            "name": "下发老化充电电压 54.4 V",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "Pack_Voltage_V",
+            "targetValue": "54.4",
+            "verifyReadback": true,
+            "readbackTolerance": 0.5,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 1,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_psu_output_on",
+            "name": "开启程控直流电源输出",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "PSU_Output_En",
+            "targetValue": "true",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_precharge_delay",
+            "name": "预充稳定延时 1.5 s",
+            "kind": "delay",
+            "enabled": true,
+            "pointName": "",
+            "targetValue": "",
+            "verifyReadback": false,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 1500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_pack_voltage",
+            "name": "校验电池组总压安全范围",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "Pack_Voltage_V",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 48.0,
+            "hasMaxLimit": true,
+            "maxLimit": 58.4,
+            "expectedText": "",
+            "settleMs": 300,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          },
+          {
+            "id": "step_check_pack_temp",
+            "name": "校验模组最高温度范围",
+            "kind": "checkRange",
+            "enabled": true,
+            "pointName": "Pack_Temp_C",
+            "targetValue": "",
+            "verifyReadback": true,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": true,
+            "minLimit": 10.0,
+            "hasMaxLimit": true,
+            "maxLimit": 50.0,
+            "expectedText": "",
+            "settleMs": 200,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": false
+          }
+        ],
+        "cleanupSteps": [
+          {
+            "id": "cleanup_psu_output_off",
+            "name": "关闭程控电源输出 (:OUTP OFF)",
+            "kind": "writePoint",
+            "enabled": true,
+            "pointName": "PSU_Output_En",
+            "targetValue": "false",
+            "verifyReadback": false,
+            "readbackTolerance": 0.01,
+            "expression": "",
+            "hasMinLimit": false,
+            "minLimit": 0.0,
+            "hasMaxLimit": false,
+            "maxLimit": 100.0,
+            "expectedText": "",
+            "settleMs": 0,
+            "durationMs": 500,
+            "timeoutMs": 3000,
+            "visionWidgetId": "",
+            "requireLiveFrame": false,
+            "retryCount": 0,
+            "retryDelayMs": 200,
+            "continueOnFail": true
+          }
+        ]
+      }
+    ]
+  }
+}

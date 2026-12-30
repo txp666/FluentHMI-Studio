@@ -5,6 +5,7 @@
 #include "core/project_diagnostics.h"
 #include "core/project_logic.h"
 #include "core/s7.h"
+#include "core/sealed_project.h"
 #include "core/sidecar_plugin.h"
 #include "core/widget_pack.h"
 #include "designer/canvas_item.h"
@@ -1082,7 +1083,16 @@ bool DesignerPage::load(const Project &project)
     m_activeSnapshot = nullptr;
     m_propertiesRefreshPending = false;
     QString error;
-    SidecarPluginRegistry::instance().discoverPluginsForProjectPath(project.filePath);
+    if (!project.filePath.trimmed().isEmpty()) {
+        SidecarPluginRegistry::instance().discoverPluginsForProjectPath(project.filePath);
+        SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(project.filePath);
+    } else if (!project.assetBaseDirOverride().isEmpty()) {
+        SidecarPluginRegistry::instance().discoverPluginsForProjectDir(project.assetBaseDirOverride());
+        SvgWidgetPackRegistry::instance().discoverPacksForProjectDir(project.assetBaseDirOverride());
+    } else {
+        SidecarPluginRegistry::instance().discoverPluginsForProjectDir({});
+        SvgWidgetPackRegistry::instance().discoverPacksForProjectDir({});
+    }
     m_scene->setAssetBaseDir(project.assetBaseDir());
     internMissingPackPlaceholders(project.widgets);
     if (!m_scene->loadWidgets(project.widgets, &error)) {
@@ -1109,13 +1119,18 @@ void DesignerPage::applyAiProject(const Project &patched, const QStringList &sel
     m_activeSnapshot = nullptr;
     m_propertiesRefreshPending = false;
     m_properties->showItem(nullptr);
+    Project updated = patched;
+    if (updated.filePath.isEmpty() && !m_project.assetBaseDirOverride().isEmpty()) {
+        updated.setAssetBaseDir(m_project.assetBaseDirOverride());
+    }
+    m_scene->setAssetBaseDir(updated.assetBaseDir());
     QString error;
-    internMissingPackPlaceholders(patched.widgets);
-    if (!m_scene->loadWidgets(patched.widgets, &error)) {
+    internMissingPackPlaceholders(updated.widgets);
+    if (!m_scene->loadWidgets(updated.widgets, &error)) {
         emit notify(tr("无法应用 AI 变更"), error, true);
         return;
     }
-    m_project = patched;
+    m_project = updated;
     m_properties->setProject(&m_project);
     applyProjectSettings();
     m_scene->selectIds(selectIds);
@@ -1126,9 +1141,11 @@ void DesignerPage::applyAiProject(const Project &patched, const QStringList &sel
 
 void DesignerPage::openSidecarPluginManager()
 {
-    SidecarPluginRegistry::instance().discoverPluginsForProjectPath(m_project.filePath);
+    const QString pluginAnchor =
+        !m_project.filePath.trimmed().isEmpty() ? m_project.filePath : m_project.assetBaseDirOverride();
+    SidecarPluginRegistry::instance().discoverPluginsForProjectPath(pluginAnchor);
     const Project current = snapshot();
-    SidecarPluginDialog dialog(current.filePath, current.widgets, window());
+    SidecarPluginDialog dialog(pluginAnchor, current.widgets, window());
     connect(&dialog, &SidecarPluginDialog::pluginsChanged, this, [this]() { m_properties->refreshForm(); });
     connect(&dialog, &SidecarPluginDialog::importPointsRequested, this,
             [this](const QString &pluginId, const QString &cardId, const QList<SidecarPointDecl> &points) {
@@ -1321,8 +1338,12 @@ void DesignerPage::restore(int index)
     const auto &step = m_history.at(index);
     Project project = Project::fromTrustedJson(step.project);
     project.filePath = m_project.filePath;
+    if (project.filePath.isEmpty() && !m_project.assetBaseDirOverride().isEmpty()) {
+        project.setAssetBaseDir(m_project.assetBaseDirOverride());
+    }
     project.recentEndpoints = m_project.recentEndpoints;
     project.recentTextSamples = m_project.recentTextSamples;
+    m_scene->setAssetBaseDir(project.assetBaseDir());
     m_properties->showItem(nullptr);
     QString error;
     internMissingPackPlaceholders(project.widgets);
@@ -1523,6 +1544,11 @@ void DesignerPage::showRecentProjectsMenu(const QPoint &globalPos)
 
 bool DesignerPage::openProject(const QString &path)
 {
+    if (!path.isEmpty() && SealedProject::isSealedProjectPath(path)) {
+        const QString msg = tr("“%1”为已签封的只读运行包 (.uidpk)，仅可在 FluentHMI Runtime 中运行，不支持在 Studio 中编辑或反编译。");
+        emit warning(tr("只读运行包"), msg.arg(QFileInfo(path).fileName()));
+        return false;
+    }
     if (!maybeSave()) {
         return false;
     }
@@ -1546,6 +1572,35 @@ bool DesignerPage::openProject(const QString &path)
     load(project);
     rememberProjectPath(file);
     emit notify(tr("已打开"), QFileInfo(file).fileName(), false);
+    return true;
+}
+
+bool DesignerPage::openProjectAsTemplate(const QString &templatePath)
+{
+    if (templatePath.trimmed().isEmpty()) {
+        return false;
+    }
+    if (SealedProject::isSealedProjectPath(templatePath)) {
+        const QString msg = tr("“%1”为已签封的只读运行包 (.uidpk)，仅可在 FluentHMI Runtime 中运行，不支持在 Studio 中编辑或反编译。");
+        emit warning(tr("只读运行包"), msg.arg(QFileInfo(templatePath).fileName()));
+        return false;
+    }
+    if (!maybeSave()) {
+        return false;
+    }
+    Project project;
+    QString error;
+    if (!Project::load(templatePath, &project, &error)) {
+        emit notify(tr("无法打开模板"), error, true);
+        return false;
+    }
+    const QString templateDir = QFileInfo(templatePath).absolutePath();
+    project.filePath.clear();
+    project.setAssetBaseDir(templateDir);
+    if (!load(project)) {
+        return false;
+    }
+    emit notify(tr("已从模板新建工程"), tr("“%1”已作为未保存副本打开，保存时将提示选择新位置").arg(project.appName), false);
     return true;
 }
 
@@ -1576,7 +1631,7 @@ bool DesignerPage::saveAs()
 
 namespace {
 
-bool preserveProjectLocalWidgetPacks(const Project &project, const QString &oldProjectFilePath, const QDir &oldBase,
+bool preserveProjectLocalWidgetPacks(const Project &project, const QString &oldResourceAnchorDir, const QDir &oldBase,
                                      const QDir &newBase, QStringList *createdFiles, bool *createdPackDir,
                                      QString *error)
 {
@@ -1651,7 +1706,7 @@ bool preserveProjectLocalWidgetPacks(const Project &project, const QString &oldP
     };
 
     QHash<QString, QByteArray> packsToCopy;
-    if (!oldProjectFilePath.trimmed().isEmpty()) {
+    if (!oldResourceAnchorDir.trimmed().isEmpty()) {
         const QDir oldPackDir(oldBase.filePath(QStringLiteral("widget-packs")));
         if (oldPackDir.exists()) {
             const QFileInfoList entries =
@@ -1984,7 +2039,7 @@ QSet<QString> referencedSidecarPluginIds(const Project &project)
     return ids;
 }
 
-bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &oldProjectFilePath, const QDir &oldBase,
+bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &oldResourceAnchorDir, const QDir &oldBase,
                                         const QDir &newBase, QStringList *createdDirs, bool *createdPluginsRootDir,
                                         QString *error)
 {
@@ -1993,7 +2048,7 @@ bool preserveProjectLocalSidecarPlugins(const Project &project, const QString &o
         return true;
 
     QHash<QString, SidecarPluginInfo> pluginsToCopy;
-    if (!oldProjectFilePath.trimmed().isEmpty()) {
+    if (!oldResourceAnchorDir.trimmed().isEmpty()) {
         const QDir oldPluginDir(oldBase.filePath(QStringLiteral("plugins")));
         if (oldPluginDir.exists()) {
             const QFileInfoList entries =
@@ -2164,12 +2219,13 @@ bool DesignerPage::saveTo(const QString &path)
             QDir().rmdir(newBase.filePath(QStringLiteral("plugins")));
         }
     });
-    if (moved && !preserveProjectLocalWidgetPacks(project, m_project.filePath, oldBase, newBase, &stagedPackFiles,
+    const QString oldResourceAnchor = m_project.resourceAnchorDir();
+    if (moved && !preserveProjectLocalWidgetPacks(project, oldResourceAnchor, oldBase, newBase, &stagedPackFiles,
                                                   &createdPackDir, &error)) {
         emit notify(tr("保存失败"), error, true);
         return false;
     }
-    if (moved && !preserveProjectLocalSidecarPlugins(project, m_project.filePath, oldBase, newBase, &stagedPluginDirs,
+    if (moved && !preserveProjectLocalSidecarPlugins(project, oldResourceAnchor, oldBase, newBase, &stagedPluginDirs,
                                                      &createdPluginsDir, &error)) {
         emit notify(tr("保存失败"), error, true);
         return false;
@@ -2182,8 +2238,10 @@ bool DesignerPage::saveTo(const QString &path)
     const auto savedPath = QFileInfo(path).absoluteFilePath();
     const bool pathChanged = savedPath != m_project.filePath;
     m_project.filePath = savedPath;
+    m_project.setAssetBaseDir(QString());
     if (moved) {
         SidecarPluginRegistry::instance().discoverPluginsForProjectPath(savedPath);
+        SvgWidgetPackRegistry::instance().discoverPacksForProjectPath(savedPath);
         m_project.icon = project.icon;
         for (CanvasItem *item : m_scene->allItems()) {
             const auto props = item->properties();

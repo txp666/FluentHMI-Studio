@@ -48,6 +48,7 @@ class DesignerPage : public QWidget
     bool maybeSave();
     bool newProject();
     bool openProject(const QString &path = QString());
+    bool openProjectAsTemplate(const QString &templatePath);
     void showRecentProjectsMenu(const QPoint &globalPos = QPoint());
     bool save();
     bool saveAs();

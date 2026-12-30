@@ -3,9 +3,11 @@
 // program with a project.uidp beside it, and the studio's appearance.json.
 #include "comm/can/can_diagnostics.h"
 #include "core/runtime_policy.h"
+#include "core/sealed_project.h"
 #include "core/sidecar_plugin.h"
 #include "core/widget_pack.h"
 #include "player/player_window.h"
+#include "runtime/app_dialog.h"
 #include "runtime/appearance.h"
 #include "runtime/audit_store.h"
 #include "runtime/endpoint_overrides.h"
@@ -13,9 +15,12 @@
 #include "runtime/runtime_surface.h"
 #include "runtime/ui_helpers.h"
 
+#include <FluentQtWidgets/Color.h>
 #include <FluentQtWidgets/Config.h>
 #include <FluentQtWidgets/Dialogs/Dialog.h>
 #include <FluentQtWidgets/Theme.h>
+#include <FluentQtWidgets/Widgets/Label.h>
+#include <FluentQtWidgets/Widgets/LineEdit.h>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -32,6 +37,8 @@
 #include <QtGui/QGuiApplication>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFormLayout>
+#include <QtWidgets/QPushButton>
 #include <QtWidgets/QStyleFactory>
 
 #include <memory>
@@ -42,18 +49,27 @@ namespace {
 QString projectArgument(const QStringList &args)
 {
     for (int i = 1; i < args.size(); ++i) {
-        if (args.at(i).endsWith(QLatin1String(".uidp"), Qt::CaseInsensitive)) {
-            return args.at(i);
+        const QString &arg = args.at(i);
+        if (arg == QLatin1String("--theme") || arg == QLatin1String("--screenshot") ||
+            arg == QLatin1String("--seal-passphrase")) {
+            ++i;
+            continue;
+        }
+        if (arg.endsWith(QLatin1String(".uidp"), Qt::CaseInsensitive) ||
+            arg.endsWith(QLatin1String(".uidpk"), Qt::CaseInsensitive)) {
+            return arg;
         }
     }
     return QString();
 }
 
-// The project an exported application carries.
+// The project an exported application carries (.uidpk takes precedence over .uidp).
 QString bundledProject()
 {
     const QDir dir(QCoreApplication::applicationDirPath());
-    for (const QString &candidate : {dir.filePath(QStringLiteral("project.uidp")),
+    for (const QString &candidate : {dir.filePath(QStringLiteral("project.uidpk")),
+                                     dir.filePath(QStringLiteral("../Resources/project.uidpk")),
+                                     dir.filePath(QStringLiteral("project.uidp")),
                                      dir.filePath(QStringLiteral("../Resources/project.uidp"))}) {
         if (QFileInfo(candidate).isFile()) {
             return QDir::cleanPath(candidate);
@@ -62,8 +78,16 @@ QString bundledProject()
     return QString();
 }
 
-std::optional<fhmi::RuntimePolicy> peekRuntimePolicy(const QString &projectPath, QString *errorOut)
+std::optional<fhmi::RuntimePolicy> peekRuntimePolicy(const QString &projectPath, QString *errorOut,
+                                                     const QByteArray &expectedPublicKey = {})
 {
+    if (fhmi::SealedProject::isSealedProjectPath(projectPath)) {
+        fhmi::SealedProject::HeaderInfo header;
+        if (!fhmi::SealedProject::verifyEnvelopeHeader(projectPath, &header, errorOut, expectedPublicKey)) {
+            return std::nullopt;
+        }
+        return header.runtimePolicy;
+    }
     QFile file(projectPath);
     if (!file.open(QIODevice::ReadOnly)) {
         if (errorOut) {
@@ -88,6 +112,170 @@ std::optional<fhmi::RuntimePolicy> peekRuntimePolicy(const QString &projectPath,
         return std::nullopt;
     }
     return fhmi::RuntimePolicy::fromJson(policyVal.toObject());
+}
+
+enum class ExpectedKeyStatus
+{
+    Absent,
+    Valid,
+    Invalid,
+};
+
+ExpectedKeyStatus readExpectedPublicKeyFromDeployment(const QString &projectDir, QByteArray *keyOut, QString *errorOut)
+{
+    const QString manifestPath = QDir(projectDir).filePath(QStringLiteral("deployment.json"));
+    if (!QFileInfo(manifestPath).isFile()) {
+        return ExpectedKeyStatus::Absent;
+    }
+    QFile file(manifestPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("fhmi", "无法读取部署策略文件 deployment.json：%1").arg(file.errorString());
+        }
+        return ExpectedKeyStatus::Invalid;
+    }
+    QJsonParseError parseError{};
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("fhmi", "部署策略文件 deployment.json 格式无效");
+        }
+        return ExpectedKeyStatus::Invalid;
+    }
+    const QJsonObject root = doc.object();
+    if (!root.contains(QStringLiteral("expectedPublicKey"))) {
+        return ExpectedKeyStatus::Absent;
+    }
+    const QJsonValue keyVal = root.value(QStringLiteral("expectedPublicKey"));
+    if (keyVal.isNull() || (keyVal.isString() && keyVal.toString().trimmed().isEmpty())) {
+        return ExpectedKeyStatus::Absent;
+    }
+    if (!keyVal.isString()) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("fhmi", "deployment.json 中的 expectedPublicKey 格式无效");
+        }
+        return ExpectedKeyStatus::Invalid;
+    }
+    const auto decoded = QByteArray::fromBase64Encoding(keyVal.toString().trimmed().toLatin1(),
+                                                        QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.size() != 32) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("fhmi", "deployment.json 中的 expectedPublicKey 不是有效的 32 字节公钥");
+        }
+        return ExpectedKeyStatus::Invalid;
+    }
+    if (keyOut) {
+        *keyOut = decoded.decoded;
+    }
+    return ExpectedKeyStatus::Valid;
+}
+
+ExpectedKeyStatus readBundledExpectedPublicKey(QByteArray *keyOut, QString *errorOut)
+{
+    const QDir dir(QCoreApplication::applicationDirPath());
+    const QStringList dirs = {
+        QDir::cleanPath(dir.absolutePath()),
+        QDir::cleanPath(dir.filePath(QStringLiteral("../Resources"))),
+    };
+    QByteArray foundKey;
+    bool hasFound = false;
+    for (const QString &candidateDir : dirs) {
+        QByteArray key;
+        QString err;
+        const ExpectedKeyStatus status = readExpectedPublicKeyFromDeployment(candidateDir, &key, &err);
+        if (status == ExpectedKeyStatus::Invalid) {
+            if (errorOut) {
+                *errorOut = err;
+            }
+            return ExpectedKeyStatus::Invalid;
+        }
+        if (status == ExpectedKeyStatus::Valid) {
+            if (hasFound && foundKey != key) {
+                if (errorOut) {
+                    *errorOut = QCoreApplication::translate("fhmi", "检测到多个不一致的部署策略公钥配置，拒绝加载");
+                }
+                return ExpectedKeyStatus::Invalid;
+            }
+            foundKey = key;
+            hasFound = true;
+        }
+    }
+    if (hasFound) {
+        if (keyOut) {
+            *keyOut = foundKey;
+        }
+        return ExpectedKeyStatus::Valid;
+    }
+    return ExpectedKeyStatus::Absent;
+}
+
+bool promptAndOpenSealedPackage(const QString &path, const fhmi::SealedProject::HeaderInfo &header,
+                                const QByteArray &expectedPublicKey, fhmi::SealedProject::OpenedPackage *out)
+{
+    fhmi::AppDialog dialog(QCoreApplication::translate("fhmi", "解锁已签封运行包"), nullptr);
+    dialog.setObjectName(QStringLiteral("uidpkUnlockDialog"));
+    dialog.setPreferredSize(QSize(460, 320));
+
+    auto *form = new QFormLayout();
+    form->setContentsMargins(0, 8, 0, 0);
+    form->setSpacing(10);
+
+    auto *appNameLabel = new FluentQt::BodyLabel(header.appName, dialog.widget());
+    appNameLabel->setObjectName(QStringLiteral("uidpkAppNameLabel"));
+    appNameLabel->setWordWrap(true);
+
+    const QString publisherText =
+        header.publisher.trimmed().isEmpty() ? QCoreApplication::translate("fhmi", "未指定") : header.publisher;
+    auto *publisherLabel = new FluentQt::BodyLabel(publisherText, dialog.widget());
+    publisherLabel->setObjectName(QStringLiteral("uidpkPublisherLabel"));
+    publisherLabel->setWordWrap(true);
+
+    auto *fingerprintLabel = new FluentQt::CaptionLabel(header.keyFingerprint, dialog.widget());
+    fingerprintLabel->setObjectName(QStringLiteral("uidpkFingerprintLabel"));
+
+    auto *passEdit = new FluentQt::PasswordLineEdit(dialog.widget());
+    passEdit->setObjectName(QStringLiteral("uidpkPassphraseEdit"));
+    passEdit->setPlaceholderText(QCoreApplication::translate("fhmi", "请输入运行包解锁口令"));
+
+    auto *errorLabel = new FluentQt::CaptionLabel(dialog.widget());
+    errorLabel->setObjectName(QStringLiteral("uidpkUnlockErrorLabel"));
+    errorLabel->setWordWrap(true);
+    errorLabel->setTextColor(
+        FluentQt::color(FluentQt::FluentSystemColor::CriticalForeground, FluentQt::Theme::Light),
+        FluentQt::color(FluentQt::FluentSystemColor::CriticalForeground, FluentQt::Theme::Dark));
+
+    form->addRow(QCoreApplication::translate("fhmi", "应用名称"), appNameLabel);
+    form->addRow(QCoreApplication::translate("fhmi", "发布者"), publisherLabel);
+    form->addRow(QCoreApplication::translate("fhmi", "签名指纹"), fingerprintLabel);
+    form->addRow(QCoreApplication::translate("fhmi", "解锁口令"), passEdit);
+    form->addRow(errorLabel);
+    dialog.viewLayout()->addLayout(form);
+
+    dialog.yesButton()->setText(QCoreApplication::translate("fhmi", "解锁并运行"));
+    QObject::connect(passEdit, &QLineEdit::returnPressed, dialog.yesButton(), &QPushButton::click);
+
+    dialog.setValidator([&]() {
+        const QString pass = passEdit->text();
+        if (pass.isEmpty()) {
+            errorLabel->setText(QCoreApplication::translate("fhmi", "请输入解锁口令"));
+            passEdit->setFocus();
+            return false;
+        }
+        QString unlockErr;
+        if (!fhmi::SealedProject::openSealedProject(path, pass, out, &unlockErr, expectedPublicKey)) {
+            errorLabel->setText(unlockErr.isEmpty() ? QCoreApplication::translate("fhmi", "解锁口令错误或密文校验失败")
+                                                    : unlockErr);
+            passEdit->selectAll();
+            passEdit->setFocus();
+            return false;
+        }
+        errorLabel->clear();
+        passEdit->clear();
+        return true;
+    });
+
+    passEdit->setFocus();
+    return dialog.exec() == QDialog::Accepted;
 }
 
 bool isSamePath(const QString &a, const QString &b)
@@ -138,29 +326,52 @@ int main(int argc, char *argv[])
     const bool allowMultiple = args.contains(QStringLiteral("--allow-multiple"));
     const QString theme = optionValue(QStringLiteral("--theme"));
     const QString screenshot = optionValue(QStringLiteral("--screenshot"));
+    QString sealPassphrase = optionValue(QStringLiteral("--seal-passphrase"));
+    if (sealPassphrase.isEmpty() && !args.contains(QStringLiteral("--seal-passphrase"))) {
+        sealPassphrase = qEnvironmentVariable("FHMI_SEAL_PASSPHRASE");
+    }
 
-    // Inspect bundled project.uidp FIRST before accepting any external .uidp CLI argument:
-    // fail closed if the bundled project.uidp cannot be read/parsed; if lockExternalProjectArg is enabled,
-    // ignore external CLI .uidp args, --allow-multiple, and --screenshot.
+    const auto showEarlyFailure = [&](const QString &msg) {
+        const QString platform = QGuiApplication::platformName();
+        if (check || checkRuntime || platform == QLatin1String("offscreen") ||
+            platform == QLatin1String("minimal")) {
+            QTextStream(stderr) << msg << '\n';
+        } else {
+            FluentQt::MessageBox box(QCoreApplication::translate("fhmi", "无法加载工程"), msg, nullptr);
+            box.hideCancelButton();
+            box.exec();
+        }
+    };
+
+    // Inspect bundled deployment.json & project FIRST before accepting any external CLI argument:
+    // 1. Fail closed if deployment.json is invalid or pins expectedPublicKey while project.uidpk is missing/plaintext.
+    // 2. For sealed .uidpk packages, verify Ed25519 signature + pinned public key BEFORE trusting header runtimePolicy.
+    // 3. If lockExternalProjectArg is enabled, ignore external CLI args, --allow-multiple, and --screenshot.
     const QString bundledPath = bundledProject();
+    QByteArray bundledExpectedKey;
+    QString depKeyError;
+    const ExpectedKeyStatus bundledKeyStatus = readBundledExpectedPublicKey(&bundledExpectedKey, &depKeyError);
+    if (bundledKeyStatus == ExpectedKeyStatus::Invalid) {
+        showEarlyFailure(depKeyError);
+        return 1;
+    }
+    if (bundledKeyStatus == ExpectedKeyStatus::Valid &&
+        (bundledPath.isEmpty() || !fhmi::SealedProject::isSealedProjectPath(bundledPath))) {
+        showEarlyFailure(
+            QCoreApplication::translate("fhmi", "部署策略已绑定签名公钥，拒绝加载未签封或缺失的内置工程"));
+        return 1;
+    }
+
     const QString cliProject = projectArgument(args);
     bool usingBundled = false;
     std::optional<fhmi::RuntimePolicy> bundledPolicy;
     QString path;
     if (!bundledPath.isEmpty()) {
         QString peekError;
-        bundledPolicy = peekRuntimePolicy(bundledPath, &peekError);
+        bundledPolicy = peekRuntimePolicy(bundledPath, &peekError, bundledExpectedKey);
         if (!bundledPolicy) {
             const QString msg = QCoreApplication::translate("fhmi", "内置工程文件损坏或无法读取：%1").arg(peekError);
-            const QString platform = QGuiApplication::platformName();
-            if (check || checkRuntime || platform == QLatin1String("offscreen") ||
-                platform == QLatin1String("minimal")) {
-                QTextStream(stderr) << msg << '\n';
-            } else {
-                FluentQt::MessageBox box(QCoreApplication::translate("fhmi", "无法加载工程"), msg, nullptr);
-                box.hideCancelButton();
-                box.exec();
-            }
+            showEarlyFailure(msg);
             return 1;
         }
         if (cliProject.isEmpty() || bundledPolicy->kiosk.lockExternalProjectArg ||
@@ -205,7 +416,7 @@ int main(int argc, char *argv[])
     }
     if (path.isEmpty()) {
         path = QFileDialog::getOpenFileName(nullptr, QCoreApplication::translate("fhmi", "打开工程"), QString(),
-                                            QCoreApplication::translate("fhmi", "FluentHMI 工程 (*.uidp)"));
+                                            QCoreApplication::translate("fhmi", "FluentHMI 工程与运行包 (*.uidp *.uidpk)"));
         if (path.isEmpty()) {
             return 0;
         }
@@ -237,15 +448,47 @@ int main(int argc, char *argv[])
     }
 
     fhmi::Project project;
+    std::unique_ptr<fhmi::SealedProject::OpenedPackage> openedSealed;
     QString error;
-    if (!fhmi::Project::load(path, &project, &error)) {
-        if (headlessCheck || screenshotSelfCheck) {
-            QTextStream(stderr) << error << '\n';
+    const QString platform = QGuiApplication::platformName();
+    const bool isHeadlessPlatform = headlessCheck || screenshotSelfCheck || platform == QLatin1String("offscreen") ||
+                                    platform == QLatin1String("minimal");
+    const auto showLoadFailure = [&](const QString &msg) {
+        if (isHeadlessPlatform) {
+            QTextStream(stderr) << msg << '\n';
+        } else {
+            FluentQt::MessageBox box(QCoreApplication::translate("fhmi", "无法加载工程"), msg, nullptr);
+            box.hideCancelButton();
+            box.exec();
+        }
+    };
+
+    if (fhmi::SealedProject::isSealedProjectPath(path)) {
+        const QByteArray expectedPublicKey = usingBundled ? bundledExpectedKey : QByteArray();
+        fhmi::SealedProject::HeaderInfo header;
+        if (!fhmi::SealedProject::verifyEnvelopeHeader(path, &header, &error, expectedPublicKey)) {
+            showLoadFailure(error);
             return 1;
         }
-        FluentQt::MessageBox box(QCoreApplication::translate("fhmi", "无法加载工程"), error, nullptr);
-        box.hideCancelButton();
-        box.exec();
+        openedSealed = std::make_unique<fhmi::SealedProject::OpenedPackage>();
+        if (header.protection == fhmi::SealedProject::Protection::PassphraseAead && sealPassphrase.isEmpty()) {
+            if (isHeadlessPlatform) {
+                QTextStream(stderr) << QCoreApplication::translate("fhmi", "运行包受口令保护，请通过 --seal-passphrase 或 FHMI_SEAL_PASSPHRASE 提供解锁口令")
+                                    << '\n';
+                return 1;
+            }
+            if (!promptAndOpenSealedPackage(path, header, expectedPublicKey, openedSealed.get())) {
+                return 0;
+            }
+        } else if (!fhmi::SealedProject::openSealedProject(path, sealPassphrase, openedSealed.get(), &error,
+                                                           expectedPublicKey)) {
+            showLoadFailure(error);
+            return 1;
+        }
+        project = openedSealed->project;
+        project.filePath = QFileInfo(path).absoluteFilePath();
+    } else if (!fhmi::Project::load(path, &project, &error)) {
+        showLoadFailure(error);
         return 1;
     }
     QCoreApplication::setApplicationName(project.appName);

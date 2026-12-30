@@ -157,6 +157,7 @@
 - **多路数字时序。** 数字时序图选「逐路绑定」，逐通道选择 CAN 信号或工程数据点。运行中可导入记录查看波形，点「回到实时」继续看现场数据。[动态控件全景](../examples/industrial/动态控件全景.uidp) · [时序图设置](uidp/electronics.md#共享位定义与复合反馈)
 - **视觉画面与 SVG 扩展控件包。** 使用 `VisionView` 接入本地测试源、HTTP MJPEG、HTTP 快照轮询或 WebSocket 帧流，并联动 4D 故障录波关键帧与离线取证包导出；在左侧控件库通过「控件包管理...」导入或随工程共享 `.fhmipack` 声明式 SVG 扩展控件。[视觉取证与扩展控件包参考](uidp/vision-and-packs.md) · [视觉取证示例](../examples/vision-forensics-demo.uidp)
 - **倍福 ADS/AMS 与自动测试序列。** 使用 `AdsConfigCard` 纯 TCP 直连 Beckhoff TwinCAT PLC（支持符号寻址、`0xF080` 批量读取与双向换算），并在「工程数据 → 测试序列」编排含安全清理工步、故障录波联动与离线 HTML/JSON/CSV 报告的 ATE/EOL 质检流程。[倍福 ADS 与自动测试序列参考](uidp/test-sequencer-and-ads.md) · [ATE EOL 终检工位示例](../examples/ate-eol-workstation-demo.uidp)
+- **行业标杆模板库。** 在设计器工具栏点击「行业模板」即可将内置标杆工程以未保存副本打开，内置[新能源 BMS 72h 老化测试台](../examples/bms-ate-aging-bench.uidp)、[电驱与伺服参数整定联调台](../examples/servo-drive-commissioning-bench.uidp)与[PLC + 机器视觉 + 扫码 EOL 终检站](../examples/plc-vision-eol-station.uidp)三大开箱即用行业工位模板。
 
 ## 用 AI 助手修改工程
 
@@ -187,6 +188,8 @@
 ## 保存、导出与升级
 
 在「界面设计」保存 `.uidp`，在预览里验证读数和下发，再点「导出应用」选择目录。将整个导出产物交给相同平台和架构的电脑。Windows 使用完整文件夹，macOS 使用应用包，Linux 解压归档后运行 `start.sh`。运行器、工程、图片和 DBC 会随包提供。[安装与导出](build.zh.md#导出独立应用)
+
+面向客户或产线防篡改交付时，可在导出弹窗中选择「应用绑定加密签封 / 口令加密签封 / 仅数字签名」导出只读 `.uidpk` 运行包（内置 Monocypher Ed25519 + Argon2id + XChaCha20-Poly1305，不写入明文 `.uidp`），并在 `deployment.json` 自动钉扎 `expectedPublicKey` 防止现场替换工程。[加密签封运行包参考](uidp/sealed-delivery.md)
 
 Studio 可读取 UIDP 1.0 至 1.5。保存新建工程和已有工程时，都按所用功能选择最低兼容格式。使用多目标 TCP 卡、多通道 CAN 卡、CAN 多帧协议与 `canPrefix` 前缀绑定、64 位 Modbus 类型或字节交换寄存器序、共享枚举、区间颜色或等待设备回复的工程需要支持相应 1.4 功能的运行器。
 

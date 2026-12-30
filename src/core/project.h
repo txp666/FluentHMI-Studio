@@ -79,6 +79,9 @@ class Project
 
     // Directory that relative image paths resolve against.
     QString assetBaseDir() const;
+    void setAssetBaseDir(const QString &dir);
+    QString assetBaseDirOverride() const { return m_assetBaseDirOverride; }
+    QString resourceAnchorDir() const;
     // The icon file, or empty when the project has none.
     QString iconPath() const;
 
@@ -88,6 +91,9 @@ class Project
     LinkParser::Format linkReceiveFormat(const QJsonObject &properties) const;
     QStringList linkReceiveTemplateIds(const QJsonObject &properties) const;
     QString linkReceiveTemplateId(const QJsonObject &properties) const;
+
+  private:
+    QString m_assetBaseDirOverride;
 };
 
 // The configured connections that can serve a route, regardless of current connection state.
