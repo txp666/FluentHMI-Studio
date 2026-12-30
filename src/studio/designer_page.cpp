@@ -582,8 +582,17 @@ void DesignerPage::buildUi()
     action(FluentIcon::Folder, tr("打开"), QKeySequence::Open, [this]() { openProject(); });
     m_saveAction = action(FluentIcon::Save, tr("保存"), QKeySequence::Save, [this]() { save(); });
     action(FluentIcon::SaveAs, tr("另存为"), QKeySequence::SaveAs, [this]() { saveAs(); });
+    auto *templatesBtn = new FluentQt::TransparentPushButton(FluentQt::icon(FluentIcon::BookShelf), tr("行业模板"), bar);
+    templatesBtn->setObjectName(QStringLiteral("designerTemplatesButton"));
+    fluentToolTip(
+        templatesBtn,
+        tr("浏览并从 6 套行业标杆模板新建工程副本 (%1)")
+            .arg(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N).toString(QKeySequence::NativeText)));
+    connect(templatesBtn, &QPushButton::clicked, this, &DesignerPage::templateGalleryRequested);
+    bar->addWidget(templatesBtn);
     auto *logic = new FluentQt::TransparentPushButton(tr("数据与报警"), bar);
     logic->setObjectName(QStringLiteral("projectLogicButton"));
+    fluentToolTip(logic, tr("管理工程数据点、防抖报警、帧格式模板、自动测试序列与联动规则"));
     connect(logic, &QPushButton::clicked, m_properties, &PropertyEditor::editProjectLogic);
     bar->addWidget(logic);
     bar->addSeparator();

@@ -45,6 +45,8 @@
 | Modbus 设备 | 串口 RTU 通常选 `modbus`，Modbus TCP 选 `modbus_tcp`。主站填写默认从站号及轮询周期，再在读数控件选择表区和从 0 开始的地址 | [17.6 读写寄存器](tutorials/17-frame-io.zh.md#176-modbus-混合寄存器) |
 | CAN / CAN FD | 选择适配器、通道和标称速率，单卡可设双通道或最多 8 个子通道（`CAN0`–`CAN7`）。FD 核对数据域速率，也可开启 J1939、GB/T 27930 或 ISO-TP 多帧传输 | [CAN 信号位图](tutorials/can-bit-map.zh.md) · [18 多帧与 UDS](../examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) · [CAN 多通道](uidp/can.md#can-multichannel) |
 | 经典 S7 PLC | 配置 PLC 地址、端口、机架和插槽，再为读数选绝对地址和数据类型 | [13 S7 模拟器实训](tutorials/13-s7-plc.zh.md) |
+| 原生 OPC UA | 使用 `OpcUaConfigCard` 配置端点、`None`/`Basic256Sha256` 安全策略与认证，可在「工程数据」在线浏览地址空间并一键批量建点 | [OPC UA 电机站示例](../examples/opcua-demo.uidp) |
+| 倍福 Beckhoff ADS | 使用 `AdsConfigCard` 纯 TCP 直连 TwinCAT PLC，支持符号寻址、`0xF080` 批量读与双向换算 | [倍福 ADS 与测试序列参考](uidp/test-sequencer-and-ads.md) · [ATE EOL 示例](../examples/ate-eol-workstation-demo.uidp) |
 | 三菱 MC 3E / SCPI / 协议插件 | 使用 `McConfigCard`（3E Binary/ASCII）、`ScpiConfigCard`（TCP Raw/串口 + IEEE 488.2 二进制块）或 `PluginConfigCard`（`.fhmiplugin` 外置进程插件）接入 PLC、仪表与私有协议 | [MC 3E、SCPI 与协议插件参考](uidp/protocols-and-plugins.md) · [智能实验工位示例](../examples/smart-lab-station-demo.uidp) |
 
 串口配置卡的「默认波特率」可从下拉列表选择，也可输入自定义正整数，如 `250000`（bps）。该值随工程保存。预览和导出应用里也可在连接前临时修改。实际可用速率取决于串口适配器及其驱动。
@@ -149,6 +151,17 @@
 
 要配置心跳，先建初始值为 0 的工程参数 `hb`。添加「定时循环」规则，设置周期和页签范围，用「设置工程参数」将 `hb` 写为 `(T["hb"] + 1) % 100`。选「全部页面」可在整个运行期间计数。指定某一页时，切走该页或其上级页签会暂停计时，返回后重新计时。[联动规则列表](images/v0.10.3/automation-rules-zh.png) · [运行预览效果](images/v0.10.3/19-preview-zh.png) · [19 点动自锁与联动规则](../examples/tutorials/19-点动自锁与联动规则.uidp) · [规则字段与执行顺序](uidp/alarms.md#联动规则)
 
+### 数据记录、4D 故障录波、参数配方与通信诊断
+
+- **通用数据记录与 SQLite 历史回看。** 在预览或独立运行器工具栏点击「数据记录」，选择定时、变化或条件触发，将全部协议的工程数据点同步写入内置单文件 SQLite WAL 数据库与自动分卷 CSV（界面曲线暂停时后台照常采集），并在「历史回看」页按真实时间轴叠加多曲线与导出 CSV。
+- **4D 故障录波与多源同步回放。** 点击「故障录波」开启待命监测后，环形缓冲持续保留故障前 1–600 秒数据；报警、条件或手动触发时自动衔接故障后窗口并原子落盘，回放界面以 `0.0s` 锚点同步展示数据点波形、原始报文/CAN 帧、报警操作事件与 `VisionView` 视觉关键帧。
+- **参数配方与通信诊断。** 点击「参数配方」管理多套可写点位配方，支持实时值 vs 目标值差异对比、失败即停与自动回读校验；点击「通信诊断」实时核查各连接与轮询块的 RTT、超时率及 UI 主线程抖动。预览中还可点击「数据模拟」无硬件注入波形与故障（默认隔离真实设备写入）。
+
+### 自动测试序列与原生定时器
+
+- **自动测试序列（`TestSequencer`）。** 在「工程数据 → 测试序列」编排 `writePoint`（设值与回读容差）、`checkRange`、`checkText`、`waitCondition`、`delay` 与 `captureVision` 工步，配置扫码 `SN` 校验、失败自动触发 4D 故障录波与 `cleanupSteps` 安全收尾。运行时点击「自动测试」执行并一键导出离线 HTML / CSV / JSON 质检报告。[自动测试序列参考](uidp/test-sequencer-and-ads.md)
+- **原生定时器 / 倒计时器（`Timer`）。** 拖入 `Timer` 控件可切换倒计时或正计时（支持 `HH:mm:ss` / `mm:ss.d` 与 72h+ 循环老化），并可在右侧属性面板「到期回调」中直接配置免点表的 `timerExpired` + `sendCommand` 到期动作。
+
 ## 分页导航与控件外观
 
 - **分页。** 拖入分页容器，在属性里增加、命名、排序页面。「当前编辑页」控制设计画布，「运行时启动页」决定打开预览或独立应用时先显示哪一页。[分页样例](../examples/tutorials/15-分页与控件风格.uidp)
@@ -157,7 +170,8 @@
 - **多路数字时序。** 数字时序图选「逐路绑定」，逐通道选择 CAN 信号或工程数据点。运行中可导入记录查看波形，点「回到实时」继续看现场数据。[动态控件全景](../examples/industrial/动态控件全景.uidp) · [时序图设置](uidp/electronics.md#共享位定义与复合反馈)
 - **视觉画面与 SVG 扩展控件包。** 使用 `VisionView` 接入本地测试源、HTTP MJPEG、HTTP 快照轮询或 WebSocket 帧流，并联动 4D 故障录波关键帧与离线取证包导出；在左侧控件库通过「控件包管理...」导入或随工程共享 `.fhmipack` 声明式 SVG 扩展控件。[视觉取证与扩展控件包参考](uidp/vision-and-packs.md) · [视觉取证示例](../examples/vision-forensics-demo.uidp)
 - **倍福 ADS/AMS 与自动测试序列。** 使用 `AdsConfigCard` 纯 TCP 直连 Beckhoff TwinCAT PLC（支持符号寻址、`0xF080` 批量读取与双向换算），并在「工程数据 → 测试序列」编排含安全清理工步、故障录波联动与离线 HTML/JSON/CSV 报告的 ATE/EOL 质检流程。[倍福 ADS 与自动测试序列参考](uidp/test-sequencer-and-ads.md) · [ATE EOL 终检工位示例](../examples/ate-eol-workstation-demo.uidp)
-- **行业标杆模板库。** 在设计器工具栏点击「行业模板」即可将内置标杆工程以未保存副本打开，内置[新能源 BMS 72h 老化测试台](../examples/bms-ate-aging-bench.uidp)、[电驱与伺服参数整定联调台](../examples/servo-drive-commissioning-bench.uidp)与[PLC + 机器视觉 + 扫码 EOL 终检站](../examples/plc-vision-eol-station.uidp)三大开箱即用行业工位模板。
+- **双 Y 轴与 X-Y 轨迹包络曲线。** `RealtimeChart` 支持采样序号、相对时间与真实时间三种横轴，可为各曲线独立指定左/右 Y 轴实现双量纲同屏对比，也可切换至 `X-Y` 参数轨迹模式并配置上下包络线自动判定合格/越界。
+- **行业标杆模板库。** 在设计器工具栏或左侧栏点击「行业模板」（快捷键 `Ctrl+Shift+N` / `⇧⌘N`）即可将 6 套内置标杆工程以未保存副本打开（完整保留模板资源与插件锚点），包含[新能源 BMS 72h 老化测试台](../examples/bms-ate-aging-bench.uidp)、[电驱与伺服参数整定联调台](../examples/servo-drive-commissioning-bench.uidp)与[PLC + 机器视觉 + 扫码 EOL 终检站](../examples/plc-vision-eol-station.uidp)等开箱即用工位。
 
 ## 用 AI 助手修改工程
 
@@ -189,8 +203,8 @@
 
 在「界面设计」保存 `.uidp`，在预览里验证读数和下发，再点「导出应用」选择目录。将整个导出产物交给相同平台和架构的电脑。Windows 使用完整文件夹，macOS 使用应用包，Linux 解压归档后运行 `start.sh`。运行器、工程、图片和 DBC 会随包提供。[安装与导出](build.zh.md#导出独立应用)
 
+面向产线无人值守与合规追溯，可在「工程数据 → 交付与权限策略」配置全屏 Kiosk 锁定、`Operator / Engineer / Admin` 三级口令角色权限、高危写入拦截与基于 Monocypher Ed25519 哈希链签名的本地 `audit.sqlite` 操作审计账本（支持运行期查看与离线完整性验签）。[交付与权限策略参考](uidp/runtime-policy.md)
+
 面向客户或产线防篡改交付时，可在导出弹窗中选择「应用绑定加密签封 / 口令加密签封 / 仅数字签名」导出只读 `.uidpk` 运行包（内置 Monocypher Ed25519 + Argon2id + XChaCha20-Poly1305，不写入明文 `.uidp`），并在 `deployment.json` 自动钉扎 `expectedPublicKey` 防止现场替换工程。[加密签封运行包参考](uidp/sealed-delivery.md)
 
-Studio 可读取 UIDP 1.0 至 1.5。保存新建工程和已有工程时，都按所用功能选择最低兼容格式。使用多目标 TCP 卡、多通道 CAN 卡、CAN 多帧协议与 `canPrefix` 前缀绑定、64 位 Modbus 类型或字节交换寄存器序、共享枚举、区间颜色或等待设备回复的工程需要支持相应 1.4 功能的运行器。
-
-输入框使用数值输入规则或输入提示、Modbus 使用工程参数控制轮询或 HEX 使用发送换算时，工程保存为 UIDP 1.5。用 Studio 0.10.6 或更新版本打开并重新导出，即可随包部署兼容的运行器。更新 CAN 监视的自动滚动行为也需重新导出应用。[工程格式与旧版迁移](uidp-format.md#从旧版升级)
+Studio 可读取 UIDP 1.0 至 1.6。保存新建工程和已有工程时，都按所用功能选择最低兼容格式。使用多目标 TCP 卡、多通道 CAN 卡、CAN 多帧协议与 `canPrefix` 前缀绑定、64 位 Modbus 类型或字节交换寄存器序、共享枚举、区间颜色或等待设备回复的工程使用 UIDP 1.4；输入框数值规则/提示、参数控制 Modbus 轮询、HEX 发送换算、动态控件协议映射、报警防抖/回差、真实时间轴曲线与原生 OPC UA 使用 UIDP 1.5；产线 Kiosk/三级权限与签名审计（`runtimePolicy`）、双 Y 轴/X-Y 包络曲线、`VisionView` 视觉流、`.fhmipack` 图元包、三菱 MC 3E / SCPI / 倍福 ADS / `.fhmiplugin` 协议插件、`TestSequencer` 自动测试序列与原生 `Timer` 到期回调使用 UIDP 1.6。使用 v1.0.0 打开并重新导出，即可随包部署包含全部新协议、4D 取证与 `.uidpk` 验签能力的兼容运行器。[工程格式与旧版迁移](uidp-format.md#从旧版升级)

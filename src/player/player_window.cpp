@@ -200,6 +200,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                                 tr("工程数据监视"), tools);
             monitor->setObjectName(QStringLiteral("playerDataMonitorButton"));
             monitor->setFixedHeight(26);
+            fluentToolTip(monitor, tr("实时查看工程数据点的最新有效值、质量状态与来源"));
             connect(monitor, &QPushButton::clicked, this, [this, logic]() {
                 openProjectDataMonitor(logic, m_surface->context()->projectData(), this);
             });
@@ -209,6 +210,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                                     tr("数据记录"), tools);
             recorderBtn->setObjectName(QStringLiteral("playerDataRecorderButton"));
             recorderBtn->setFixedHeight(26);
+            fluentToolTip(recorderBtn, tr("配置 SQLite WAL 与分卷 CSV 后台记录并回看历史曲线"));
             auto *recorder = m_surface->context()->dataRecorder();
             connect(recorderBtn, &QPushButton::clicked, this, [this, logic, recorder]() {
                 openDataRecorderDialog(logic, recorder, this);
@@ -224,6 +226,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                                  tr("故障录波"), tools);
             faultBtn->setObjectName(QStringLiteral("playerFaultRecorderButton"));
             faultBtn->setFixedHeight(26);
+            fluentToolTip(faultBtn, tr("开启故障前后窗环形缓存并在 0.0s 锚点进行 4D 多源同步回放"));
             auto *fault = m_surface->context()->faultRecorder();
             connect(faultBtn, &QPushButton::clicked, this, [this, logic, fault]() {
                 openFaultRecorderDialog(logic, fault, this);
@@ -243,6 +246,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                                   tr("参数配方"), tools);
             recipeBtn->setObjectName(QStringLiteral("playerRecipeManagerButton"));
             recipeBtn->setFixedHeight(26);
+            fluentToolTip(recipeBtn, tr("对比现场值与目标配方差异，支持失败即停与自动回读校验"));
             auto *recipe = m_surface->context()->recipeManager();
             connect(recipeBtn, &QPushButton::clicked, this, [this, logic, recipe]() {
                 openRecipeManagerDialog(logic, recipe, this);
@@ -258,6 +262,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                                    tr("自动测试"), tools);
             testSeqBtn->setObjectName(QStringLiteral("playerTestSequencerButton"));
             testSeqBtn->setFixedHeight(26);
+            fluentToolTip(testSeqBtn, tr("运行自动工步测试序列并导出离线 HTML/CSV/JSON 质检报告"));
             auto *sequencer = m_surface->context()->testSequencer();
             connect(testSeqBtn, &QPushButton::clicked, this, [this, project]() {
                 openTestSequencerDialog(project, m_surface->context(), this);
@@ -273,6 +278,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                              tr("通信诊断"), tools);
         commDiag->setObjectName(QStringLiteral("playerCommDiagnosticsButton"));
         commDiag->setFixedHeight(26);
+        fluentToolTip(commDiag, tr("监控各连接与轮询块 RTT、超时率及界面主线程抖动"));
         connect(commDiag, &QPushButton::clicked, this, [this]() {
             openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), this);
         });
@@ -282,6 +288,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                              tr("操作审计"), tools);
         auditBtn->setObjectName(QStringLiteral("playerAuditLogButton"));
         auditBtn->setFixedHeight(26);
+        fluentToolTip(auditBtn, tr("查阅 Ed25519 哈希链签名的本地操作审计账本并离线验签"));
         connect(auditBtn, &QPushButton::clicked, this, [this]() {
             openAuditLogDialog(m_surface->context()->auditStore(), this);
         });
@@ -295,6 +302,7 @@ PlayerWindow::PlayerWindow(const Project &project, QWidget *parent, bool startRu
                                                             tr("角色"), tools);
         roleBtn->setObjectName(QStringLiteral("playerAccessRoleButton"));
         roleBtn->setFixedHeight(26);
+        fluentToolTip(roleBtn, tr("切换操作员、工程师或管理员角色以解锁受保护控制"));
         roleBtn->hide();
         connect(roleBtn, &QPushButton::clicked, this, [this]() {
             if (auto *ac = m_surface->context()->accessController()) {

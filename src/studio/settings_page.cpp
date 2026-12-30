@@ -314,7 +314,8 @@ SettingsPage::SettingsPage(QWidget *parent) : QWidget(parent)
     about->setObjectName(QStringLiteral("aboutGroup"));
     auto *projectInfo = new FluentQt::SettingCard(
         FluentQt::FluentIcon::Application, QStringLiteral("FluentHMI Studio"),
-        tr("原生 C++/Qt 6 上位机设计器，支持实时预览和独立应用导出。"), about);
+        tr("原生 C++/Qt 6 工业测控与上位机工作台，支持多协议联调、4D 视觉故障取证、自动工步测试、插件扩展与 .uidpk 加密签封交付。"),
+        about);
     projectInfo->setObjectName(QStringLiteral("projectInfoCard"));
     auto *license = new FluentQt::SettingCard(FluentQt::FluentIcon::Document, tr("开源许可"),
                                                QStringLiteral("GPL-3.0"), about);
@@ -324,8 +325,9 @@ SettingsPage::SettingsPage(QWidget *parent) : QWidget(parent)
     m_checkUpdate->setObjectName(QStringLiteral("checkUpdateCard"));
     m_checkUpdate->button()->setObjectName(QStringLiteral("checkUpdateButton"));
     connect(m_checkUpdate, &FluentQt::PushSettingCard::clicked, this, &SettingsPage::checkUpdateRequested);
-    auto *checkAtStartup = new FluentQt::SwitchSettingCard(FluentQt::FluentIcon::Update, tr("启动时检查更新"),
-                                                           tr("启动后在后台检查 GitHub 上是否有新版本"), about);
+    auto *checkAtStartup = new FluentQt::SwitchSettingCard(
+        FluentQt::FluentIcon::Update, tr("启动时检查更新"),
+        tr("启动后在后台自动检查是否有新的正式版更新（优先腾讯云 COS 签名源，GitHub Releases 备用）"), about);
     checkAtStartup->setChecked(UpdateController::checkAtStartup());
     connect(checkAtStartup, &FluentQt::SwitchSettingCard::checkedChanged, this, &UpdateController::setCheckAtStartup);
     about->addSettingCard(projectInfo);

@@ -10,17 +10,18 @@ The designer saves the UIDP project, frame templates, and data definitions. Prev
 
 ```mermaid
 flowchart LR
-    Designer["Designer"] --> Project["UIDP project"]
+    Designer["Designer & Template Gallery"] --> Project["UIDP / .uidpk SealedProject"]
     Project --> Preview["Studio preview"]
     Project --> Runtime["Standalone runtime"]
     Preview --> Surface["RuntimeSurface"]
     Runtime --> Surface
     Surface --> Context["RuntimeContext"]
-    Context <-->|"Values and alarm state"| Points["ProjectData"]
+    Context <-->|"Values, alarms, Timer & TestSequencer"| Points["ProjectData & Sequencer"]
+    Context --> Recording["HistoryStore · 4D FaultRecorder · AuditStore"]
     Context --> Periodic["PeriodicSender"]
-    Context <-->|"Routed units and commands"| Hub["CommHub"]
+    Context <-->|"Routed units and commands"| Hub["CommHub & IPointSession"]
     Periodic --> Hub
-    Hub <-->|"Per connection and endpoint"| Links["Serial · TCP · UDP · MQTT · CAN · S7"]
+    Hub <-->|"Per connection and endpoint"| Links["Serial · TCP/UDP · MQTT · Modbus · CAN · S7 · OPC UA · MC · SCPI · ADS · Sidecar Plugins"]
     Project --> Formats["Frame templates"]
     Formats --> Links
     Formats --> Encode["CommandEncoder"]
@@ -41,12 +42,12 @@ flowchart LR
 
 | 路径 / Path | 职责 / Responsibility |
 | --- | --- |
-| `src/core` | UIDP、控件注册表、帧解析、字段绑定、编码与 CAN 信号。收集结构化工程诊断，生成并应用连接与子通道的路由迁移方案 / UIDP, widget registry, frame parsing, field binding, encoding, and CAN signals. Collects structured project diagnostics and plans and applies route migrations across connections and endpoints. |
-| `src/comm` | 连接、对端、Modbus、MQTT、经典 S7、CAN 会话和适配器 / Transports, endpoints, protocol clients, CAN sessions |
-| `src/runtime` | 运行界面、共用数据、报警、周期任务与记录 / Runtime surface, project data, alarms, periodic jobs, recording |
-| `src/designer` | 画布、属性区、帧与发送编辑器、工程逻辑工作台（三栏数据点管理）、路由迁移预览与 DBC 批量建点 / Canvas, properties, frame and command editors, the three-pane data point view in the project logic workspace, route migration previews, and batch DBC point import |
-| `src/studio` | 设计、预览、设置、导出与更新。`ProjectDataPage` 承载侧栏「工程数据」页，支持弹出和收回，并与设计器共用保存、撤销和重做 / Design, preview, settings, export, and updates. `ProjectDataPage` hosts the sidebar workspace, detaches and docks it, and shares Save, Undo, and Redo with the designer. |
-| `src/player` | 已导出应用的入口和窗口 / Standalone application entry and window |
+| `src/core` | UIDP 1.0–1.6、120 种内置控件注册表、`.fhmipack` 图元包与 `.fhmiplugin` 插件清单、帧解析、绑定、编码、CAN 信号、`RuntimePolicy`、`TestSequence`、`SealedProject`（Monocypher `.uidpk`）与工程诊断路由迁移 / UIDP 1.0–1.6, 120-widget registry, `.fhmipack`/`.fhmiplugin` registries, parsers, bindings, encoding, CAN, `RuntimePolicy`, `TestSequence`, `SealedProject` (Monocypher `.uidpk`), and diagnostics/route migration |
+| `src/comm` | 统一 `IPointSession` 与 `AddressBlockPlanner`、串口/TCP/UDP/MQTT、Modbus、CAN/FD（PCAN/ZLG/SocketCAN/vcan）、经典 S7、原生 OPC UA（`open62541` + `Mbed TLS`）、三菱 MC 3E、零 VISA SCPI、倍福 ADS 与 `ProviderHost` L2 进程外插件宿主 / Unified `IPointSession` & `AddressBlockPlanner`, Serial/TCP/UDP/MQTT, Modbus, CAN/FD, S7, native OPC UA, Mitsubishi MC 3E, SCPI, Beckhoff ADS, and `ProviderHost` sidecar plugins |
+| `src/runtime` | 运行界面、共用数据、防抖报警、联动与 `TimerService`、`TestSequencer`、SQLite WAL `HistoryStore`、4D `FaultRecorder`、`RecipeManager`、`CommDiagnostics`、`AccessControl` 与 Ed25519 签名 `AuditStore`、内置离线 F1 帮助与 `FieldHelp` / Runtime surface, project data, debounced alarms, automation & `TimerService`, `TestSequencer`, SQLite WAL `HistoryStore`, 4D `FaultRecorder`, `RecipeManager`, `CommDiagnostics`, `AccessControl`, Ed25519 `AuditStore`, offline F1 guide & `FieldHelp` |
+| `src/designer` | 画布、属性区、帧与发送编辑器、三栏工程数据/报警/测试序列工作台、路由迁移、DBC/OPC UA/Modbus 批量建点、`RuntimePolicyDialog`、`SealedExportDialog` 与 `TemplateGalleryDialog` / Canvas, properties, frame/command editors, 3-pane Project Data/Alarms/Test Sequence workspace, route migration, DBC/OPC UA/Modbus importers, `RuntimePolicyDialog`, `SealedExportDialog`, and `TemplateGalleryDialog` |
+| `src/studio` | 设计、预览、内置点位模拟器、设置、`.uidpk` 签封与独立应用导出、崩溃恢复与 COS/GitHub 签名更新 / Design, preview, built-in point simulator, settings, `.uidpk` sealed & standalone export, crash recovery, and signed COS/GitHub updates |
+| `src/player` | 独立运行器入口（`.uidpk` 验签解密、`expectedPublicKey` 钉扎、Kiosk 与单实例锁）和运行窗口 / Standalone runner entry (`.uidpk` verify/decrypt, `expectedPublicKey` pinning, kiosk & single-instance lock) and window |
 | `tools/uidp_reference.cpp` | 从注册表生成控件属性参考 / Generates the widget reference and index |
 
 当改动涉及项目字段时，同时检查加载、保存、设计器编辑、运行预览与导出应用。公开字段名以 [UIDP 参考](uidp-format.md) 和 [控件注册表生成的属性表](uidp-widgets.md) 为准。检查命令见 [构建与文档生成](build.zh.md#从源码构建)。

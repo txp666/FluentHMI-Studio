@@ -6,6 +6,23 @@
 
 Start with [Lesson 17](17-数据收发与帧模板.uidp). Choose **Preview → Run preview**, then connect the device on the right and the HMI on the left. Click **发送转速** (Send speed) and confirm to see `1500 rpm` on the right. Click **回送设备反馈** (Return device feedback) and confirm to see the same speed and a new chart point on the left. The supplied Series 17 projects have Chinese canvas labels. Lesson 13 also has a separate [English S7 project](13-S7-PLC-Monitor-en.uidp).
 
+## 行业标杆与多协议综合工程 / Industry benchmarks & multi-protocol workstations
+
+除下方分步实训外，也可在 Studio 按 `Ctrl+Shift+N`（macOS `⇧⌘N`）打开**「行业模板」**，或直接打开 `examples/` 目录中的综合标杆工程，配合预览内置的「数据模拟」无硬件体验全流程能力。
+
+In addition to the step-by-step labs below, press `Ctrl+Shift+N` (`⇧⌘N` on macOS) in Studio to open **Industry Templates**, or open the turnkey benchmark workstations under `examples/` and test them hardware-free with the built-in **Data simulator** in Preview.
+
+| 工程 / Project | 覆盖特性 / Capabilities demonstrated |
+| --- | --- |
+| [新能源 BMS / 程控电源 72h 老化台](../bms-ate-aging-bench.uidp) | 16S 电芯矩阵、CAN FD、SCPI 程控电源、双 Y 轴趋势、72h 循环 `Timer`（`timerExpired` 到期回调）与老化点检序列 / 16S cell matrix, CAN FD, SCPI PSU, Dual-Y trends, 72h `Timer` callbacks & burn-in sequencer |
+| [电驱与伺服参数整定联调台](../servo-drive-commissioning-bench.uidp) | 三菱 MC 3E + EtherCAT CoE 参考插件（`demo.ethercat.slave`）、X-Y 轨迹包络、驻留计时器与 4D 故障录波 / Mitsubishi MC 3E + EtherCAT CoE plugin, X-Y envelope, dwell `Timer` & 4D fault recorder |
+| [PLC + 机器视觉 + 扫码 EOL 终检站](../plc-vision-eol-station.uidp) | 西门子 S7 + OPC UA、`VisionView` 视觉外观判定、节拍计时器与扫码 EOL 自动测试序列 / Siemens S7 + OPC UA, `VisionView` inspection, takt `Timer` & barcode EOL sequencer |
+| [ATE 伺服执行器 EOL 终检工位](../ate-eol-workstation-demo.uidp) | 倍福 Beckhoff ADS + EtherCAT CoE 插件 + SCPI 电源 + `VisionView` + 6 工步自动测试序列 / Beckhoff ADS, EtherCAT plugin, SCPI, `VisionView` & 6-step Test Sequencer |
+| [智能多协议实验工位](../smart-lab-station-demo.uidp) | 三菱 MC 3E、SCPI（IEEE 488.2 二进制块）与 `demo.thermo.chamber` 温箱 Sidecar 插件同屏联调 / Mitsubishi MC 3E, SCPI binary blocks & `demo.thermo.chamber` sidecar plugin |
+| [AOI 视觉检测与 4D 故障取证工作站](../vision-forensics-demo.uidp) | `VisionView` 视觉流、`.fhmipack` 扩展控件包与 4D 故障录波同步回放 / `VisionView`, `.fhmipack` SVG widget pack & 4D fault playback |
+| [OPC UA 电机站综合示例](../opcua-demo.uidp) | 原生 `OpcUaConfigCard`（PKI 证书信任、在线地址空间浏览与 Subscription 推送） / Native OPC UA (`open62541` + `Mbed TLS`), online browser & Subscriptions |
+| [S7 综合示例](../s7-demo.uidp) | 西门子经典 S7comm 连续块合并读写与工程数据点 / Classic Siemens S7comm block-coalesced reads & project points |
+
 ## 17 系列 / Series 17
 
 [中文分步实训](../../docs/tutorials/17-frame-io.zh.md) · [English lab instructions](../../docs/tutorials/17-frame-io.en.md)

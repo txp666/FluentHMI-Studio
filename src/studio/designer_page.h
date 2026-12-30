@@ -78,6 +78,7 @@ class DesignerPage : public QWidget
     void projectRevised();
     void finishProjectField();
     void workspaceRequested(const QString &tab, const QString &key);
+    void templateGalleryRequested();
     void titleChanged(const QString &title);
     void notify(const QString &title, const QString &content, bool error);
     void warning(const QString &title, const QString &content);

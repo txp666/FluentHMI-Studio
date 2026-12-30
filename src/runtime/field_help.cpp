@@ -176,17 +176,24 @@ QTreeWidgetItem *populateGuideTree(QTreeWidget *tree, bool english)
             addGuideSection(chapter, section);
     }
     if (!english) {
-        constexpr int uiDesignGroup = 5;
-        auto *designRoot = roots.at(uiDesignGroup);
-        for (const QString &docPath : {QStringLiteral("uidp/industrial.md"), QStringLiteral("uidp/electronics.md")}) {
-            QTreeWidgetItem *docChapter = designRoot;
+        const auto addReferenceDoc = [&](int groupIndex, const QString &docPath) {
+            auto *targetRoot = roots.at(groupIndex);
+            QTreeWidgetItem *docChapter = targetRoot;
             for (const auto &sec : guideSections(docPath)) {
                 if (sec.level == 1)
-                    docChapter = addGuideSection(designRoot, sec);
+                    docChapter = addGuideSection(targetRoot, sec);
                 else if (sec.level == 2)
                     addGuideSection(docChapter, sec);
             }
-        }
+        };
+        addReferenceDoc(1, QStringLiteral("uidp/modbus-map.md"));
+        addReferenceDoc(1, QStringLiteral("uidp/protocols-and-plugins.md"));
+        addReferenceDoc(4, QStringLiteral("uidp/test-sequencer-and-ads.md"));
+        addReferenceDoc(5, QStringLiteral("uidp/industrial.md"));
+        addReferenceDoc(5, QStringLiteral("uidp/electronics.md"));
+        addReferenceDoc(5, QStringLiteral("uidp/vision-and-packs.md"));
+        addReferenceDoc(6, QStringLiteral("uidp/runtime-policy.md"));
+        addReferenceDoc(6, QStringLiteral("uidp/sealed-delivery.md"));
     }
     roots.first()->setExpanded(true);
     group->setExpanded(true);
@@ -328,6 +335,7 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("独立窗口打开"), QT_TR_NOOP("把工作台移到第二块屏幕，两个窗口共用保存、撤销和重做。关闭浮窗即可收回。")},
             {QT_TR_NOOP("共用读数"), QT_TR_NOOP("建好数据点后，多个显示和曲线可绑定同一个点。检查「工程数据监视」中的来源和质量。")},
             {QT_TR_NOOP("报警生命周期"), QT_TR_NOOP("条件为真时触发，为假时恢复。确认用于处理报警，消音用于停止本次声音。")},
+            {QT_TR_NOOP("自动测试与录波"), QT_TR_NOOP("在「测试序列」编排扫码、设值回读、上下限与视觉判定工步并导出离线质检报告；在预览或运行器开启 SQLite 数据记录与 4D 故障录波。")},
         },
         "guide.zh.md#工程数据与报警", "guide.en.md#project-data-and-alarms"}, // i18n: ignore
     {FieldHelpTopic::IndustrialTextLayout, "industrial.text-layout", QT_TR_NOOP("工业组件文字定位"),
@@ -345,7 +353,7 @@ const HelpContent topics[] = {
             {QT_TR_NOOP("从 JSON 数组的第一项取温度"), "data.sensors.0.temp"},
         },
         {
-            {QT_TR_NOOP("选择取值方式"), QT_TR_NOOP("键值文本或已解析字段用「键值匹配」。嵌套 JSON 用「JSON路径」。PLC 和 CAN 选择各自的绑定模式。")},
+            {QT_TR_NOOP("选择取值方式"), QT_TR_NOOP("键值文本或已解析字段用「键值匹配」，嵌套 JSON 用「JSON路径」；Modbus、S7、OPC UA、三菱 MC、SCPI、倍福 ADS、CAN 与协议插件可在「工程数据」集中建点并多处复用。")},
             {QT_TR_NOOP("读数没刷新"), QT_TR_NOOP("在接收卡检查完整报文，再核对来源、子通道、字段或地址。")},
         },
         "uidp/data.md", "guide.en.md#bind-a-device-reading"},
