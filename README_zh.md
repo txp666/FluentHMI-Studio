@@ -1,6 +1,6 @@
 <p align="center"><img src="resources/logo.png" width="108" alt="FluentHMI Studio 标志"></p>
 <h1 align="center">FluentHMI Studio</h1>
-<p align="center">基于 C++/Qt 的原生上位机工作台，集可视化界面组态、多协议工业联调、SQLite 数据与故障录波、独立桌面应用交付于一体。</p>
+<p align="center">基于 C++/Qt 的原生工业上位机与测控工作台，集可视化多协议组态、音画波帧 4D 故障取证、自动工步测试、L1/L2 插件扩展与 `.uidpk` 加密签封独立交付于一体。</p>
 <p align="center">
   <a href="https://github.com/txp666/FluentHMI-Studio/releases/latest"><img src="https://img.shields.io/github/v/release/txp666/FluentHMI-Studio?label=release" alt="GitHub 发行版本"></a>
   <a href="https://github.com/txp666/FluentHMI-Studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/txp666/FluentHMI-Studio/ci.yml?branch=main&amp;label=CI" alt="main 分支 CI 状态"></a>
@@ -12,7 +12,7 @@
   <a href="README.md">English</a> ·
   <a href="docs/guide.zh.md">使用手册</a> ·
   <a href="examples/tutorials/README.md">示例与实训</a> ·
-  <a href="docs/release-notes/v0.14.0.md#本版更新">v0.14.0 更新说明</a> ·
+  <a href="docs/release-notes/v1.0.0.md#本版更新">v1.0.0 更新说明</a> ·
   <a href="https://hmi.modusignal.cn/">官网</a> ·
   <a href="https://github.com/txp666/FluentHMI-Studio/releases">下载</a>
 </p>
@@ -25,33 +25,33 @@
 
 ## 核心特性一览
 
-| 核心能力 | FluentHMI Studio v0.14.0 提供的能力 |
+| 核心能力 | FluentHMI Studio v1.0.0 提供的能力 |
 | --- | --- |
-| **原生多协议通信引擎** | 开箱即用支持 **串口**、多设备 **TCP/UDP**、**MQTT**、**Modbus RTU/TCP**（主站/从站与 `.mbmap.json` 点表）、**CAN / CAN FD**（PCAN / ZLG / SocketCAN / 虚拟总线、DBC、J1939、GB/T 27930、ISO-TP/UDS）、**西门子 S7comm** 以及原生 **OPC UA**（内置 `open62541` + `Mbed TLS`、`Basic256Sha256` PKI 证书信任与在线地址空间浏览）。 |
-| **工程数据、配方与无硬件模拟** | 支持双屏独立窗口的三栏**工程数据**工作台、计算表达式与上下游引用追踪、报警防抖与恢复回差、7 种触发时机的联动规则、**参数配方管理**（差异对比、失败即停保护、自动回读校验），以及默认开启硬件写入隔离的**内置数据点模拟器**。 |
-| **SQLite 数据记录、故障录波与诊断** | 内置零依赖单文件 **SQLite WAL** 本地历史库与自动分卷 **CSV** 通用数据记录器（界面暂停时后台照常采集）、前后窗**故障录波与多源同步回放**（`0.0s` 锚点联动波形、原始报文/CAN 帧、报警与操作记录），以及**通信诊断面板**（分块/分节点 RTT 与 UI 主线程抖动监测）。 |
-| **110+ 控件与零依赖独立交付** | 内置 **114 种控件**（36 种 Fluent/布局/图表/通信控件 + 78 种自解释工业与电子动态控件，支持可视化 `stateMap` 协议映射、真实时间轴 `RealtimeChart`、搜索/排序/冻结首列 `DataTable`），一键**导出独立应用**（原生 `FluentHMIRuntime`，无需 Python 或外部数据库）与 AI 友好的 UTF-8 JSON `.uidp` 工程格式。 |
+| **原生多协议与 Sidecar 插件引擎** | 零外部依赖开箱支持 **串口**、多设备 **TCP/UDP**、**MQTT**、**Modbus RTU/TCP**（主/从站与 `.mbmap.json`）、**CAN / CAN FD**（PCAN / ZLG / SocketCAN / 虚拟总线、DBC、J1939、GB/T 27930、ISO-TP/UDS）、**西门子 S7comm**、原生 **OPC UA**（`open62541` + `Mbed TLS`、`Basic256Sha256` PKI 与在线浏览）、**三菱 MC（3E Binary TCP）**、零 VISA **SCPI**（IEEE 488.2 二进制块）、**倍福 ADS**，以及 **L2 `.fhmiplugin` 进程外 Sidecar 协议插件**（NDJSON-RPC 2.0，内置 EtherCAT CoE 从站与温箱参考插件）。 |
+| **工程数据、自动测试序列、配方与模拟器** | 双屏三栏**工程数据**工作台、计算表达式与上下游引用追踪、报警防抖与恢复回差、7 种触发联动 + 原生 **`Timer`**（`timerExpired` + `sendCommand`）、可视化**自动测试序列引擎（`TestSequencer`）**（扫码 `SN`、失败安全收尾、离线 HTML/CSV/JSON 质检报告）、**参数配方管理**，以及默认开启硬件写入隔离的**内置数据点模拟器**。 |
+| **4D 视觉故障取证、SQLite 历史与双 Y / X-Y 曲线** | **`VisionView`** 工业视觉流（MJPEG / 快照 / 目录监听 / 插件帧、ROI 叠加与 OK/NG 徽标）、**4D 故障录波与多源同步回放**（`0.0s` 锚点联动波形、报文/CAN 帧、报警操作与视觉关键帧）、单文件 **SQLite WAL** + 自动分卷 CSV 数据记录器、**双 Y 轴与 X-Y 轨迹包络** `RealtimeChart`，以及**通信诊断面板**（分块/分节点 RTT 与 UI 抖动）。 |
+| **120 种内置控件、行业模板库与 `.uidpk` 加密签封** | **120 种内置控件**（42 种 Fluent/布局/图表/视觉/计时/通信控件 + 78 种自解释工业与电子动态控件）+ **L1 `.fhmipack` SVG 动态图元包**、Studio 内置**「行业标杆模板库」**（6 套开箱工位）、**Kiosk / 三级权限**与 Ed25519 签名 `audit.sqlite` 审计账本，以及 **Monocypher `.uidpk` 加密签封只读交付**与 `expectedPublicKey` 公钥钉扎。 |
 
-## 核心工作流：从组态联调到独立交付
+## 核心工作流：从组态联调到可信独立交付
 
-### 1. 可视化画布与多协议快速建点
+### 1. 可视化画布、行业标杆模板库与多协议接入
 
-在画布放置连接卡片，为显示控件绑定工程数据点、为操作控件指定下发目标，也可直接通过 **OPC UA 在线地址空间浏览**、**CAN DBC 文件**或 **Modbus `.mbmap.json` 点表**一键批量导入工程数据点。上图试验台中，`CAN0` 采集电池包总压、总流与 SOC，`CAN1` 采集单体电压，Modbus RTU 从站负责冷却回路，各控件独立路由互不干扰。[从空工程搭建收发链路](docs/guide.zh.md#从空工程搭建一条收发链路) · [连接与收发方向](docs/guide.zh.md#配置连接与收发方向)
+既可从空画布拖拽搭建，也可按 `Ctrl+Shift+N` 打开内置**「行业标杆模板库」**，直接基于 6 套开箱即用的行业工位（新能源 BMS 72h 老化台、电驱伺服联调台、PLC + 机器视觉 EOL 终检站、ATE 伺服执行器终检、智能多协议实验台、AOI 4D 故障取证）新建工程副本。画布支持从 **OPC UA 地址空间**、**CAN DBC** 或 **Modbus `.mbmap.json`** 批量建点，并可通过 **L1 `.fhmipack` SVG 图元包**与 **L2 `.fhmiplugin` 进程外协议插件**按需扩展。[从空工程搭建收发链路](docs/guide.zh.md#从空工程搭建一条收发链路) · [连接与收发方向](docs/guide.zh.md#配置连接与收发方向) · [多协议与插件系统](docs/uidp/protocols-and-plugins.md)
 
-### 2. 工程数据、防抖报警与参数配方工作台
+### 2. 大规模工程数据、自动测试序列与参数配方工作台
 
-打开「工程数据」，按业务分类或通信拓扑浏览、在大点表中高速搜索与编辑。用表达式试算实时校验计算点（如输入 `3674` 与 `3633` mV 得到 `41` mV 单体压差），沿上下游引用快速定位界面控件与报警，配置触发/恢复延时与恢复回差抑制抖动刷屏，并在运行中管理多套设备参数配方。工作台可拖到第二块屏幕独立操作，与画布共用保存、撤销与重做。[工程数据与报警](docs/guide.zh.md#工程数据与报警)
+打开「工程数据」按业务分类或通信拓扑管理 2,000+ 点表不卡顿，内联试算计算表达式（如 `3674 - 3633 = 41 mV`）、追踪上下游引用、配置防抖回差报警，并可在同一工作台编排带扫码 `SN` 校验与离线 HTML/CSV/JSON 质检报告的**自动测试序列（`TestSequencer`）**及多套**参数配方**。工作台支持双屏独立窗口，与画布共用保存、撤销与重做。[工程数据与报警](docs/guide.zh.md#工程数据与报警) · [自动测试序列与 ADS](docs/uidp/test-sequencer-and-ads.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-zh-dark.jpg">
   <img src="docs/images/workspace-zh-light.jpg" alt="四个业务分类、十个工程数据点。右栏显示单体压差的两个试算输入、41 mV 的结果及上下游引用。">
 </picture>
 
-### 3. 实时联调、录波诊断与独立应用导出
+### 3. 实时联调、4D 故障取证与 `.uidpk` 加密签封交付
 
-在「预览运行」直接联调真实设备，或借助**内置数据点模拟器**（默认隔离真实硬件写入）完成无硬件验证。在真实时间轴曲线上追踪趋势、在「通信诊断」定位轮询耗时与 UI 抖动、开启后台 **SQLite + 自动分卷 CSV 数据记录**，并启用**故障录波**在异常发生时自动锁定故障前 30 秒与后 10 秒的波形、原始报文、报警与操作全链路证据。
+在「预览运行」直连真实设备或通过**内置数据点模拟器**（默认隔离真实硬件写入）完成无硬件验证；使用**双 Y 轴 / X-Y 包络曲线**追踪趋势、在「通信诊断」定位轮询耗时与 UI 抖动、开启 **SQLite WAL + 分卷 CSV 后台记录**，并用 **4D 故障录波**在异常时原子锁定故障前后波形、报文/CAN 帧、报警操作与 `VisionView` 视觉关键帧。
 
-调试完成后，点「导出应用」即可将原生运行器 `FluentHMIRuntime`、工程、资源、内置 SQLite 历史库、原生 OPC UA 客户端与主题配置一并打包交付同平台目标机。[核对报文与排错](docs/guide.zh.md#核对报文与排错) · [导出独立应用](docs/build.zh.md#导出独立应用)
+调试完成后，通过「签封与导出应用」一键打包原生运行器 `FluentHMIRuntime`、资源、协议栈、Sidecar 插件、Kiosk/三级权限策略以及基于 **Monocypher（Ed25519 + Argon2id + XChaCha20-Poly1305）** 的只读加密 **`.uidpk`** 运行包（零明文 `.uidp` 落地、`deployment.json` 自动钉扎 `expectedPublicKey`、macOS 内嵌插件由内向外 `codesign` 加固）。[核对报文与排错](docs/guide.zh.md#核对报文与排错) · [`.uidpk` 加密签封交付](docs/uidp/sealed-delivery.md) · [导出独立应用](docs/build.zh.md#导出独立应用)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-zh-dark.jpg">
@@ -59,19 +59,25 @@
 </picture>
 
 <details>
-<summary>展开查看 v0.11–v0.14 现场联调与 OPC UA 核心界面（OPC UA 浏览、故障同步回放、参数配方、SQLite 历史回看、通信诊断）</summary>
+<summary>展开查看 v1.0.0 核心特性界面（.uidpk 加密签封、行业模板库、自动测试序列、4D 视觉取证、双 Y / X-Y 曲线与 OPC UA）</summary>
 
-![OPC UA 实时运行总览：OpcUaConfigCard 在线连接、工程数据点仪表与真实时间轴曲线](docs/images/v0.14.0/opcua-runtime-overview.png)
+![签封与导出应用对话框（SealedExportDialog）与 .uidpk 加密签封工作流](docs/images/v0.19.0/sealed-export-and-uidpk.png)
+
+![Studio 内置行业标杆模板库（TemplateGalleryDialog）：6 套开箱即用行业工位](docs/images/v0.19.0/industry-template-gallery.png)
+
+![新能源 BMS / 程控电源 72h 老化测试台（bms-ate-aging-bench.uidp）](docs/images/v0.19.0/bms-ate-aging-bench.png)
+
+![电驱与伺服参数整定联调台与 PLC + 机器视觉 EOL 终检站](docs/images/v0.19.0/servo-and-vision-eol-templates.png)
+
+![可视化工步测试序列执行与离线质检报告](docs/images/v0.18.0/test-sequencer-execution.png)
+
+![原生 Timer 定时器 / 倒计时器控件与到期回调配置](docs/images/v0.18.0/timer-widget-showcase.png)
+
+![4D 故障录波与多源同步回放：波形、报文、报警操作与视觉关键帧 0.0s 对齐](docs/images/v0.16.0/fault-playback-4d-vision.png)
+
+![RealtimeChart 双 Y 轴多量纲趋势与 X-Y 轨迹包络线判定](docs/images/v0.15.0/multi-axis-and-xy-charts.png)
 
 ![OPC UA 在线地址空间浏览与一键批量导入工程数据点](docs/images/v0.14.0/opcua-node-browser.png)
-
-![故障录波与多源同步回放：0.0s 故障锚点波形与报文/报警/操作双向联动时间轴](docs/images/v0.13.0/fault-synchronized-playback.png)
-
-![参数配方管理：当前值与目标值差异对比、失败即停保护与自动回读校验](docs/images/v0.13.0/parameter-recipe-manager.png)
-
-![SQLite WAL 历史查询与多曲线真实时间轴回看](docs/images/v0.12.0/history-trend-playback.png)
-
-![通信诊断面板：连接 RTT、轮询块明细与 UI 主线程抖动](docs/images/v0.11.0/comm-diagnostics.png)
 
 </details>
 
@@ -80,28 +86,30 @@
 | 类别 | 支持的配置与能力 | 参考 |
 | --- | --- | --- |
 | **串口、TCP/UDP 与 MQTT** | 串口、支持 IPv4/IPv6 端点的多设备 TCP 客户端、TCP 服务端、UDP 节点，以及 MQTT 主题发布与订阅。 | [连接配置](docs/guide.zh.md#配置连接与收发方向) · [一张 TCP 卡连接多台设备](docs/guide.zh.md#一张-tcp-卡连接多台设备) |
-| **CAN / CAN FD 与诊断** | 经典 CAN 与 CAN FD，按平台支持 PCAN、ZLG、SocketCAN。单卡支持 `CAN0`–`CAN7`，进程内共享虚拟总线可选 `vcan0`–`vcan3`。支持 DBC 解码、信号位图编辑、SAE J1939 与 GB/T 27930 多帧传输，以及基于 ISO-TP 的 UDS 诊断。 | [多通道](docs/uidp/can.md#can-multichannel) · [位图实训](docs/tutorials/can-bit-map.zh.md#在-can-配置卡上查看信号) · [多帧传输](docs/uidp/can.md#can-multiframe) |
-| **Modbus、西门子 S7 与原生 OPC UA** | **Modbus RTU/TCP**：工程参数启停与动态周期、本机从站模拟、16/32/64 位字节序/字序、`.mbmap.json` 点表挂载、双向换算与 FC16 单寄存器写入。**西门子 S7**：经典 S7comm 绝对地址读写。**原生 OPC UA**：静态内置 `open62541` + `Mbed TLS`、`None`/`Basic256Sha256`（签名/加密）PKI 证书信任、匿名/用户名密码认证、在线地址空间浏览与批量建点、每连接独立线程 `Subscription` 推送与 `Auto` 写入类型自动发现。 | [Modbus 设备点表](docs/uidp/modbus-map.md) · [S7 联调](docs/tutorials/13-s7-plc.zh.md) · [S7 示例](examples/s7-demo.uidp) · [OPC UA 示例](examples/opcua-demo.uidp) |
-| **帧格式、命令与回复校验** | 接收和发送共用 HEX、ASCII 文本、JSON 帧模板。输入框支持数值范围校验，HEX 发送支持先表达式换算再编码。按钮支持点动、开关支持自锁，命令支持等待设备回复并按条件判成败及周期任务下发。 | [共用帧格式模板](docs/guide.zh.md#共用帧格式模板) · [发送、确认与周期任务](docs/guide.zh.md#发送确认与周期任务) |
-| **工程数据、报警与联动** | 支持双屏独立窗口的三栏工作台、业务分类与通信拓扑、批量迁移路由、DBC/OPC UA/Modbus 批量建点、报警触发/恢复延时防抖与回差（`raiseDelayMs`/`clearDelayMs`/`clearCondition`），以及 7 种触发时机的联动规则。 | [工作台与批量操作](docs/guide.zh.md#工程数据与报警) · [报警防抖与回差](docs/uidp/alarms.md#报警防抖与回差) · [规则触发时机](docs/uidp/alarms.md#触发时机与执行动作) |
-| **数据记录、故障录波、配方与诊断** | 内置单文件 **SQLite WAL** + 自动分卷 CSV **通用数据记录器**（定时/变化/条件触发，界面暂停不丢数据）及历史曲线回看；前后窗**故障录波与多源同步回放**（波形 + 报文/CAN + 报警 + 操作）；**参数配方管理**（差异对比、失败即停、自动回读校验）；**通信诊断面板**（分块/分节点 RTT 与 UI 抖动）；**内置工程数据点模拟器**（硬件写入隔离）。 | [v0.14.0 更新说明](docs/release-notes/v0.14.0.md#本版更新) |
-| **110+ 控件、曲线与外观** | **114 种内置控件**（36 种 Fluent/布局/图表/通信控件 + 78 种自解释工业与电子动态控件，支持 `stateMap` 可视化协议映射与 `DcPowerSupply`/`BmsCellMatrix` 多点直驱）、`RealtimeChart` 采样序号/相对时间/真实时间三横轴、`DataTable` 内联搜索/数值排序/冻结首列/Excel TSV 复制、按位宽补零 HEX/BIN 显示、共享枚举、区间颜色与浅/深色主题。 | [分页与控件外观](docs/guide.zh.md#分页导航与控件外观) · [控件属性参考](docs/uidp-widgets.md) |
+| **CAN / CAN FD 与诊断** | 经典 CAN 与 CAN FD，按平台支持 PCAN、ZLG、SocketCAN。单卡支持 `CAN0`–`CAN7`，进程内共享虚拟总线 `vcan0`–`vcan3`；支持 DBC 解码、位图编辑、SAE J1939 / GB/T 27930 多帧传输与 ISO-TP UDS 诊断。 | [多通道](docs/uidp/can.md#can-multichannel) · [位图实训](docs/tutorials/can-bit-map.zh.md#在-can-配置卡上查看信号) · [多帧传输](docs/uidp/can.md#can-multiframe) |
+| **Modbus、S7、OPC UA、三菱 MC、SCPI 与倍福 ADS** | **Modbus RTU/TCP**（`.mbmap.json`、16/32/64 位、本机从站、FC16）、**西门子 S7comm**（连续块合并读）、原生 **OPC UA**（`open62541` + `Mbed TLS`、`Basic256Sha256` PKI、在线浏览与订阅）、**三菱 MELSEC MC（3E Binary TCP）**、零 VISA **SCPI**（IEEE 488.2 `#1..#9` 二进制块）与零驱动 **倍福 TwinCAT ADS Pure TCP**。 | [Modbus 点表](docs/uidp/modbus-map.md) · [S7 实训](docs/tutorials/13-s7-plc.zh.md) · [MC / SCPI / 插件](docs/uidp/protocols-and-plugins.md) · [ADS 与测试序列](docs/uidp/test-sequencer-and-ads.md) |
+| **L1 `.fhmipack` 与 L2 `.fhmiplugin` 插件扩展** | **L1 `.fhmipack`**：声明式 SVG 动态图元包。**L2 `.fhmiplugin`**：进程外 `NDJSON-RPC 2.0` 协议插件（`ProviderHost` 守护、熔断与导出自动随包打包；附温湿度箱与 EtherCAT CoE 从站参考插件）。 | [视觉与图元包](docs/uidp/vision-and-packs.md) · [Sidecar 插件](docs/uidp/protocols-and-plugins.md) |
+| **工程数据、报警、测试序列与 `Timer`** | 双屏三栏工作台、DBC/OPC UA/Modbus 批量建点、防抖回差报警、7 种触发联动 + 原生 **`Timer`**（`timerExpired` + `sendCommand`），以及可视化 **Test Sequencer**（设值回读、范围/文本判定、等待、延时、视觉抓拍、扫码 `SN`、离线 HTML/CSV/JSON 报告）。 | [工程数据](docs/guide.zh.md#工程数据与报警) · [报警防抖与回差](docs/uidp/alarms.md#报警防抖与回差) · [自动测试序列](docs/uidp/test-sequencer-and-ads.md) |
+| **4D 视觉故障取证、SQLite 历史与配方** | **`VisionView`**（MJPEG / 快照 / 目录监听 / 插件帧、ROI 与 OK/NG）、**4D 故障录波**（波形 + 报文/CAN + 报警操作 + 视觉关键帧）、单文件 **SQLite WAL** + 分卷 CSV 数据记录器、**参数配方管理**、**通信诊断面板**与硬件写入隔离**数据点模拟器**。 | [视觉与 4D 取证](docs/uidp/vision-and-packs.md) · [v1.0.0 更新说明](docs/release-notes/v1.0.0.md#本版更新) |
+| **120 种控件、曲线、Kiosk 审计与 `.uidpk` 交付** | **120 种内置控件**（42 种 Fluent/布局/图表/视觉/计时/通信 + 78 种工业与电子动态控件）、双 Y / `X-Y` 包络 `RealtimeChart`、搜索排序 `DataTable`、**Kiosk / 三级权限**与 Ed25519 签名 `audit.sqlite` 账本，以及 **Monocypher `.uidpk` 加密签封交付**与公钥钉扎。 | [控件属性参考](docs/uidp-widgets.md) · [权限与审计](docs/uidp/runtime-policy.md) · [`.uidpk` 签封交付](docs/uidp/sealed-delivery.md) |
 
 ## 快速开始
 
-下载对应平台的 Windows x64 ZIP、macOS 通用版应用或 Linux x64/arm64 DEB 安装包。安装包随附 `examples/` 与 `examples/tutorials/` 下 **40+ 个工程数据点驱动的示例与实训工程**，既可直接运行下列本机回环实训，也能用预览内置的**数据点模拟器**无硬件上手。[安装与示例位置](docs/build.zh.md#安装)
+下载对应平台的 Windows x64 ZIP、macOS 通用版应用或 Linux x64/arm64 DEB 安装包。安装包随附 `examples/` 与 `examples/tutorials/` 下 **45+ 个工程数据点驱动的示例与实训工程**及 Studio 内置**「行业标杆模板库」**（`Ctrl+Shift+N`），无需外设即可通过本机回环或预览内置的**数据点模拟器**直接上手。[安装与示例位置](docs/build.zh.md#安装)
 
-| 实训 / 示例 | 操作 | 可核对的结果 |
+| 标杆模板 / 实训 | 操作 | 可核对的结果 |
 | --- | --- | --- |
-| [17 · TCP 回环与帧模板](examples/tutorials/17-数据收发与帧模板.uidp) | 先连接右侧模拟设备，再连接左侧上位机。用「发送转速」下发 `1500`，再点「回送设备反馈」，两次均确认发送。 | 两端均显示 `1500 rpm`，曲线增加一个采样点。[分步实训](docs/tutorials/17-frame-io.zh.md#17-入门共用一份帧模板) |
-| [18 · 虚拟 CAN 多帧与 UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) | 在第一页连接虚拟 CAN，发送 BMV 单体电压报文。在诊断页连接后请求 VIN，依次模拟延迟响应和肯定响应。 | 四个数据包重组出单体电压。收到 `0x78` 后，UDS 等待时间延长，最终回复给出 VIN。 |
-| [19 · 点动、自锁与联动规则](examples/tutorials/19-点动自锁与联动规则.uidp) | 按住再松开输送电机点动按钮。确认自动排风联锁已投入，再将模拟温度升至 62 °C。 | 松手即停机。温度越过阈值时，排风联锁触发一次。 |
-| [OPC UA 电机站综合示例](examples/opcua-demo.uidp) | 打开示例工程，将 `OpcUaConfigCard` 指向本机或局域网 OPC UA 服务器（或直接用预览内置模拟器），并在「工程数据」中体验「浏览 OPC UA 节点」。 | 实时订阅值驱动仪表、真实时间轴趋势与指示灯，可写节点支持按钮下发与参数配方自动回读校验。 |
+| [新能源 BMS / 程控电源 72h 老化台](examples/bms-ate-aging-bench.uidp) | 在工具栏点「行业模板」（`Ctrl+Shift+N`）打开，启动预览内置模拟器，运行 72h 循环 `Timer` 与老化前点检序列。 | 16S 电芯矩阵、双 Y 轴总压/总流曲线、72h 倒计时到期回调与自动点检报告开箱即用。 |
+| [电驱与伺服参数整定联调台](examples/servo-drive-commissioning-bench.uidp) | 从「行业模板」打开，连接三菱 MC 3E / EtherCAT CoE 参考插件（或模拟器），查看 X-Y 轨迹包络与 4D 故障录波。 | 转速仪表、X-Y 包络线合格判定、驻留计时器与故障录波协同运行。 |
+| [PLC + 机器视觉 + 扫码 EOL 终检站](examples/plc-vision-eol-station.uidp) | 从「行业模板」打开，扫码或输入 `SN`，运行含 `VisionView` 外观判定的 EOL 自动测试序列。 | 依次校验夹紧、气压、泄漏率、视觉判定（`Vision_Verdict == 1`）与绝缘电阻，自动生成离线质检报告。 |
+| [17 · TCP 回环与帧模板](examples/tutorials/17-数据收发与帧模板.uidp) | 先连接右侧模拟设备，再连接左侧上位机。用「发送转速」下发 `1500`，再点「回送设备反馈」。 | 两端均显示 `1500 rpm`，曲线增加一个采样点。[分步实训](docs/tutorials/17-frame-io.zh.md#17-入门共用一份帧模板) |
+| [18 · 虚拟 CAN 多帧与 UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) | 在第一页连接虚拟 CAN 并发送 BMV 单体电压报文；在诊断页请求 VIN 并依次模拟 `0x78` 延迟响应与肯定响应。 | 四个数据包重组出单体电压，`0x78` 延长 UDS 等待并由最终回复给出 VIN。 |
 
-用命令行校验已保存的工程并一键导出独立应用，将完整导出目录复制到同系统同架构的目标机即可运行。[命令行与部署](docs/build.zh.md#导出独立应用)
+用命令行校验明文 `.uidp` 或签封 `.uidpk` 运行包，并一键导出独立桌面应用，将完整导出目录复制到同系统同架构的目标机即可运行。[命令行与部署](docs/build.zh.md#导出独立应用)
 
 ```sh
 FluentHMIRuntime project.uidp --check
+FluentHMIRuntime station.uidpk --check-runtime
 FluentHMIStudio --export out project.uidp
 ```
 
@@ -123,10 +131,10 @@ FluentHMIStudio --export out project.uidp
 | 任务 | 文档或实训 |
 | --- | --- |
 | 搭建界面并绑定第一个设备读数 | [从空工程搭建](docs/guide.zh.md#从空工程搭建一条收发链路) · [绑定设备读数](docs/guide.zh.md#把设备读数显示出来) |
-| 解析报文或排查字段缺失 | [同连接多接收模板](docs/tutorials/17-frame-io.zh.md#1710-同连接多接收模板) · [核对报文](docs/guide.zh.md#核对报文与排错) |
-| 接入 CAN / CAN FD、西门子 S7 或 OPC UA | [适配器驱动](docs/build.zh.md#can-适配器) · [CAN FD 位图实训](docs/tutorials/can-bit-map.zh.md#看-12-字节的-can-fd-样例) · [S7 模拟器实训](docs/tutorials/13-s7-plc.zh.md) · [OPC UA 示例](examples/opcua-demo.uidp) |
-| 配置表达式、防抖报警或联动规则 | [工程数据与报警](docs/guide.zh.md#工程数据与报警) · [报警防抖与回差](docs/uidp/alarms.md#报警防抖与回差) · [联动规则](docs/guide.zh.md#联动规则) |
-| 部署操作站或从源码自行构建 Studio | [安装与部署](docs/build.zh.md#导出独立应用) · [从源码构建](docs/build.zh.md#从源码构建) · [软件架构](docs/architecture.md) |
+| 接入 CAN / CAN FD、S7、OPC UA、三菱 MC、SCPI 或倍福 ADS | [CAN 适配器](docs/build.zh.md#can-适配器) · [S7 实训](docs/tutorials/13-s7-plc.zh.md) · [OPC UA 示例](examples/opcua-demo.uidp) · [MC / SCPI / 插件](docs/uidp/protocols-and-plugins.md) |
+| 配置 4D 视觉取证、自动测试序列或 SVG / Sidecar 插件 | [视觉与图元包](docs/uidp/vision-and-packs.md) · [测试序列与 ADS](docs/uidp/test-sequencer-and-ads.md) · [插件系统](docs/uidp/protocols-and-plugins.md) |
+| 启用 Kiosk/三级权限、签名审计或导出 `.uidpk` 加密运行包 | [交付与权限策略](docs/uidp/runtime-policy.md) · [`.uidpk` 签封交付](docs/uidp/sealed-delivery.md) · [导出独立应用](docs/build.zh.md#导出独立应用) |
+| 从源码自行构建 Studio 或了解软件架构 | [从源码构建](docs/build.zh.md#从源码构建) · [软件架构](docs/architecture.md) |
 
 ## AI 辅助搭建与开放 UIDP 格式
 
@@ -142,7 +150,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## 相关工具与工程兼容
 
-Studio **v0.14.0** 完整保持 **UIDP 1.0 至 1.5** 工程格式兼容，无新增格式版本；已有工程按所用功能继续保留最低格式版本。使用 v0.14.0 重新导出独立应用，即可更新随包运行器 `FluentHMIRuntime`，一次获得原生 OPC UA 客户端（`open62541` + `Mbed TLS`）、故障录波与多源同步回放、参数配方管理、内置 SQLite WAL 通用数据记录器与历史曲线回看、`RealtimeChart` 真实时间轴、通信诊断面板、报警防抖/回差以及增强版 `DataTable`。[查看 v0.14.0 正式版完整更新说明（含 v0.11–v0.14）](docs/release-notes/v0.14.0.md#本版更新)
+Studio **v1.0.0** 完整保持 **UIDP 1.0 至 1.6** 工程格式兼容；已有工程按所用功能继续保留最低格式版本。使用 v1.0.0 重新导出独立应用，即可更新随包运行器 `FluentHMIRuntime`，一次获得 Monocypher `.uidpk` 加密签封交付与公钥钉扎、Kiosk/三级权限与 Ed25519 签名审计、自动测试序列与原生 `Timer`、4D 视觉故障取证、双 Y / X-Y 曲线、三菱 MC 3E / SCPI / 倍福 ADS / 原生 OPC UA 以及 L1/L2 插件能力。[查看 v1.0.0 正式版完整更新说明（含 v0.15–v0.19）](docs/release-notes/v1.0.0.md#本版更新)
 
 | 工具 | 与 Studio 的关系 |
 | --- | --- |
@@ -153,9 +161,10 @@ Studio **v0.14.0** 完整保持 **UIDP 1.0 至 1.5** 工程格式兼容，无新
 
 ## 开源许可
 
-FluentHMI Studio 采用 **GPL-3.0** 许可，随包第三方工业协议库均通过未修改的官方 Git 子模块集成并附带完整许可说明：
+FluentHMI Studio 采用 **GPL-3.0** 许可，随包第三方工业协议与密码学库均集成自未修改的上游开源版本并附带完整许可说明：
 
 - **FluentHMI Studio**：GPL-3.0 — [LICENSE](LICENSE)
 - **Snap7 1.4.3**（动态链接）：LGPL-3.0-or-later — [Snap7 许可、源码与补丁说明](third_party/SNAP7-NOTICE.md)
 - **open62541 v1.4.9**（静态链接）：MPL-2.0 — [open62541 许可、源码与构建期补丁说明](third_party/OPEN62541-NOTICE.md)
 - **Mbed TLS 3.6.5 LTS**（静态链接）：Apache-2.0 — [Mbed TLS 许可与源码说明](third_party/MBEDTLS-NOTICE.md)
+- **Monocypher 4.0.2**（静态链接）：CC0-1.0 OR BSD-2-Clause — [Monocypher 许可说明](third_party/monocypher/LICENCE.md)

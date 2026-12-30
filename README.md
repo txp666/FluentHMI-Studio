@@ -1,6 +1,6 @@
 <p align="center"><img src="resources/logo.png" width="108" alt="FluentHMI Studio logo"></p>
 <h1 align="center">FluentHMI Studio</h1>
-<p align="center">A native C++/Qt workbench for visual HMI design, multi-protocol industrial commissioning, SQLite data &amp; fault recording, and standalone desktop app delivery.</p>
+<p align="center">A native C++/Qt workbench for visual HMI commissioning, 4D vision &amp; SQLite fault forensics, automated step testing, L1/L2 plugin extensibility, and sealed standalone desktop delivery.</p>
 <p align="center">
   <a href="https://github.com/txp666/FluentHMI-Studio/releases/latest"><img src="https://img.shields.io/github/v/release/txp666/FluentHMI-Studio?label=release" alt="GitHub release"></a>
   <a href="https://github.com/txp666/FluentHMI-Studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/txp666/FluentHMI-Studio/ci.yml?branch=main&amp;label=CI" alt="CI on main"></a>
@@ -12,7 +12,7 @@
   <a href="README_zh.md">简体中文</a> ·
   <a href="docs/guide.en.md">User guide</a> ·
   <a href="examples/tutorials/README.md">Examples &amp; Tutorials</a> ·
-  <a href="docs/release-notes/v0.14.0.md#english">v0.14.0 Release notes</a> ·
+  <a href="docs/release-notes/v1.0.0.md#english">v1.0.0 Release notes</a> ·
   <a href="https://hmi.modusignal.cn/">Website</a> ·
   <a href="https://github.com/txp666/FluentHMI-Studio/releases">Downloads</a>
 </p>
@@ -25,33 +25,33 @@
 
 ## Key Highlights
 
-| Pillar | What FluentHMI Studio v0.14.0 Delivers |
+| Pillar | What FluentHMI Studio v1.0.0 Delivers |
 | --- | --- |
-| **Native Multi-Protocol Engine** | Built-in **Serial**, multi-endpoint **TCP/UDP**, **MQTT**, **Modbus RTU/TCP** (master/slave + `.mbmap.json`), **CAN / CAN FD** (PCAN, ZLG, SocketCAN, Virtual CAN, DBC, J1939, GB/T 27930, ISO-TP/UDS), **Siemens S7comm**, and native **OPC UA** (`open62541` + `Mbed TLS`, `Basic256Sha256` PKI, online address-space browser). |
-| **Engineering Data, Recipes & Simulation** | Dual-screen 3-pane **Project Data** workspace, derived expressions, debounced/hysteresis alarms, 7-trigger automation rules, **Parameter Recipe Manager** (Live vs. Target diff, fail-stop protection, automatic readback verification), and a **Built-in Point Simulator** with default hardware write isolation. |
-| **SQLite Recording, Fault Capture & Diagnostics** | Built-in single-file **SQLite WAL** history engine + auto-rotating **CSV** Data Recorder (keeps recording even while charts/tables are paused), pre/post-trigger **Fault Recorder** (`0.0s` synchronized replay of waveforms, packets/CAN frames, alarms, and operations), and **Communication Diagnostics** (per-block/node RTT & UI main-thread jitter). |
-| **110+ Widgets & Standalone Delivery** | **114 built-in widgets** (36 Fluent/layout/chart/comm controls + 78 self-documenting industrial & electronics widgets with visual `stateMap` protocol mapping, wall-clock `RealtimeChart`, searchable/sortable `DataTable`), one-click native **Export App** (`FluentHMIRuntime`, zero Python or external DB runtime), and AI-friendly UTF-8 JSON `.uidp` files. |
+| **Native Multi-Protocol &amp; Sidecar Plugins** | Zero-dependency built-in **Serial**, multi-endpoint **TCP/UDP**, **MQTT**, **Modbus RTU/TCP** (master/slave + `.mbmap.json`), **CAN / CAN FD** (PCAN, ZLG, SocketCAN, Virtual CAN, DBC, J1939, GB/T 27930, ISO-TP/UDS), **Siemens S7comm**, native **OPC UA** (`open62541` + `Mbed TLS`, `Basic256Sha256` PKI, online browser), **Mitsubishi MC (3E Binary TCP)**, zero-VISA **SCPI** (IEEE 488.2 binary blocks), **Beckhoff ADS**, plus **L2 `.fhmiplugin` Sidecar Protocol Plugins** (NDJSON-RPC 2.0, including EtherCAT CoE SDO/IO &amp; custom chambers). |
+| **Project Data, Test Sequencer, Recipes &amp; Simulator** | Dual-screen 3-pane **Project Data** workspace, derived expressions, debounced/hysteresis alarms, 7-trigger automation rules + native **`Timer`** (`timerExpired` + `sendCommand`), visual **Test Sequencer** (barcode `SN`, safe cleanup, offline HTML/CSV/JSON QA reports), **Parameter Recipe Manager** (diff, fail-stop, readback verify), and a **Built-in Point Simulator** with default hardware write isolation. |
+| **4D Vision Forensics, SQLite History &amp; Dual-Y / X-Y Charts** | **`VisionView`** industrial camera/image streams with ROI overlays &amp; OK/NG badges, **4D Fault Recorder** (`0.0s` synchronized replay of waveforms, packets/CAN frames, alarms/operations, and vision keyframes), single-file **SQLite WAL** + auto-rotating CSV **Data Recorder**, **Dual-Y &amp; X-Y trajectory envelope** `RealtimeChart`, and **Comm Diagnostics** (per-block/node RTT &amp; UI jitter). |
+| **120 Built-in Widgets, Template Gallery &amp; `.uidpk` Sealed Delivery** | **120 built-in widgets** (42 Fluent/layout/chart/vision/timer/comm controls + 78 self-documenting industrial &amp; electronics widgets) + **L1 `.fhmipack` SVG Widget Packs**, built-in **Industry Template Gallery** (6 turnkey benches), **Kiosk / 3-tier RBAC** + Ed25519 signed `audit.sqlite` ledger, and **Monocypher `.uidpk` signed &amp; encrypted read-only delivery** with `expectedPublicKey` pinning. |
 
 ## Engineering Workflow
 
-### 1. Visual Canvas & Multi-Protocol Access
+### 1. Visual Canvas, Industry Templates &amp; Multi-Protocol Access
 
-Place connection cards on the canvas, bind displays to readings, and assign command targets for each control—or import points in bulk directly from **OPC UA online address-space browsing**, **CAN DBC files**, or **Modbus `.mbmap.json` point tables**. On the test bench above, `CAN0` carries pack voltage, current, and state of charge, `CAN1` carries cell voltages, and a Modbus RTU slave handles coolant loops while every control keeps its own route. [Canvas walkthrough](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Connections and routing](docs/guide.en.md#connections-and-routing)
+Start from a blank canvas or open Studio’s built-in **Industry Template Gallery** (`Ctrl+Shift+N`) with six ready-to-run benches (EV BMS 72h burn-in, e-drive/servo PID commissioning, PLC + vision + barcode EOL, ATE servo EOL, smart multi-protocol lab, and AOI forensics). Place connection cards on the canvas, bind displays to readings, or bulk-import points from **OPC UA online address-space browsing**, **CAN DBC files**, or **Modbus `.mbmap.json` point tables**—and extend hardware coverage anytime with **L1 `.fhmipack` SVG Widget Packs** and **L2 `.fhmiplugin` Sidecar Protocol Plugins**. [Canvas walkthrough](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Connections and routing](docs/guide.en.md#connections-and-routing) · [Protocols &amp; plugins](docs/uidp/protocols-and-plugins.md)
 
-### 2. Scalable Project Data, Alarms & Recipes
+### 2. Scalable Project Data, Alarms, Test Sequencer &amp; Recipes
 
-Open **Project data** to browse points by business group or communication topology, search large point tables, and edit properties without stalling the UI. Define derived expressions with live trial inputs (such as computing `41` mV cell spread from `3674` and `3633` mV), trace upstream and downstream references, configure debounced alarms with recovery hysteresis, and manage multi-parameter device recipes. The workspace detaches onto a second monitor and shares Save, Undo, and Redo with the canvas. [Project data and alarms](docs/guide.en.md#project-data-and-alarms)
+Open **Project data** to browse points by business group or communication topology, search 2,000+ point tables without stalling the UI, test derived expressions inline (`3674 - 3633 = 41 mV`), trace upstream/downstream references, configure debounced alarms with recovery hysteresis, author automated **Test Sequences** with barcode `SN` checks and offline HTML/CSV/JSON reports, and manage multi-parameter device **Recipes**. The workspace detaches onto a second monitor and shares Save, Undo, and Redo with the canvas. [Project data and alarms](docs/guide.en.md#project-data-and-alarms) · [Test Sequencer &amp; ADS](docs/uidp/test-sequencer-and-ads.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-en-dark.jpg">
   <img src="docs/images/workspace-en-light.jpg" alt="Four groups and ten project points. Cell spread is selected, with two trial inputs, the 41 mV result, and its upstream and downstream references.">
 </picture>
 
-### 3. Live Commissioning, Recording, Diagnostics & Standalone Export
+### 3. Live Commissioning, 4D Fault Forensics &amp; `.uidpk` Sealed Delivery
 
-Run the project in **Preview**—either against live devices or hardware-free with the **Built-in Point Simulator** (hardware writes isolated by default). Plot trends on sample, relative, or wall-clock time axes, inspect sample quality and wire bytes, diagnose polling RTT and UI jitter in **Comm Diagnostics**, capture continuous sessions to **SQLite + rotating CSV**, and arm the **Fault Recorder** to preserve pre- and post-fault waveforms, packets, alarms, and operations around any anomaly.
+Run in **Preview** against live hardware or with the **Built-in Point Simulator** (hardware writes isolated by default). Plot **Dual-Y** and **X-Y envelope** trends on sample, relative, or wall-clock axes, inspect RTT and UI jitter in **Comm Diagnostics**, stream continuous sessions to **SQLite WAL + rotating CSV**, and arm the **4D Fault Recorder** to lock pre- and post-fault waveforms, raw packets/CAN frames, alarms, operations, and `VisionView` keyframes around any anomaly.
 
-When commissioning is complete, **Export app** packages the native `FluentHMIRuntime` together with the project, assets, SQLite history engine, native OPC UA stack, and theme preferences into a self-contained folder for the target OS. [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) · [Exported apps](docs/build.en.md#exported-apps)
+When ready for production, **Seal &amp; Export Application** packages `FluentHMIRuntime`, assets, SQLite history, protocol stacks, sidecar plugins, Kiosk/RBAC policies, and an Ed25519/XChaCha20-Poly1305 **`.uidpk` sealed read-only runtime package** with `deployment.json` **`expectedPublicKey` pinning** (zero plaintext `.uidp` shipped) and macOS inner-to-outer code-signing hardening. [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) · [Sealed `.uidpk` delivery](docs/uidp/sealed-delivery.md) · [Exported apps](docs/build.en.md#exported-apps)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-en-dark.jpg">
@@ -59,19 +59,25 @@ When commissioning is complete, **Export app** packages the native `FluentHMIRun
 </picture>
 
 <details>
-<summary>Explore v0.11–v0.14 commissioning &amp; OPC UA panels (OPC UA Browser, Fault Playback, Recipes, SQLite History, Comm Diagnostics)</summary>
+<summary>Explore v1.0.0 flagship panels (Sealed .uidpk Delivery, Industry Templates, Test Sequencer, 4D Vision Forensics, Plugins &amp; OPC UA)</summary>
 
-![OPC UA Runtime Overview: OpcUaConfigCard, live engineering points, and wall-clock trend](docs/images/v0.14.0/opcua-runtime-overview.png)
+![Seal &amp; Export Application dialog and .uidpk cryptographic delivery workflow](docs/images/v0.19.0/sealed-export-and-uidpk.png)
+
+![Built-in Industry Template Gallery with six turnkey industrial benches](docs/images/v0.19.0/industry-template-gallery.png)
+
+![EV BMS / Programmable PSU 72h Burn-In Bench runtime](docs/images/v0.19.0/bms-ate-aging-bench.png)
+
+![E-Drive Servo Commissioning Bench and PLC + Machine Vision EOL Station](docs/images/v0.19.0/servo-and-vision-eol-templates.png)
+
+![Visual Test Sequencer execution and offline QA report](docs/images/v0.18.0/test-sequencer-execution.png)
+
+![Native Timer widget and inline expiration callback configuration](docs/images/v0.18.0/timer-widget-showcase.png)
+
+![4D Fault Recorder synchronized playback correlating waveforms, packets, alarms, and VisionView keyframes](docs/images/v0.16.0/fault-playback-4d-vision.png)
+
+![Dual-Y multi-unit trends and X-Y parametric trajectory envelope checking](docs/images/v0.15.0/multi-axis-and-xy-charts.png)
 
 ![OPC UA Online Address-Space Browser and one-click batch point importer](docs/images/v0.14.0/opcua-node-browser.png)
-
-![Fault Recorder synchronized playback around the 0.0s fault anchor with multi-source event timeline](docs/images/v0.13.0/fault-synchronized-playback.png)
-
-![Parameter Recipe Manager with Live vs. Target diff, fail-stop protection, and readback verification](docs/images/v0.13.0/parameter-recipe-manager.png)
-
-![SQLite WAL Historical Query and Multi-Curve Trend Playback](docs/images/v0.12.0/history-trend-playback.png)
-
-![Communication Diagnostics panel: connection RTT, polling block breakdown, and UI thread jitter](docs/images/v0.11.0/comm-diagnostics.png)
 
 </details>
 
@@ -79,29 +85,31 @@ When commissioning is complete, **Export app** packages the native `FluentHMIRun
 
 | Area | What you can configure | Reference |
 | --- | --- | --- |
-| **Serial, TCP/UDP & MQTT** | Serial ports, multi-device TCP clients with IPv4/IPv6 endpoints, TCP servers, UDP peers, and MQTT publish/subscribe topics. | [Connections](docs/guide.en.md#connections-and-routing) · [Multi-device TCP](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) |
-| **CAN / CAN FD & Diagnostics** | Classic CAN and CAN FD with PCAN, ZLG, or SocketCAN on supported platforms. Route up to eight channels (`CAN0`–`CAN7`) or join shared in-process Virtual CAN buses (`vcan0`–`vcan3`). Decode DBC signals, edit bit maps, inspect SAE J1939 and GB/T 27930 multi-frame traffic, and run UDS diagnostics over ISO-TP. | [Channels](docs/uidp/can.md#can-multichannel) · [Bit-map lab](docs/tutorials/can-bit-map.en.md#inspect-the-signal-layout) · [Multi-frame transport](docs/uidp/can.md#can-multiframe) |
-| **Modbus, Siemens S7 & Native OPC UA** | **Modbus RTU/TCP**: parameter-gated polling & dynamic periods, local slave simulation, 16/32/64-bit byte/word orders, `.mbmap.json` point tables, bidirectional scaling, access control, and FC16 single-register writes. **Siemens S7**: classic S7comm absolute address read/write. **Native OPC UA**: statically built-in `open62541` + `Mbed TLS`, `None` & `Basic256Sha256` (`Sign`/`SignAndEncrypt`) PKI certificate trust, `Anonymous`/`Username` auth, online address-space browser & batch import, per-session Subscriptions + `Auto` write discovery. | [Modbus point tables (ZH)](docs/uidp/modbus-map.md) · [S7 guide](docs/s7.md) · [S7 demo](examples/s7-demo.uidp) · [OPC UA demo](examples/opcua-demo.uidp) |
-| **Frames, Commands & Replies** | Share HEX, ASCII, and JSON frame templates across receive and send paths. Set numeric input limits and apply value expressions before HEX encoding. Configure momentary jog or latching controls, verify replies against success/failure criteria, or schedule periodic sends. | [Frame templates](docs/guide.en.md#shared-frame-templates) · [Commands and reply handling](docs/guide.en.md#commands-confirmation-and-periodic-tasks) |
-| **Project Data, Alarms & Automation** | Three-pane dual-screen workspace, business groups and communication topology, batch route migration, DBC/OPC UA/Modbus bulk import, debounced alarms with recovery hysteresis (`raiseDelayMs`, `clearDelayMs`, `clearCondition`), and 7 rule triggers covering startup, shutdown, page transitions, rising/falling conditions, and timers. | [Project data and alarms](docs/guide.en.md#project-data-and-alarms) · [Alarm debounce & hysteresis](docs/uidp/alarms.md#报警防抖与回差) · [Rule triggers](docs/uidp/alarms.md#触发时机与执行动作) |
-| **Recording, Fault Playback, Recipes & Diagnostics** | Built-in **SQLite WAL** + auto-rotating CSV **Data Recorder** (Periodic / On Change / Condition triggers; runs even when UI is paused) with historical trend playback; pre/post-trigger **Fault Recorder** synchronizing waveforms, packets/CAN frames, alarms, and operations; **Parameter Recipe Manager** (diff, fail-stop, readback verify); **Comm Diagnostics** (per-block/node RTT & UI jitter); **Built-in Point Simulator** with write isolation. | [v0.14.0 Release notes](docs/release-notes/v0.14.0.md#english) |
-| **110+ Widgets, Charts & Appearance** | **114 built-in widgets** (36 Fluent/layout/chart/comm controls + 78 industrial & electronics widgets with visual `stateMap` protocol mapping and multi-point `DcPowerSupply` / `BmsCellMatrix`), `RealtimeChart` sample/relative/wall-clock X-axis, `DataTable` search/numeric sort/frozen first column/TSV copy, bit-width-padded HEX/BIN formatting, shared enums, range colors, and light/dark themes. | [Pages and appearance](docs/guide.en.md#pages-and-widget-appearance) · [Widget reference](docs/uidp-widgets.md) |
+| **Serial, TCP/UDP &amp; MQTT** | Serial ports, multi-device TCP clients with IPv4/IPv6 endpoints, TCP servers, UDP peers, and MQTT publish/subscribe topics. | [Connections](docs/guide.en.md#connections-and-routing) · [Multi-device TCP](docs/guide.en.md#connect-multiple-devices-with-one-tcp-card) |
+| **CAN / CAN FD &amp; Diagnostics** | Classic CAN and CAN FD with PCAN, ZLG, or SocketCAN on supported platforms. Route up to eight channels (`CAN0`–`CAN7`) or join shared in-process Virtual CAN buses (`vcan0`–`vcan3`). Decode DBC signals, edit bit maps, inspect SAE J1939 and GB/T 27930 multi-frame traffic, and run UDS diagnostics over ISO-TP. | [Channels](docs/uidp/can.md#can-multichannel) · [Bit-map lab](docs/tutorials/can-bit-map.en.md#inspect-the-signal-layout) · [Multi-frame transport](docs/uidp/can.md#can-multiframe) |
+| **Modbus, S7, OPC UA, MC 3E, SCPI &amp; Beckhoff ADS** | **Modbus RTU/TCP** (`.mbmap.json`, 16/32/64-bit, local slave, FC16), **Siemens S7comm** (block-coalesced reads), native **OPC UA** (`open62541` + `Mbed TLS`, `Basic256Sha256` PKI, online browser &amp; Subscriptions), **Mitsubishi MELSEC MC (3E Binary TCP)**, zero-VISA **SCPI** (IEEE 488.2 `#1..#9` binary blocks), and zero-driver **Beckhoff TwinCAT ADS Pure TCP**. | [Modbus maps](docs/uidp/modbus-map.md) · [S7 guide](docs/s7.md) · [MC / SCPI / Plugins](docs/uidp/protocols-and-plugins.md) · [ADS &amp; Sequencer](docs/uidp/test-sequencer-and-ads.md) |
+| **L1 `.fhmipack` &amp; L2 `.fhmiplugin` Extensions** | **L1 `.fhmipack`**: declarative SVG dynamic widget packs. **L2 `.fhmiplugin`**: out-of-process `NDJSON-RPC 2.0` protocol plugins (`ProviderHost` supervision, circuit-breaker, bundled standalone export; includes `demo.thermo_chamber` and `demo.ethercat.slave` CoE SDO/IO). | [Vision &amp; Widget Packs](docs/uidp/vision-and-packs.md) · [Sidecar Plugins](docs/uidp/protocols-and-plugins.md) |
+| **Project Data, Alarms, Test Sequencer &amp; Timer** | Dual-screen 3-pane workspace, bulk import (DBC / OPC UA / Modbus), debounced alarms with hysteresis, 7-trigger automation rules + native **`Timer`** (`timerExpired` + `sendCommand`), and visual **Test Sequencer** (`writePoint`, `checkRange`, `checkText`, `waitCondition`, `delay`, `captureVision`, barcode `SN`, offline HTML/CSV/JSON reports). | [Project data](docs/guide.en.md#project-data-and-alarms) · [Alarms](docs/uidp/alarms.md#报警防抖与回差) · [Test Sequencer](docs/uidp/test-sequencer-and-ads.md) |
+| **4D Vision Fault Forensics, SQLite History &amp; Recipes** | **`VisionView`** (MJPEG / HTTP snapshot / folder watch / plugin frames, ROI &amp; OK/NG), **4D Fault Recorder** (waveforms + packets/CAN + alarms/ops + vision keyframes), **SQLite WAL** + rotating CSV **Data Recorder**, **Parameter Recipe Manager**, **Comm Diagnostics**, and **Built-in Point Simulator** with write isolation. | [Vision &amp; 4D forensics](docs/uidp/vision-and-packs.md) · [v1.0.0 Release notes](docs/release-notes/v1.0.0.md#english) |
+| **120 Widgets, Charts, Kiosk RBAC &amp; `.uidpk` Delivery** | **120 built-in widgets** (42 Fluent/layout/chart/vision/timer/comm + 78 industrial &amp; electronics widgets), Dual-Y &amp; `X-Y` envelope `RealtimeChart`, searchable/sortable `DataTable`, **Kiosk / 3-tier RBAC** + Ed25519 signed `audit.sqlite` ledger, and **Monocypher `.uidpk` sealed delivery** with `expectedPublicKey` pinning. | [Widget reference](docs/uidp-widgets.md) · [Runtime Policy &amp; Audit](docs/uidp/runtime-policy.md) · [Sealed `.uidpk`](docs/uidp/sealed-delivery.md) |
 
 ## Quick Start
 
-Install the Windows x64 ZIP, macOS universal app, or Linux x64/arm64 DEB. The package includes **40+ ready-to-run projects** under `examples/` and `examples/tutorials/`—all driven by Engineering Data Points so you can test them immediately with either the bundled loopbacks or the **Built-in Point Simulator** without external hardware. [Installation and example locations](docs/build.en.md#install)
+Install the Windows x64 ZIP, macOS universal app, or Linux x64/arm64 DEB. The package includes **45+ ready-to-run projects** under `examples/` and `examples/tutorials/` plus Studio’s built-in **Industry Template Gallery** (`Ctrl+Shift+N`)—all driven by Engineering Data Points so you can test them immediately with bundled loopbacks or the **Built-in Point Simulator** without external hardware. [Installation and example locations](docs/build.en.md#install)
 
-| Lab | Try it | Expected result |
+| Benchmark / Lab | Try it | Expected result |
 | --- | --- | --- |
-| [17 · TCP loopback and frame templates](examples/tutorials/17-数据收发与帧模板.uidp) | Connect the simulated device on the right, then the HMI on the left. Send `1500` with **发送转速** and return it with **回送设备反馈**. Confirm each send. | Both displays read `1500 rpm`, and the chart gains a sample. [Walkthrough](docs/tutorials/17-frame-io.en.md#17-share-one-frame-template) |
-| [18 · Virtual CAN and UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) | Connect Virtual CAN on the first tab and send the BMV cell-voltage message. On the diagnostic tab, connect, request the VIN, then send the simulated pending and positive replies. | Four transport packets reconstruct the cell voltages. The `0x78` reply extends the UDS wait, and the final reply supplies the VIN. |
-| [19 · Jog, latch, and automation](examples/tutorials/19-点动自锁与联动规则.uidp) | Hold and release the conveyor jog button. With automatic exhaust enabled, raise the simulated temperature to 62 °C. | The motor stops on release. The temperature crossing trips the exhaust rule once. |
-| [OPC UA Motor Station Demo](examples/opcua-demo.uidp) | Open the demo in Studio, connect `OpcUaConfigCard` to any local OPC UA server (or use the built-in Point Simulator in Preview), and try **Browse OPC UA Nodes** in Data Points. | Live subscribed values drive the gauges, wall-clock trend, and controls; writable nodes support recipes and button writes. |
+| [EV BMS / PSU 72h Burn-In Bench](examples/bms-ate-aging-bench.uidp) | Open from **Industry Templates** (`Ctrl+Shift+N`), start Preview with the built-in Point Simulator, run the 72h aging `Timer` and precheck `TestSequencer`. | 16S cell matrix, Dual-Y pack trends, 72h repeating countdown callback, and automated precheck report work out of the box. |
+| [E-Drive Servo Commissioning Bench](examples/servo-drive-commissioning-bench.uidp) | Open from **Industry Templates**, connect Mitsubishi MC 3E / EtherCAT CoE reference plugin (or Simulator), and inspect the X-Y envelope &amp; 4D Fault Recorder. | Live torque/speed gauges, X-Y trajectory envelope pass/fail status, dwell timer, and fault capture operate seamlessly. |
+| [PLC + Machine Vision EOL Station](examples/plc-vision-eol-station.uidp) | Open from **Industry Templates**, scan or enter a barcode `SN`, and run the EOL inspection sequence with `VisionView`. | Sequence verifies clamp, pressure, leak rate, AOI visual verdict (`Vision_Verdict == 1`), and insulation, then exports an offline QA report. |
+| [17 · TCP loopback &amp; frame templates](examples/tutorials/17-数据收发与帧模板.uidp) | Connect the simulated device on the right, then the HMI on the left. Send `1500` with **发送转速** and return it with **回送设备反馈**. | Both displays read `1500 rpm`, and the chart gains a sample. [Walkthrough](docs/tutorials/17-frame-io.en.md#17-share-one-frame-template) |
+| [18 · Virtual CAN &amp; UDS](examples/tutorials/18-CAN多帧传输与UDS诊断.uidp) | Connect Virtual CAN on the first tab and send the BMV cell-voltage message; on the diagnostic tab, request the VIN and simulate `0x78` pending + positive replies. | Four packets reconstruct cell voltages; `0x78` extends the UDS wait and the final reply supplies the VIN. |
 
-Validate a saved project and export a standalone desktop app from the command line. Copy the exported folder to any machine matching the OS and architecture. [CLI and deployment](docs/build.en.md#exported-apps)
+Validate a project or sealed `.uidpk` package and export a standalone desktop app from the command line. Copy the exported folder to any machine matching the OS and architecture. [CLI and deployment](docs/build.en.md#exported-apps)
 
 ```sh
 FluentHMIRuntime project.uidp --check
+FluentHMIRuntime station.uidpk --check-runtime
 FluentHMIStudio --export out project.uidp
 ```
 
@@ -123,10 +131,10 @@ Press **F1** or choose **Help** in Studio’s sidebar to open the bundled offlin
 | Task | Guide or lab |
 | --- | --- |
 | Build a screen and bind the first device reading | [Blank-project walkthrough](docs/guide.en.md#build-a-round-trip-from-a-blank-project) · [Bind a reading](docs/guide.en.md#bind-a-device-reading) |
-| Decode a packet or trace a missing field | [Mixed receive templates](docs/tutorials/17-frame-io.en.md#1710-mixed-receive-templates) · [Inspect traffic](docs/guide.en.md#inspect-traffic-and-troubleshoot) |
-| Bring up CAN / CAN FD, Siemens S7, or OPC UA | [CAN adapters](docs/build.en.md#can-adapters) · [CAN FD bit-map lab](docs/tutorials/can-bit-map.en.md#inspect-a-12-byte-can-fd-sample) · [S7 simulator lab](docs/tutorials/13-s7-plc.en.md) · [OPC UA demo](examples/opcua-demo.uidp) |
-| Configure expressions, debounced alarms, or interlocks | [Project data and alarms](docs/guide.en.md#project-data-and-alarms) · [Alarm debounce & hysteresis](docs/uidp/alarms.md#报警防抖与回差) · [Automation rules](docs/guide.en.md#automation-rules) |
-| Deploy an operator station or build Studio from source | [Deployment](docs/build.en.md#exported-apps) · [Build from source](docs/build.en.md#build-from-source) · [Architecture](docs/architecture.md) |
+| Bring up CAN / CAN FD, S7, OPC UA, MC 3E, SCPI, or Beckhoff ADS | [CAN adapters](docs/build.en.md#can-adapters) · [S7 lab](docs/tutorials/13-s7-plc.en.md) · [OPC UA demo](examples/opcua-demo.uidp) · [MC / SCPI / Plugins](docs/uidp/protocols-and-plugins.md) |
+| Configure 4D vision forensics, Test Sequencer, or SVG/Sidecar plugins | [Vision &amp; Widget Packs](docs/uidp/vision-and-packs.md) · [Test Sequencer &amp; ADS](docs/uidp/test-sequencer-and-ads.md) · [Protocols &amp; Plugins](docs/uidp/protocols-and-plugins.md) |
+| Lock down Kiosk/RBAC, signed audit, or export sealed `.uidpk` apps | [Runtime Policy &amp; Audit](docs/uidp/runtime-policy.md) · [Sealed `.uidpk` Delivery](docs/uidp/sealed-delivery.md) · [Deployment](docs/build.en.md#exported-apps) |
+| Build Studio from source or inspect architecture | [Build from source](docs/build.en.md#build-from-source) · [Architecture](docs/architecture.md) |
 
 ## Build a UIDP Project with AI
 
@@ -142,7 +150,7 @@ https://raw.githubusercontent.com/txp666/FluentHMI-Studio/main/docs/uidp-format.
 
 ## Related Tools and Project Compatibility
 
-Studio **v0.14.0** maintains full **UIDP 1.0 through 1.5** compatibility with no schema bump—existing projects keep the minimum format version their features require. Re-export standalone apps with v0.14.0 to bundle the updated `FluentHMIRuntime` with native OPC UA (`open62541` + `Mbed TLS`), Fault Recorder & synchronized playback, Parameter Recipe Manager, built-in SQLite WAL Data Recorder & history playback, `RealtimeChart` wall-clock time axis, Comm Diagnostics, alarm debounce/hysteresis, and upgraded `DataTable` operations. [Full v0.14.0 cumulative release notes (v0.11–v0.14)](docs/release-notes/v0.14.0.md#english)
+Studio **v1.0.0** maintains full **UIDP 1.0 through 1.6** compatibility—existing projects keep the minimum format version their features require. Re-export standalone apps with v1.0.0 to bundle the updated `FluentHMIRuntime` with Monocypher `.uidpk` sealed delivery &amp; `expectedPublicKey` pinning, Kiosk/RBAC &amp; Ed25519 signed audit, `TestSequencer` &amp; native `Timer`, `VisionView` 4D fault forensics, Dual-Y / X-Y charts, Mitsubishi MC 3E, SCPI, Beckhoff ADS, native OPC UA, and L1/L2 plugin support. [Full v1.0.0 LTS release notes (consolidating v0.15–v0.19)](docs/release-notes/v1.0.0.md#english)
 
 | Tool | Relationship to Studio |
 | --- | --- |
@@ -153,9 +161,10 @@ Studio **v0.14.0** maintains full **UIDP 1.0 through 1.5** compatibility with no
 
 ## License
 
-FluentHMI Studio is licensed under **GPL-3.0**. Studio and exported runtimes bundle third-party industrial protocol libraries from unmodified upstream Git submodules:
+FluentHMI Studio is licensed under **GPL-3.0**. Studio and exported runtimes bundle third-party industrial protocol and cryptographic libraries from unmodified upstream sources:
 
 - **FluentHMI Studio**: GPL-3.0 — [LICENSE](LICENSE)
 - **Snap7 1.4.3** (dynamically linked): LGPL-3.0-or-later — [Snap7 notices, source, and patches](third_party/SNAP7-NOTICE.md)
 - **open62541 v1.4.9** (statically linked): MPL-2.0 — [open62541 notices, source, and build-time patch](third_party/OPEN62541-NOTICE.md)
 - **Mbed TLS 3.6.5 LTS** (statically linked): Apache-2.0 — [Mbed TLS notices and source](third_party/MBEDTLS-NOTICE.md)
+- **Monocypher 4.0.2** (statically linked): CC0-1.0 OR BSD-2-Clause — [Monocypher license](third_party/monocypher/LICENCE.md)

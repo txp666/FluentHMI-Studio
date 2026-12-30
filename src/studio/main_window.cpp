@@ -213,6 +213,7 @@ MainWindow::MainWindow(QWidget *parent) : FluentQt::FluentWindow(parent)
     addSubInterface(m_designer, FluentQt::icon(FluentQt::FluentIcon::Edit), tr("界面设计"), QStringLiteral("design"));
     addSubInterface(m_data, FluentQt::icon(FluentQt::FluentIcon::Library), tr("工程数据"), QStringLiteral("data"));
     connect(m_designer, &DesignerPage::workspaceRequested, m_data, &ProjectDataPage::open);
+    connect(m_designer, &DesignerPage::templateGalleryRequested, this, &MainWindow::openTemplateGallery);
     connect(m_data, &ProjectDataPage::showDesignRequested, this, [this] { switchTo("design"); });
     connect(m_data, &ProjectDataPage::showDataRequested, this, [this] { switchTo("data"); });
     addSubInterface(m_preview, FluentQt::icon(FluentQt::FluentIcon::Play), tr("预览运行"), QStringLiteral("preview"));

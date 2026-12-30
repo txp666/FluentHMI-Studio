@@ -19,18 +19,19 @@ Open **Help** in the Studio sidebar or press F1 for the built-in guide. The pack
 ## Exported apps
 
 1. Save the project. In Preview, check the connection, command target, and actual readings.
-2. Click **Export app** and choose an output folder. The export includes the runtime, project, referenced images and DBC files, theme, and language.
-3. Copy the complete export to the matching operating system and architecture. Start it there and check the device connection again.
+2. Click **Export app** (`Ctrl+Shift+E`) to open the **Seal & Export Application** dialog. Choose **Export standalone application** or **Export read-only runtime package (.uidpk) only**, and select either plain `.uidp` or a Monocypher `.uidpk` sealed mode (`sealed-aead`, `passphrase-aead`, or `signed`). Sealed standalone exports omit plaintext `project.uidp` and pin `expectedPublicKey` in `deployment.json` (see [Sealed `.uidpk` delivery reference](uidp/sealed-delivery.md)).
+3. The export bundles the runtime, project, referenced images/DBCs/Modbus maps, required `.fhmipack` widget packs and `.fhmiplugin` sidecar plugins, theme, and language. Copy the complete export to the matching operating system and architecture, launch it, and verify device connections.
 
 - Windows exports a folder with the executable and its dependencies.
-- macOS exports an app bundle. Universal Studio includes a universal runtime.
+- macOS exports an app bundle (universal Studio includes a universal runtime and performs inner-to-outer ad-hoc Mach-O signing for bundled plugins).
 - Linux exports a `.tar.gz` archive. Extract it and use `start.sh`.
 
-Headless export uses Studio's saved appearance settings. Use `QT_QPA_PLATFORM=offscreen` in a session without a display.
+Headless export uses Studio's saved appearance settings. Use `QT_QPA_PLATFORM=offscreen` in a session without a display; pass `--seal-passphrase` or `FHMI_SEAL_PASSPHRASE` when validating a passphrase-encrypted `.uidpk`.
 
 ```bash
 FluentHMIStudio --export out monitor.uidp
 FluentHMIRuntime monitor.uidp --check
+FluentHMIRuntime station.uidpk --check-runtime
 ```
 
 The runtime scales the canvas to fit. To update the runtime in an existing export, export the project again with the newer Studio. A multi-device TCP card starts with the project’s addresses, which can be edited for one run in **Manage connections**.
@@ -170,7 +171,7 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 
 The packager shares Qt between Studio and the standalone runner and checks that an exported demo starts. The packaged macOS runner is at `Contents/Helpers/FluentHMIRuntime.app`. Windows and Linux place it beside Studio. Linux packaging uses patchelf and checks dynamic dependencies from the finished DEB and exported archive. Run the packager on a desktop session or under `xvfb-run -a` on Linux.
 
-`CMakeLists.txt` is the application version source. The build writes `FluentHMIStudio-version.txt` for packaging. Match the release notes and tag to that version, as with the [0.10.8 notes](release-notes/v0.10.8.md#english) and `v0.10.8`. The release workflow builds, tests, and checks the packages for Windows x64, universal macOS, and x64 and arm64 Linux. A tagged run publishes after all platforms pass. Manual and pull request runs produce checks and artifacts.
+`CMakeLists.txt` is the application version source. The build writes `FluentHMIStudio-version.txt` for packaging. Match the release notes and tag to that version, as with the [1.0.0 notes](release-notes/v1.0.0.md#english) and `v1.0.0`. The release workflow builds, tests, and checks the packages for Windows x64, universal macOS, and x64 and arm64 Linux. A tagged run publishes after all platforms pass. Manual and pull request runs produce checks and artifacts.
 
 After a stable GitHub Release is public, `cos-publish.yml` verifies the four installers and checksum files against GitHub's sizes and SHA-256 digests. It uploads them under a versioned COS path, checks anonymous downloads and byte ranges, and reads back the signed `latest.json` before removing older release files from COS. COS retains the latest release, while older website download links resolve to the same files on GitHub. To retry a failed mirror, rerun the job or dispatch **Publish Tencent COS mirror** on `main` with the same stable tag. Leave the tag blank to audit COS retention without uploading or deleting files.
 

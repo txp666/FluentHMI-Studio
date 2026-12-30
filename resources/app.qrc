@@ -8,6 +8,12 @@
         <file alias="help/conversion-expressions.en.md">../docs/help/conversion-expressions.en.md</file>
         <file alias="help/industrial.md">../docs/uidp/industrial.md</file>
         <file alias="help/electronics.md">../docs/uidp/electronics.md</file>
+        <file alias="help/modbus-map.md">../docs/uidp/modbus-map.md</file>
+        <file alias="help/protocols-and-plugins.md">../docs/uidp/protocols-and-plugins.md</file>
+        <file alias="help/vision-and-packs.md">../docs/uidp/vision-and-packs.md</file>
+        <file alias="help/test-sequencer-and-ads.md">../docs/uidp/test-sequencer-and-ads.md</file>
+        <file alias="help/runtime-policy.md">../docs/uidp/runtime-policy.md</file>
+        <file alias="help/sealed-delivery.md">../docs/uidp/sealed-delivery.md</file>
         <file alias="licenses/pcbusb/LICENSE">../third_party/pcbusb/LICENSE</file>
         <file alias="licenses/pcbusb/NOTICE">../third_party/pcbusb/NOTICE</file>
     </qresource>

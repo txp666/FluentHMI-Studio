@@ -20,6 +20,7 @@
 #include "runtime/runtime_surface.h"
 #include "runtime/test_sequencer.h"
 #include "runtime/test_sequencer_view.h"
+#include "runtime/ui_helpers.h"
 #include "studio/point_simulator_view.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -75,34 +76,45 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     m_run = new FluentQt::PrimaryPushButton(this);
     m_run->setIcon(FluentQt::icon(FluentQt::FluentIcon::Play));
     m_run->setText(tr("运行预览"));
+    fluentToolTip(m_run, tr("启动或停止当前工程的原生运行时预览"));
     m_export = new FluentQt::PushButton(this);
     m_export->setIcon(FluentQt::icon(FluentQt::FluentIcon::Application));
     m_export->setText(tr("导出应用"));
+    fluentToolTip(m_export, tr("导出独立桌面应用程序或 .uidpk 加密签封只读运行包"));
     m_status = new FluentQt::CaptionLabel(tr("已停止"), this);
     m_dataMonitor = new FluentQt::PushButton(tr("工程数据监视"), this);
     m_dataMonitor->setObjectName(QStringLiteral("openProjectDataMonitor"));
+    fluentToolTip(m_dataMonitor, tr("实时查看工程数据点的最新有效值、质量状态与来源"));
     m_dataMonitor->hide();
     m_recorderBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::History), tr("数据记录"), this);
     m_recorderBtn->setObjectName(QStringLiteral("openDataRecorder"));
+    fluentToolTip(m_recorderBtn, tr("配置 SQLite WAL 与分卷 CSV 后台记录并回看历史曲线"));
     m_recorderBtn->hide();
     m_faultRecorderBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Ringer), tr("故障录波"), this);
     m_faultRecorderBtn->setObjectName(QStringLiteral("openFaultRecorder"));
+    fluentToolTip(m_faultRecorderBtn, tr("开启故障前后窗环形缓存并在 0.0s 锚点进行 4D 多源同步回放"));
     m_faultRecorderBtn->hide();
     m_recipeBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Document), tr("参数配方"), this);
     m_recipeBtn->setObjectName(QStringLiteral("openRecipeManager"));
+    fluentToolTip(m_recipeBtn, tr("对比现场值与目标配方差异，支持失败即停与自动回读校验"));
     m_recipeBtn->hide();
     m_testSequencerBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Completed), tr("自动测试"), this);
     m_testSequencerBtn->setObjectName(QStringLiteral("openTestSequencer"));
+    fluentToolTip(m_testSequencerBtn, tr("运行自动工步测试序列并导出离线 HTML/CSV/JSON 质检报告"));
     m_testSequencerBtn->hide();
     m_commDiag = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh), tr("通信诊断"), this);
     m_commDiag->setObjectName(QStringLiteral("openCommDiagnostics"));
+    fluentToolTip(m_commDiag, tr("监控各连接与轮询块 RTT、超时率及界面主线程抖动"));
     m_auditBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::QuickNote), tr("操作审计"), this);
     m_auditBtn->setObjectName(QStringLiteral("openAuditLog"));
+    fluentToolTip(m_auditBtn, tr("查阅 Ed25519 哈希链签名的本地操作审计账本并离线验签"));
     m_roleBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::People), tr("角色"), this);
     m_roleBtn->setObjectName(QStringLiteral("switchAccessRole"));
+    fluentToolTip(m_roleBtn, tr("切换操作员、工程师或管理员角色以解锁受保护控制"));
     m_roleBtn->hide();
     m_simulatorBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::DeveloperTools), tr("数据模拟"), this);
     m_simulatorBtn->setObjectName(QStringLiteral("openPointSimulator"));
+    fluentToolTip(m_simulatorBtn, tr("无硬件注入波形与异常以验证界面和逻辑（默认隔离真实硬件写入）"));
     m_simulatorBtn->hide();
     bar->addWidget(m_run);
     bar->addWidget(m_export);

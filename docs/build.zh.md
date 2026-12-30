@@ -19,18 +19,19 @@ macOS 包采用 ad hoc 签名。各版本的实际安装包与平台信息以发
 ## 导出独立应用
 
 1. 保存工程，在「预览运行」核对连接、发送目标和实际读数。
-2. 点「导出应用」并选择输出位置。导出包带运行器、工程、引用的图片和 DBC、主题及语言。
-3. 把完整产物复制到对应系统和架构，启动并再次核对设备连接。
+2. 点「导出应用」（`Ctrl+Shift+E`）打开「签封与导出应用」对话框：可按需选择「导出独立应用程序」或「仅导出只读运行包 (.uidpk)」，并选择明文 `.uidp` 或 Monocypher `.uidpk` 加密签封模式（`sealed-aead` 应用绑定免密防反编译、`passphrase-aead` 口令加密或 `signed` 数字签名）。签封导出独立应用时不写入明文 `project.uidp`，并自动在 `deployment.json` 中钉扎 `expectedPublicKey` 发布者公钥（详见 [`.uidpk` 加密签封运行包参考](uidp/sealed-delivery.md)）。
+3. 导出包自动随带运行器、工程、引用的图片/DBC/Modbus 点表、外置 `.fhmipack` 图元包与 `.fhmiplugin` 协议插件、主题及语言。把完整产物复制到对应系统和架构，启动并再次核对设备连接。
 
 - Windows 生成含程序和依赖的目录。
-- macOS 生成 `.app`。通用 Studio 包含通用运行器。
+- macOS 生成 `.app`（通用 Studio 包含通用运行器，并自动对内嵌插件执行由内向外 Mach-O 重签）。
 - Linux 生成 `.tar.gz`。解压后运行 `start.sh`。
 
-命令行导出使用 Studio 已保存的外观设置。SSH 下没有显示环境时可设置 `QT_QPA_PLATFORM=offscreen`。
+命令行导出使用 Studio 已保存的外观设置。SSH 下没有显示环境时可设置 `QT_QPA_PLATFORM=offscreen`；校验口令保护的 `.uidpk` 时可通过 `--seal-passphrase` 或环境变量 `FHMI_SEAL_PASSPHRASE` 传入口令。
 
 ```bash
 FluentHMIStudio --export out monitor.uidp
 FluentHMIRuntime monitor.uidp --check
+FluentHMIRuntime station.uidpk --check-runtime
 ```
 
 独立应用按比例缩放整个画布。需要更新独立运行器时，用新版 Studio 重新导出。TCP 多设备的默认地址来自工程，导出应用中可在「连接管理」临时改址。
@@ -170,7 +171,7 @@ python3 scripts/package.py --build-dir build/release --output-dir dist
 
 Studio 与运行器共用 Qt。脚本会用打包后的 Studio 导出示例并检查导出的应用能否启动。macOS 的运行器在 `Contents/Helpers/FluentHMIRuntime.app`，Windows 和 Linux 的运行器在 Studio 同目录。Linux 打包用 patchelf 配置库路径，还会检查最终 DEB 和导出包的实际动态库依赖。可在桌面会话中运行，或在 Linux 使用 `xvfb-run -a`。
 
-软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [0.10.8 发布说明](release-notes/v0.10.8.md) 对应 `v0.10.8`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
+软件版本由 `CMakeLists.txt` 提供。构建生成 `FluentHMIStudio-version.txt` 供打包读取。发布说明和标签使用相同版本，如 [1.0.0 发布说明](release-notes/v1.0.0.md) 对应 `v1.0.0`。发布工作流在 Windows x64、macOS 通用版、Linux x64 和 arm64 上构建、测试并验证安装包。标签运行会在各平台检查通过后生成 GitHub Release。手动与 PR 运行生成检查结果和构建产物。
 
 稳定版发布到 GitHub 后，`cos-publish.yml` 根据 GitHub 资产的大小和 SHA-256 核对四份安装包及校验文件。工作流写入 COS 版本目录，验证匿名下载的 Range 和 SHA-256，再切换并回读签名的 `latest.json`。新版通过回读后，工作流才清理 COS 上的旧版发布文件。通过官网链接仍可从 GitHub 下载同一旧版本。镜像失败时可重跑作业，或在 `main` 手动运行 **Publish Tencent COS mirror** 并输入同一个已发布标签。留空标签可以只读核查 COS 当前保留的版本。
 

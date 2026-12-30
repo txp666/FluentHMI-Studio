@@ -2004,7 +2004,10 @@ void PropertyEditor::buildProjectForm()
             emit projectSettingsChanged(QStringLiteral("parserConfig.") + key);
         });
 
-    auto *tip = new FluentQt::CaptionLabel(tr("从左侧拖拽控件到画布；选中控件后在这里编辑属性和数据绑定。"), m_content);
+    auto *tip = new FluentQt::CaptionLabel(
+        tr("操作提示：从左侧拖拽或双击控件添加到画布，选中后在此编辑属性、数据绑定与到期回调；也可点击工具栏「行业模板」（%1）从标杆工位起步，或按 F1 打开离线使用帮助。")
+            .arg(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N).toString(QKeySequence::NativeText)),
+        m_content);
     tip->setWordWrap(true);
     m_layout->addWidget(tip);
 }
