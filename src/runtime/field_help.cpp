@@ -179,11 +179,16 @@ QTreeWidgetItem *populateGuideTree(QTreeWidget *tree, bool english)
         const auto addReferenceDoc = [&](int groupIndex, const QString &docPath) {
             auto *targetRoot = roots.at(groupIndex);
             QTreeWidgetItem *docChapter = targetRoot;
+            QTreeWidgetItem *subChapter = docChapter;
             for (const auto &sec : guideSections(docPath)) {
-                if (sec.level == 1)
+                if (sec.level == 1) {
                     docChapter = addGuideSection(targetRoot, sec);
-                else if (sec.level == 2)
-                    addGuideSection(docChapter, sec);
+                    subChapter = docChapter;
+                } else if (sec.level == 2) {
+                    subChapter = addGuideSection(docChapter, sec);
+                } else {
+                    addGuideSection(subChapter, sec);
+                }
             }
         };
         addReferenceDoc(1, QStringLiteral("uidp/modbus-map.md"));
