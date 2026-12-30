@@ -845,6 +845,9 @@ void VisionViewWidget::onStreamStatusChanged(const QString &status, bool connect
     m_streamStatus = status;
     m_streamConnected = connected;
     m_streamError = error;
+    if (!connected) {
+        m_hasLiveRuntimeFrame = false;
+    }
     update();
 }
 

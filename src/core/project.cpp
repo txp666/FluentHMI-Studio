@@ -3,6 +3,7 @@
 #include "core/bit_profile.h"
 #include "core/project_logic.h"
 #include "core/project_diagnostics.h"
+#include "core/ads_protocol.h"
 #include "core/mc_protocol.h"
 #include "core/opcua.h"
 #include "core/s7.h"
@@ -23,6 +24,7 @@
 #include "core/manual_command.h"
 #include "core/protocol_parser.h"
 #include "core/runtime_policy.h"
+#include "core/test_sequence.h"
 #include "core/widget_meta.h"
 #include "core/widget_pack.h"
 
@@ -277,7 +279,7 @@ bool bindingFieldTypes(const QJsonObject &binding, const QString &owner, QString
         fieldsHaveType(binding, QJsonValue::Double, {"byteOffset", "mbPeriod", "mbBit", "mbRegIndex", "mbSlaveFilter",
         "mbFcFilter", "canStartBit", "canBitLength", "canFactor", "canOffset"}, owner, error) &&
         fieldsHaveType(binding, QJsonValue::Bool, {"canSigned"}, owner, error) &&
-        fieldsHaveType(binding, QJsonValue::Object, {"s7", "opcua", "mc", "scpi", "plugin"}, owner, error) &&
+        fieldsHaveType(binding, QJsonValue::Object, {"s7", "opcua", "mc", "scpi", "plugin", "ads"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::String, {"address", "dataType"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("s7")).toObject(), QJsonValue::Double, {"period"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("opcua")).toObject(), QJsonValue::String, {"nodeId", "dataType", "access"}, owner, error) &&
@@ -287,7 +289,9 @@ bool bindingFieldTypes(const QJsonObject &binding, const QString &owner, QString
         fieldsHaveType(binding.value(QStringLiteral("scpi")).toObject(), QJsonValue::String, {"command", "dataType", "writeTemplate", "blockElement", "blockMetric", "access"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("scpi")).toObject(), QJsonValue::Double, {"fieldIndex", "scale", "offset", "periodMs"}, owner, error) &&
         fieldsHaveType(binding.value(QStringLiteral("plugin")).toObject(), QJsonValue::String, {"pluginId", "address", "dataType", "access"}, owner, error) &&
-        fieldsHaveType(binding.value(QStringLiteral("plugin")).toObject(), QJsonValue::Double, {"periodMs"}, owner, error);
+        fieldsHaveType(binding.value(QStringLiteral("plugin")).toObject(), QJsonValue::Double, {"periodMs"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("ads")).toObject(), QJsonValue::String, {"address", "dataType", "access"}, owner, error) &&
+        fieldsHaveType(binding.value(QStringLiteral("ads")).toObject(), QJsonValue::Double, {"stringLen", "scale", "offset", "periodMs"}, owner, error);
 }
 
 bool objectRows(const QJsonObject &object, const QString &key, std::initializer_list<const char *> textFields,
@@ -309,7 +313,7 @@ bool objectRows(const QJsonObject &object, const QString &key, std::initializer_
 
 bool editingLogicStructure(const QJsonObject &logic, QString *error)
 {
-    if (!fieldsHaveType(logic, QJsonValue::Array, {"points", "alarms", "rules"}, QStringLiteral("logic"), error) ||
+    if (!fieldsHaveType(logic, QJsonValue::Array, {"points", "alarms", "rules", "testSequences"}, QStringLiteral("logic"), error) ||
         !fieldsHaveType(logic, QJsonValue::String, {"id"}, QStringLiteral("logic"), error) ||
         !fieldsHaveType(logic, QJsonValue::Bool, {"soundEnabled"}, QStringLiteral("logic"), error))
         return false;
@@ -401,13 +405,14 @@ bool editingWidgetFields(const QJsonObject &item, const WidgetMeta &meta, const 
         !fieldsHaveType(props, QJsonValue::String, {"commandTargetId", "commandEndpoint", "sourceCardId", "sourceEndpoint",
             "mbWritePoint", "s7WritePoint", "s7InputId", "opcuaWritePoint", "opcuaInputId",
             "mcWritePoint", "mcInputId", "scpiWritePoint", "scpiInputId", "pluginWritePoint", "pluginInputId",
-            "mbInputId", "parameterName",
+            "adsWritePoint", "adsInputId", "mbInputId", "parameterName",
             "recordTriggerPoint", "enumTable", "sendFrameTemplateId", "receiveFrameTemplateId", "sendValueExpression"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("s7Command")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("opcuaCommand")).toObject(), QJsonValue::String, {"nodeId", "dataType"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("mcCommand")).toObject(), QJsonValue::String, {"address", "dataType", "wordOrder"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("scpiCommand")).toObject(), QJsonValue::String, {"command", "writeTemplate", "dataType"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("pluginCommand")).toObject(), QJsonValue::String, {"pluginId", "address", "dataType"}, id, error) ||
+        !fieldsHaveType(props.value(QStringLiteral("adsCommand")).toObject(), QJsonValue::String, {"address", "dataType"}, id, error) ||
         !fieldsHaveType(props, QJsonValue::Object, {"sendConfiguration"}, id, error) ||
         !fieldsHaveType(props.value(QStringLiteral("sendConfiguration")).toObject(), QJsonValue::String,
                        {"commandMode", "commandTargetId", "commandEndpoint", "onCommand", "offCommand"}, id, error))
@@ -952,7 +957,8 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
         const QString id = object.value(idKey).toString();
         if (id == DataRoute::Broadcast && transport != RouteTransport::S7 && transport != RouteTransport::OpcUa &&
             transport != RouteTransport::Mc && transport != RouteTransport::Scpi &&
-            transport != RouteTransport::Plugin && transport != RouteTransport::ModbusSlave)
+            transport != RouteTransport::Plugin && transport != RouteTransport::Ads &&
+            transport != RouteTransport::ModbusSlave)
             return true;
         if (id.isEmpty() || (allowExternal && !cards.contains(id)))
             return true;
@@ -1046,6 +1052,10 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                     const auto plugin = SidecarPlugin::point(resolved->value(QStringLiteral("pluginCommand")).toObject(), &problem);
                     if (plugin)
                         problem = SidecarPlugin::writeValueProblem(*resolved, plugin->dataType, type);
+                } else if (resolved && sendMode == ParseMode::Ads) {
+                    const auto ads = Ads::point(resolved->value(QStringLiteral("adsCommand")).toObject(), &problem);
+                    if (ads)
+                        problem = Ads::writeValueProblem(*resolved, *ads, type);
                 }
                 if (!resolved || !problem.isEmpty())
                     return fail(error, QCoreApplication::translate("fhmi", "%1 · %2").arg(
@@ -1078,6 +1088,8 @@ bool validateRoutes(const QJsonArray &widgets, const QString &projectParser, con
                       !props.value(QStringLiteral("scpiCommand")).toObject().value(QStringLiteral("command")).toString().isEmpty())) ||
                     (sendMode == ParseMode::Plugin &&
                      !props.value(QStringLiteral("pluginCommand")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
+                    (sendMode == ParseMode::Ads &&
+                     !props.value(QStringLiteral("adsCommand")).toObject().value(QStringLiteral("address")).toString().isEmpty()) ||
                     !props.value(QStringLiteral("command")).toString().trimmed().isEmpty() ||
                     !props.value(QStringLiteral("releaseCommand")).toString().trimmed().isEmpty();
                 if (authored) {
@@ -1275,6 +1287,8 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
         return reject(tr("请选择 SCPI 连接"));
     if (transport == RouteTransport::Plugin && route.connectionId.isEmpty())
         return reject(tr("请选择协议插件连接"));
+    if (transport == RouteTransport::Ads && route.connectionId.isEmpty())
+        return reject(tr("请选择倍福 ADS 连接"));
     auto matches = routeConnections(widgets, filter, !route.endpoint.isEmpty(), projectParser);
     const bool explicitCard = !route.connectionId.isEmpty() && !route.isBroadcast();
     if (transport == RouteTransport::Modbus && parserChoice == ModbusParserChoice::OnConnect &&
@@ -1299,7 +1313,7 @@ std::optional<DataRoute> resolveProjectRoute(const QJsonArray &widgets, const QS
             return reject(tr("工程数据点需要唯一来源，可用计算点汇总多路数据"));
         if (transport == RouteTransport::S7 || transport == RouteTransport::OpcUa ||
             transport == RouteTransport::Mc || transport == RouteTransport::Scpi ||
-            transport == RouteTransport::Plugin)
+            transport == RouteTransport::Plugin || transport == RouteTransport::Ads)
             return reject(tr("连接 %1 与收发模式不匹配").arg(route.connectionId));
         return route;
     }
@@ -1473,6 +1487,12 @@ QStringList Project::requiredFeatures(const QJsonArray &widgets, const QJsonObje
     }
     if (SidecarPlugin::usesSidecarPlugin(widgets, logic)) {
         features.insert(QLatin1String(RequiredFeatures::SidecarPlugin));
+    }
+    if (Ads::usesAds(widgets, logic)) {
+        features.insert(QLatin1String(RequiredFeatures::BeckhoffAds));
+    }
+    if (hasTestSequences(logic)) {
+        features.insert(QLatin1String(RequiredFeatures::TestSequencer));
     }
     visitWidgets(widgets, [&](const QJsonObject &widget) {
         const auto props = widget.value(QStringLiteral("properties")).toObject();
@@ -1900,6 +1920,9 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
                 return fail(error, QCoreApplication::translate("fhmi", "联动规则 %1 · %2")
                                        .arg(rule.value(QStringLiteral("name")).toString(), problem));
         }
+        const auto seqWidgetProblems = testSequenceWidgetIssues(logic.toObject(), widgets);
+        if (!seqWidgetProblems.isEmpty())
+            return fail(error, seqWidgetProblems.first());
     }
     if (!allowExternalReferences) {
         // Only text inputs could use a legacy @data: widget ID.
@@ -1995,7 +2018,8 @@ bool prepareProject(QJsonObject &data, QString *error, bool allowExternalReferen
         !OpcUa::validateWidgets(withPoints, error, allowExternalReferences) ||
         !Mc::validateWidgets(withPoints, error, allowExternalReferences) ||
         !Scpi::validateWidgets(withPoints, error, allowExternalReferences) ||
-        !SidecarPlugin::validateWidgets(withPoints, error, allowExternalReferences))
+        !SidecarPlugin::validateWidgets(withPoints, error, allowExternalReferences) ||
+        !Ads::validateWidgets(withPoints, error, allowExternalReferences))
         return false;
     if (widgets != data.value(QStringLiteral("widgets")).toArray())
         data.insert(QStringLiteral("widgets"), widgets);

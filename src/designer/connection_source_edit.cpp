@@ -286,12 +286,13 @@ void ConnectionSourceEdit::setSources(const Project *project, const DesignScene 
     const bool observesAll = m_purpose == Purpose::Observe && transport != RouteTransport::ModbusSlave;
     const bool singleCardOnly = transport == RouteTransport::S7 || transport == RouteTransport::OpcUa ||
                                 transport == RouteTransport::Mc || transport == RouteTransport::Scpi ||
-                                transport == RouteTransport::Plugin;
+                                transport == RouteTransport::Plugin || transport == RouteTransport::Ads;
     addItem(transport == RouteTransport::S7       ? fhmi::tr("请选择 S7 连接")
             : transport == RouteTransport::OpcUa  ? fhmi::tr("请选择 OPC UA 连接")
             : transport == RouteTransport::Mc     ? fhmi::tr("请选择三菱 MC 连接")
             : transport == RouteTransport::Scpi   ? fhmi::tr("请选择 SCPI 连接")
             : transport == RouteTransport::Plugin ? fhmi::tr("请选择协议插件连接")
+            : transport == RouteTransport::Ads    ? fhmi::tr("请选择倍福 ADS 连接")
             : observesAll                         ? fhmi::tr("全部匹配连接")
                                                   : fhmi::tr("自动匹配唯一连接"),
             {}, QString());

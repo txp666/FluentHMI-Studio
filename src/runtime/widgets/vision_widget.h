@@ -36,6 +36,7 @@ class VisionViewWidget : public HmiWidget
     std::optional<double> currentScore() const { return m_scoreValue; }
     QRectF currentNormalizedRoi() const;
     QImage currentFrame() const { return m_currentFrame; }
+    bool hasLiveRuntimeFrame() const { return m_hasLiveRuntimeFrame; }
     QJsonObject buildOverlayJson(qint64 timestampMs = 0) const;
 
     static Verdict parseVerdict(const QVariant &value);

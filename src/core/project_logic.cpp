@@ -7,6 +7,7 @@
 #include "core/i18n.h"
 #include "core/project.h"
 #include "core/project_diagnostics.h"
+#include "core/test_sequence.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QJsonArray>
 #include <QtCore/QSet>
@@ -128,7 +129,7 @@ QJsonArray renameWidgetReferences(QJsonArray widgets, const QString &previous, c
         if (type == QLatin1String("PushButton"))
             CommandEncoder::mapInputIds(props, [&](const QString &id) { return renamesInput(id) ? pointInputId(current) : id; });
         for (const auto &key : {S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint, PluginWritePoint,
-                                ModbusWritePoint})
+                                AdsWritePoint, ModbusWritePoint})
             if (props.value(key).toString() == previous)
                 props.insert(key, current);
         if (type == QLatin1String("DcPowerSupply")) {
@@ -204,6 +205,7 @@ const QList<AutomationOption> &AutomationActionKind::options()
 void renameAutomationWidget(QJsonObject &logic, const QString &previous, const QString &current)
 {
     renameRuleReferences(logic, previous, current, false);
+    renameTestSequenceWidget(logic, previous, current);
 }
 
 void replaceDataPointReferences(Project *project, const QString &previous, const QString &current)
@@ -211,6 +213,7 @@ void replaceDataPointReferences(Project *project, const QString &previous, const
     if (previous == current)
         return;
     renameRuleReferences(project->logic, previous, current, true);
+    renameTestSequencePoint(project->logic, previous, current);
     auto points = project->logic.value(QStringLiteral("points")).toArray();
     for (qsizetype i = 0; i < points.size(); ++i) {
         auto point = points[i].toObject();
@@ -398,6 +401,8 @@ QString writePointKey(QStringView mode)
         return ScpiWritePoint;
     if (mode == ParseMode::Plugin)
         return PluginWritePoint;
+    if (mode == ParseMode::Ads)
+        return AdsWritePoint;
     if (mode == QLatin1String("Modbus"))
         return ModbusWritePoint;
     return {};
@@ -433,6 +438,8 @@ QJsonObject automationWriteProperties(const QJsonObject &point)
         return {{QStringLiteral("commandMode"), ParseMode::Scpi}, {ScpiWritePoint, name}};
     if (binding->plugin && binding->plugin->isWritable())
         return {{QStringLiteral("commandMode"), ParseMode::Plugin}, {PluginWritePoint, name}};
+    if (binding->ads && binding->ads->isWritable())
+        return {{QStringLiteral("commandMode"), ParseMode::Ads}, {AdsWritePoint, name}};
     if (binding->parseMode != ParseMode::Modbus || binding->mbAccess == u"R")
         return {};
     const auto function = modbusPointWriteFunction(*binding);
@@ -537,6 +544,20 @@ std::optional<QJsonObject> resolvePointWritePoint(const QJsonObject &props, cons
         command.insert(QStringLiteral("dataType"), binding->plugin->dataType);
         command.insert(QStringLiteral("access"), binding->plugin->access);
         output.insert(QStringLiteral("pluginCommand"), command);
+        return output;
+    }
+    if (mode == ParseMode::Ads) {
+        if (!binding->ads || !binding->ads->isWritable())
+            return fail(tr("该数据点为只读"));
+        auto command = output.value(QStringLiteral("adsCommand")).toObject();
+        command.insert(QStringLiteral("address"), binding->ads->address.canonical);
+        command.insert(QStringLiteral("dataType"), binding->ads->dataType);
+        if (binding->ads->dataType == QLatin1String("string"))
+            command.insert(QStringLiteral("stringLen"), binding->ads->stringLen);
+        command.insert(QStringLiteral("scale"), binding->ads->scale);
+        command.insert(QStringLiteral("offset"), binding->ads->offset);
+        command.insert(QStringLiteral("access"), binding->ads->access);
+        output.insert(QStringLiteral("adsCommand"), command);
         return output;
     }
 
@@ -732,6 +753,10 @@ QString dataPointSourceText(const QJsonObject &binding)
         parts.append(QStringLiteral("Plugin"));
         parts.append(entry->plugin->address);
         parts.append(entry->plugin->dataType);
+    } else if (entry->ads) {
+        parts.append(QStringLiteral("ADS"));
+        parts.append(entry->ads->address.canonical);
+        parts.append(entry->ads->dataType);
     } else if (entry->parseMode == ParseMode::HexBytes) {
         parts.append(tr("字节 %1").arg(entry->byteOffset));
         parts.append(entry->dataType);
@@ -941,6 +966,8 @@ QString projectLogicProblem(const QJsonObject &logic)
                 return tr("联动规则 %1 · %2").arg(name, problem);
         }
     }
+    if (const auto seqProblem = testSequencesProblem(logic); !seqProblem.isEmpty())
+        return seqProblem;
     return {};
 }
 } // namespace fhmi

@@ -7,7 +7,7 @@
 namespace fhmi {
 class Project;
 
-enum class ProjectOwnerKind { DataPoint, Alarm, Rule, Widget };
+enum class ProjectOwnerKind { DataPoint, Alarm, Rule, Widget, TestSequence };
 
 // Slots use field names and zero-based array indices, independent of the UI language.
 struct ProjectReference

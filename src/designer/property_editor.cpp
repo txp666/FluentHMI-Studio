@@ -18,6 +18,7 @@
 #include "comm/modbus_slave.h"
 #include "comm/can/can_backend.h"
 #include "comm/serial_link.h"
+#include "core/ads_protocol.h"
 #include "core/binding.h"
 #include "core/chart_limits.h"
 #include "core/bit_profile.h"
@@ -303,6 +304,7 @@ const QHash<QString, QSet<QString>> &modeVisibility()
         {ParseMode::Mc, {QStringLiteral("mcCommand")}},
         {ParseMode::Scpi, {QStringLiteral("scpiCommand")}},
         {ParseMode::Plugin, {QStringLiteral("pluginCommand")}},
+        {ParseMode::Ads, {QStringLiteral("adsCommand")}},
         {QStringLiteral("Modbus"),
          {QStringLiteral("mbSlave"), QStringLiteral("mbFunc"), QStringLiteral("mbAddress"), QStringLiteral("mbBit"),
           QStringLiteral("mbBitAction"), QStringLiteral("mbValue"), QStringLiteral("mbDataType"),
@@ -620,6 +622,7 @@ const QHash<QString, QSet<QString>> &chartParseVisibility()
         {ParseMode::Mc, {QStringLiteral("curveMc")}},
         {ParseMode::Scpi, {QStringLiteral("curveScpi")}},
         {ParseMode::Plugin, {QStringLiteral("curvePlugin")}},
+        {ParseMode::Ads, {QStringLiteral("curveAds")}},
         {ParseMode::Modbus,
          {QStringLiteral("curveMbArea"), QStringLiteral("curveRegIndex"), QStringLiteral("curveMbBit"),
           QStringLiteral("curveMbDataType"), QStringLiteral("curveMbRegOrder"), QStringLiteral("curveMbFcFilter"),
@@ -641,6 +644,7 @@ const QHash<QString, QString> &curveFields()
         {QStringLiteral("curveMc"), QStringLiteral("mc")},
         {QStringLiteral("curveScpi"), QStringLiteral("scpi")},
         {QStringLiteral("curvePlugin"), QStringLiteral("plugin")},
+        {QStringLiteral("curveAds"), QStringLiteral("ads")},
         {QStringLiteral("curveExpression"), QStringLiteral("expression")},
         {QStringLiteral("curveParseMode"), QStringLiteral("parseMode")},
         {QStringLiteral("curveKey"), QStringLiteral("key")},
@@ -2660,11 +2664,19 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
             modeStr == ParseMode::Mc       ? (isCmd ? QStringLiteral("mcCommand") : QStringLiteral("curveMc"))
             : modeStr == ParseMode::Scpi   ? (isCmd ? QStringLiteral("scpiCommand") : QStringLiteral("curveScpi"))
             : modeStr == ParseMode::Plugin ? (isCmd ? QStringLiteral("pluginCommand") : QStringLiteral("curvePlugin"))
+            : modeStr == ParseMode::Ads    ? (isCmd ? QStringLiteral("adsCommand") : QStringLiteral("curveAds"))
                                            : QString();
         if (!objectName.isEmpty()) {
             if (const auto *def = m_item->meta().prop(objectName);
-                def && !m_item->properties().contains(storageKey(objectName)))
+                def && !m_item->properties().contains(storageKey(objectName))) {
                 m_item->setPropertyValue(storageKey(objectName), def->defaultValue);
+            } else if (objectName == QLatin1String("curveAds") &&
+                       !m_item->properties().contains(storageKey(objectName))) {
+                m_item->setPropertyValue(storageKey(objectName),
+                                         QJsonObject{{QStringLiteral("address"), QStringLiteral("MAIN.fValue")},
+                                                     {QStringLiteral("dataType"), QStringLiteral("float32")},
+                                                     {QStringLiteral("periodMs"), 0}});
+            }
         }
     }
     const QString key = storageKey(name);
@@ -2695,7 +2707,7 @@ void PropertyEditor::commitProperty(const QString &name, const QJsonValue &value
         const auto mode = m_item->propertyValue(QStringLiteral("commandMode")).toString();
         const auto release = QStringLiteral("releaseCommand");
         if ((mode == u"Modbus" || mode == u"S7" || mode == ParseMode::OpcUa || mode == ParseMode::Mc ||
-             mode == ParseMode::Scpi || mode == ParseMode::Plugin) &&
+             mode == ParseMode::Scpi || mode == ParseMode::Plugin || mode == ParseMode::Ads) &&
             m_item->propertyValue(release).toString().trimmed().isEmpty()) {
             m_item->setPropertyValue(release, QStringLiteral("0"));
             if (auto *edit = qobject_cast<QLineEdit *>(m_rows.value(release).second)) {
@@ -3168,7 +3180,8 @@ void PropertyEditor::buildItemProperties()
         }
         if (m_project && (meta.prop(QStringLiteral("mbSlave")) || meta.prop(QStringLiteral("s7Command")) ||
                           meta.prop(QStringLiteral("opcuaCommand")) || meta.prop(QStringLiteral("mcCommand")) ||
-                          meta.prop(QStringLiteral("scpiCommand")) || meta.prop(QStringLiteral("pluginCommand")))) {
+                          meta.prop(QStringLiteral("scpiCommand")) || meta.prop(QStringLiteral("pluginCommand")) ||
+                          meta.prop(QStringLiteral("adsCommand")))) {
             if (!meta.prop(QStringLiteral("commandInputs"))) {
                 auto *point = new PointChoiceBox(m_content);
                 point->setObjectName(QStringLiteral("writeDevicePoint"));
@@ -3603,8 +3616,18 @@ void PropertyEditor::addItemProperties(QFormLayout *form, const QList<const Prop
                 addMcRows(form, *def);
             else if (name == QLatin1String("scpiCommand") || name == QLatin1String("curveScpi"))
                 addScpiRows(form, *def);
-            else if (name == QLatin1String("pluginCommand") || name == QLatin1String("curvePlugin"))
+            else if (name == QLatin1String("pluginCommand") || name == QLatin1String("curvePlugin")) {
                 addPluginRows(form, *def);
+                if (name == QLatin1String("curvePlugin") && !m_item->meta().prop(QStringLiteral("curveAds"))) {
+                    const QJsonObject adsDefaults{{QStringLiteral("address"), QStringLiteral("MAIN.fValue")},
+                                                  {QStringLiteral("dataType"), QStringLiteral("float32")},
+                                                  {QStringLiteral("periodMs"), 0}};
+                    const PropDef adsCurveDef{QStringLiteral("curveAds"), tr("倍福 ADS 采集"), PropType::Object,
+                                              adsDefaults, {}, std::nullopt, std::nullopt, false, {}};
+                    addAdsRows(form, adsCurveDef);
+                }
+            } else if (name == QLatin1String("adsCommand") || name == QLatin1String("curveAds"))
+                addAdsRows(form, *def);
         } else {
             auto *editor = createEditor(*def, itemValue(*def), [this, name](const QJsonValue &v) { commitProperty(name, v); });
             if (name == u"canId" && qobject_cast<FluentQt::LineEdit *>(editor)) {
@@ -4742,6 +4765,81 @@ void PropertyEditor::addPluginRows(QFormLayout *form, const PropDef &def)
             });
 }
 
+void PropertyEditor::addAdsRows(QFormLayout *form, const PropDef &def)
+{
+    const QJsonObject object = itemValue(def).toObject();
+    const bool isCurve = def.name == QLatin1String("curveAds");
+    QList<PropDef> fields{
+        {QStringLiteral("address"), tr("ADS 地址"), PropType::String,
+         isCurve ? QStringLiteral("MAIN.fValue") : QStringLiteral("MAIN.fSetpoint"), {}, std::nullopt, std::nullopt,
+         false, {}},
+        {QStringLiteral("dataType"), tr("ADS 数据类型"), PropType::Enum, QStringLiteral("float32"), Ads::dataTypes(),
+         std::nullopt, std::nullopt, false, {}},
+        {QStringLiteral("stringLen"), tr("ADS 字符串长度"), PropType::Int, 80, {}, 1, 255, false, {}},
+    };
+    if (isCurve) {
+        fields.append({QStringLiteral("periodMs"), tr("ADS 采集周期(ms)"), PropType::Int, 0, {}, 0, 60000, false, {}});
+    } else {
+        fields.append({QStringLiteral("value"), tr("写入值"), PropType::String, QStringLiteral("1"), {}, std::nullopt,
+                       std::nullopt, false, {}});
+        fields.append({QStringLiteral("onValue"), tr("开启写入值"), PropType::String, QStringLiteral("1"), {},
+                       std::nullopt, std::nullopt, false, {}});
+        fields.append({QStringLiteral("offValue"), tr("关闭写入值"), PropType::String, QStringLiteral("0"), {},
+                       std::nullopt, std::nullopt, false, {}});
+    }
+    for (const PropDef &field : fields) {
+        const auto current = object.value(field.name);
+        auto *editor = createEditor(
+            field, current.isUndefined() ? field.defaultValue : current,
+            [this, root = def.name, name = field.name, defaults = def.defaultValue.toObject()](const QJsonValue &value) {
+                auto settings = m_item->properties().value(storageKey(root)).toObject();
+                if (settings.isEmpty())
+                    settings = defaults;
+                settings.insert(name, value);
+                commitProperty(root, settings, name);
+            });
+        if (field.name == QLatin1String("periodMs")) {
+            if (auto *spin = qobject_cast<QSpinBox *>(editor))
+                spin->setSpecialValueText(tr("默认周期"));
+        }
+        if (field.name == QLatin1String("address")) {
+            if (auto *edit = qobject_cast<QLineEdit *>(editor))
+                edit->setPlaceholderText(tr("MAIN.fSpeed 或 %MW100 或 0x4020:0x0010"));
+        }
+        addRow(form, def.name + QLatin1Char('.') + field.name, field.label, editor, field.helpKey);
+    }
+    const auto addAdsNumber = [&](const QString &fieldName, const QString &label, double fallback, bool disallowZero) {
+        const double num = object.value(fieldName).toDouble(fallback);
+        auto *edit = new FluentQt::LineEdit(m_content);
+        edit->setText(QString::number(num, 'g', QLocale::FloatingPointShortest));
+        auto *validator = new QDoubleValidator(edit);
+        validator->setLocale(QLocale::c());
+        edit->setValidator(validator);
+        edit->setObjectName(def.name + QLatin1Char('.') + fieldName);
+        connect(edit, &QLineEdit::textChanged, this,
+                [this, edit, root = def.name, fieldName, fallback, disallowZero,
+                 defaults = def.defaultValue.toObject()](const QString &text) {
+                    bool ok = false;
+                    const double v = QLocale::c().toDouble(text.trimmed(), &ok);
+                    const bool valid = ok && std::isfinite(v) && (!disallowZero || v != 0.0);
+                    edit->setError(!valid);
+                    if (!valid)
+                        return;
+                    auto settings = m_item->properties().value(storageKey(root)).toObject();
+                    if (settings.isEmpty())
+                        settings = defaults;
+                    if (v == fallback)
+                        settings.remove(fieldName);
+                    else
+                        settings.insert(fieldName, v);
+                    commitProperty(root, settings, fieldName);
+                });
+        addRow(form, def.name + QLatin1Char('.') + fieldName, label, edit);
+    };
+    addAdsNumber(QStringLiteral("scale"), tr("ADS 缩放系数"), 1.0, true);
+    addAdsNumber(QStringLiteral("offset"), tr("ADS 偏移量"), 0.0, false);
+}
+
 void PropertyEditor::updatePluginPointSuggestions(const QString &sourceCardId)
 {
     auto *edit = dynamic_cast<BindingKeyEdit *>(m_bindingEditors.value(QStringLiteral("pluginPointAddress")));
@@ -4776,6 +4874,9 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
             connect(edit, &QLineEdit::textChanged, this, [this, field]() { commitBinding(field); });
         } else if (auto *number = qobject_cast<QSpinBox *>(editor)) {
             connect(number, qOverload<int>(&QSpinBox::valueChanged), this, [this, field]() { commitBinding(field); });
+        } else if (auto *dbl = qobject_cast<QDoubleSpinBox *>(editor)) {
+            connect(dbl, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+                    [this, field]() { commitBinding(field); });
         }
     };
     const auto combo = [this](const QStringList &values, const QString &current) {
@@ -4814,7 +4915,7 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     const QString mode = value("parseMode", binding.isEmpty() ? ParseMode::None : ParseMode::KeyValue).toString();
     QStringList modes{ParseMode::None, ParseMode::KeyValue, ParseMode::DataPoint, ParseMode::JsonPath,
                       ParseMode::HexBytes, ParseMode::Modbus, ParseMode::S7, ParseMode::OpcUa,
-                      ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin};
+                      ParseMode::Mc, ParseMode::Scpi, ParseMode::Plugin, ParseMode::Ads};
     const bool canAvailable = hasCanCard(currentWidgets(m_project, m_scene));
     for (const auto &canMode : {ParseMode::CanField, ParseMode::CanSignal})
         if (canAvailable || mode == canMode)
@@ -4833,6 +4934,7 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
     const auto mc = binding.value(QStringLiteral("mc")).toObject();
     const auto scpi = binding.value(QStringLiteral("scpi")).toObject();
     const auto plugin = binding.value(QStringLiteral("plugin")).toObject();
+    const auto ads = binding.value(QStringLiteral("ads")).toObject();
     auto *source = new ConnectionSourceEdit(m_content, m_bindingOnly ? ConnectionSourceEdit::Purpose::DataPoint
                                                                     : ConnectionSourceEdit::Purpose::Binding);
     source->setSources(m_project, m_scene, bindingRouteTransport(mode), value("sourceCardId", QString()).toString());
@@ -5006,6 +5108,30 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
                     }
                 }
             });
+
+    // Beckhoff ADS binding fields
+    add("adsAddress", tr("ADS 地址"),
+        line(ads.value(QStringLiteral("address")).toString(QStringLiteral("MAIN.fValue")),
+             tr("MAIN.fSpeed 或 %MW100 或 0x4020:0x0010")));
+    add("adsDataType", tr("ADS 数据类型"),
+        combo(Ads::dataTypes(), ads.value(QStringLiteral("dataType")).toString(QStringLiteral("float32"))));
+    add("adsStringLen", tr("ADS 字符串长度"), spin(1, 255, ads.value(QStringLiteral("stringLen")).toInt(80)));
+    const auto addAdsNumber = [&](const char *fieldKey, const char *jsonKey, const QString &label, double fallback) {
+        const double num = ads.value(QLatin1String(jsonKey)).toDouble(fallback);
+        auto *edit = line(QString::number(num, 'g', QLocale::FloatingPointShortest), {});
+        auto *validator = new QDoubleValidator(edit);
+        validator->setLocale(QLocale::c());
+        edit->setValidator(validator);
+        edit->setObjectName(QStringLiteral("binding.") + QLatin1String(fieldKey));
+        add(fieldKey, label, edit);
+    };
+    addAdsNumber("adsScale", "scale", tr("ADS 缩放系数"), 1.0);
+    addAdsNumber("adsOffset", "offset", tr("ADS 偏移量"), 0.0);
+    auto *adsPeriod = spin(0, 60000, ads.value(QStringLiteral("periodMs")).toInt(0));
+    adsPeriod->setSpecialValueText(tr("默认周期"));
+    add("adsPeriodMs", tr("ADS 采集周期(ms)"), adsPeriod);
+    add("adsAccess", tr("ADS 读写权限"),
+        combo(Ads::accessModes(), ads.value(QStringLiteral("access")).toString(QStringLiteral("RW"))));
     const QString example = industrialCapabilities(m_item->typeName()).inputExample;
     if (!example.isEmpty()) {
         auto *hint = new FluentQt::CaptionLabel(tr("接收值示例 %1").arg(example), m_content);
@@ -5031,6 +5157,7 @@ void PropertyEditor::buildBindingForm(QFormLayout *form)
                                   : entry && entry->mc     ? entry->mc->address.canonical
                                   : entry && entry->scpi   ? entry->scpi->command
                                   : entry && entry->plugin ? entry->plugin->address
+                                  : entry && entry->ads    ? entry->ads->address.canonical
                                                            : m_item->widgetId();
             const auto name = binding.value(QStringLiteral("key")).toString(
                 binding.value(QStringLiteral("jsonPath")).toString(fallback));
@@ -5216,6 +5343,11 @@ void PropertyEditor::commitBinding(const QString &field)
         }
         return 0;
     };
+    const auto doubleOf = [this](const char *key, double fallback) {
+        if (auto *dbl = qobject_cast<QDoubleSpinBox *>(m_bindingEditors.value(QLatin1String(key))))
+            return dbl->value();
+        return fallback;
+    };
     // Visual CAN settings live in the binding, alongside the fields in this form.
     auto binding = m_item->binding();
     if (field == u"mbScale" || field == u"mbOffset") {
@@ -5311,6 +5443,39 @@ void PropertyEditor::commitBinding(const QString &field)
     if (!existingPluginId.isEmpty())
         pluginObj.insert(QStringLiteral("pluginId"), existingPluginId);
     binding.insert(QStringLiteral("plugin"), pluginObj);
+
+    const QString adsType = textOf("adsDataType");
+    QJsonObject adsObj{{QStringLiteral("address"), textOf("adsAddress")},
+                       {QStringLiteral("dataType"), adsType},
+                       {QStringLiteral("periodMs"), intOf("adsPeriodMs")},
+                       {QStringLiteral("access"), textOf("adsAccess")}};
+    if (adsType == QLatin1String("string"))
+        adsObj.insert(QStringLiteral("stringLen"), intOf("adsStringLen"));
+    if (auto *scaleEdit = qobject_cast<FluentQt::LineEdit *>(m_bindingEditors.value(QStringLiteral("adsScale")))) {
+        bool ok = false;
+        const double num = QLocale::c().toDouble(scaleEdit->text().trimmed(), &ok);
+        const bool valid = ok && std::isfinite(num) && num != 0.0;
+        if (field == u"adsScale") {
+            scaleEdit->setError(!valid);
+            if (!valid)
+                return;
+        }
+        if (valid && num != 1.0)
+            adsObj.insert(QStringLiteral("scale"), num);
+    }
+    if (auto *offsetEdit = qobject_cast<FluentQt::LineEdit *>(m_bindingEditors.value(QStringLiteral("adsOffset")))) {
+        bool ok = false;
+        const double num = QLocale::c().toDouble(offsetEdit->text().trimmed(), &ok);
+        const bool valid = ok && std::isfinite(num);
+        if (field == u"adsOffset") {
+            offsetEdit->setError(!valid);
+            if (!valid)
+                return;
+        }
+        if (valid && num != 0.0)
+            adsObj.insert(QStringLiteral("offset"), num);
+    }
+    binding.insert(QStringLiteral("ads"), adsObj);
     const QString expression = textOf("expression");
     binding.insert(QStringLiteral("expression"), expression.isEmpty() ? QJsonValue(QJsonValue::Undefined) : QJsonValue(expression));
     m_item->setBinding(binding);
@@ -5561,7 +5726,8 @@ void PropertyEditor::updateVisibility()
             setRowVisible(release, momentary && mode != u"Modbus");
             if (auto *caption = qobject_cast<QLabel *>(m_rows.value(release).first)) {
                 caption->setText(mode == u"Modbus" || mode == u"S7" || mode == ParseMode::OpcUa ||
-                                         mode == ParseMode::Mc || mode == ParseMode::Scpi || mode == ParseMode::Plugin
+                                         mode == ParseMode::Mc || mode == ParseMode::Scpi ||
+                                         mode == ParseMode::Plugin || mode == ParseMode::Ads
                                      ? tr("松开值")
                                      : tr("松开发送内容"));
                 caption->buddy()->setAccessibleName(caption->text());
@@ -5643,6 +5809,24 @@ void PropertyEditor::updateVisibility()
                 fillPluginPointChoices(edit, info, true, tr("选择或输入可写插件点位地址"));
             }
         }
+        {
+            const QString adsCmdType = props.value(QStringLiteral("adsCommand")).toObject()
+                                           .value(QStringLiteral("dataType")).toString(QStringLiteral("float32"));
+            const bool toggle = meta.typeName == QLatin1String("ToggleSwitch");
+            const bool numericAds = adsCmdType != QLatin1String("bool") && adsCmdType != QLatin1String("string");
+            for (const QString &field : {QStringLiteral("address"), QStringLiteral("dataType"),
+                                         QStringLiteral("stringLen"), QStringLiteral("scale"), QStringLiteral("offset"),
+                                         QStringLiteral("value"), QStringLiteral("onValue"), QStringLiteral("offValue")}) {
+                const bool shown =
+                    sends && mode == ParseMode::Ads &&
+                    (field == QLatin1String("address") || field == QLatin1String("dataType") ||
+                     (field == QLatin1String("stringLen") && adsCmdType == QLatin1String("string")) ||
+                     ((field == QLatin1String("scale") || field == QLatin1String("offset")) && numericAds) ||
+                     (toggle ? field == QLatin1String("onValue") || field == QLatin1String("offValue")
+                             : field == QLatin1String("value") && meta.typeName == QLatin1String("PushButton")));
+                setRowVisible(QStringLiteral("adsCommand.") + field, shown);
+            }
+        }
         const bool byteOrder = batch ? std::any_of(inputs.cbegin(), inputs.cend(), [](const auto &input) {
             return usesByteOrder(input.dataType);
         }) : usesByteOrder(m_item->propertyValue(QStringLiteral("dataType")).toString());
@@ -5695,7 +5879,8 @@ void PropertyEditor::updateVisibility()
         if (unified) {
             for (const char *key : {"command", "commandTemplate", "frameHeader", "frameTail", "dataType", "byteOrder",
                                     "commandNewline", "commandJsonNewline", "s7Command.value", "opcuaCommand.value",
-                                    "mcCommand.value", "scpiCommand.value", "pluginCommand.value", "mbValue"})
+                                    "mcCommand.value", "scpiCommand.value", "pluginCommand.value", "adsCommand.value",
+                                    "mbValue"})
                 setRowVisible(QLatin1String(key), false);
             if (listMode == InputListMode::Registers)
                 setRowVisible(QStringLiteral("mbRegOrder"), false);
@@ -5718,6 +5903,12 @@ void PropertyEditor::updateVisibility()
             if (listMode == InputListMode::PluginValue) {
                 setRowVisible(QStringLiteral("pluginCommand.address"), false);
                 setRowVisible(QStringLiteral("pluginCommand.dataType"), false);
+            }
+            if (listMode == InputListMode::AdsValue) {
+                for (const char *key :
+                     {"adsCommand.address", "adsCommand.dataType", "adsCommand.stringLen", "adsCommand.scale",
+                      "adsCommand.offset"})
+                    setRowVisible(QLatin1String(key), false);
             }
             if (auto *edit = qobject_cast<QPushButton *>(m_rows.value(QStringLiteral("commandInputs")).second)) {
                 edit->setText(!writePoint.isEmpty() ? tr("编辑发送配置 · %1").arg(writePoint)
@@ -5776,7 +5967,9 @@ void PropertyEditor::updateVisibility()
                                     "s7Command.address", "s7Command.dataType", "opcuaCommand.nodeId",
                                     "opcuaCommand.dataType", "mcCommand.address", "mcCommand.dataType",
                                     "mcCommand.wordOrder", "mcCommand.stringLen", "scpiCommand.writeTemplate",
-                                    "scpiCommand.dataType", "pluginCommand.address", "pluginCommand.dataType"})
+                                    "scpiCommand.dataType", "pluginCommand.address", "pluginCommand.dataType",
+                                    "adsCommand.address", "adsCommand.dataType", "adsCommand.stringLen",
+                                    "adsCommand.scale", "adsCommand.offset"})
                 setRowVisible(QLatin1String(key), false);
         setRowVisible(QStringLiteral("commandTargetId"), sends && !linked);
         setRowVisible(QStringLiteral("confirmBeforeSend"), sends && click);
@@ -5957,6 +6150,18 @@ void PropertyEditor::updateVisibility()
         }
         for (const QString &field : {QStringLiteral("address"), QStringLiteral("dataType"), QStringLiteral("periodMs")})
             setRowVisible(QStringLiteral("curvePlugin.") + field, mode == ParseMode::Plugin);
+        {
+            const bool isAds = mode == ParseMode::Ads;
+            const QString adsType = binding.value(QStringLiteral("ads")).toObject()
+                                        .value(QStringLiteral("dataType")).toString(QStringLiteral("float32"));
+            const bool numericAds = isAds && adsType != QLatin1String("bool") && adsType != QLatin1String("string");
+            for (const QString &field :
+                 {QStringLiteral("address"), QStringLiteral("dataType"), QStringLiteral("periodMs")})
+                setRowVisible(QStringLiteral("curveAds.") + field, isAds);
+            setRowVisible(QStringLiteral("curveAds.stringLen"), isAds && adsType == QLatin1String("string"));
+            setRowVisible(QStringLiteral("curveAds.scale"), numericAds);
+            setRowVisible(QStringLiteral("curveAds.offset"), numericAds);
+        }
         if (mode == ParseMode::Plugin) {
             if (auto *edit = dynamic_cast<BindingKeyEdit *>(m_rows.value(QStringLiteral("curvePlugin.address")).second)) {
                 const QString cardId = m_item->propertyValue(storageKey(QStringLiteral("curveSourceCardId"))).toString();
@@ -6028,6 +6233,17 @@ void PropertyEditor::updateVisibility()
                 setRowVisible(QStringLiteral("binding.") + QLatin1String(field), isPlugin);
             if (isPlugin)
                 updatePluginPointSuggestions(sourceId);
+        }
+        {
+            const bool isAds = mode == ParseMode::Ads;
+            const QString adsType = binding.value(QStringLiteral("ads")).toObject()
+                                        .value(QStringLiteral("dataType")).toString(QStringLiteral("float32"));
+            const bool numericAds = isAds && adsType != QLatin1String("bool") && adsType != QLatin1String("string");
+            for (const char *field : {"adsAddress", "adsDataType", "adsPeriodMs", "adsAccess"})
+                setRowVisible(QStringLiteral("binding.") + QLatin1String(field), isAds);
+            setRowVisible(QStringLiteral("binding.adsStringLen"), isAds && adsType == QLatin1String("string"));
+            setRowVisible(QStringLiteral("binding.adsScale"), numericAds);
+            setRowVisible(QStringLiteral("binding.adsOffset"), numericAds);
         }
         const bool usesTemplateField = updateTemplateFieldPicker(
             QStringLiteral("binding.receiveFormat.field"), ReceiveTarget::Binding, combo, mode,
@@ -6130,6 +6346,10 @@ void PropertyEditor::updateVisibility()
             QString pluginError;
             if (!SidecarPlugin::point(binding.value(QStringLiteral("plugin")).toObject(), &pluginError))
                 problem = pluginError;
+        } else if (mode == ParseMode::Ads) {
+            QString adsError;
+            if (!Ads::point(binding.value(QStringLiteral("ads")).toObject(), &adsError))
+                problem = adsError;
         } else if ((mode == ParseMode::KeyValue || mode == ParseMode::DataPoint || mode == ParseMode::CanField) &&
                  binding.value(QStringLiteral("key")).toString().isEmpty())
             problem = usesTemplateField ? tr("选择模板字段")

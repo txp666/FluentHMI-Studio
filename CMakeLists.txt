@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     FluentHMIStudio
-    VERSION 0.17.0
+    VERSION 0.18.0
     DESCRIPTION "Visual HMI designer for hardware engineers, built on FluentQtWidgets"
     HOMEPAGE_URL "https://github.com/txp666/FluentHMI-Studio"
     LANGUAGES C CXX
@@ -68,6 +68,8 @@ endfunction()
 # ---------------------------------------------------------------------------
 add_library(fhmi_core STATIC
     src/core/point_session.h src/core/point_session.cpp
+    src/core/ads_protocol.h src/core/ads_protocol.cpp
+    src/core/test_sequence.h src/core/test_sequence.cpp
     src/core/mc_protocol.h src/core/mc_protocol.cpp
     src/core/scpi.h src/core/scpi.cpp
     src/core/sidecar_plugin.h src/core/sidecar_plugin.cpp
@@ -156,6 +158,7 @@ target_link_libraries(fhmi_core PUBLIC Qt6::Core)
 # ---------------------------------------------------------------------------
 add_library(fhmi_comm STATIC
     src/comm/point_session_client.h
+    src/comm/ads/ads_client.h src/comm/ads/ads_client.cpp
     src/comm/mc/mc_client.h src/comm/mc/mc_client.cpp
     src/comm/scpi/scpi_client.h src/comm/scpi/scpi_client.cpp
     src/comm/plugin/provider_host.h src/comm/plugin/provider_host.cpp
@@ -227,6 +230,7 @@ endif()
 # exported applications all build their controls from this one library.
 # ---------------------------------------------------------------------------
 add_library(fhmi_runtime STATIC
+    src/runtime/widgets/ads_config_card.cpp src/runtime/widgets/ads_config_card.h
     src/runtime/widgets/mc_config_card.cpp src/runtime/widgets/mc_config_card.h
     src/runtime/widgets/scpi_config_card.cpp src/runtime/widgets/scpi_config_card.h
     src/runtime/widgets/plugin_config_card.cpp src/runtime/widgets/plugin_config_card.h
@@ -282,6 +286,10 @@ add_library(fhmi_runtime STATIC
     src/runtime/recipe_manager.h
     src/runtime/recipe_manager_view.cpp
     src/runtime/recipe_manager_view.h
+    src/runtime/test_sequencer.cpp
+    src/runtime/test_sequencer.h
+    src/runtime/test_sequencer_view.cpp
+    src/runtime/test_sequencer_view.h
     src/runtime/can_recorder.cpp
     src/runtime/can_recorder.h
     src/runtime/project_data.cpp
@@ -373,6 +381,8 @@ add_library(fhmi_designer STATIC
     src/designer/expression_trial.h
     src/designer/alarms_page.cpp
     src/designer/alarms_page.h
+    src/designer/test_sequence_page.cpp
+    src/designer/test_sequence_page.h
     src/designer/project_logic_dialog.cpp
     src/designer/project_logic_dialog.h
     src/designer/project_can_signals.cpp
@@ -601,6 +611,20 @@ if(FHMI_BUILD_TESTS)
     add_dependencies(tst_protocols_v017 FluentHMIRuntime)
     add_test(NAME protocols_v017 COMMAND tst_protocols_v017)
     set_tests_properties(protocols_v017 PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(tst_v018_ads_sequencer tests/tst_v018_ads_sequencer.cpp
+        src/player/player_window.cpp resources/app.qrc resources/widget_icons.qrc)
+    target_link_libraries(tst_v018_ads_sequencer PRIVATE fhmi_studio Qt6::Test)
+    if(WIN32)
+        target_link_libraries(tst_v018_ads_sequencer PRIVATE ole32)
+    endif()
+    target_compile_definitions(tst_v018_ads_sequencer PRIVATE
+        FHMI_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples"
+        FHMI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    fhmi_warnings(tst_v018_ads_sequencer)
+    add_dependencies(tst_v018_ads_sequencer FluentHMIRuntime)
+    add_test(NAME v018_ads_sequencer COMMAND tst_v018_ads_sequencer)
+    set_tests_properties(v018_ads_sequencer PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     foreach(test_name IN ITEMS protocol_parser binding command_encoder project chart_file modbus_map)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)
         target_link_libraries(tst_${test_name} PRIVATE fhmi_core Qt6::Test)

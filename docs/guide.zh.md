@@ -156,6 +156,7 @@
 - **按读数变色。** 数值显示、仪表盘和进度条的「区间颜色」按换算后的数值匹配，达到下限即换色。冷却站示例首行下限留空填绿色，下一行 `8` 填黄色，最后一行 `10` 填红色。因此 `7.99 ℃` 为绿、`8 ℃` 为黄、`10 ℃` 为红。[冷却站工程](../examples/industrial/冷却站温控联调.uidp)
 - **多路数字时序。** 数字时序图选「逐路绑定」，逐通道选择 CAN 信号或工程数据点。运行中可导入记录查看波形，点「回到实时」继续看现场数据。[动态控件全景](../examples/industrial/动态控件全景.uidp) · [时序图设置](uidp/electronics.md#共享位定义与复合反馈)
 - **视觉画面与 SVG 扩展控件包。** 使用 `VisionView` 接入本地测试源、HTTP MJPEG、HTTP 快照轮询或 WebSocket 帧流，并联动 4D 故障录波关键帧与离线取证包导出；在左侧控件库通过「控件包管理...」导入或随工程共享 `.fhmipack` 声明式 SVG 扩展控件。[视觉取证与扩展控件包参考](uidp/vision-and-packs.md) · [视觉取证示例](../examples/vision-forensics-demo.uidp)
+- **倍福 ADS/AMS 与自动测试序列。** 使用 `AdsConfigCard` 纯 TCP 直连 Beckhoff TwinCAT PLC（支持符号寻址、`0xF080` 批量读取与双向换算），并在「工程数据 → 测试序列」编排含安全清理工步、故障录波联动与离线 HTML/JSON/CSV 报告的 ATE/EOL 质检流程。[倍福 ADS 与自动测试序列参考](uidp/test-sequencer-and-ads.md) · [ATE EOL 终检工位示例](../examples/ate-eol-workstation-demo.uidp)
 
 ## 用 AI 助手修改工程
 

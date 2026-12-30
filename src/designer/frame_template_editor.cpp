@@ -1,5 +1,6 @@
 #include "designer/frame_template_editor.h"
 
+#include "core/ads_protocol.h"
 #include "core/binding.h"
 #include "core/frame_templates.h"
 #include "core/hex_utils.h"
@@ -86,6 +87,8 @@ QString dialogTitle(InputListMode mode)
         return tr("SCPI 写入配置");
     if (mode == InputListMode::PluginValue)
         return tr("协议插件写入配置");
+    if (mode == InputListMode::AdsValue)
+        return tr("倍福 ADS 写入配置");
     if (mode == InputListMode::ModbusValue)
         return tr("Modbus 操作配置");
     return tr("发送配置");
@@ -431,6 +434,18 @@ class FrameTemplateEditor : public AppDialog
             connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
                 setPluginSetting(QStringLiteral("value"), text);
             });
+        } else if (m_mode == InputListMode::AdsValue) {
+            auto settings = item.propertyValue(QStringLiteral("adsCommand")).toObject();
+            auto *label = new FluentQt::BodyLabel(fhmi::tr("写入值"), m_staticSettings);
+            auto *edit = new FluentQt::LineEdit(m_staticSettings);
+            edit->setObjectName(QStringLiteral("adsWriteValue"));
+            edit->setText(settings.value(QStringLiteral("value")).toVariant().toString());
+            label->setBuddy(edit);
+            fixedValue->addWidget(label);
+            fixedValue->addWidget(edit, 1);
+            connect(edit, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setAdsSetting(QStringLiteral("value"), text);
+            });
         } else if (hasTemplate) {
             addSetting(fixedValue, item, QStringLiteral("command"));
         } else {
@@ -610,6 +625,13 @@ class FrameTemplateEditor : public AppDialog
                     error = fhmi::tr("协议插件只读点位不支持写入");
                 else if (point)
                     error = SidecarPlugin::writeValueProblem(props, point->dataType, u"PushButton");
+            }
+            if (error.isEmpty() && m_mode == InputListMode::AdsValue) {
+                const auto point = Ads::point(props.value(QStringLiteral("adsCommand")).toObject(), &error);
+                if (point && !point->isWritable())
+                    error = fhmi::tr("倍福 ADS 只读点位不支持写入");
+                else if (point)
+                    error = Ads::writeValueProblem(props, *point, u"PushButton");
             }
             if (error.isEmpty() && !m_sequenceEnabled && !usesMappedFields() && m_expression && !m_hasInputs &&
                 !props.value(QStringLiteral("command")).toString().trimmed().isEmpty()) {
@@ -861,6 +883,17 @@ class FrameTemplateEditor : public AppDialog
         refreshPreview();
     }
 
+    void setAdsSetting(const QString &key, const QJsonValue &value)
+    {
+        constexpr auto settings = QLatin1String("adsCommand");
+        auto current = m_editedSettings.value(settings).toObject();
+        if (!m_editedSettings.contains(settings))
+            current = m_properties.value(settings).toObject();
+        current.insert(key, value);
+        m_editedSettings.insert(settings, current);
+        refreshPreview();
+    }
+
     void buildAddressSettings(QVBoxLayout *layout, const CanvasItem &item)
     {
         const bool isS7 = m_mode == InputListMode::S7Value;
@@ -868,6 +901,7 @@ class FrameTemplateEditor : public AppDialog
         const bool isMc = m_mode == InputListMode::McValue;
         const bool isScpi = m_mode == InputListMode::ScpiValue;
         const bool isPlugin = m_mode == InputListMode::PluginValue;
+        const bool isAds = m_mode == InputListMode::AdsValue;
         const auto key = writePointKey(m_properties.value(QStringLiteral("commandMode")).toString());
         auto *point = new PointChoiceBox(this);
         point->setObjectName(QStringLiteral("writeDevicePoint"));
@@ -1066,6 +1100,58 @@ class FrameTemplateEditor : public AppDialog
             });
             connect(target, &FluentQt::ComboBox::currentIndexChanged, this, [populatePluginPoints, addressCombo] {
                 populatePluginPoints(addressCombo->currentText());
+            });
+        } else if (isAds) {
+            const auto settings = m_properties.value(QStringLiteral("adsCommand")).toObject();
+            auto *address = new FluentQt::LineEdit(m_manualAddress);
+            address->setObjectName(QStringLiteral("adsWriteAddress"));
+            address->setText(settings.value(QStringLiteral("address")).toString());
+            address->setPlaceholderText(fhmi::tr("MAIN.fSpeed 或 %MW100 或 0x4020:0x0010"));
+            form->addRow(fhmi::tr("ADS 地址"), address);
+
+            auto *type = new FluentQt::ComboBox(m_manualAddress);
+            type->setObjectName(QStringLiteral("adsWriteDataType"));
+            addValueItems(type, Ads::dataTypes());
+            selectValue(type, settings.value(QStringLiteral("dataType")).toString(QStringLiteral("float32")));
+            form->addRow(fhmi::tr("ADS 数据类型"), type);
+
+            auto *stringLen = new FluentQt::SpinBox(m_manualAddress);
+            stringLen->setObjectName(QStringLiteral("adsWriteStringLen"));
+            stringLen->setRange(1, 255);
+            stringLen->setValue(settings.value(QStringLiteral("stringLen")).toInt(80));
+            form->addRow(fhmi::tr("ADS 字符串长度"), stringLen);
+            form->setRowVisible(stringLen, selectedValue(type) == QLatin1String("string"));
+
+            auto *scale = new FluentQt::DoubleSpinBox(m_manualAddress);
+            scale->setObjectName(QStringLiteral("adsWriteScale"));
+            scale->setRange(-1e9, 1e9);
+            scale->setDecimals(6);
+            scale->setValue(settings.value(QStringLiteral("scale")).toDouble(1.0));
+            form->addRow(fhmi::tr("ADS 缩放系数"), scale);
+
+            auto *offset = new FluentQt::DoubleSpinBox(m_manualAddress);
+            offset->setObjectName(QStringLiteral("adsWriteOffset"));
+            offset->setRange(-1e9, 1e9);
+            offset->setDecimals(6);
+            offset->setValue(settings.value(QStringLiteral("offset")).toDouble(0.0));
+            form->addRow(fhmi::tr("ADS 偏移量"), offset);
+
+            connect(address, &QLineEdit::textChanged, this, [this](const QString &text) {
+                setAdsSetting(QStringLiteral("address"), text.trimmed());
+            });
+            connect(type, &FluentQt::ComboBox::currentIndexChanged, this, [this, form, type, stringLen] {
+                const QString selectedType = selectedValue(type);
+                form->setRowVisible(stringLen, selectedType == QLatin1String("string"));
+                setAdsSetting(QStringLiteral("dataType"), selectedType);
+            });
+            connect(stringLen, qOverload<int>(&QSpinBox::valueChanged), this, [this](int len) {
+                setAdsSetting(QStringLiteral("stringLen"), len);
+            });
+            connect(scale, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+                setAdsSetting(QStringLiteral("scale"), v);
+            });
+            connect(offset, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+                setAdsSetting(QStringLiteral("offset"), v);
             });
         } else {
             auto *endpoint = new FluentQt::LineEdit(m_manualAddress);

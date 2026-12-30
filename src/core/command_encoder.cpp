@@ -54,6 +54,8 @@ Mode commandMode(QStringView value)
         return Mode::Scpi;
     if (value == ParseMode::Plugin)
         return Mode::Plugin;
+    if (value == ParseMode::Ads)
+        return Mode::Ads;
     return Mode::Unknown;
 }
 
@@ -269,6 +271,10 @@ QString describe(const EncodedCommand &command, const QString &mode)
                    : tr("发送 SCPI 命令\n%1").arg(formatted);
     }
     case EncodedCommand::Kind::Plugin: {
+        const auto &pw = command.pointWrite;
+        return tr("写入 %1 (%2)\n值 %3").arg(pw.address, pw.dataType, displayString(pw.value));
+    }
+    case EncodedCommand::Kind::Ads: {
         const auto &pw = command.pointWrite;
         return tr("写入 %1 (%2)\n值 %3").arg(pw.address, pw.dataType, displayString(pw.value));
     }
@@ -1327,8 +1333,12 @@ CommandResult scpiFromProperties(const QJsonObject &props, const std::optional<Q
                                : settings.value(QStringLiteral("value")).isUndefined()
                                      ? QVariant(QStringLiteral("1"))
                                      : settings.value(QStringLiteral("value")).toVariant();
+    QVariant wireVal = raw;
+    if (writeTempl.contains(QLatin1String("{value}")) &&
+        !Scpi::invertNumericWriteScaling(*point, raw, &wireVal, &error))
+        return CommandResult::failure(error);
     QString formatted;
-    if (!Scpi::formatWriteCommand(writeTempl, raw, &formatted, &error))
+    if (!Scpi::formatWriteCommand(writeTempl, wireVal, &formatted, &error))
         return CommandResult::failure(error);
 
     EncodedCommand command;
@@ -1377,6 +1387,47 @@ CommandResult pluginFromProperties(const QJsonObject &props, const std::optional
     command.pointWrite.dataType = point->dataType;
     command.pointWrite.value = parsed;
     command.pointWrite.extra = SidecarPlugin::pointJson(*point);
+    return CommandResult::ok(command);
+}
+
+CommandResult adsFromProperties(const QJsonObject &props, const std::optional<QString> &value)
+{
+    if (!props.value(QStringLiteral("commandEndpoint")).toString().isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "当前模式不支持子通道"));
+    const auto settings = props.value(QStringLiteral("adsCommand")).toObject();
+    QString error;
+    const auto point = Ads::point(settings, &error);
+    const QString target = props.value(QStringLiteral("commandTargetId")).toString();
+    if (!point)
+        return CommandResult::failure(error);
+    if (target.isEmpty())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "请选择倍福 ADS 目标连接"));
+    if (!point->isWritable())
+        return CommandResult::failure(QCoreApplication::translate("fhmi", "倍福 ADS 只读点位不支持写入"));
+
+    const QVariant raw = value ? QVariant(*value)
+                               : settings.value(QStringLiteral("value")).isUndefined()
+                                     ? QVariant(QStringLiteral("1"))
+                                     : settings.value(QStringLiteral("value")).toVariant();
+    QByteArray wireBytes;
+    if (!Ads::encodeValue(*point, raw, &wireBytes, &error))
+        return CommandResult::failure(error);
+
+    QVariant validatedValue = raw;
+    if (point->address.isBit || point->dataType == QLatin1String("bool")) {
+        if (const auto b = bindingBoolean(raw))
+            validatedValue = QVariant(*b);
+    }
+
+    EncodedCommand command;
+    command.route = {target, QString()};
+    command.kind = EncodedCommand::Kind::Ads;
+    command.pointWrite.protocolId = QStringLiteral("ads");
+    command.pointWrite.targetId = target;
+    command.pointWrite.address = point->address.canonical;
+    command.pointWrite.dataType = point->dataType;
+    command.pointWrite.value = validatedValue;
+    command.pointWrite.extra = Ads::pointJson(*point);
     return CommandResult::ok(command);
 }
 
@@ -1448,7 +1499,7 @@ bool hasConfiguredSendRoute(const QJsonObject &props, QStringView widgetType)
         return true;
     const auto mode = props.value("commandMode").toString();
     if (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == ParseMode::Mc || mode == ParseMode::Scpi ||
-        mode == ParseMode::Plugin || mode == u"CAN" || mode == ParseMode::Modbus ||
+        mode == ParseMode::Plugin || mode == ParseMode::Ads || mode == u"CAN" || mode == ParseMode::Modbus ||
         !props.value("commandTargetId").toString().isEmpty() || !props.value("commandEndpoint").toString().isEmpty())
         return true;
     for (const auto *field : {"command", "commandTemplate", "releaseCommand", "onCommand", "offCommand"})
@@ -1466,6 +1517,7 @@ RouteFilter sendRouteFilter(const QJsonObject &props, QStringView widgetType)
     case Mode::Mc: return RouteTransport::Mc;
     case Mode::Scpi: return RouteTransport::Scpi;
     case Mode::Plugin: return RouteTransport::Plugin;
+    case Mode::Ads: return RouteTransport::Ads;
     case Mode::Modbus:
         return ModbusDestination{int(integerProp(props, "mbSlave", 1).value_or(1)),
             widgetType == QLatin1String("ToggleSwitch") ? modbusSwitchFunction(props)
@@ -1482,6 +1534,7 @@ RouteFilter sendRouteFilter(const EncodedCommand &command)
     case EncodedCommand::Kind::Mc: return RouteTransport::Mc;
     case EncodedCommand::Kind::Scpi: return RouteTransport::Scpi;
     case EncodedCommand::Kind::Plugin: return RouteTransport::Plugin;
+    case EncodedCommand::Kind::Ads: return RouteTransport::Ads;
     case EncodedCommand::Kind::Can:
     case EncodedCommand::Kind::CanFrame: return RouteTransport::Can;
     case EncodedCommand::Kind::Modbus: return command.modbus.destination();
@@ -1504,6 +1557,7 @@ InputListMode inputListMode(const QJsonObject &props)
     case Mode::Mc: return InputListMode::McValue;
     case Mode::Scpi: return InputListMode::ScpiValue;
     case Mode::Plugin: return InputListMode::PluginValue;
+    case Mode::Ads: return InputListMode::AdsValue;
     case Mode::Unknown: break;
     }
     return InputListMode::None;
@@ -1529,6 +1583,8 @@ QString singleInputProperty(InputListMode mode)
         return QStringLiteral("scpiInputId");
     if (mode == InputListMode::PluginValue)
         return QStringLiteral("pluginInputId");
+    if (mode == InputListMode::AdsValue)
+        return QStringLiteral("adsInputId");
     return {};
 }
 
@@ -1691,7 +1747,7 @@ void mapInputIds(QJsonObject &properties, const std::function<QString(const QStr
     };
     for (const auto &key : {QStringLiteral("s7InputId"), QStringLiteral("opcuaInputId"), QStringLiteral("mcInputId"),
                             QStringLiteral("scpiInputId"), QStringLiteral("pluginInputId"),
-                            QStringLiteral("mbInputId")})
+                            QStringLiteral("adsInputId"), QStringLiteral("mbInputId")})
         update(properties, key);
     const auto mapRows = [&update](QJsonObject &object, const QString &key) {
         const auto original = object.value(key).toArray();
@@ -1808,8 +1864,14 @@ CommandResult switchFromProperties(const QJsonObject &props, bool checked, const
     if (mode == ParseMode::Plugin) {
         const auto config = props.value(QStringLiteral("pluginCommand")).toObject();
         const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
-        return pluginFromProperties(props, value.isUndefined() ? (checked ? QStringLiteral("true") : QStringLiteral("false"))
+        return pluginFromProperties(props, value.isUndefined() ? QString::number(checked ? 1 : 0)
                                                                : value.toVariant().toString());
+    }
+    if (mode == ParseMode::Ads) {
+        const auto config = props.value(QStringLiteral("adsCommand")).toObject();
+        const auto value = config.value(QLatin1String(checked ? "onValue" : "offValue"));
+        return adsFromProperties(props, value.isUndefined() ? QString::number(checked ? 1 : 0)
+                                                            : value.toVariant().toString());
     }
     const QString value = prop(props, checked ? "onCommand" : "offCommand", {}).trimmed();
     return value.isEmpty() ? CommandResult{} : encode(props, value, nullptr, frameTemplates);
@@ -2317,6 +2379,8 @@ CommandResult encode(const QJsonObject &props, const QString &value, BinaryFrame
         return scpiFromProperties(props, value);
     if (mode == Mode::Plugin)
         return pluginFromProperties(props, value);
+    if (mode == Mode::Ads)
+        return adsFromProperties(props, value);
     if (mode == Mode::Modbus) {
         return modbusFromProperties(props, value);
     }
@@ -2378,7 +2442,8 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
                 return missingInput(0, inputs.first());
         }
         const bool keepSpaces = listMode == InputListMode::OpcUaValue || listMode == InputListMode::McValue ||
-                                listMode == InputListMode::ScpiValue || listMode == InputListMode::PluginValue;
+                                listMode == InputListMode::ScpiValue || listMode == InputListMode::PluginValue ||
+                                listMode == InputListMode::AdsValue;
         const auto value = input ? std::optional(keepSpaces ? input->value : input->value.trimmed()) : std::nullopt;
         QJsonObject command = props;
         if (listMode == InputListMode::ModbusValue && !command.contains(QStringLiteral("mbFunc")))
@@ -2388,6 +2453,7 @@ CommandResult buttonFromProperties(const QJsonObject &props, const InputValueRea
                       : listMode == InputListMode::McValue      ? mcFromProperties(props, value)
                       : listMode == InputListMode::ScpiValue    ? scpiFromProperties(props, value)
                       : listMode == InputListMode::PluginValue  ? pluginFromProperties(props, value)
+                      : listMode == InputListMode::AdsValue     ? adsFromProperties(props, value)
                                                                 : modbusFromProperties(command, value);
         if (input && result.command)
             result.command->inputValues.append(*input);
@@ -2446,6 +2512,7 @@ CommandResult buttonReleaseFromProperties(const QJsonObject &props, BinaryFrameL
            : mode == Mode::Mc     ? mcFromProperties(props, value)
            : mode == Mode::Scpi   ? scpiFromProperties(props, value)
            : mode == Mode::Plugin ? pluginFromProperties(props, value)
+           : mode == Mode::Ads    ? adsFromProperties(props, value)
                                   : encode(props, value, layout, frameTemplates);
 }
 

@@ -2,6 +2,7 @@
 #include "runtime/access_control.h"
 #include "runtime/audit_store.h"
 #include "runtime/periodic_sender.h"
+#include "runtime/widgets/ads_config_card.h"
 #include "runtime/widgets/alarm_widgets.h"
 #include "runtime/widgets/mc_config_card.h"
 #include "runtime/widgets/opcua_config_card.h"
@@ -409,6 +410,7 @@ const QHash<QString, Factory> &factories()
         {QStringLiteral("ModbusSlaveTable"), make<ModbusSlaveTableWidget>()},
         {QStringLiteral("DataRecvCard"), make<DataRecvCardWidget>()},
         {QStringLiteral("DataSendCard"), make<DataSendCardWidget>()},
+        {QStringLiteral("AdsConfigCard"), make<AdsConfigCardWidget>()},
         {QStringLiteral("McConfigCard"), make<McConfigCardWidget>()},
         {QStringLiteral("ScpiConfigCard"), make<ScpiConfigCardWidget>()},
         {QStringLiteral("PluginConfigCard"), make<PluginConfigCardWidget>()},

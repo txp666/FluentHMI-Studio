@@ -1,5 +1,6 @@
 #pragma once
 
+#include "comm/ads/ads_client.h"
 #include "comm/comm_hub.h"
 #include "comm/mc/mc_client.h"
 #include "comm/opcua/opcua_client.h"
@@ -39,6 +40,7 @@ class ModbusPoller;
 class PeriodicSender;
 class PointSimulator;
 class RecipeManager;
+class TestSequencer;
 
 namespace NotifyType {
 inline const QString Success = QStringLiteral("成功"); // i18n: value
@@ -56,7 +58,7 @@ class RuntimeContext : public QObject
 
   public:
     enum class RuntimeMode { Normal, SelfCheck };
-    enum class WriteActor { User, Recipe, Automation };
+    enum class WriteActor { User, Recipe, Automation, TestSequencer };
 
     explicit RuntimeContext(QObject *parent = nullptr);
 
@@ -65,6 +67,7 @@ class RuntimeContext : public QObject
     OpcUaClient *opcuaClient() const { return m_opcua; }
     McClient *mcClient() const { return m_mc; }
     ScpiClient *scpiClient() const { return m_scpi; }
+    AdsClient *adsClient() const { return m_ads; }
     ProviderHost *providerHost() const { return m_providerHost; }
     IPointSession *pointSession(const QString &protocolId) const { return m_pointSessions.value(protocolId, nullptr); }
     PeriodicSender *periodicSender() const { return m_periodic; }
@@ -79,6 +82,7 @@ class RuntimeContext : public QObject
     DataRecorder *dataRecorder() const { return m_recorder; }
     FaultRecorder *faultRecorder() const { return m_faultRecorder; }
     RecipeManager *recipeManager() const { return m_recipeManager; }
+    TestSequencer *testSequencer() const { return m_testSequencer; }
     AccessController *accessController() const { return m_accessControl; }
     AuditStore *auditStore() const { return m_auditStore; }
     const RuntimePolicy &runtimePolicy() const { return m_runtimePolicy; }
@@ -97,9 +101,12 @@ class RuntimeContext : public QObject
     bool writeDataPoint(const QString &pointName, const QVariant &value, QString *error = nullptr,
                         const QString &actor = {});
     bool writeDataPointFromAutomation(const QString &pointName, const QVariant &value, QString *error = nullptr);
+    bool writeDataPointFromSequencer(const QString &pointName, const QVariant &value, bool isCleanup,
+                                     QString *error = nullptr);
 
     void registerWidget(const QString &id, HmiWidget *widget);
     HmiWidget *registeredWidget(const QString &id) const;
+    QList<HmiWidget *> registeredWidgets() const;
     AutomationEngine *automation() const { return m_automation; }
     QString widgetPreferencesGroup(const HmiWidget &widget) const;
     std::optional<CommandEncoder::InputValue> inputValue(const QString &id, bool forAutomation = false) const;
@@ -194,7 +201,7 @@ class RuntimeContext : public QObject
     bool dispatch(const CommandResult &result, QList<QByteArray> *sent, bool trackPendingWrite);
     bool hasPendingWrites();
     bool writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
-                                const QString &actorLabel, WriteActor actorKind);
+                                const QString &actorLabel, WriteActor actorKind, bool isCleanup = false);
 
     using ReplyChannel = QPair<Link *, QString>;
     struct WriteTransaction
@@ -277,6 +284,7 @@ class RuntimeContext : public QObject
     QHash<const QObject *, QList<OpcUa::Need>> m_opcuaCurves;
     McClient *m_mc = nullptr;
     ScpiClient *m_scpi = nullptr;
+    AdsClient *m_ads = nullptr;
     ProviderHost *m_providerHost = nullptr;
     QHash<QString, IPointSession *> m_pointSessions;
     QTimer *m_sessionTimer = nullptr;
@@ -287,6 +295,7 @@ class RuntimeContext : public QObject
     DataRecorder *m_recorder = nullptr;
     FaultRecorder *m_faultRecorder = nullptr;
     RecipeManager *m_recipeManager = nullptr;
+    TestSequencer *m_testSequencer = nullptr;
     AccessController *m_accessControl = nullptr;
     AuditStore *m_auditStore = nullptr;
     RuntimePolicy m_runtimePolicy;

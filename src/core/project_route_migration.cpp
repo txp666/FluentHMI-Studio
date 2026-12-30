@@ -69,6 +69,7 @@ QList<Use> routeUses(const Project &project)
             props.value(ModbusWritePoint).toString().isEmpty() && props.value(S7WritePoint).toString().isEmpty() &&
             props.value(OpcUaWritePoint).toString().isEmpty() && props.value(McWritePoint).toString().isEmpty() &&
             props.value(ScpiWritePoint).toString().isEmpty() && props.value(PluginWritePoint).toString().isEmpty() &&
+            props.value(AdsWritePoint).toString().isEmpty() &&
             CommandEncoder::hasConfiguredSendRoute(props, type))
             uses.append({RouteUseKind::Command, id, -1, target, CommandEncoder::sendRouteFilter(props, type),
                          RoutePurpose::Send});

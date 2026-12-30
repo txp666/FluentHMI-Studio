@@ -14,6 +14,7 @@ class AlarmsPage;
 class AutomationRulesPage;
 class DataPointsPage;
 class FrameTemplateLibrary;
+class TestSequencePage;
 
 class ProjectLogicWorkspace : public QWidget
 {
@@ -43,5 +44,6 @@ class ProjectLogicWorkspace : public QWidget
     AlarmsPage *m_alarms;
     FrameTemplateLibrary *m_frames;
     AutomationRulesPage *m_rules;
+    TestSequencePage *m_sequences;
 };
 } // namespace fhmi

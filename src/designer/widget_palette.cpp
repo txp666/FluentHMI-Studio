@@ -178,7 +178,11 @@ void WidgetPalette::filter(const QString &text)
                                (!packSearch.isEmpty() && packSearch.contains(needle, Qt::CaseInsensitive)) ||
                                (type == u"ToggleSwitch" && (tr("自锁按钮").contains(needle, Qt::CaseInsensitive) ||
                                                            QStringLiteral("自锁按钮").contains(needle) || // i18n: value
-                                                           QStringLiteral("latch").contains(needle, Qt::CaseInsensitive)));
+                                                           QStringLiteral("latch").contains(needle, Qt::CaseInsensitive))) ||
+                               (type == u"AdsConfigCard" &&
+                                (QStringLiteral("TwinCAT").contains(needle, Qt::CaseInsensitive) ||
+                                 QStringLiteral("Beckhoff").contains(needle, Qt::CaseInsensitive) ||
+                                 QStringLiteral("AMS").contains(needle, Qt::CaseInsensitive)));
             item->setHidden(!match);
             visible += match ? 1 : 0;
         }

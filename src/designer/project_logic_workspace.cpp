@@ -4,6 +4,7 @@
 #include "designer/data_points_page.h"
 #include "designer/project_frame_templates.h"
 #include "designer/runtime_policy_dialog.h"
+#include "designer/test_sequence_page.h"
 #include "runtime/field_help.h"
 #include "runtime/ui_helpers.h"
 #include <FluentQtWidgets/FluentIcon.h>
@@ -29,6 +30,7 @@ ProjectLogicWorkspace::ProjectLogicWorkspace(ProjectEdits edits, QWidget *parent
     m_tabs->addItem("alarms", tr("报警"));
     m_tabs->addItem("frames", tr("帧格式模板"));
     m_tabs->addItem("rules", tr("联动规则"));
+    m_tabs->addItem("sequences", tr("测试序列"));
     bar->addWidget(m_tabs);
     bar->addStretch();
     bar->addWidget(createFieldHelpButton(FieldHelpTopic::ProjectLogic, this));
@@ -45,18 +47,22 @@ ProjectLogicWorkspace::ProjectLogicWorkspace(ProjectEdits edits, QWidget *parent
     m_alarms = new AlarmsPage(m_edits, m_stack);
     m_frames = createFrameTemplateLibrary(m_edits, m_stack);
     m_rules = new AutomationRulesPage(m_edits, m_stack);
+    m_sequences = new TestSequencePage(m_edits, m_stack);
     m_stack->addWidget(m_points);
     m_stack->addWidget(m_alarms);
     m_stack->addWidget(m_frames);
     m_stack->addWidget(m_rules);
+    m_stack->addWidget(m_sequences);
     box->addWidget(m_stack, 1);
     connect(m_policy, &QPushButton::clicked, this, &ProjectLogicWorkspace::openRuntimePolicyDialog);
     connect(m_float, &QPushButton::clicked, this, &ProjectLogicWorkspace::floatRequested);
     connect(m_points, &DataPointsPage::navigate, this, &ProjectLogicWorkspace::navigate);
     connect(m_points, &DataPointsPage::workspaceRequested, this, &ProjectLogicWorkspace::open);
     connect(m_alarms, &AlarmsPage::pointRequested, this, [this](const QString &id) { open("points", id); });
+    connect(m_sequences, &TestSequencePage::pointRequested, this, [this](const QString &id) { open("points", id); });
+    connect(m_sequences, &TestSequencePage::widgetRequested, this, &ProjectLogicWorkspace::canvasRequested);
     connect(m_tabs, &FluentQt::SegmentedWidget::currentItemChanged, this, [this](const QString &key) {
-        const QStringList keys{"points", "alarms", "frames", "rules"};
+        const QStringList keys{"points", "alarms", "frames", "rules", "sequences"};
         m_stack->setCurrentIndex(int(keys.indexOf(key)));
         if (m_stack->currentWidget() == m_rules && m_rulesDirty) {
             m_rulesDirty = false;
@@ -82,6 +88,7 @@ void ProjectLogicWorkspace::refresh()
         const auto inspection = inspectProject(project);
         m_points->refresh(project, inspection.issues, inspection.references);
         m_alarms->refresh(project, inspection.issues);
+        m_sequences->refresh(project, inspection.issues);
     }
     if (frames)
         m_frames->refresh();
@@ -112,6 +119,10 @@ void ProjectLogicWorkspace::navigate(ProjectOwnerKind kind, const QString &key, 
         m_tabs->setCurrentItem("rules");
         m_rules->selectRule(key, slot);
         break;
+    case ProjectOwnerKind::TestSequence:
+        m_tabs->setCurrentItem("sequences");
+        m_sequences->selectSequence(key);
+        break;
     }
 }
 void ProjectLogicWorkspace::open(const QString &tab, const QString &key)
@@ -129,6 +140,8 @@ void ProjectLogicWorkspace::open(const QString &tab, const QString &key)
         m_rules->selectRule(key);
     if (tab == u"frames")
         m_frames->refresh(key);
+    if (tab == u"sequences")
+        m_sequences->selectSequence(key);
 }
 void ProjectLogicWorkspace::setFloating(bool floating)
 {
@@ -152,5 +165,7 @@ void ProjectLogicWorkspace::commitPendingField()
         (field->objectName() == u"pointName" || field->objectName() == u"alarmId" ||
          field->objectName() == u"pointGroup"))
         emit field->editingFinished();
+    if (m_sequences)
+        m_sequences->commitPendingField();
 }
 } // namespace fhmi

@@ -1,5 +1,6 @@
 #include "core/project_diagnostics.h"
 
+#include "core/ads_protocol.h"
 #include "core/binding.h"
 #include "core/can_channels.h"
 #include "core/command_encoder.h"
@@ -13,12 +14,14 @@
 #include "core/scpi.h"
 #include "core/sidecar_plugin.h"
 #include "core/tcp_targets.h"
+#include "core/test_sequence.h"
 #include "core/value_text.h"
 #include "core/widget_meta.h"
 #include "core/widget_pack.h"
 #include "core/widget_rules.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QScopedValueRollback>
 #include <QtCore/QSet>
 
@@ -77,6 +80,8 @@ class Inspector
         }
         for (const auto &entry : project.logic.value("rules").toArray())
             inspectRule(entry.toObject());
+        for (const auto &entry : project.logic.value("testSequences").toArray())
+            inspectTestSequence(entry.toObject());
         visitWidgets(project.widgets, [&](const QJsonObject &widget) {
             inspectWidget(widget);
             return true;
@@ -300,6 +305,84 @@ class Inspector
         }
     }
 
+    void inspectTestSequence(const QJsonObject &seqObj)
+    {
+        owner = Owner::TestSequence;
+        QString parseErr;
+        const auto seq = TestSequenceDef::fromJson(seqObj, &parseErr);
+        if (!seq) {
+            key = seqObj.value("id").toString();
+            issue("testSequence.invalid", {}, {}, parseErr, true);
+            return;
+        }
+        key = seq->id.trimmed().isEmpty() ? seq->name.trimmed() : seq->id.trimmed();
+        const QString seqLabel = seq->name.trimmed().isEmpty() ? key : seq->name.trimmed();
+        if (activeDiagnose()) {
+            if (!seq->serialPattern.isEmpty() && !QRegularExpression(seq->serialPattern).isValid())
+                issue("testSequence.serialPattern", "serialPattern", {},
+                      tr("条码正则表达式无效：%1").arg(seq->serialPattern));
+            if (seq->steps.isEmpty() || seq->steps.size() > 256)
+                issue("testSequence.steps", "steps", {}, tr("主步骤数量须为 1–256"));
+            else if (std::none_of(seq->steps.cbegin(), seq->steps.cend(),
+                                  [](const TestStepDef &s) { return s.enabled; }))
+                issue("testSequence.steps", "steps", {}, tr("至少需要 1 个已启用的主步骤"));
+            if (seq->cleanupSteps.size() > 256)
+                issue("testSequence.cleanupSteps", "cleanupSteps", {}, tr("清理步骤数量不能超过 256"));
+        }
+        const auto inspectSteps = [&](const QList<TestStepDef> &steps, const QString &arrayKey) {
+            for (qsizetype i = 0; i < steps.size(); ++i) {
+                const TestStepDef &step = steps.at(i);
+                const QString slotPrefix = QStringLiteral("%1[%2].").arg(arrayKey).arg(i);
+                const QString stepLabel = step.name.trimmed().isEmpty() ? step.id : step.name.trimmed();
+                const QString summary = tr("测试序列 %1 · %2").arg(seqLabel, stepLabel);
+                const bool usesPoint = (step.kind == TestStepKind::WritePoint || step.kind == TestStepKind::CheckRange);
+                const bool usesExpr =
+                    (step.kind == TestStepKind::WaitCondition || step.kind == TestStepKind::CheckExpression);
+                const QString ptName = step.pointName.trimmed();
+                if (usesPoint && !ptName.isEmpty())
+                    reference(slotPrefix + "pointName", ptName, summary);
+                const QString expr = step.expression.trimmed();
+                if (usesExpr && !expr.isEmpty())
+                    expression(slotPrefix + "expression", expr, summary);
+                if (!activeDiagnose())
+                    continue;
+                if (step.kind == TestStepKind::WritePoint) {
+                    if (ptName.isEmpty())
+                        issue("testSequence.point", slotPrefix + "pointName", {}, tr("请选择数据点"));
+                    if (step.targetValue.trimmed().isEmpty())
+                        issue("testSequence.targetValue", slotPrefix + "targetValue", {}, tr("请填写写入目标值"));
+                } else if (step.kind == TestStepKind::CheckRange) {
+                    if (ptName.isEmpty())
+                        issue("testSequence.point", slotPrefix + "pointName", {}, tr("请选择数据点"));
+                    if (!step.hasMinLimit && !step.hasMaxLimit && step.expectedText.trimmed().isEmpty())
+                        issue("testSequence.limits", slotPrefix + "minLimit", {},
+                              tr("范围判定至少需要配置下限、上限或期望文本之一"));
+                    if (step.hasMinLimit && step.hasMaxLimit && step.minLimit > step.maxLimit)
+                        issue("testSequence.limits", slotPrefix + "minLimit", {}, tr("下限不能大于上限"));
+                } else if (step.kind == TestStepKind::WaitCondition) {
+                    if (expr.isEmpty())
+                        issue("testSequence.expression", slotPrefix + "expression", {}, tr("请填写判定表达式"));
+                } else if (step.kind == TestStepKind::CheckExpression) {
+                    if (expr.isEmpty())
+                        issue("testSequence.expression", slotPrefix + "expression", {}, tr("请填写判定表达式"));
+                    if (step.hasMinLimit && step.hasMaxLimit && step.minLimit > step.maxLimit)
+                        issue("testSequence.limits", slotPrefix + "minLimit", {}, tr("下限不能大于上限"));
+                } else if (step.kind == TestStepKind::Delay) {
+                    if (step.durationMs < 1)
+                        issue("testSequence.duration", slotPrefix + "durationMs", {},
+                              tr("延时步骤的延时时间须为 1–600000 毫秒"));
+                } else if (step.kind == TestStepKind::CaptureVision) {
+                    const QString target = step.visionWidgetId.trimmed();
+                    if (!target.isEmpty() && widgets.value(target).value("type").toString() != u"VisionView")
+                        issue("testSequence.visionWidget", slotPrefix + "visionWidgetId", target,
+                              tr("找不到视觉画面控件 %1").arg(target));
+                }
+            }
+        };
+        inspectSteps(seq->steps, QStringLiteral("steps"));
+        inspectSteps(seq->cleanupSteps, QStringLiteral("cleanupSteps"));
+    }
+
     void checkRoute(const QString &code, const QString &slot, const RouteFilter &filter, const DataRoute &route,
                     RoutePurpose purpose)
     {
@@ -352,10 +435,11 @@ class Inspector
         const auto entry = BindingEntry::fromWidget({{"type", "NumericDisplay"}, {"binding", binding}});
         if (entry || !route.connectionId.isEmpty() || !route.endpoint.isEmpty() || mode == ParseMode::S7 ||
             mode == ParseMode::OpcUa || mode == ParseMode::Mc || mode == ParseMode::Scpi ||
-            mode == ParseMode::Plugin)
+            mode == ParseMode::Plugin || mode == ParseMode::Ads)
             checkRoute("widget.bindingRoute", slot, bindingRouteTransport(mode), route, RoutePurpose::Binding);
         if (!entry && (mode == ParseMode::S7 || mode == ParseMode::OpcUa || mode == ParseMode::Mc ||
-                       mode == ParseMode::Scpi || mode == ParseMode::Plugin || mode == ParseMode::CanSignal)) {
+                       mode == ParseMode::Scpi || mode == ParseMode::Plugin || mode == ParseMode::Ads ||
+                       mode == ParseMode::CanSignal)) {
             QString problem;
             if (mode == ParseMode::S7)
                 S7::point(binding.value("s7").toObject(), &problem);
@@ -367,6 +451,8 @@ class Inspector
                 Scpi::point(binding.value("scpi").toObject(), &problem);
             else if (mode == ParseMode::Plugin)
                 SidecarPlugin::point(binding.value("plugin").toObject(), &problem);
+            else if (mode == ParseMode::Ads)
+                Ads::point(binding.value("ads").toObject(), &problem);
             else
                 problem = canSignalProblem(binding);
             issue("binding.invalid", slot, {}, problem);
@@ -467,7 +553,7 @@ class Inspector
                       tr("%1 · ROI 高度数据点").arg(key));
         }
         for (const auto &field : {S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint, PluginWritePoint,
-                                  ModbusWritePoint}) {
+                                  AdsWritePoint, ModbusWritePoint}) {
             const auto target = props.value(field).toString();
             if (target.isEmpty())
                 continue;
@@ -479,6 +565,7 @@ class Inspector
                                      : field == McWritePoint    ? ParseMode::Mc
                                      : field == ScpiWritePoint  ? ParseMode::Scpi
                                      : field == PluginWritePoint ? ParseMode::Plugin
+                                     : field == AdsWritePoint    ? ParseMode::Ads
                                                                  : ParseMode::Modbus;
                 command.insert("commandMode", mode);
                 QString problem;
@@ -532,6 +619,10 @@ class Inspector
             QString problem;
             SidecarPlugin::config(props, &problem);
             issue("widget.pluginConfig", "properties", {}, problem);
+        } else if (type == u"AdsConfigCard") {
+            QString problem;
+            Ads::config(props, &problem);
+            issue("widget.adsConfig", "properties", {}, problem);
         }
         const DataRoute source{props.value("sourceCardId").toString(), props.value("sourceEndpoint").toString()};
         if (!source.connectionId.isEmpty() || !source.endpoint.isEmpty())
@@ -579,6 +670,13 @@ class Inspector
                     problem = !point->isWritable() ? tr("协议插件只读点位不支持写入")
                                                    : SidecarPlugin::writeValueProblem(props, point->dataType, type);
                 issue("widget.pluginCommand", "pluginCommand", {}, problem);
+            } else if (mode == ParseMode::Ads && props.value(AdsWritePoint).toString().isEmpty()) {
+                QString problem;
+                const auto point = Ads::point(props.value("adsCommand").toObject(), &problem);
+                if (point)
+                    problem = !point->isWritable() ? tr("倍福 ADS 只读点位不支持写入")
+                                                   : Ads::writeValueProblem(props, *point, type);
+                issue("widget.adsCommand", "adsCommand", {}, problem);
             }
         }
     }

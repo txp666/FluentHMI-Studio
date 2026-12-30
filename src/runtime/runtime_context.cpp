@@ -24,6 +24,7 @@
 #include "runtime/periodic_sender.h"
 #include "runtime/point_simulator.h"
 #include "runtime/recipe_manager.h"
+#include "runtime/test_sequencer.h"
 #include "runtime/ui_helpers.h"
 #include "runtime/widgets/basic_widgets.h"
 #include <FluentQtWidgets/Widgets/Label.h>
@@ -99,6 +100,7 @@ QString commandSummary(const EncodedCommand &command, const QString &mode)
     case EncodedCommand::Kind::Mc:
     case EncodedCommand::Kind::Scpi:
     case EncodedCommand::Kind::Plugin:
+    case EncodedCommand::Kind::Ads:
         return CommandEncoder::describe(command, mode).simplified();
     }
     return {};
@@ -158,6 +160,7 @@ QString protocolIdForCommandKind(EncodedCommand::Kind kind)
     case EncodedCommand::Kind::Mc: return QStringLiteral("mc");
     case EncodedCommand::Kind::Scpi: return QStringLiteral("scpi");
     case EncodedCommand::Kind::Plugin: return QStringLiteral("plugin");
+    case EncodedCommand::Kind::Ads: return QStringLiteral("ads");
     default: return {};
     }
 }
@@ -170,6 +173,8 @@ QString protocolDisplayTitle(const QString &protocolId)
         return QCoreApplication::translate("fhmi", "SCPI 写入");
     if (protocolId == QLatin1String("plugin"))
         return QCoreApplication::translate("fhmi", "协议插件写入");
+    if (protocolId == QLatin1String("ads"))
+        return QCoreApplication::translate("fhmi", "倍福 ADS 写入");
     return protocolId;
 }
 
@@ -181,6 +186,8 @@ QString bindingSessionKey(const BindingEntry &binding)
         return pointSessionMatchKey(u"scpi", binding.sourceCardId, binding.scpi->sampleAddress(), binding.scpi->dataType);
     if (binding.plugin)
         return pointSessionMatchKey(u"plugin", binding.sourceCardId, binding.plugin->address, binding.plugin->dataType);
+    if (binding.ads)
+        return pointSessionMatchKey(u"ads", binding.sourceCardId, binding.ads->sampleAddress(), binding.ads->dataType);
     return {};
 }
 
@@ -272,9 +279,11 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_opcua = new OpcUaClient(this);
     m_mc = new McClient(this);
     m_scpi = new ScpiClient(this);
+    m_ads = new AdsClient(this);
     m_providerHost = new ProviderHost(this);
     m_pointSessions.insert(m_mc->protocolId(), m_mc);
     m_pointSessions.insert(m_scpi->protocolId(), m_scpi);
+    m_pointSessions.insert(m_ads->protocolId(), m_ads);
     m_pointSessions.insert(m_providerHost->protocolId(), m_providerHost);
     m_diagnostics = new CommDiagnostics(m_hub, m_poller, m_s7, this, m_opcua);
     for (IPointSession *session : std::as_const(m_pointSessions))
@@ -309,6 +318,7 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
     m_recipeManager->setIsolationCheck([this]() {
         return isSelfCheck() || (m_simulator && m_simulator->shouldIsolateHardwareWrites());
     });
+    m_testSequencer = new TestSequencer(this, this);
     m_accessControl = new AccessController(this);
     m_auditStore = new AuditStore(this);
     connect(m_auditStore, &AuditStore::storageError, this,
@@ -599,6 +609,10 @@ RuntimeContext::RuntimeContext(QObject *parent) : QObject(parent), m_hub(new Com
                     PointNeed{QStringLiteral("plugin"), binding.sourceCardId, binding.plugin->address,
                               binding.plugin->dataType, binding.plugin->periodMs,
                               SidecarPlugin::pointJson(*binding.plugin)});
+            } else if (binding.ads && binding.ads->isReadable()) {
+                needsByProto[QStringLiteral("ads")].append(
+                    PointNeed{QStringLiteral("ads"), binding.sourceCardId, binding.ads->address.canonical,
+                              binding.ads->dataType, binding.ads->periodMs, Ads::pointJson(*binding.ads)});
             }
         }
         for (auto protoIt = m_sessionCurves.constBegin(); protoIt != m_sessionCurves.constEnd(); ++protoIt) {
@@ -748,6 +762,17 @@ void RuntimeContext::registerWidget(const QString &id, HmiWidget *widget)
 HmiWidget *RuntimeContext::registeredWidget(const QString &id) const
 {
     return m_widgets.value(id);
+}
+
+QList<HmiWidget *> RuntimeContext::registeredWidgets() const
+{
+    QList<HmiWidget *> out;
+    out.reserve(m_widgets.size());
+    for (auto it = m_widgets.constBegin(); it != m_widgets.constEnd(); ++it) {
+        if (it.value())
+            out.append(it.value().data());
+    }
+    return out;
 }
 
 QString RuntimeContext::widgetPreferencesGroup(const HmiWidget &widget) const
@@ -1120,6 +1145,8 @@ void RuntimeContext::configureData(const Project &project)
     m_recorder->configureProject(project.logic, project.appName, simKey);
     m_faultRecorder->configureProject(project.logic, project.appName, simKey);
     m_recipeManager->configureProject(project.logic, project.appName, simKey, project.filePath);
+    if (m_testSequencer)
+        m_testSequencer->configureProject(project, EndpointOverrides::deploymentKey(project, m_deploymentDir));
     m_runtimePolicy = RuntimePolicy::fromJson(project.runtimePolicy);
     {
         const QScopedValueRollback<bool> policyGuard(m_configuringPolicy, true);
@@ -1181,6 +1208,10 @@ void RuntimeContext::clear()
     m_faultRecorder->configureProject({}, {});
     m_recipeManager->cancelApply();
     m_recipeManager->configureProject({}, {});
+    if (m_testSequencer) {
+        m_testSequencer->stopForTeardown(tr("运行已停止"));
+        m_testSequencer->configureProject({});
+    }
     settleAllPendingProtocolAudits(tr("运行已停止，写入结果未知"));
     m_runtimePolicy = RuntimePolicy{};
     {
@@ -1326,6 +1357,8 @@ void RuntimeContext::setActive(bool active)
 {
     if (!active) {
         const QScopedValueRollback<bool> tracking(m_stoppingAutomation, true);
+        if (m_testSequencer)
+            m_testSequencer->stopForTeardown(tr("运行已停止"));
         m_automation->stop();
     }
     m_active = active;
@@ -1567,6 +1600,8 @@ void RuntimeContext::recordAuditEvent(const QString &actionKind, const QString &
     entry.actorRole = currentActorRole();
     if (actionKind.startsWith(QLatin1String("kiosk"), Qt::CaseInsensitive)) {
         entry.actorSource = QStringLiteral("Kiosk");
+    } else if (actionKind.startsWith(QLatin1String("test_sequence."), Qt::CaseInsensitive)) {
+        entry.actorSource = QStringLiteral("TestSequencer");
     } else if (actionKind.startsWith(QLatin1String("role_"), Qt::CaseInsensitive) ||
                actionKind.startsWith(QLatin1String("login_"), Qt::CaseInsensitive)) {
         entry.actorSource = QStringLiteral("Access");
@@ -1616,7 +1651,7 @@ QString RuntimeContext::linkedWritePointName(const HmiWidget *widget) const
     }
     const auto props = widget->properties();
     for (const QString &key : {ModbusWritePoint, S7WritePoint, OpcUaWritePoint, McWritePoint, ScpiWritePoint,
-                               PluginWritePoint, QStringLiteral("parameterName")}) {
+                               PluginWritePoint, AdsWritePoint, QStringLiteral("parameterName")}) {
         const QString point = props.value(key).toString().trimmed();
         if (!point.isEmpty()) {
             return point;
@@ -2349,6 +2384,9 @@ void RuntimeContext::tryLoopbackIsolatedWrite(const EncodedCommand &command)
         } else if (command.kind == EncodedCommand::Kind::Scpi) {
             if (const auto scpiPoint = Scpi::point(command.pointWrite.extra))
                 matchAddress = scpiPoint->sampleAddress();
+        } else if (command.kind == EncodedCommand::Kind::Ads) {
+            if (const auto adsPoint = Ads::point(command.pointWrite.extra))
+                matchAddress = adsPoint->sampleAddress();
         }
         const QString exactKey =
             pointSessionMatchKey(proto, targetId, matchAddress, command.pointWrite.dataType);
@@ -2450,8 +2488,14 @@ bool RuntimeContext::writeDataPointFromAutomation(const QString &pointName, cons
     return writeDataPointInternal(pointName, value, error, tr("联动规则"), WriteActor::Automation);
 }
 
+bool RuntimeContext::writeDataPointFromSequencer(const QString &pointName, const QVariant &value, bool isCleanup,
+                                                 QString *error)
+{
+    return writeDataPointInternal(pointName, value, error, tr("测试序列"), WriteActor::TestSequencer, isCleanup);
+}
+
 bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVariant &value, QString *error,
-                                            const QString &actor, WriteActor actorKind)
+                                            const QString &actor, WriteActor actorKind, bool isCleanup)
 {
     const auto setErr = [error](const QString &msg) {
         if (error)
@@ -2464,6 +2508,7 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
 
     const bool automation = (actorKind == WriteActor::Automation);
     const bool recipe = (actorKind == WriteActor::Recipe);
+    const bool sequencer = (actorKind == WriteActor::TestSequencer);
     const QString actorLabel = actor.trimmed().isEmpty() ? tr("运行时写入") : actor.trimmed();
     const QString oldValue = currentPointValueText(pointName);
     const QString newValue = value.typeId() == QMetaType::Bool
@@ -2474,19 +2519,20 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
     tx.operationId = m_auditStore ? m_auditStore->nextOperationId() : QString();
     tx.actorRole = automation ? QStringLiteral("system") : currentActorRole();
     tx.actorSource = automation ? QStringLiteral("Automation")
-                                : (recipe ? QStringLiteral("Recipe") : QStringLiteral("UI"));
+                                : (recipe ? QStringLiteral("Recipe")
+                                          : (sequencer ? QStringLiteral("TestSequencer") : QStringLiteral("UI")));
     tx.target = pointName;
     tx.oldValue = oldValue;
     tx.newValue = newValue;
     tx.active = true;
 
     const bool isParam = isProjectParameter(point);
-    if (!automation && m_accessControl && m_accessControl->isEnabled()) {
+    if (!automation && !(sequencer && isCleanup) && m_accessControl && m_accessControl->isEnabled()) {
         m_accessControl->checkInactivityTimeout();
-        const AccessRole required = (isParam && !recipe) ? AccessRole::Engineer : AccessRole::Operator;
+        const AccessRole required = (isParam && !recipe && !sequencer) ? AccessRole::Engineer : AccessRole::Operator;
         if (!m_accessControl->isAuthorized(required)) {
             tx.actionKind = isParam ? QStringLiteral("set_parameter") : QStringLiteral("write_point");
-            if (isParam && !recipe) {
+            if (isParam && !recipe && !sequencer) {
                 tx.actorSource = QStringLiteral("Parameter");
             }
             const QString msg = tr("当前角色无权执行此操作");
@@ -2497,7 +2543,7 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
 
     if (isParam) {
         tx.actionKind = QStringLiteral("set_parameter");
-        if (!automation && !recipe) {
+        if (!automation && !recipe && !sequencer) {
             tx.actorSource = QStringLiteral("Parameter");
         }
         const QScopedValueRollback<QString> actorGuard(m_currentParameterActor, actorLabel);
@@ -2523,9 +2569,10 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
     const bool mc = props.contains(McWritePoint);
     const bool scpi = props.contains(ScpiWritePoint);
     const bool plugin = props.contains(PluginWritePoint);
+    const bool ads = props.contains(AdsWritePoint);
     QString resolveErr;
-    auto resolved =
-        pointWriteProperties(props, (s7 || opcua || mc || scpi || plugin) ? u"LineEdit" : u"PushButton", &resolveErr);
+    auto resolved = pointWriteProperties(
+        props, (s7 || opcua || mc || scpi || plugin || ads) ? u"LineEdit" : u"PushButton", &resolveErr);
     if (!resolved) {
         const QString msg = resolveErr.isEmpty() ? tr("无法解析数据点 %1 的写入通道").arg(pointName) : resolveErr;
         recordAudit(tx, WriteOutcome::Failed, msg);
@@ -2552,6 +2599,10 @@ bool RuntimeContext::writeDataPointInternal(const QString &pointName, const QVar
         if (value.typeId() == QMetaType::Bool)
             argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
         result = CommandEncoder::pluginFromProperties(*resolved, argument);
+    } else if (ads) {
+        if (value.typeId() == QMetaType::Bool)
+            argument = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        result = CommandEncoder::adsFromProperties(*resolved, argument);
     } else {
         const bool bit = CommandEncoder::modbusBit(*resolved) >= 0;
         if (bit || CommandEncoder::functionCode(resolved->value(QStringLiteral("mbFunc")).toString()) == 5) {
@@ -3032,7 +3083,8 @@ void RuntimeContext::push(const BindingEntry &binding, const QVariant &raw, cons
         return;
     if (binding.parseMode == ParseMode::DataPoint || binding.parseMode == ParseMode::S7 ||
         binding.parseMode == ParseMode::OpcUa || binding.parseMode == ParseMode::Mc ||
-        binding.parseMode == ParseMode::Scpi || binding.parseMode == ParseMode::Plugin) {
+        binding.parseMode == ParseMode::Scpi || binding.parseMode == ParseMode::Plugin ||
+        binding.parseMode == ParseMode::Ads) {
         if (present)
             applyWidgetSample(binding, {raw, source, {}, DataQuality::Current, {}});
         return;

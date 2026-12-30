@@ -2,6 +2,7 @@
 #include "runtime/send_frame_fields.h"
 #include "comm/can/can_initial_state.h"
 
+#include "core/ads_protocol.h"
 #include "core/binding.h"
 #include "core/can_frame.h"
 #include "core/command_encoder.h"
@@ -195,6 +196,11 @@ CommandTargetPreview previewCommandTarget(const QJsonObject &properties, const Q
             const QString pluginId = cardProps.value(QStringLiteral("pluginId")).toString().trimmed();
             if (!pluginId.isEmpty())
                 name += QStringLiteral(" · ") + pluginId;
+        } else if (mode == ParseMode::Ads) {
+            const QString host = cardProps.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+            const int port = cardProps.value(QStringLiteral("port")).toInt(Ads::DefaultTcpPort);
+            const int amsPort = cardProps.value(QStringLiteral("amsPort")).toInt(Ads::DefaultAmsPort);
+            name += QStringLiteral(" · %1:%2 (AMS %3)").arg(host).arg(port).arg(amsPort);
         }
         names.append(name);
         return true;

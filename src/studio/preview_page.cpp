@@ -2,6 +2,7 @@
 
 #include "core/project.h"
 #include "core/runtime_policy.h"
+#include "core/test_sequence.h"
 #include "runtime/access_control.h"
 #include "runtime/audit_log_view.h"
 #include "runtime/comm_diagnostics_view.h"
@@ -17,6 +18,8 @@
 #include "runtime/recipe_manager_view.h"
 #include "runtime/runtime_context.h"
 #include "runtime/runtime_surface.h"
+#include "runtime/test_sequencer.h"
+#include "runtime/test_sequencer_view.h"
 #include "studio/point_simulator_view.h"
 
 #include <FluentQtWidgets/FluentIcon.h>
@@ -88,6 +91,9 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     m_recipeBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Document), tr("参数配方"), this);
     m_recipeBtn->setObjectName(QStringLiteral("openRecipeManager"));
     m_recipeBtn->hide();
+    m_testSequencerBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::Completed), tr("自动测试"), this);
+    m_testSequencerBtn->setObjectName(QStringLiteral("openTestSequencer"));
+    m_testSequencerBtn->hide();
     m_commDiag = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::SpeedHigh), tr("通信诊断"), this);
     m_commDiag->setObjectName(QStringLiteral("openCommDiagnostics"));
     m_auditBtn = new FluentQt::PushButton(FluentQt::icon(FluentQt::FluentIcon::QuickNote), tr("操作审计"), this);
@@ -104,6 +110,7 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     bar->addWidget(m_recorderBtn);
     bar->addWidget(m_faultRecorderBtn);
     bar->addWidget(m_recipeBtn);
+    bar->addWidget(m_testSequencerBtn);
     bar->addWidget(m_commDiag);
     bar->addWidget(m_auditBtn);
     bar->addWidget(m_simulatorBtn);
@@ -159,6 +166,9 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     connect(m_recipeBtn, &QPushButton::clicked, this, [this] {
         openRecipeManagerDialog(m_project.logic, m_surface->context()->recipeManager(), window());
     });
+    connect(m_testSequencerBtn, &QPushButton::clicked, this, [this] {
+        openTestSequencerDialog(m_project, m_surface->context(), window());
+    });
     connect(m_commDiag, &QPushButton::clicked, this, [this] {
         openCommDiagnosticsDialog(m_surface->context()->commDiagnostics(), window());
     });
@@ -189,6 +199,8 @@ PreviewPage::PreviewPage(QWidget *parent) : QWidget(parent)
     connect(m_surface->context()->dataRecorder(), &DataRecorder::stateChanged, this, &PreviewPage::updateRecorderUi);
     connect(m_surface->context()->faultRecorder(), &FaultRecorder::stateChanged, this, &PreviewPage::updateFaultRecorderUi);
     connect(m_surface->context()->recipeManager(), &RecipeManager::executionStateChanged, this, &PreviewPage::updateRecipeUi);
+    connect(m_surface->context()->testSequencer(), &TestSequencer::stateChanged, this,
+            [this](TestSequencer::State, TestSequencer::Verdict) { updateTestSequencerUi(); });
     connect(m_surface, &RuntimeSurface::notificationRequested, this, &PreviewPage::showNotification);
     connect(m_surface->context(), &RuntimeContext::receivePointRequested, this, &PreviewPage::receivePointRequested);
     auto *hub = m_surface->context()->hub();
@@ -226,6 +238,8 @@ PreviewPage::~PreviewPage()
                 fault->disconnect(this);
             if (auto *recipe = ctx->recipeManager())
                 recipe->disconnect(this);
+            if (auto *seq = ctx->testSequencer())
+                seq->disconnect(this);
             if (auto *ac = ctx->accessController())
                 ac->disconnect(this);
         }
@@ -264,11 +278,13 @@ void PreviewPage::start()
     m_recorderBtn->setVisible(hasPoints);
     m_faultRecorderBtn->setVisible(hasPoints || hasVision);
     m_recipeBtn->setVisible(hasPoints);
+    m_testSequencerBtn->setVisible(hasTestSequences(m_project.logic));
     m_simulatorBtn->setVisible(hasPoints);
     updateSimulatorUi();
     updateRecorderUi();
     updateFaultRecorderUi();
     updateRecipeUi();
+    updateTestSequencerUi();
     updateAccessRoleUi();
 }
 
@@ -283,12 +299,14 @@ void PreviewPage::stop()
     m_recorderBtn->hide();
     m_faultRecorderBtn->hide();
     m_recipeBtn->hide();
+    m_testSequencerBtn->hide();
     m_simulatorBtn->hide();
     m_roleBtn->hide();
     updateSimulatorUi();
     updateRecorderUi();
     updateFaultRecorderUi();
     updateRecipeUi();
+    updateTestSequencerUi();
     updateAccessRoleUi();
 }
 
@@ -338,6 +356,13 @@ void PreviewPage::updateRecipeUi()
     auto *recipe = m_surface ? m_surface->context()->recipeManager() : nullptr;
     const bool applying = m_running && recipe && recipe->isApplying();
     m_recipeBtn->setText(applying ? tr("参数配方 (写入中)") : tr("参数配方"));
+}
+
+void PreviewPage::updateTestSequencerUi()
+{
+    auto *seq = m_surface ? m_surface->context()->testSequencer() : nullptr;
+    const bool active = m_running && seq && seq->isRunning();
+    m_testSequencerBtn->setText(active ? tr("自动测试 (执行中)") : tr("自动测试"));
 }
 
 void PreviewPage::updateAccessRoleUi()
