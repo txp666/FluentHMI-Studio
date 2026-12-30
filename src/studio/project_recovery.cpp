@@ -98,6 +98,7 @@ bool ProjectRecoveryStore::saveSnapshot(const Project &project, const QJsonObjec
         {QStringLiteral("savedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
         {QStringLiteral("appName"), project.appName},
         {QStringLiteral("sourceFilePath"), project.filePath},
+        {QStringLiteral("assetBaseDirOverride"), project.assetBaseDirOverride()},
         {QStringLiteral("sourceLastModifiedMs"), sourceModifiedMs},
         {QStringLiteral("project"), projectJson},
     };
@@ -207,6 +208,9 @@ bool ProjectRecoveryStore::loadProject(const RecoveryEntry &entry, Project *out,
     if (!Project::fromJsonForEditing(projVal.toObject(), &loaded, error))
         return false;
     loaded.filePath = entry.sourceFilePath;
+    const QString assetBaseDirOverride = obj.value(QStringLiteral("assetBaseDirOverride")).toString();
+    if (!assetBaseDirOverride.isEmpty())
+        loaded.setAssetBaseDir(assetBaseDirOverride);
     *out = std::move(loaded);
     return true;
 }

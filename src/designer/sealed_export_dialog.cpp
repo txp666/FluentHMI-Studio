@@ -47,7 +47,7 @@ bool keyFileLooksEncrypted(const QString &path)
 SealedExportDialog::SealedExportDialog(QWidget *parent) : AppDialog(tr("签封与导出应用"), parent)
 {
     setObjectName(QStringLiteral("sealedExportDialog"));
-    setPreferredSize(QSize(580, 520));
+    setPreferredSize(QSize(580, 540));
 
     m_form = new QFormLayout;
     m_form->setContentsMargins(0, 6, 0, 0);
@@ -56,6 +56,7 @@ SealedExportDialog::SealedExportDialog(QWidget *parent) : AppDialog(tr("签封�
 
     m_targetCombo = new FluentQt::ComboBox(widget());
     m_targetCombo->setObjectName(QStringLiteral("sealExportTargetCombo"));
+    m_targetCombo->setMinimumHeight(32);
     m_targetCombo->addItem(tr("导出独立应用程序"), QIcon(), static_cast<int>(ExportTarget::StandaloneApp));
     m_targetCombo->addItem(tr("仅导出只读运行包 (.uidpk)"), QIcon(), static_cast<int>(ExportTarget::SealedPackageOnly));
     m_targetCombo->setCurrentIndex(0);
@@ -63,10 +64,12 @@ SealedExportDialog::SealedExportDialog(QWidget *parent) : AppDialog(tr("签封�
 
     m_protectionCombo = new FluentQt::ComboBox(widget());
     m_protectionCombo->setObjectName(QStringLiteral("sealProtectionCombo"));
+    m_protectionCombo->setMinimumHeight(32);
     m_form->addRow(new FluentQt::BodyLabel(tr("工程保护方式"), widget()), m_protectionCombo);
 
     m_publisherEdit = new FluentQt::LineEdit(widget());
     m_publisherEdit->setObjectName(QStringLiteral("sealPublisherEdit"));
+    m_publisherEdit->setMinimumHeight(32);
     m_publisherEdit->setPlaceholderText(tr("如：公司或设备团队名称"));
     m_publisherEdit->setText(QSettings().value(LastPublisherKey).toString());
     m_form->addRow(new FluentQt::BodyLabel(tr("发布者标识"), widget()), m_publisherEdit);
@@ -79,8 +82,10 @@ SealedExportDialog::SealedExportDialog(QWidget *parent) : AppDialog(tr("签封�
     m_keyStatusLabel->setWordWrap(true);
     m_generateKeyButton = new FluentQt::PushButton(tr("生成密钥…"), widget());
     m_generateKeyButton->setObjectName(QStringLiteral("sealGenerateKeyButton"));
+    m_generateKeyButton->setMinimumHeight(32);
     m_loadKeyButton = new FluentQt::PushButton(tr("加载密钥…"), widget());
     m_loadKeyButton->setObjectName(QStringLiteral("sealLoadKeyButton"));
+    m_loadKeyButton->setMinimumHeight(32);
     m_keyRowLayout->addWidget(m_keyStatusLabel, 1);
     m_keyRowLayout->addWidget(m_generateKeyButton);
     m_keyRowLayout->addWidget(m_loadKeyButton);
@@ -88,11 +93,13 @@ SealedExportDialog::SealedExportDialog(QWidget *parent) : AppDialog(tr("签封�
 
     m_passphraseEdit = new FluentQt::PasswordLineEdit(widget());
     m_passphraseEdit->setObjectName(QStringLiteral("sealPassphraseEdit"));
+    m_passphraseEdit->setMinimumHeight(32);
     m_passphraseEdit->setPlaceholderText(tr("请输入解锁口令（至少 4 位）"));
     m_form->addRow(new FluentQt::BodyLabel(tr("解锁口令"), widget()), m_passphraseEdit);
 
     m_passphraseConfirmEdit = new FluentQt::PasswordLineEdit(widget());
     m_passphraseConfirmEdit->setObjectName(QStringLiteral("sealPassphraseConfirmEdit"));
+    m_passphraseConfirmEdit->setMinimumHeight(32);
     m_passphraseConfirmEdit->setPlaceholderText(tr("再次输入以确认解锁口令"));
     m_form->addRow(new FluentQt::BodyLabel(tr("确认口令"), widget()), m_passphraseConfirmEdit);
 
@@ -113,6 +120,8 @@ SealedExportDialog::SealedExportDialog(QWidget *parent) : AppDialog(tr("签封�
     viewLayout()->addStretch(1);
 
     yesButton()->setText(tr("继续导出"));
+    yesButton()->setMinimumHeight(32);
+    cancelButton()->setMinimumHeight(32);
 
     rebuildProtectionOptions();
     updateKeyStatusLabel();
@@ -343,8 +352,10 @@ void SealedExportDialog::generateKeyFile()
                                             passDialog.widget());
     hint->setWordWrap(true);
     auto *passEdit = new FluentQt::PasswordLineEdit(passDialog.widget());
+    passEdit->setMinimumHeight(32);
     passEdit->setPlaceholderText(tr("密钥文件保护口令（可选）"));
     auto *confirmEdit = new FluentQt::PasswordLineEdit(passDialog.widget());
+    confirmEdit->setMinimumHeight(32);
     confirmEdit->setPlaceholderText(tr("再次输入以确认口令"));
     auto *errLabel = new FluentQt::CaptionLabel(passDialog.widget());
     errLabel->setWordWrap(true);
@@ -426,6 +437,7 @@ void SealedExportDialog::loadKeyFile()
     unlockDialog.setObjectName(QStringLiteral("sealUnlockKeyDialog"));
     unlockDialog.setPreferredSize(QSize(430, 260));
     auto *passEdit = new FluentQt::PasswordLineEdit(unlockDialog.widget());
+    passEdit->setMinimumHeight(32);
     passEdit->setPlaceholderText(tr("请输入 .fhmikey 密钥文件解锁口令"));
     auto *errLabel = new FluentQt::CaptionLabel(unlockDialog.widget());
     errLabel->setWordWrap(true);

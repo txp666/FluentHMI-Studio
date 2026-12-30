@@ -2294,6 +2294,44 @@ class TestStudio : public QObject
         QCOMPARE(reloaded.widgets.size(), 2);
     }
 
+    void templateAutoRecoveryPreservesAssetBaseDirOverride()
+    {
+        QTemporaryDir templateDir;
+        QTemporaryDir recoveryDir;
+        QVERIFY(templateDir.isValid());
+        QVERIFY(recoveryDir.isValid());
+
+        {
+            ProjectRecoveryStore crashedStore(recoveryDir.path());
+            Project unsavedTemplate;
+            unsavedTemplate.appName = QStringLiteral("RecoveredTemplateApp");
+            unsavedTemplate.filePath.clear();
+            unsavedTemplate.setAssetBaseDir(templateDir.path());
+            unsavedTemplate.widgets.append(QJsonObject{
+                {"id", "img1"},
+                {"type", "ImageDisplay"},
+                {"geometry", QJsonObject{{"x", 10}, {"y", 10}, {"w", 100}, {"h", 100}}},
+                {"properties", QJsonObject{{"imagePath", "assets/template.png"}}},
+            });
+            QString error;
+            QVERIFY2(crashedStore.saveSnapshot(unsavedTemplate, unsavedTemplate.toJson(), &error), qPrintable(error));
+        }
+
+        DesignerPage designer;
+        designer.setRecoveryDirectory(recoveryDir.path());
+        const auto entries = designer.orphanedRecoveries();
+        QCOMPARE(entries.size(), 1);
+        QVERIFY(designer.loadRecovered(entries.first()));
+        const Project restored = designer.snapshot();
+        QVERIFY(restored.filePath.isEmpty());
+        QCOMPARE(QFileInfo(restored.assetBaseDirOverride()).canonicalFilePath(),
+                 QFileInfo(templateDir.path()).canonicalFilePath());
+        QCOMPARE(QFileInfo(restored.assetBaseDir()).canonicalFilePath(),
+                 QFileInfo(templateDir.path()).canonicalFilePath());
+        QCOMPARE(QFileInfo(restored.resourceAnchorDir()).canonicalFilePath(),
+                 QFileInfo(templateDir.path()).canonicalFilePath());
+    }
+
     void projectAutoRecoveryIsolatesLiveInstances()
     {
         QTemporaryDir recoveryDir;

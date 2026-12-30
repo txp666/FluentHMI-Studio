@@ -376,6 +376,8 @@ TemplateGalleryDialog::TemplateGalleryDialog(const QList<TemplateEntry> &entries
     viewLayout()->addWidget(m_statusLabel);
 
     yesButton()->setText(tr("以此模板新建工程"));
+    yesButton()->setMinimumHeight(32);
+    cancelButton()->setMinimumHeight(32);
     selectIndex(firstAvailable);
 
     setValidator([this]() {

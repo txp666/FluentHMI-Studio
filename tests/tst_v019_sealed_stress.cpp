@@ -9,6 +9,7 @@
 #include <io.h>
 #endif
 
+#include "comm/plugin/provider_host.h"
 #include "core/binding.h"
 #include "core/project.h"
 #include "core/project_diagnostics.h"
@@ -1544,6 +1545,97 @@ class TestV019SealedStress : public QObject
         }
 
         host.hide();
+    }
+
+    void sealedDeploymentAllowsPluginAutoConnect()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        const QString deployDir = tempDir.filePath(QStringLiteral("sealed_deploy"));
+        const QString pluginDir = deployDir + QStringLiteral("/plugins/test.sealedauto.fhmiplugin");
+        QVERIFY(QDir().mkpath(pluginDir));
+
+        const QJsonObject manifest{
+            {QStringLiteral("formatVersion"), 1},
+            {QStringLiteral("protocolVersion"), QStringLiteral("1.0")},
+            {QStringLiteral("pluginId"), QStringLiteral("test.sealedauto")},
+            {QStringLiteral("name"), QStringLiteral("Sealed AutoConnect Test")},
+            {QStringLiteral("entry"), QJsonObject{{QStringLiteral("type"), QStringLiteral("python3")},
+                                                  {QStringLiteral("command"), QStringLiteral("echo_plugin.py")}}},
+        };
+        {
+            QFile mf(pluginDir + QStringLiteral("/plugin.json"));
+            QVERIFY(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented)),
+                     QJsonDocument(manifest).toJson(QJsonDocument::Indented).size());
+        }
+        {
+            const QByteArray py =
+                "import json, sys\n"
+                "for line in sys.stdin:\n"
+                "    line = line.strip()\n"
+                "    if not line:\n"
+                "        continue\n"
+                "    req = json.loads(line)\n"
+                "    rid = req.get('id')\n"
+                "    m = req.get('method', '')\n"
+                "    if m == 'hello':\n"
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','capabilities':['poll']}}) + '\\n')\n"
+                "    elif m == 'shutdown':\n"
+                "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':rid,'result':{'ok':True}}) + '\\n')\n"
+                "        sys.stdout.flush()\n"
+                "        break\n"
+                "    sys.stdout.flush()\n";
+            QFile pf(pluginDir + QStringLiteral("/echo_plugin.py"));
+            QVERIFY(pf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(pf.write(py), py.size());
+        }
+
+        // Write ONLY project.uidpk (zero project.uidp) in deployDir.
+        Project project;
+        project.appName = QStringLiteral("SealedPluginAutoConnect");
+        project.widgets = QJsonArray{
+            QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("sealedPlugCard")},
+                {QStringLiteral("type"), QStringLiteral("PluginConfigCard")},
+                {QStringLiteral("geometry"), QJsonObject{{QStringLiteral("x"), 10}, {QStringLiteral("y"), 10},
+                                                         {QStringLiteral("w"), 380}, {QStringLiteral("h"), 200}}},
+                {QStringLiteral("properties"),
+                 QJsonObject{{QStringLiteral("pluginId"), QStringLiteral("test.sealedauto")},
+                             {QStringLiteral("autoConnect"), true},
+                             {QStringLiteral("autoReconnect"), false}}},
+            },
+        };
+        SealedProject::KeyPair kp = SealedProject::generateKeyPair();
+        SealedProject::SealOptions opts;
+        opts.protection = SealedProject::Protection::SealedAead;
+        opts.publisher = QStringLiteral("SealedPluginQA");
+        opts.signingSecretKey = kp.secretKey;
+        opts.embedRelativeAssets = false;
+        QString err;
+        const QString uidpkPath = QDir(deployDir).filePath(QStringLiteral("project.uidpk"));
+        QVERIFY2(SealedProject::sealProjectToFile(project, uidpkPath, opts, &err), qPrintable(err));
+        QVERIFY(QFileInfo(uidpkPath).isFile());
+        QVERIFY(!QFileInfo(QDir(deployDir).filePath(QStringLiteral("project.uidp"))).exists());
+        project.filePath = uidpkPath;
+
+        auto &reg = SidecarPluginRegistry::instance();
+        reg.discoverPluginsForProjectDir(deployDir);
+        auto regGuard = qScopeGuard([&reg]() { reg.discoverPluginsForProjectDir(QString()); });
+        const auto found = reg.findPlugin(QStringLiteral("test.sealedauto"));
+        QVERIFY(found.has_value());
+        QCOMPARE(found->sourceTier, QStringLiteral("project"));
+
+        RuntimeSurface surface;
+        surface.context()->setDeploymentDir(deployDir);
+        surface.context()->setRuntimeMode(RuntimeContext::RuntimeMode::Normal);
+        surface.build(project, true);
+        QVERIFY(!surface.context()->isSelfCheck());
+
+        // Sealed standalone deployment must allow bundled project-tier plugin autoConnect.
+        QTRY_VERIFY_WITH_TIMEOUT(surface.context()->providerHost()->connected(QStringLiteral("sealedPlugCard")), 5000);
+        surface.clear();
     }
 };
 
