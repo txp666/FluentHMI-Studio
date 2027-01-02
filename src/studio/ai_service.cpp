@@ -805,6 +805,7 @@ QStringList AiConfig::providerIds()
         QStringLiteral("openai"),
         QStringLiteral("gemini"),
         QStringLiteral("aiapi-network"),
+        QStringLiteral("martllm"),
         QStringLiteral("ollama"),
         QStringLiteral("lmstudio"),
         QStringLiteral("custom"),
@@ -839,6 +840,9 @@ QString AiConfig::providerDisplayName(const QString &provider)
     }
     if (provider == QLatin1String("aiapi-network")) {
         return QStringLiteral("AI API (aiapi.network)");
+    }
+    if (provider == QLatin1String("martllm")) {
+        return QStringLiteral("MartLLM");
     }
     if (provider == QLatin1String("ollama")) {
         return QCoreApplication::translate("fhmi", "Ollama (本地离线)");
@@ -877,6 +881,9 @@ QString AiConfig::presetBaseUrl(const QString &provider)
     }
     if (provider == QLatin1String("aiapi-network")) {
         return QStringLiteral("https://api.aiapi.network/v1");
+    }
+    if (provider == QLatin1String("martllm")) {
+        return QStringLiteral("https://api.martllm.com/v1");
     }
     if (provider == QLatin1String("ollama")) {
         return QStringLiteral("http://127.0.0.1:11434/v1");
@@ -970,6 +977,13 @@ QStringList AiConfig::presetModels(const QString &provider)
             QStringLiteral("glm-5.3-flash"),
             QStringLiteral("gpt-6.1-terra"),
             QStringLiteral("glm-5.4"),
+        };
+    }
+    if (provider == QLatin1String("martllm")) {
+        return {
+            QStringLiteral("z-ai/glm-5.3"),
+            QStringLiteral("deepseek/deepseek-v4-flash"),
+            QStringLiteral("moonshotai/kimi-k3"),
         };
     }
     if (provider == QLatin1String("ollama")) {
