@@ -804,6 +804,7 @@ QStringList AiConfig::providerIds()
         QStringLiteral("doubao"),
         QStringLiteral("openai"),
         QStringLiteral("gemini"),
+        QStringLiteral("aiapi-network"),
         QStringLiteral("ollama"),
         QStringLiteral("lmstudio"),
         QStringLiteral("custom"),
@@ -835,6 +836,9 @@ QString AiConfig::providerDisplayName(const QString &provider)
     }
     if (provider == QLatin1String("gemini")) {
         return QStringLiteral("Google Gemini");
+    }
+    if (provider == QLatin1String("aiapi-network")) {
+        return QStringLiteral("AI API (aiapi.network)");
     }
     if (provider == QLatin1String("ollama")) {
         return QCoreApplication::translate("fhmi", "Ollama (本地离线)");
@@ -870,6 +874,9 @@ QString AiConfig::presetBaseUrl(const QString &provider)
     }
     if (provider == QLatin1String("gemini")) {
         return QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai");
+    }
+    if (provider == QLatin1String("aiapi-network")) {
+        return QStringLiteral("https://api.aiapi.network/v1");
     }
     if (provider == QLatin1String("ollama")) {
         return QStringLiteral("http://127.0.0.1:11434/v1");
@@ -956,6 +963,13 @@ QStringList AiConfig::presetModels(const QString &provider)
             QStringLiteral("gemini-4-hydrogen"),
             QStringLiteral("gemini-3.8-flash"),
             QStringLiteral("gemini-3.5-pro"),
+        };
+    }
+    if (provider == QLatin1String("aiapi-network")) {
+        return {
+            QStringLiteral("glm-5.3-flash"),
+            QStringLiteral("gpt-6.1-terra"),
+            QStringLiteral("glm-5.4"),
         };
     }
     if (provider == QLatin1String("ollama")) {

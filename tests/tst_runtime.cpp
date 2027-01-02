@@ -11464,6 +11464,18 @@ class TestRuntime : public QObject
         QVERIFY(!prompt.contains(QStringLiteral("private-password")));
     }
 
+    void aiApiNetworkPresetUsesItsOwnEndpoint()
+    {
+        const QString provider = QStringLiteral("aiapi-network");
+        QVERIFY(AiConfig::providerIds().contains(provider));
+        QVERIFY(AiConfig::requiresApiKey(provider));
+        QCOMPARE(AiConfig::presetModel(provider), QStringLiteral("glm-5.3-flash"));
+        QCOMPARE(AiConfig::chatCompletionsUrl(AiConfig::presetBaseUrl(provider)),
+                 QUrl(QStringLiteral("https://api.aiapi.network/v1/chat/completions")));
+        QCOMPARE(AiConfig::modelsUrl(AiConfig::presetBaseUrl(provider)),
+                 QUrl(QStringLiteral("https://api.aiapi.network/v1/models")));
+    }
+
     void tablesWrapLongSignalsAndMessages()
     {
         QTemporaryDir temp;
