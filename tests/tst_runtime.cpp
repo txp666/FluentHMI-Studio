@@ -11476,6 +11476,19 @@ class TestRuntime : public QObject
                  QUrl(QStringLiteral("https://api.aiapi.network/v1/models")));
     }
 
+    void martllmPresetUsesItsOwnEndpoint()
+    {
+        const QString provider = QStringLiteral("martllm");
+        QVERIFY(AiConfig::providerIds().contains(provider));
+        QVERIFY(AiConfig::requiresApiKey(provider));
+        QCOMPARE(AiConfig::providerDisplayName(provider), QStringLiteral("MartLLM"));
+        QCOMPARE(AiConfig::presetModel(provider), QStringLiteral("z-ai/glm-5.3"));
+        QCOMPARE(AiConfig::chatCompletionsUrl(AiConfig::presetBaseUrl(provider)),
+                 QUrl(QStringLiteral("https://api.martllm.com/v1/chat/completions")));
+        QCOMPARE(AiConfig::modelsUrl(AiConfig::presetBaseUrl(provider)),
+                 QUrl(QStringLiteral("https://api.martllm.com/v1/models")));
+    }
+
     void tablesWrapLongSignalsAndMessages()
     {
         QTemporaryDir temp;
